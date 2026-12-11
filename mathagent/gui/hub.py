@@ -3010,8 +3010,7 @@ class Hub:
         state = store.research_state(self.root, job_id)
         if state.get('kind') != 'writeup' or not state.get('document'):
             raise store.NotFound('This write-up has no document yet')
-        project_id = store.load_chat(self.root, chat_id).get('project_id') if chat_id else None
-        folder = self.root / (projects.read_project(self.root, project_id)['folder'] if project_id else '')
+        folder = self._chat_folder(chat_id)
         text = state['document'].encode('utf-8')
         stem = _slug(state.get('title'))[:60].rstrip('-') or 'writeup'
         relative = lambda path: path.relative_to(self.base).as_posix()
@@ -3053,6 +3052,39 @@ class Hub:
                 'warnings': []}, after=text, after_pdf=after_pdf)
         return {'tex': relative(tex), 'pdf': relative(pdf) if pdf.is_file() else None, 'compiled': built['ok'],
                 'replaced': replaced, 'kept': kept}
+
+    def _chat_folder(self, chat_id):
+        """Where a conversation puts a file into the folder: its project's folder, otherwise the open folder."""
+        project_id = store.load_chat(self.root, chat_id).get('project_id') if chat_id else None
+        return self.root / (projects.read_project(self.root, project_id)['folder'] if project_id else '')
+
+    def block_to_folder(self, chat_id, name, text):
+        """Create file (a code block of a reply): `text` saved as a new file named `name` (one file name the user
+        chose, its suffix included) in the conversation's folder (_chat_folder), at the first free name after it
+        (name-2...) so that no file is overwritten. The file joins the conversation's files (revisions), as a
+        Document's file does, so that the router, the Assistant and Revise see it and the user's changes to it.
+        Returns {'path'}, relative to the interface root."""
+        from ..documents import available_path
+        from ..writeup import create_new
+        if (not isinstance(name, str) or not name.strip() or len(name) > 120 or name != name.strip()
+                or Path(name).name != name or '\\' in name or name.startswith('.')
+                or any(ord(char) < 32 or ord(char) == 127 for char in name)):
+            raise ValueError('Give a file name without folders, for example notes.md')
+        if not isinstance(text, str):
+            raise ValueError('The block holds no text')
+        data = text.encode('utf-8')
+        if len(data) > store.VIEW_TEXT_BYTES:
+            raise ValueError('This block is larger than the file viewer opens')
+        folder = self._chat_folder(chat_id)
+        path = create_new(available_path(folder, name, with_pdf=Path(name).suffix.lower() == '.tex'), data)
+        relative = path.relative_to(self.base).as_posix()
+        self.bus.publish('files', path=relative)
+        revisions.save_version(self.root, chat_id, {
+            'id': str(uuid.uuid4()), 'kind': 'create', 'origin': 'block', 'chat_id': chat_id,
+            'path': path.relative_to(self.root).as_posix(), 'format': path.suffix.lower().lstrip('.'),
+            'created': store._now(), 'request': 'Created by the user from a code block of a reply (Create file).',
+            'after_sha': revisions.sha256(data), 'warnings': []}, after=data)
+        return {'path': relative}
 
     def writeup_review(self, job_id, action):
         """The author's answer to the review offered with a delivered write-up: run it now, or leave the document."""

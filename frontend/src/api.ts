@@ -1126,6 +1126,9 @@ export const api = {
   writeupToFolder: (job: string, chat?: string | null, update = false) =>
     post<{ tex: string; pdf: string | null; compiled: boolean; replaced: boolean; kept: string | null }>(
       `/api/research/${job}/to-folder`, { chat: chat || null, update }),
+  /** Create file: a code block of a reply saved as a new file of the conversation's folder (`path`: relative to the
+   * interface root; a name taken gets -2, -3...). */
+  blockFile: (chat: string, name: string, text: string) => post<{ path: string }>(`/api/chats/${chat}/block-file`, { name, text }),
   /** The source line at a point of a PDF's page; `fraction` (the point's place in the document) when no SyncTeX data. */
   syncInverse: (path: string, page: number, x: number, y: number, fraction: number) =>
     post<InverseSync>('/api/files/sync/inverse', { path, page, x, y, fraction }),

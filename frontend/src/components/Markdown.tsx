@@ -23,6 +23,7 @@ import { EmailDraft, emailFence } from './EmailDraft'
 import { api, REFRESH_CITATIONS, type DocumentCitation } from '../api'
 import { citationChat, citationTarget, openViewer, useRoute, viewerHref } from '../router'
 import { CopyButton, useLoad } from './common'
+import { CreateFile } from './BlockFile'
 import { FileIcon } from './Icons'
 
 export { MathMacrosProvider } from './MathMacros'
@@ -33,6 +34,13 @@ const safeUrl = (url: string) => (/^(https?:|mailto:)/i.test(url) ? url : experi
 const inlineText = ({ children }: { children?: ReactNode }) => <>{children}</>
 type HastNode = { type: string; value?: string; children?: HastNode[] }
 const hastText = (node?: HastNode): string => node ? (node.value ?? (node.children || []).map(hastText).join('')) : ''
+/** The language a code block's fence names (```python → 'python'), or null. */
+function fenceName(pre: unknown): string | null {
+  const code = (pre as HastElement | undefined)?.children?.[0]
+  const classes = code?.tagName === 'code' ? code.properties?.className : undefined
+  const name = Array.isArray(classes) ? classes.map(String).find((item) => item.startsWith('language-')) : undefined
+  return name ? name.slice('language-'.length) : null
+}
 
 type HastElement = { type: string; value?: string; tagName?: string; properties?: Record<string, unknown>; children?: HastElement[] }
 const NUMERIC = /^[\s~≈<>≤≥±+−-]*[€$£¥]?\s?\d[\d\s.,'’]*(?:[eE×][\s\d^{}−+-]*)?\s?(?:%|‰|[€$£¥]|[a-zA-Zµ°]{1,4})?\**$/
@@ -193,7 +201,8 @@ export const Markdown = memo(function Markdown({ children, className, onCite, fl
       ? <img className="experiment-inline" src={src} alt={alt || 'Sandbox figure'} loading="lazy" />
       // An image with no source is a slip of the writer, not something the reader should be told about.
       : src ? <span className="img-alt">(image{alt ? `: ${alt}` : ''} not loaded)</span> : null),
-    // A ```chart block is drawn and an ```email block is a letter; any other code block keeps its exact text one click away.
+    // A ```chart block is drawn and an ```email block is a letter; any other code block keeps its exact text one click
+    // away, and in a reply can be saved as a file (BlockFile.tsx).
     ...(inline ? {} : { p: ({ node, children }) => hasChartImage(node, url => !!experimentChart(url)) ? <div>{children}</div> : <p>{children}</p>,
       pre: ({ node, children: code }) => {
       const source = chartFence(node)
@@ -202,9 +211,13 @@ export const Markdown = memo(function Markdown({ children, className, onCite, fl
         const draft = emailFence(node)
         if (draft !== undefined) return <EmailDraft source={draft} live={live} />
       }
+      const text = () => hastText(node as HastNode | undefined)
       return <div className="md-code">
         <pre>{code}</pre>
-        <CopyButton className="code-copy" label="Copy" title="Copy this code" text={() => hastText(node as HastNode | undefined)} />
+        <div className="code-actions">
+          <CreateFile text={text} fence={fenceName(node)} />
+          <CopyButton className="code-copy" label="Copy" title="Copy this code" text={text} />
+        </div>
       </div>
     } }),
     // A task box of Markdown notes: the click reaches the notes (components/Notes.tsx), which tick it in the file.

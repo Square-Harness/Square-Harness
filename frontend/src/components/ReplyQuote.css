@@ -30,9 +30,9 @@
   + :is(div, p, ul, ol, li, blockquote, pre, h1, h2, h3, h4, h5, h6, table, tr, th, td, .katex-display) { margin-inline-start: 1em; }
 .reply-quote-excerpt .katex-display, .reply-quote-excerpt .katex-display > .katex, .reply-quote-excerpt .katex-display > .katex > .katex-html {
   display: inline; margin: 0; padding: 0; }
-/* A quoted code block on that line: its text only, without its Copy button. */
+/* A quoted code block on that line: its text only, without its Copy and Create file buttons. */
 .reply-quote-excerpt .md-code { display: inline; }
-.reply-quote-excerpt .code-copy { display: none; }
+.reply-quote-excerpt .code-actions { display: none; }
 /* A passage of a text file (FileQuote.tsx): its text, in the editor's font. */
 .reply-quote-excerpt-plain { font-family: var(--font-mono); }
 .reply-quote-row { display: flex; align-items: flex-end; gap: 4px; }

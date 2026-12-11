@@ -98,10 +98,16 @@ def request(content, quotes, read=None):
     replies, files = sum('file' not in q for q in quotes), sum('file' in q for q in quotes)
     sources = ' and '.join(part for part in ('of your earlier replies in this conversation' if replies else '',
                                              ('of a file' if files == 1 else 'of files') if files else '') if part)
+    commented = any(q['comment'] for q in quotes)
     parts = [f'The user quotes {"a passage" if count == 1 else f"{count} passages"} {sources}'
-             f'{", with their comments" if any(q["comment"] for q in quotes) else ""}. '
+             f'{", with their comments" if commented else ""}. '
              'Read their message in the light of '
-             f'{"it" if count == 1 else "them"}.']
+             f'{"it" if count == 1 else "them"}.'
+             # The user's comments are their request as much as their message: each asked question gets its answer, each
+             # asked change is made, and a message that refers to the comments as a whole leaves none of them out.
+             + (' Each comment is their own words about its passage and part of their request, as if typed in their '
+                'message: a question in a comment asks for an answer, a change it asks for is to be made. When their '
+                'message refers to the comments as a whole, it asks for every one of them.' if commented else '')]
     for number, quote in enumerate(quotes, 1):
         where = ', ' + _where(quote, read) if 'file' in quote else ''
         parts.append((f'Passage {number}{where}:\n' if count > 1 else f'Passage{where}:\n') + _quoted(quote['text'])

@@ -1579,6 +1579,7 @@ class Versions:
             which, digest = self._baseline(record)
             current = self._current(record)
             made = ('copied by the user from a write-up of the conversation' if record.get('origin') == 'writeup'
+                    else 'created by the user from a code block of a reply' if record.get('origin') == 'block'
                     else {'create': 'created by a worker', ATTACHED: 'attached by the user'}.get(record.get('kind'),
                                                                                                'modified by a worker'))
             if record.get('kind') == 'revise' and record.get('reverted'):

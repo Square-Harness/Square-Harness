@@ -39,7 +39,7 @@
 .notes .task-list-item { list-style: none; }
 .notes .task-box { width: 15px; height: 15px; margin: 0 0.5em 0 -1.4em; vertical-align: -2px; cursor: pointer; accent-color: var(--ink); }
 /* Code in notes is there to be used: its Copy button is always shown. */
-.notes .md-code > .code-copy { opacity: 1; }
+.notes .md-code > .code-actions { opacity: 1; }
 
 /* A narrow window keeps Ask in a narrower margin, never over the text. */
 @media (max-width: 560px) {

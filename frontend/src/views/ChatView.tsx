@@ -11,6 +11,7 @@ import { CloseIcon, EnterIcon, FileIcon, MenuIcon, PauseIcon, PlayIcon, StopIcon
 import { EFFORTS, effortLimits, isLevel, type EffortKind } from '../effort'
 import { Glyph, type Cover } from '../components/Glyph'
 import { ModeMessage } from '../components/ModeMessage'
+import { BlockFileChat } from '../components/BlockFile'
 import { QUOTE_SEND, openFileQuote, QuoteChips, QuotedPassages, ReplySelection, type QuoteSend } from '../components/ReplyQuote'
 import { dropNewQuotes, useDraftQuotes } from '../quoteDrafts'
 import { ModelMark, ThinkingLine } from '../components/ModelMark'
@@ -1349,7 +1350,8 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
   }
   if (officeCard && officeIndex === undefined) blocks.push(officeCard)
   flush()
-  return <>{out}</>
+  // The code blocks of these replies can be saved as files of the conversation's folder (Create file).
+  return <BlockFileChat.Provider value={chatId}>{out}</BlockFileChat.Provider>
 }
 
 /** The files the Document and Revise workers of this turn wrote, once each (the last version), to offer them again

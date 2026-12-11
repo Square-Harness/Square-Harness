@@ -864,6 +864,12 @@ def chat_title(h, body, id):
     return _chat_view(saved, hub.root)
 
 
+@route('POST', '/api/chats/' + UUID + '/block-file', body_limit=VIEW_SAVE_BODY)
+def chat_block_file(h, body, id):
+    """Create file: a code block of one of this conversation's replies saved as a new file of its folder."""
+    return h.server.hub.block_to_folder(id, body.get('name'), body.get('text'))
+
+
 @route('POST', '/api/chats/' + UUID + '/project')
 def chat_project(h, body, id):
     hub = h.server.hub

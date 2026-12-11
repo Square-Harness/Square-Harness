@@ -352,9 +352,15 @@
 .copy-btn { gap: 5px; min-height: 26px; padding: 0 8px; font-size: 12px; color: var(--text-3); }
 .copy-btn:hover { color: var(--ink); }
 .md-code { position: relative; }
-.md-code > .code-copy { position: absolute; top: 6px; right: 6px; background: var(--sheet); border: 1px solid var(--line); opacity: 0; }
-.md-code:hover > .code-copy, .code-copy:focus-visible { opacity: 1; }
-@media (hover: none) { .md-code > .code-copy { opacity: 1; } }
+/* Copy, and in a reply Create file (BlockFile.tsx), at the block's top right, shown on hover; the name field of
+   Create file stays shown while it is open. */
+.md-code > .code-actions { position: absolute; top: 6px; right: 6px; display: flex; align-items: center; gap: 4px; flex-wrap: wrap; justify-content: flex-end; max-width: calc(100% - 12px); opacity: 0; }
+.md-code > .code-actions > .btn-quiet { background: var(--sheet); border: 1px solid var(--line); }
+.md-code:hover > .code-actions, .code-actions:focus-within, .code-actions:has(.code-create-form) { opacity: 1; }
+@media (hover: none) { .md-code > .code-actions { opacity: 1; } }
+.code-create-form { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; justify-content: flex-end; padding: 3px; background: var(--sheet); border: 1px solid var(--line); border-radius: 6px; }
+.code-create-name { width: 22ch; max-width: 100%; height: 26px; padding: 0 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--sheet); color: var(--text); font: 12.5px/1 var(--font-mono); }
+.code-create-error { flex-basis: 100%; text-align: right; font: 12px/16px var(--font-ui); color: var(--red); }
 /* The skill the person picked with @, kept on their message as in the composer. */
 .message-call { display: inline-flex; align-items: center; gap: 6px; margin: 0 0 4px; padding: 2px 8px 2px 3px; border: 1px solid var(--line); border-radius: 6px; font: 12px/16px var(--font-ui); color: var(--text-2); }
 .message-call .route-cover { width: 20px; height: 20px; }
