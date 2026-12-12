@@ -1677,7 +1677,7 @@ OUTLINE_SCHEMA = _OBJECT({
         'blocking': {'type': 'boolean'}})}})
 
 POSTER_LOOK_SCHEMA = _OBJECT({'blocks': {'type': 'array', 'items': _OBJECT({
-    'heading': _TEXT, 'defects': {'type': 'array', 'items': {'type': 'string', 'enum': list(poster.LOOK_DEFECTS)}},
+    'block': {'type': 'integer'}, 'defects': {'type': 'array', 'items': {'type': 'string', 'enum': list(poster.LOOK_DEFECTS)}},
     'where': _TEXT})}})
 LOOK_SCHEMA = _OBJECT({'slides': {'type': 'array', 'items': _OBJECT({
     'slide': {'type': 'integer'}, 'defects': {'type': 'array', 'items': {'type': 'string', 'enum': list(LOOK_DEFECTS)}},
@@ -6022,7 +6022,7 @@ class WriteupRunner(ResearchRunner):
         body = poster.bound_pictures(poster.strip_layout(body))
         text = _digest(body)
         if fitted.get('text') != text:
-            fitted.update(text=text, counts=None, fits=0, over=0, under=0)
+            fitted.update(text=text, counts=None, trials=[], dealt=[], over=0, under=0)
         laid, counts = poster.arrange(body, page['columns'], gap=poster.block_gap(page), counts=fitted.get('counts'))
         fitted.update(counts=counts, columns=page['columns'], scale=fitted.get('scale', 1.0))
         return laid
@@ -6039,25 +6039,26 @@ class WriteupRunner(ResearchRunner):
             return False
         page = poster.setup(self.state['body'])
         counts = fitted.get('counts') or []
-        action, value = poster.fit(measured, counts, fitted.get('scale', 1.0), page['columns'], poster.block_gap(page))
+        scale = fitted.get('scale', 1.0)
+        action, value = poster.fit(measured, counts, scale, page['columns'], poster.block_gap(page),
+                                   fitted.get('trials') or (), fitted.get('dealt') or ())
         fitted.update(pages=measured['pages'], fill=[round(used / available, 3) if available else 0 for used, available in measured['columns']],
                       heights=measured['blocks'], over=0, under=0)
-        if action in ('columns', 'scale') and fitted.get('fits', 0) < poster.FITS:
-            fitted['fits'] = fitted.get('fits', 0) + 1
-            if action == 'columns':
-                fitted['counts'] = poster.partition(measured['blocks'], page['columns'], poster.block_gap(page))
-                self.emit('notice', 'Balancing the columns of the poster')
-            else:
-                self.emit('notice', f'Setting the type of the poster {"smaller" if value < fitted.get("scale", 1.0) else "larger"} to fill its page')
-                fitted['scale'] = round(value, 4)
+        if action == 'columns':
+            fitted.update(counts=value, dealt=(fitted.get('dealt') or []) + [list(counts)], trials=[])
+            self.emit('notice', 'Balancing the columns of the poster')
             return True
-        if action == 'over' or (action == 'scale' and max(fitted['fill']) > poster.FILL_HIGH):
-            share = value if action == 'over' else max(fitted['fill']) - 1
-            if self._poster_shorten(measured, counts, share):
+        if action == 'scale':
+            fitted['trials'] = (fitted.get('trials') or []) + [[scale, max(fitted['fill'])]]
+            self.emit('notice', f'Setting the type of the poster {"smaller" if value < scale else "larger"} to fill its page')
+            fitted['scale'] = round(value, 4)
+            return True
+        if action == 'over':
+            if self._poster_shorten(measured, counts, value):
                 return True
-            fitted['over'] = round(share, 3)
-        elif action == 'under' or (action == 'scale' and max(fitted['fill']) < poster.FILL_LOW):
-            fitted['under'] = round(1 - max(fitted['fill']), 3)
+            fitted['over'] = round(value, 3)
+        elif action == 'under':
+            fitted['under'] = round(value, 3)
         return False
 
     def _poster_shorten(self, measured, counts, share):
@@ -6122,21 +6123,21 @@ class WriteupRunner(ResearchRunner):
         try:
             refs = [images.snapshot_bytes(self.agent.workspace.root, f'poster-{name}.png', png)
                     for name, png in zip(('page', 'top-left', 'top-right', 'bottom-left', 'bottom-right'), views)]
-            instruction = (poster.LOOK % {'defects': '; '.join(poster.LOOK_DEFECTS)} + '\n\nThe headings of its blocks, in '
-                           'reading order:\n' + '\n'.join('- ' + heading for heading, *_ in named))
+            instruction = (poster.LOOK % {'defects': '; '.join(poster.LOOK_DEFECTS)} + '\n\nIts blocks, in reading '
+                           'order:\n' + '\n'.join(f'{number}. {heading}' for number, (heading, *_) in enumerate(named, 1)))
             result = self._seen(refs, 'look', instruction, cap=4096, format_schema=POSTER_LOOK_SCHEMA, think=False,
                                 minimum_output=512, trailer='Answer with the JSON object only.')
             reply = json_loads(result['text']) if result['complete'] else {}
-            squeeze = lambda text: re.sub(r'[\W_]+', ' ', str(text).casefold()).strip()
+            reported = {}
             for item in (reply.get('blocks') or []) if isinstance(reply, dict) else []:
                 defects = [d for d in item.get('defects') or [] if d in poster.LOOK_DEFECTS]
-                heading = ' '.join(str(item.get('heading') or '').split())[:160]
-                if not defects or not heading:
+                number = item.get('block')
+                if not defects or isinstance(number, bool) or not isinstance(number, int) or not 1 <= number <= len(named):
                     continue
-                scores = [SequenceMatcher(None, squeeze(heading), squeeze(name)).ratio() for name, *_ in named]
-                index = max(range(len(named)), key=scores.__getitem__) if named and max(scores) >= 0.6 else None
-                found.append({'block': heading, 'index': index, 'defects': defects,
-                              'where': ' '.join(str(item.get('where') or '').split())[:400]})
+                entry = reported.setdefault(number - 1, {'block': named[number - 1][0], 'index': number - 1, 'defects': [], 'where': []})
+                entry['defects'] += [d for d in defects if d not in entry['defects']]
+                entry['where'].append(' '.join(str(item.get('where') or '').split())[:400])
+            found = [dict(entry, where='; '.join(w for w in entry['where'] if w)) for _, entry in sorted(reported.items())]
         except (ResearchBudget, ValueError, OSError):
             refs = []  # what was seen so far is used; a look that cannot run changes nothing
         look['left'] = found if final else []
