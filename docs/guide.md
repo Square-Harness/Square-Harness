@@ -183,7 +183,8 @@ same saved shutdown as Ctrl+C.
 
 In an Assistant conversation the selected model decides which jobs your request
 needs. If the model supports it, a text-only classification and a simple check
-of a proof target skip the separate reasoning step. When the model checks
+of a proof target skip the separate reasoning step. Kimi uses low reasoning
+for these two decisions. When the model checks
 whether independent jobs share a prerequisite, asks to inspect a file,
 receives images or corrects a plan, it uses the
 selected reasoning level. This shortcut applies only

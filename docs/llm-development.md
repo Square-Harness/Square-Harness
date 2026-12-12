@@ -3343,7 +3343,10 @@ confirmation step for open problems. When the model itself requests more
 information, when correcting a plan or when the message has images, the router
 uses the turn's normal reasoning setting. The client reports
 `always_reasons(model)`. A missing capability defaults to reasoning on.
-This choice affects the routing call alone.
+For models that always reason, the catalog can specify `quick_route_effort`
+for the initial text classification and simple target read. Kimi uses low.
+The override is local to that request and is applied before token allocation.
+The reasoning allowance, selected provider policy and effort for workers stay unchanged.
 
 A `workers` decision gives each task a unique `id`. Its `after` list names
 the tasks that must finish first. Its `requires` list is the subset whose

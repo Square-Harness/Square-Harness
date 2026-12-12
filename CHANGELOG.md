@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Kimi uses low reasoning for the first text routing decision and simple proof
+  target checks. It keeps your selected reasoning level when resolving dependencies
+  that need closer inspection, correcting a plan, or doing the requested work.
+
 - **Reply** to a passage of the Assistant's replies: select it and a Reply button appears. In its bubble, Enter
   adds the passage, with a comment if you wrote one, to the message box (several passages can go with one message);
   Ctrl/⌘+Enter sends your words at once as a reply to it. Formulas are quoted as their TeX. The Assistant, the
