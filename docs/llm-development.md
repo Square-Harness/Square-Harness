@@ -926,6 +926,9 @@ The source of truth for the machine-readable version is
   `literature-review-v2` pipeline from scope, search, screen and citation
   expansion through rank, read, outline, write, check and assembly. Saved v2
   jobs remain readable and resumable. Old `reading-list-v1` jobs remain readable.
+  Source excerpts can end inside a formula. In `litreview.MATH_SPANS`, the
+  first dollar without a preceding backslash closes inline math. Keep the
+  body unambiguous so a missing delimiter cannot cause exponential backtracking.
   The original question guides the search. A recalled work, a proposed
   characterization or a claim in a delegation brief requires independent evidence.
   Only retrieved records enter citations. Markdown and BibTeX are rendered from
@@ -3379,7 +3382,10 @@ confirmation step for open problems. When the model itself requests more
 information, when correcting a plan or when the message has images, the router
 uses the turn's normal reasoning setting. The client reports
 `always_reasons(model)`. A missing capability defaults to reasoning on.
-This choice affects the routing call alone.
+For models that always reason, the catalog can specify `quick_route_effort`
+for the initial text classification and simple target read. Kimi uses low.
+The override is local to that request and is applied before token allocation.
+The reasoning allowance, selected provider policy and effort for workers stay unchanged.
 
 A `workers` decision gives each task a unique `id`. Its `after` list names
 the tasks that must finish first. Its `requires` list is the subset whose

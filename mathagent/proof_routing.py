@@ -1201,17 +1201,21 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
                              'images': copy.deepcopy(item['images'])})
     messages.append({'role': 'user', 'content': json.dumps(material, ensure_ascii=False),
                      **({'images': copy.deepcopy(current_images)} if current_images is not None else {})})
-    # A first classification needs no separate reasoning stream on models that support this.
-    # A source read can also need an independence check. That case, model-requested exploration,
-    # images and validation failures use the turn's normal reasoning level.
+    # Initial classification and a simple target read can use the model's cheaper routing setting.
+    # Leave the selected effort intact for exploration, independence checks, images and corrections.
     always_reasons = getattr(client, 'always_reasons', lambda model: True)(model)
+    quick_effort = None
+    if always_reasons and not any(message.get('images') for message in messages):
+        quick_effort = getattr(client, 'quick_route_effort', lambda model: None)(model)
 
     def decide(messages, *, correcting=False):
-        think = always_reasons or correcting or exploratory or verify_independence or bool(current_images)
-        payload = {'model': model, 'stream': True, 'think': think, 'format': SCHEMA,
+        careful = correcting or exploratory or verify_independence or bool(current_images)
+        payload = {'model': model, 'stream': True, 'think': always_reasons or careful, 'format': SCHEMA,
                    '_sh_bounded_routing': True,
                    'messages': messages,
                    'options': {'num_ctx': ctx, 'num_predict': OUTPUT_TOKENS, 'temperature': temperature}}
+        if quick_effort and not careful:
+            payload['reasoning_effort'] = quick_effort
         remaining = getattr(client, 'remaining_tokens', None)
         explicit_cap = (max(0, int(remaining)) if isinstance(remaining, (int, float))
                         and not isinstance(remaining, bool) and math.isfinite(remaining) else None)

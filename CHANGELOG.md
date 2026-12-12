@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Kimi uses low reasoning for the first text routing decision and simple proof
+  target checks. It keeps your selected reasoning level when resolving dependencies
+  that need closer inspection, correcting a plan, or doing the requested work.
+
+- Fixed a freeze during literature review when a source excerpt ends partway
+  through a TeX formula. The fix also applies to saved reviews on resume.
 - A correction of a code file is no longer refused because the routing step took the file for supporting
   material: the code to check or correct is primary, the text it follows is supporting.
 - **Reply** to a passage of the Assistant's replies: select it and a Reply button appears. In its bubble, Enter
@@ -15,6 +21,8 @@
   conversation.
 - Squares that work at the same time turn together: a skill started later joins the others at the same point
   of their cycle.
+- The Python sandbox (Python Lab and the numerical checks) also has pandas, scikit-learn, NetworkX and scikit-fem.
+  It needs the version 4 image: run `python -m mathagent.numerics build` once.
 - Each requested file carries its own source of proof material and its own
   dependencies. A selected writer can prepare the same plan as ordinary chat.
 - Source selection and web restrictions follow the plan through worker starts

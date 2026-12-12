@@ -158,7 +158,7 @@ class NumericsSession:
         d = self.policy.defaults
         properties = {
             'code': {'type': 'string', 'description': 'Complete Python 3.12 script (NumPy, SciPy, SymPy, mpmath, '
-                     'Matplotlib). Print results or assign a JSON-friendly RESULT. Saved files and open figures '
+                     'Matplotlib, pandas, scikit-learn, NetworkX, scikit-fem). Print results or assign a JSON-friendly RESULT. Saved files and open figures '
                      'are returned. For curves, points or bars the reader should explore, save an interactive chart: '
                      'json.dump(chart, open("<name>' + charts.SUFFIX + '", "w")), where chart is ' + charts.FORMAT},
             'purpose': {'type': 'string', 'description': 'One sentence: the claim tested or the computation requested.'},

@@ -31,7 +31,7 @@ import uuid
 from .. import charts
 from .admission import AdmissionCancelled, AdmissionUnavailable, slot as numerical_slot
 
-IMAGE_VERSION = '3'
+IMAGE_VERSION = '4'
 IMAGE = f'square-harness/python-numerics:{IMAGE_VERSION}'
 IMAGE_LABEL = 'org.squareharness.sandbox'
 CONTAINER_LABEL = 'org.squareharness.sandbox.run'
