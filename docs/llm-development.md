@@ -2768,7 +2768,7 @@ reads the heights that the preamble's macros write to the log
 (`POSTER-BLOCK`, `POSTER-COLUMN`; `poster.measures`) to balance the columns
 or set the size of the type again (`_poster_fit`, `poster.fit`, from
 `_after_tidy`). A page that still holds too much at the smallest type has its
-tallest blocks shortened by the model (`_poster_shorten`). The `look` phase
+tallest blocks of the columns that run off it shortened by the model (`_poster_shorten`). The `look` phase
 shows the model the page and its four quarters (`_look_poster`). What is left
 (more than one page, an overflow, a page largely empty, a block with a defect)
 fails gate G7. A poster is not offered the paper review (`_review_held`).

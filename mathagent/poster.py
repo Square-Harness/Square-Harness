@@ -24,6 +24,8 @@ GROWTH = 2.5
 # Two sizes of type closer than this ratio look the same: the search for the size stops there.
 SCALE_STEP = 1.01
 SHORTENINGS = 2  # times the model is asked to shorten the blocks of a page that holds too much
+LEADING = 1.3  # the distance between two lines of text, in sizes of the type
+BLOCK_GAP = 0.9  # the space between two blocks of a column, as a share of the space between two columns
 PICTURE_HEIGHT = 0.2  # the height a picture may take, as a share of the height of the page
 # A drawing is made with the type of a paper (10pt) and enlarged: its labels may reach this many times the size of the
 # body type of the poster (about the size of a block's heading), and no more.
@@ -40,15 +42,15 @@ PALETTES = (
 # How the head and the blocks are set. Each is (name, the head's box, the title of a block, the box of a block).
 TEMPLATES = (
     ('band', 'colback=accent,colframe=accent,coltext=white',
-     'coltitle=accent,colbacktitle=white,toptitle=0pt,bottomtitle=.25em,'
+     'coltitle=accent,colbacktitle=white,toptitle=0pt,bottomtitle=.35em,'
      r'overlay unbroken={\draw[accent,line width=.09em] (title.south west)--(title.south east);}',
-     'colback=white,colframe=white,left=0pt,right=0pt,top=.5em,bottom=0pt'),
+     'colback=white,colframe=white,left=0pt,right=0pt,top=.8em,bottom=0pt'),
     ('bar', r'colback=white,colframe=white,coltext=accent,borderline south={.3em}{0pt}{accent}',
-     'coltitle=white,colbacktitle=accent,toptitle=.3em,bottomtitle=.3em',
-     r'colback=white,colframe=white,borderline={.05em}{0pt}{accent!35},left=.7em,right=.7em,top=.6em,bottom=.6em'),
+     'coltitle=white,colbacktitle=accent,toptitle=.4em,bottomtitle=.4em',
+     r'colback=white,colframe=white,borderline={.05em}{0pt}{accent!35},left=1em,right=1em,top=.9em,bottom=.9em'),
     ('card', 'colback=accent,colframe=accent,coltext=white',
-     'coltitle=accent,colbacktitle=black!4,toptitle=.6em,bottomtitle=0pt',
-     'colback=black!4,colframe=black!4,arc=.5em,rounded corners,left=.8em,right=.8em,top=.4em,bottom=.7em'))
+     'coltitle=accent,colbacktitle=black!4,toptitle=.9em,bottomtitle=0pt',
+     'colback=black!4,colframe=black!4,arc=.5em,rounded corners,left=1.1em,right=1.1em,top=.6em,bottom=1em'))
 
 _SETUP = re.compile(r'^[ \t]*\\postersetup\s*\{([^{}]*)\}[ \t]*\n?', re.M)
 # The lines the controller writes into the body and takes out again each time it lays the page out.
@@ -94,23 +96,23 @@ def _millimetres(text):
 
 
 def _margin(width, height):
-    return round(0.033 * min(width, height))
+    return round(0.04 * min(width, height))
 
 
 def base_size(page):
     """The size of the body type in points at scale 1: about fifty characters to the line of a column."""
     margin, gap = _margin(page['width'], page['height']), _gap(page)
     column = (page['width'] - 2 * margin - gap * (page['columns'] - 1)) / page['columns']
-    return column * MILLIMETRE / 25.5
+    return column * MILLIMETRE / 24.5
 
 
 def _gap(page):
-    return round(0.022 * min(page['width'], page['height']))
+    return round(0.028 * min(page['width'], page['height']))
 
 
 def block_gap(page):
     """The space between two blocks of a column, in points (\\postersep)."""
-    return round(0.75 * _gap(page)) * MILLIMETRE
+    return round(BLOCK_GAP * _gap(page)) * MILLIMETRE
 
 
 def look(key='', palette=None, template=None):
@@ -147,12 +149,12 @@ PREAMBLE = r"""\documentclass{article}
 \definecolor{alertcolour}{RGB}{%(alert)s}
 \makeatletter
 %% The type: the body is set in %(body).1fpt.
-\renewcommand{\normalsize}{\@setfontsize\normalsize{%(body).2fpt}{%(lead).2fpt}\abovedisplayskip .55em plus .2em minus .2em\belowdisplayskip\abovedisplayskip\abovedisplayshortskip .3em plus .1em\belowdisplayshortskip .45em plus .1em}
+\renewcommand{\normalsize}{\@setfontsize\normalsize{%(body).2fpt}{%(lead).2fpt}\abovedisplayskip .8em plus .2em minus .2em\belowdisplayskip\abovedisplayskip\abovedisplayshortskip .5em plus .1em\belowdisplayshortskip .7em plus .1em}
 %(sizes)s
 \normalsize
-\setlength{\parindent}{0pt}\setlength{\parskip}{.45em plus .1em}
+\setlength{\parindent}{0pt}\setlength{\parskip}{.6em plus .15em}
 \setlength{\leftmargini}{1.2em}\setlength{\leftmarginii}{1.1em}
-\def\@listi{\leftmargin\leftmargini\topsep .3em\parsep .15em\itemsep .15em}\let\@listI\@listi\@listi
+\def\@listi{\leftmargin\leftmargini\topsep .2em\parsep .1em\itemsep .35em}\let\@listI\@listi\@listi
 \def\postertitlesize{\fontsize{%(title).1fpt}{%(titlelead).1fpt}\selectfont}
 %% \key{...}: a key term. \alert{...}: the point to remember. \logoplaceholder[whose]: where a logo goes
 %% (replace it by \includegraphics[height=3em]{file}; the line of logos may break after each). pointbox: a statement or a formula set apart.
@@ -163,17 +165,18 @@ PREAMBLE = r"""\documentclass{article}
 \newlength{\postersep}\setlength{\postersep}{%(sep)dmm}
 \newlength{\postercolsep}\setlength{\postercolsep}{%(gap)dmm}
 \newlength{\postercolwidth}
-\newdimen\poster@avail
+\newdimen\poster@avail \newdimen\poster@give
 \newbox\poster@headbox \newbox\poster@mainbox \newbox\poster@footbox \newbox\poster@colbox \newbox\poster@rowbox \newbox\poster@blockbox
 \newcount\poster@col \newcount\poster@block
 \newsavebox{\posterdrawingbox}
 \tcbset{
-  poster/.style={enhanced,breakable=false,sharp corners,boxrule=0pt,boxsep=0pt,before skip=0pt,after skip=0pt,titlerule=0pt},
+  poster/.style={enhanced,breakable=false,sharp corners,boxrule=0pt,boxsep=0pt,before skip=0pt,after skip=0pt,titlerule=0pt,
+    before upper={\poster@text}},
   posterhead/.style={poster,%(head)s,left=1.6em,right=1.6em,top=1.2em,bottom=1.1em},
   posterblock/.style={poster,fonttitle=\Large\bfseries,%(block_title)s,%(block)s},
-  postermain/.style={poster,colback=accent!7,colframe=accent!7,borderline west={.35em}{0pt}{accent},left=1.4em,right=1.2em,
-    top=.7em,bottom=.9em,coltitle=accent,fonttitle=\LARGE\bfseries,colbacktitle=accent!7,toptitle=.8em,bottomtitle=0pt,fontupper=\large},
-  pointbox/.style={poster,colback=accent!8,colframe=accent!8,left=.8em,right=.8em,top=.5em,bottom=.5em,before skip=.5em,after skip=.5em}}
+  postermain/.style={poster,colback=accent!7,colframe=accent!7,borderline west={.35em}{0pt}{accent},left=1.7em,right=1.5em,
+    top=.9em,bottom=1.2em,coltitle=accent,fonttitle=\LARGE\bfseries,colbacktitle=accent!7,toptitle=1em,bottomtitle=0pt,fontupper=\large},
+  pointbox/.style={poster,colback=accent!8,colframe=accent!8,left=1em,right=1em,top=.7em,bottom=.7em,before skip=.7em,after skip=.7em}}
 \newenvironment{pointbox}{\begin{tcolorbox}[pointbox]}{\end{tcolorbox}}
 %% The head: \title, then what these commands give (each may be left out).
 \def\poster@authors{}\def\poster@affiliations{}\def\poster@contact{}\def\poster@logos{}\def\poster@event{}\def\poster@foot{}
@@ -184,34 +187,39 @@ PREAMBLE = r"""\documentclass{article}
 \newcommand{\posterevent}[1]{\def\poster@event{#1}}
 \newcommand{\posterfoot}[1]{\def\poster@foot{#1}}
 \providecommand{\postersetup}[1]{}
-%% Text is set ragged right; the spaces of a formula do not stretch to fill a line.
-\newcommand{\poster@inner}[1]{\hsize=#1\textwidth=\hsize\linewidth=\hsize\columnwidth=\hsize\@parboxrestore\normalsize
-  \RaggedRight\medmuskip=4mu\thickmuskip=5mu\parindent=0pt\parskip=.45em plus .1em\relax}
+%% Text is set ragged right, with a space between paragraphs, also inside a box or a minipage (which would reset
+%% both); the spaces of a formula do not stretch to fill a line.
+\newcommand{\poster@text}{\RaggedRight\medmuskip=4mu\thickmuskip=5mu\parindent=0pt\parskip=.6em plus .15em\relax}
+\newcommand{\poster@inner}[1]{\hsize=#1\textwidth=\hsize\linewidth=\hsize\columnwidth=\hsize\@parboxrestore\normalsize\poster@text}
+\let\@minipagerestore\poster@text
 %% A line break in text takes no length: "\\ [Place]" and "\\ [2] Author" are a new line, then the bracket as text.
 \def\@xnewline{\@gnewline\relax}
 \def\@xcentercr{\addvspace{-\parskip}\ignorespaces}
 \newcommand{\makeposterhead}{%%
   \global\setbox\poster@headbox\vbox{\poster@inner{\textwidth}%%
     \begin{tcolorbox}[posterhead]
-    \begin{minipage}[c]{\ifx\poster@logos\@empty\ifx\poster@event\@empty\linewidth\else.76\linewidth\fi\else.76\linewidth\fi}\raggedright
+    \begin{minipage}[c]{\ifx\poster@logos\@empty\ifx\poster@event\@empty\linewidth\else.76\linewidth\fi\else.76\linewidth\fi}\raggedright\parskip=0pt
     {\postertitlesize\bfseries\@title\par}\vskip.7em
     {\Large\poster@authors\par}\vskip.25em
     {\normalsize\poster@affiliations\ifx\poster@contact\@empty\else\ifx\poster@affiliations\@empty\else\quad\textbullet\quad\fi\poster@contact\fi\par}
     \end{minipage}%%
-    \ifx\poster@logos\@empty\ifx\poster@event\@empty\else\hfill\begin{minipage}[c]{.22\linewidth}\raggedleft{\small\poster@event\par}\end{minipage}\fi
-    \else\hfill\begin{minipage}[c]{.22\linewidth}\raggedleft\poster@logos\par\ifx\poster@event\@empty\else\vskip.6em{\small\poster@event\par}\fi\end{minipage}\fi
+    \ifx\poster@logos\@empty\ifx\poster@event\@empty\else\hfill\begin{minipage}[c]{.22\linewidth}\raggedleft\parskip=0pt{\small\poster@event\par}\end{minipage}\fi
+    \else\hfill\begin{minipage}[c]{.22\linewidth}\raggedleft\parskip=0pt\poster@logos\par\ifx\poster@event\@empty\else\vskip.6em{\small\poster@event\par}\fi\end{minipage}\fi
     \end{tcolorbox}}}
 %% The main block: the result, across the page under the head.
 \newenvironment{postermain}[1]{\global\setbox\poster@mainbox\vbox\bgroup\poster@inner{\textwidth}\begin{tcolorbox}[postermain,title={#1}]}{\end{tcolorbox}\egroup}
-%% A block of a column. Its height is written to the log, from which the columns are balanced.
+%% A block of a column. Its height is written to the log, from which the columns are balanced. The space under it
+%% may lose a quarter when its column is a little too tall (\poster@give: what a column can give up in all).
 \newenvironment{posterblock}[1]{\global\advance\poster@block 1 \setbox\poster@blockbox\vbox\bgroup\begin{tcolorbox}[posterblock,title={#1}]}
   {\end{tcolorbox}\egroup\typeout{POSTER-BLOCK \the\poster@block: \the\dimexpr\ht\poster@blockbox+\dp\poster@blockbox\relax}%%
-   \box\poster@blockbox\par\vskip\dimexpr\postersep\relax plus 1fill\relax}
+   \box\poster@blockbox\par\global\advance\poster@give .25\postersep
+   \vskip\dimexpr\postersep\relax plus 1fill minus .25\postersep\relax}
 %% The columns: \postercolumns{n} opens the first, \postercolumn the next, \posterend sets the page. A column that
 %% is nearly full is spread over its height; one that is not stays at the top.
-\newcommand{\poster@opencol}{\global\advance\poster@col 1 \setbox\poster@colbox\vbox\bgroup\poster@inner{\postercolwidth}}
+\newcommand{\poster@opencol}{\global\advance\poster@col 1 \global\poster@give=-.25\postersep\setbox\poster@colbox\vbox\bgroup\poster@inner{\postercolwidth}}
 \newcommand{\poster@closecol}{\par\unskip\egroup
-  \typeout{POSTER-COLUMN \the\poster@col: used \the\dimexpr\ht\poster@colbox+\dp\poster@colbox\relax\space of \the\poster@avail}%%
+  \ifdim\poster@give<0pt\global\poster@give=0pt\fi
+  \typeout{POSTER-COLUMN \the\poster@col: used \the\dimexpr\ht\poster@colbox+\dp\poster@colbox-\poster@give\relax\space of \the\poster@avail}%%
   \global\setbox\poster@rowbox\hbox{\unhbox\poster@rowbox\ifnum\poster@col>1 \hskip\postercolsep\fi
     \vbox to\poster@avail{\vfuzz=\maxdimen\vbadness=10000
       \ifdim\dimexpr\ht\poster@colbox+\dp\poster@colbox\relax<%(spread).2f\poster@avail\unvbox\poster@colbox\vskip 0pt plus 1filll
@@ -235,9 +243,9 @@ PREAMBLE = r"""\documentclass{article}
     \vss
     \ifvoid\poster@footbox\else\box\poster@footbox\fi}\par}
 %% A figure does not float on a poster: it stays where it is written, with its caption under it.
-\renewenvironment{figure}[1][]{\par\vskip.4em\begin{minipage}{\linewidth}\centering\def\@captype{figure}\small}{\end{minipage}\par\vskip.4em}
-\renewenvironment{table}[1][]{\par\vskip.4em\begin{minipage}{\linewidth}\centering\def\@captype{table}\small}{\end{minipage}\par\vskip.4em}
-\long\def\@makecaption#1#2{\vskip.4em{\centering\small\color{black!70}#2\par}}
+\renewenvironment{figure}[1][]{\par\vskip.6em\begin{minipage}{\linewidth}\centering\def\@captype{figure}\small}{\end{minipage}\par\vskip.6em}
+\renewenvironment{table}[1][]{\par\vskip.6em\begin{minipage}{\linewidth}\centering\def\@captype{table}\small}{\end{minipage}\par\vskip.6em}
+\long\def\@makecaption#1#2{\vskip.6em{\centering\small\color{black!70}#2\par}}
 %% \posterdrawing[share]{...}: a drawing made as for a paper (inside it the type has a paper's sizes, 10pt), then
 %% enlarged to that share of the width of its place (0.85 when none is given), lines and labels with it. It is not
 %% enlarged beyond the point where its labels are larger than the text around it (%(grow).2f times), and it is never
@@ -264,15 +272,17 @@ def preamble(page, scale=1.0, key='', title='', babel='', palette=None, template
     (name, accent, alert), (style, head, block_title, block) = look(key, palette, template)
     margin, gap = _margin(page['width'], page['height']), _gap(page)
     body = base_size(page) * scale
-    sizes = '\n'.join(r'\renewcommand{\%s}{\@setfontsize\%s{%.2fpt}{%.2fpt}}' % (size, size, body * factor, body * factor * 1.22)
+    sizes = '\n'.join(r'\renewcommand{\%s}{\@setfontsize\%s{%.2fpt}{%.2fpt}}' % (size, size, body * factor, body * factor * (LEADING - 0.02))
                       for size, factor in _SIZES)
     plain = re.sub(r'\\[A-Za-z]+|[{}$^_]', '', title or '')
     head_width = (page['width'] - 2 * margin) * MILLIMETRE * 0.72  # beside the logos, inside the head's padding
-    title_size = min(3.2 * body, max(1.9 * body, head_width / (0.56 * max(len(plain) / 2, 12))))
+    # On one line when it is then still twice the size of the body (a wide page), else on two.
+    one_line = head_width / (0.58 * max(len(plain), 12))
+    title_size = min(3.2 * body, one_line if one_line >= 2 * body else max(1.9 * body, 2 * one_line))
     return PREAMBLE % {
-        'width': page['width'], 'height': page['height'], 'margin': margin, 'gap': gap, 'sep': round(0.75 * gap),
+        'width': page['width'], 'height': page['height'], 'margin': margin, 'gap': gap, 'sep': round(BLOCK_GAP * gap),
         'babel': f'\\usepackage[{babel}]{{babel}}\n' if babel else '', 'palette': name, 'template': style,
-        'accent': '%d,%d,%d' % accent, 'alert': '%d,%d,%d' % alert, 'body': body, 'lead': body * 1.24, 'sizes': sizes,
+        'accent': '%d,%d,%d' % accent, 'alert': '%d,%d,%d' % alert, 'body': body, 'lead': body * LEADING, 'sizes': sizes,
         'title': title_size, 'titlelead': title_size * 1.12, 'head': head, 'block_title': block_title, 'block': block,
         'spread': FILL_LOW, 'drawing': PICTURE_HEIGHT, 'grow': LABEL_GROWTH * body / 10}
 
@@ -506,7 +516,8 @@ WRITING = (
     'sentence or a fragment of at most two lines, separated by a blank line, with a bold lead-in where it says what '
     'the statement is (\\textbf{Setting.}, \\textbf{Question.}, \\textbf{Known.}); an itemize for three or four '
     'truly parallel items, in one or two blocks of the poster at most. The whole poster holds 350 to 650 words '
-    'outside the formulas: when a statement can go without the visitor losing the story, it goes. Every statement '
+    'outside the formulas (at most 500 in landscape, where the columns are short and the main block takes a '
+    'larger share of the height), and its statements are set apart by white space, which is part of the page: when a statement can go without the visitor losing the story, it goes. Every statement '
     'says something the visitor would miss if it were erased: none repeats the picture, the formula or another '
     'line, and none says that something depends on, governs or measures something without saying how. Nothing '
     'is in small type except the captions, the references and the foot. Write for a mathematician of another '

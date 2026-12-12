@@ -6030,7 +6030,7 @@ class WriteupRunner(ResearchRunner):
     def _poster_fit(self):
         """Fit the compiled poster to its page from what LaTeX measured (poster.fit): deal the blocks again by their
         measured heights, or set the type smaller or larger; when the page still holds too much at the smallest
-        type, the tallest blocks of the fullest column are shortened by the model, poster.SHORTENINGS times in a job at most. True when
+        type, the tallest blocks of the columns that run off it are shortened by the model, poster.SHORTENINGS times in a job at most. True when
         something changed and the document must be assembled and compiled again. What is left when nothing more can
         be done (a page that overflows, or stays largely empty) is recorded for the gates."""
         fitted = self.state.setdefault('poster', {})
@@ -6062,8 +6062,9 @@ class WriteupRunner(ResearchRunner):
         return False
 
     def _poster_shorten(self, measured, counts, share):
-        """The page holds more than fits at the smallest type: the two tallest blocks of the fullest column are
-        rewritten shorter, one call each, at most twice in a job. True when a block changed."""
+        """The page holds more than fits at the smallest type: in every column that runs off the page, the two
+        tallest blocks are rewritten shorter, one call each, by what that column needs; poster.SHORTENINGS times in
+        a job at most. True when a block changed."""
         fitted = self.state['poster']
         heights = measured['blocks']
         if fitted.get('shortened', 0) >= poster.SHORTENINGS or len(heights) != sum(counts) or not self._affordable():
@@ -6072,18 +6073,25 @@ class WriteupRunner(ResearchRunner):
         spans = poster.blocks(body)
         if len(spans) != len(heights):
             return False
-        fullest = max(range(len(measured['columns'])), key=lambda k: measured['columns'][k][0])
-        first = sum(counts[:fullest])
-        chosen = sorted(range(first, first + counts[fullest]), key=lambda i: -heights[i])[:2]
-        cut = min(60, round(100 * (share / (1 + share)) * (sum(heights[first:first + counts[fullest]]) / max(1.0, sum(heights[i] for i in chosen)))) + 8)
+        asked = {}  # block -> (how much its column runs off, how much shorter the block should be), in percent
+        for column, (used, available) in enumerate(measured['columns']):
+            if available <= 0 or used <= available * poster.FILL_HIGH:
+                continue
+            first = sum(counts[:column])
+            chosen = sorted(range(first, first + counts[column]), key=lambda i: -heights[i])[:2]
+            over = used / available - 1
+            cut = round(100 * (over / (1 + over)) * (sum(heights[first:first + counts[column]]) / max(1.0, sum(heights[i] for i in chosen)))) + 8
+            asked.update({index: (max(1, round(100 * over)), min(60, max(10, cut))) for index in chosen})
+        if not asked:
+            return False
         fitted['shortened'] = fitted.get('shortened', 0) + 1
         self.emit('notice', 'The poster holds more than its page: shortening its longest blocks')
         changed = False
-        for index in sorted(chosen, reverse=True):
+        for index in sorted(asked, reverse=True):  # from the last: the earlier spans stay valid
             begin, end = spans[index]
             block = body[begin:end]
-            instruction = (poster.SHORTEN % {'over': max(1, round(100 * share)), 'cut': max(10, cut)} + '\n\n' + self._notation()
-                           + '\n\nBLOCK:\n' + block)
+            over, cut = asked[index]
+            instruction = poster.SHORTEN % {'over': over, 'cut': cut} + '\n\n' + self._notation() + '\n\nBLOCK:\n' + block
             try:
                 fixed = self._block_call(instruction, block)
             except ResearchBudget:
