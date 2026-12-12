@@ -2769,16 +2769,29 @@ reads the heights that the preamble's macros write to the log
 (`POSTER-BLOCK`, `POSTER-COLUMN`; `poster.measures`) to balance the columns
 or set the size of the type again (`_poster_fit`, `poster.fit`, from
 `_after_tidy`). A page that still holds too much at the smallest type has its
-tallest blocks of the columns that run off it shortened by the model (`_poster_shorten`). The `look` phase
-shows the model the page and its four quarters (`_look_poster`). What is left
+tallest blocks of the columns that run off it shortened by the model (`_poster_shorten`).
+A poster is printed almost full: when the tallest column is full and another
+is filled to less than `poster.FILL_LOW`, the model is given the blocks of the
+short columns, what LaTeX measured (how full each is, about how many lines it
+lacks) and the material, and completes them in one call (`_poster_complete`,
+`poster.COMPLETE`); a column filled to `SPREAD_LOW` at least is then spread to
+the foot of the page. Neither kind of round has a fixed count: another one
+runs while the round before reduced what it was to reduce by a tenth at least
+(`_poster_round`, `poster.PROGRESS`). A block rewritten by any of these
+steps that breaks a poster that compiled is undone: the compile step puts
+back the text that compiled (`poster['compiled']`) and spends no repair call.
+The `look` phase
+shows the model the page and its four quarters (`_look_poster`); an area left
+white inside a block (a small picture in a wide place) is one of its defects. What is left
 (more than one page, an overflow, a page largely empty, a block with a defect)
 fails gate G7. A poster is not offered the paper review (`_review_held`).
 In the Assistant, a poster about an attached PDF or `.tex` document takes the
 two steps of slides, by the same code: the model's answer to `SLIDES_ASKED`
-says `poster`, the reading gets `POSTER_BRIEF` (the main result, the message
-and the title, the notions, the idea of the proof, the story, what to leave
-out, the main block and the blocks with their pictures, the head, the
-sources), and the mark of its calls carries `'kind': 'poster'`
+says `poster`, the reading gets `POSTER_BRIEF` (what the paper does, with
+every main result its abstract announces; the title, which is the paper's
+own, and the message; the notions; the method; what to leave out; the main
+block and the blocks in the order of a poster, with their pictures; the head;
+the sources), and the mark of its calls carries `'kind': 'poster'`
 (`orchestrator.talk_kind`; a mark without a kind is a talk's). All that
 differs between the two kinds is in `orchestrator.TALK_WORDS`: the brief, the
 words that carry the user's answer, the button (`write_poster`), the notes to

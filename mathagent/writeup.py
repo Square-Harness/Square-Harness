@@ -1741,10 +1741,12 @@ and the entries of all sections together are the frames of the talk, `pages` of 
 frame; technical steps are planned as backup frames in a last section.
 For a poster, a section is one block of the poster, in the order a visitor reads them, and its heading says the
 block's point (the finding, the question it answers, or the name of what it defines), never the name of a section of a
-paper. A poster carries one main result and one story around it: the first section is the main block (the main
-result, with role body and a heading that states the result as a sentence), then five to eight blocks: the problem
-and its question, the setting and the one to three notions the result needs, what the result says in its simplest
-case or example, the idea of the proof, what follows or stays open, and the references. thread lists what the block
+paper. A poster says what the paper proves, as its abstract does: the first section is the main block (the main
+result, with role body and a heading that states the result as a sentence; of several main results, the one the
+others rest on), then five to eight blocks in the order of a poster: what the work is about (the problem with what
+was known and what was missing, then the setting and the notions the results need), the results and how they are
+obtained (each further main result, a special case or example, the idea of the proof), what follows or stays open,
+and the references. thread lists what the block
 shows, one entry each: its statements, its formula if any (at most one, the paper's own), and its picture (which
 figure of the material, or the drawing to make, described precisely). A poster is not the paper in its order, and it
 leaves out most of it. When the material holds a plan made for this poster (its main result, message, title, blocks and
@@ -6034,9 +6036,11 @@ class WriteupRunner(ResearchRunner):
     def _poster_fit(self):
         """Fit the compiled poster to its page from what LaTeX measured (poster.fit): deal the blocks again by their
         measured heights, or set the type smaller or larger; when the page still holds too much at the smallest
-        type, the tallest blocks of the columns that run off it are shortened by the model, poster.SHORTENINGS times in a job at most. True when
-        something changed and the document must be assembled and compiled again. What is left when nothing more can
-        be done (a page that overflows, or stays largely empty) is recorded for the gates."""
+        type, the tallest blocks of the columns that run off it are shortened by the model (_poster_shorten); when
+        the tallest column is full and another stays partly empty, or the page stays empty at the largest type, the
+        blocks of the short columns are completed by the model (_poster_complete). True when something changed and
+        the document must be assembled and compiled again. What is left when nothing more can be done (a page that
+        overflows, or stays partly empty) is recorded for the gates."""
         fitted = self.state.setdefault('poster', {})
         measured = poster.measures(self._compile_log())
         if not measured or (self.state.get('outline') or {}).get('keep_latex'):
@@ -6047,7 +6051,9 @@ class WriteupRunner(ResearchRunner):
         action, value = poster.fit(measured, counts, scale, page['columns'], poster.block_gap(page),
                                    fitted.get('trials') or (), fitted.get('dealt') or ())
         fitted.update(pages=measured['pages'], fill=[round(used / available, 3) if available else 0 for used, available in measured['columns']],
-                      heights=measured['blocks'], over=0, under=0)
+                      heights=measured['blocks'], over=0, under=0, compiled=self.state['body'])
+        if action != 'over':
+            fitted.setdefault('rounds', {}).pop('shorten', None)
         if action == 'columns':
             fitted.update(counts=value, dealt=(fitted.get('dealt') or []) + [list(counts)], trials=[])
             self.emit('notice', 'Balancing the columns of the poster')
@@ -6061,17 +6067,30 @@ class WriteupRunner(ResearchRunner):
             if self._poster_shorten(measured, counts, value):
                 return True
             fitted['over'] = round(value, 3)
+        elif self._poster_complete(measured, counts):
+            return True
         elif action == 'under':
             fitted['under'] = round(value, 3)
         return False
 
+    def _poster_round(self, kind, left):
+        """Whether another round in which the model shortens ('shorten') or completes ('complete') blocks is worth
+        its calls: the first one is, and a later one when the round before did its work, that is when what it was
+        to reduce (`left`: the share that runs off the page, the empty share of the emptiest column) is at most
+        poster.PROGRESS of what it was then. A kind of round whose work is done (the page no longer runs over, no
+        column is short) starts afresh the next time it is needed. The rounds of a job so end by themselves."""
+        rounds = self.state['poster'].setdefault('rounds', {})
+        if kind in rounds and left > poster.PROGRESS * rounds[kind]:
+            return False
+        rounds[kind] = round(left, 4)
+        return True
+
     def _poster_shorten(self, measured, counts, share):
         """The page holds more than fits at the smallest type: in every column that runs off the page, the two
-        tallest blocks are rewritten shorter, one call each, by what that column needs; poster.SHORTENINGS times in
-        a job at most. True when a block changed."""
-        fitted = self.state['poster']
+        tallest blocks are rewritten shorter, one call each, by what that column needs; again for as long as a
+        round reduces what runs off (_poster_round). True when a block changed."""
         heights = measured['blocks']
-        if fitted.get('shortened', 0) >= poster.SHORTENINGS or len(heights) != sum(counts) or not self._affordable():
+        if len(heights) != sum(counts) or not self._affordable():
             return False
         body = self.state['body']
         spans = poster.blocks(body)
@@ -6086,9 +6105,8 @@ class WriteupRunner(ResearchRunner):
             over = used / available - 1
             cut = round(100 * (over / (1 + over)) * (sum(heights[first:first + counts[column]]) / max(1.0, sum(heights[i] for i in chosen)))) + 8
             asked.update({index: (max(1, round(100 * over)), min(60, max(10, cut))) for index in chosen})
-        if not asked:
+        if not asked or not self._poster_round('shorten', share):
             return False
-        fitted['shortened'] = fitted.get('shortened', 0) + 1
         self.emit('notice', 'The poster holds more than its page: shortening its longest blocks')
         changed = False
         for index in sorted(asked, reverse=True):  # from the last: the earlier spans stay valid
@@ -6105,6 +6123,62 @@ class WriteupRunner(ResearchRunner):
         if changed:
             self.state['body'] = body
         return changed
+
+    def _poster_complete(self, measured, counts):
+        """The tallest column is full and others are not, or the whole page stays empty at the largest type: the
+        model is given the blocks of every column filled to less than poster.FILL_LOW, what LaTeX measured (how full
+        the column is, and about how many lines of text it lacks) and the material, and rewrites those blocks so
+        that their columns are full (poster.COMPLETE), in one call; again for as long as a round reduces the empty
+        share (_poster_round). True when a block changed."""
+        fitted = self.state['poster']
+        heights, body = measured['blocks'], self.state['body']
+        spans = poster.blocks(body)
+        if len(heights) != sum(counts) or len(spans) != len(heights) or not self._affordable():
+            return False
+        page = poster.setup(body)
+        line = poster.base_size(page) * fitted.get('scale', 1.0) * poster.LEADING
+        short, listed, emptiest = [], [], 0.0
+        for column, (used, available) in enumerate(measured['columns']):
+            numbers = list(range(sum(counts[:column]), sum(counts[:column + 1])))
+            if available <= 0 or not numbers or used >= available * poster.FILL_LOW:
+                continue
+            emptiest = max(emptiest, 1 - used / available)
+            listed += numbers
+            short.append(f'Column {column + 1}: {round(100 * used / available)}% full. It lacks about '
+                         f'{max(1, round(((poster.FILL_LOW + poster.FILL_AIM) / 2 * available - used) / line))} lines of text of its width. Its '
+                         f'blocks: {", ".join(str(n + 1) for n in numbers)}.')
+        if not listed:
+            fitted.setdefault('rounds', {}).pop('complete', None)
+        if not listed or not self._poster_round('complete', emptiest):
+            return False
+        self.emit('notice', 'Part of the poster\'s page is empty: completing the blocks of its short columns')
+        parts = self.state['parts']
+        instruction = (poster.COMPLETE % {'columns': len(measured['columns']), 'short': '\n'.join(short)} + '\n'
+                       + self._fidelity_rules() + '\n\n' + self._notation() + '\n\nTHE POSTER AS IT IS (its blocks are '
+                       'numbered in their order, the main block apart):\n' + body + '\n\nTHE BLOCKS TO REWRITE:\n'
+                       + '\n\n'.join(f'BLOCK {n + 1}:\n{body[spans[n][0]:spans[n][1]]}' for n in listed)
+                       + '\n\n' + self._request(0, len(parts)))
+        remaining = remaining_limit(self.state['settings'], 'max_tokens', self.state['tokens_charged'])
+        cap = int(min(output_limit(self.agent, 'writeup', self.WRITE_TOKENS), remaining))
+        self._repairing = True
+        try:
+            result = self._call('repair', instruction, cap=cap, think=False, minimum_output=min(cap, 1024),
+                                top_p=self.WRITING_TOP_P, trailer='Output the blocks now.')
+        except ResearchBudget:
+            return False
+        finally:
+            self._repairing = False
+        written = [result['text'][begin:end] for begin, end in poster.blocks(result['text'])]
+        if not result['complete'] or len(written) != len(listed):
+            return False
+        for number, block in sorted(zip(listed, written), reverse=True):  # from the last: the earlier spans stay valid
+            begin, end = spans[number]
+            body = body[:begin] + block + body[end:]
+        # A figure the material does not have is not a way to fill a column.
+        if body == self.state['body'] or set(self._figures(body)[1]) - set(self._figures(self.state['body'])[1]):
+            return False
+        self.state['body'] = body
+        return True
 
     def _look_poster(self):
         """Look at the compiled poster. Its page is rendered whole and in four enlarged quarters; one call lists
@@ -6682,7 +6756,16 @@ class WriteupRunner(ResearchRunner):
         undo = self.state.get('revision_undo')
         if result['ok']:
             self.state.pop('revision_undo', None)  # the revised text compiles: nothing to undo
-        if result['available'] and not result['ok'] and undo is not None:
+        kept = (self.state.get('poster') or {}).get('compiled') if self._poster() else None
+        if result['available'] and not result['ok'] and kept and kept != self.state['body']:
+            # A block rewritten to fit the page or to mend its layout broke a poster that compiled: the rewrite is
+            # undone, and the poster goes on from the text that compiled.
+            self.state['body'] = kept
+            note = 'A rewrite of a block of the poster did not compile and was undone.'
+            if note not in self.state['warnings']:
+                self.state['warnings'].append(note)
+            self.state['phase'] = 'assemble'
+        elif result['available'] and not result['ok'] and undo is not None:
             # A revision broke the compile: its changed sections are undone, one at a time; the model repairs a first
             # draft only.
             self.state['phase'] = 'undo' if undo.get('sections') else 'check'

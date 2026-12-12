@@ -6,16 +6,17 @@ there to start a conversation with its author. It is not the paper printed large
 - Z1 [reader] Three readings. The poster works at three distances. From a few metres, in five seconds, the title and
   the main block are read and say what was found. At the poster, in under a minute, the main block and the headings
   of the blocks give the whole message without the author. A visitor who stays reads all of it in a few minutes.
-- Z2 [reader] One result. The poster carries one main result and one story around it: the question, what is needed
-  to state the answer, the answer, why it holds, what follows. What does not serve that story is left out, however
-  much of the paper it is.
-- Z3 [style] Title. The title says what was shown, as a headline that a mathematician from another field
-  understands, in at most twelve words: no "On", "A note on" or "Towards", no subtitle after a colon, no formula
-  unless the result cannot be named without it.
+- Z2 [reader] The paper's message. The poster says what the paper proves, as its abstract does: every main result
+  the abstract announces is on it, in the paper's terms, none replaced by a simpler or a narrower claim. Its blocks
+  go in the order of a poster: what the work is about (problem, what was missing, setting, notions), the results
+  and how they are obtained, what follows, the references. Nothing is said twice; the paper's technique is left out.
+- Z3 [style] Title. The title of the poster is the title of the paper it presents, word for word. Only material
+  without a title of its own gets one: what was shown, in at most twelve words.
 - Z4 [style] Main block. The main result stands in the main block, across the page under the head, in larger type:
   its heading states the result as a full sentence of plain words, and the block holds the theorem as the paper
   states it (long technical hypotheses said in a few words and said to be shortened), its one formula, one or two
-  lines that read it, and a picture beside it when there is one to show.
+  lines that read it, and a picture beside it when there is one to show. Of several main results, it states the
+  one the others rest on and says the others in a line each; each of those has a block of its own.
 - Z5 [style] Headings. The heading of a block says its point in at most nine words: the finding, the question the
   block answers, or the name of what it defines. Never the name of a section of a paper (Introduction, Background,
   Methods, Results, Discussion) and never a word about the poster itself. Read alone in their order, the headings
@@ -26,9 +27,9 @@ there to start a conversation with its author. It is not the paper printed large
 - Z7 [style] Nothing idle. Every statement says something the visitor would miss if it were erased. None repeats
   the picture, the formula or another line; none only says that something depends on, governs or measures something
   without saying how; none announces what the poster will do.
-- Z8 [reader] Another field. The poster is written for a mathematician of another field: every symbol is said in
-  words where it first appears, every notion used is defined on the poster or common to all mathematicians, and the
-  first block starts from a situation or a fact that any of them knows.
+- Z8 [reader] A neighbouring field. A mathematician of a neighbouring field can follow the poster: every symbol
+  is said in words where it first appears, and every notion particular to the paper is defined on the poster, under
+  the paper's own name. The first block starts from the problem as the paper's introduction motivates it.
 - Z9 [style] Few formulas. At most one displayed formula in a block and six on the poster, each one the paper's own
   (or its special case, said to be one), each with what it means in words beside it. No chain of estimates, no list
   of hypotheses, no technical lemma.

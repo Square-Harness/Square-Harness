@@ -1824,8 +1824,10 @@ you the plan of the talk, and writes the slides once you agree: press **Yes,
 write the slides** under its reply, or answer in your own words, with the
 changes you want or to ask for another plan), or a research poster for a
 poster session (one large page, A0 portrait unless you ask for another size:
-one main block states the result and five to eight blocks tell its story; the
-page is fitted and looked at by the controller, see below; for a poster about
+it keeps the title of the paper, one main block states the main result and
+five to eight blocks give the problem, the setting, the other results, the
+method and what follows; the page is fitted, filled and looked at by the
+controller, see below; for a poster about
 a paper you attach, the Assistant has it read first and shows you the plan of
 the poster, as for slides: press **Yes, write the poster**, or answer in your
 own words). It

@@ -6,7 +6,9 @@
   paper, of notes or of a conversation's results. The writer gives the head, one main block that states the result
   and five to eight blocks in reading order; the controller lays the page out (A0 portrait unless the request says
   otherwise), balances the columns and sets the size of the type from what LaTeX measures, has an overlong block
-  shortened, then looks at the compiled page. A poster is not sent to the paper review. For a poster about an
+  shortened and a column that stays partly empty completed, so that the page is printed almost full, then looks at
+  the compiled page. The poster keeps the title of the paper and says what its abstract says it proves, every main
+  result included. A poster is not sent to the paper review. For a poster about an
   attached paper (a PDF or a `.tex` file), the Assistant has the paper read first, shows the plan of the poster
   (title, main block, blocks and pictures) and writes it once you agree: **Yes, write the poster**, or an answer
   in your own words.
