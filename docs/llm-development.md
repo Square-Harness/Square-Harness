@@ -1749,8 +1749,9 @@ it pastes or attaches, only their title and abstract (`store.title_material`):
 a preamble sent alone made DeepSeek write titles in Chinese. The first 1,400
 bytes of the message are sent only when there is nothing else. The title is in
 the language the user writes in, English when there is none (code, LaTeX,
-formulas). Title
-updates use the existing chat lock and cannot overwrite a manual rename or
+formulas). Label the excerpt and put the title request after it as well.
+Ending the message with the original question led some models to answer it.
+Title updates use the existing chat lock and cannot overwrite a manual rename or
 transcript. The hosted adapter
 validates a strict internal bounded-title payload before counting its input with
 the smaller bound (`_bounded_input_tokens`); ordinary calls keep the full count.

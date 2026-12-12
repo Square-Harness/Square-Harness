@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Ask for a conversation title after the message excerpt so the model
+  is less likely to answer the original question in the sidebar.
+
 - Check permission for a Python run and its inputs separately. Keep independent
   work available after a refusal or a completed worker. Open investigations
   can follow up on new findings within the agreed scope and budget. The

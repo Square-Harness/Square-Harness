@@ -485,13 +485,13 @@ filesystem sandbox between that user's projects. Hosted testers continue to
 have separate private workspaces.
 
 After a conversation finishes, an optional small model call proposes a short
-title once a model request slot is free and no other request is waiting. It
-works from a bounded excerpt of the first substantive message, has thinking
-disabled and a separate 64-output-token ceiling; it does not consume a Proof
-workflow's budget. Hosted provider usage
-still counts against the user's allowance. A failed title leaves the prompt
-preview and is reported in the terminal; a title entered manually in the conversation menu always takes
-precedence. Request a further critique or review through the conversation or an
+title once a model request slot is free and no other request is waiting. The
+model receives an excerpt of the first substantive message and a request
+for a title of at most eight words in the same language. The call has its
+own budget and leaves the Proof workflow's budget intact. Hosted provider
+usage still counts against the user's allowance. If no title is available,
+the sidebar keeps the message preview. A title you enter manually in the
+conversation menu always takes precedence. Request a further critique or review through the conversation or an
 explicit `@` skill. Saved reviews and Proof's solver/reviewer cycle remain
 available.
 
