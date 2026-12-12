@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed a freeze during literature review when a source excerpt ends partway
+  through a TeX formula. The fix also applies to saved reviews on resume.
 - **Reply** to a passage of the Assistant's replies: select it and a Reply button appears. In its bubble, Enter
   adds the passage, with a comment if you wrote one, to the message box (several passages can go with one message);
   Ctrl/⌘+Enter sends your words at once as a reply to it. Formulas are quoted as their TeX. The Assistant, the

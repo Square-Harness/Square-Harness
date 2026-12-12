@@ -377,8 +377,10 @@ def _has_locator(locator, text):
 
 # Math delimiters accepted by the Markdown renderer. Mask them before examining prose
 # punctuation or checking a corrected sentence for stray TeX.
+# An excerpt can end inside a formula. Let the closing delimiter alone decide
+# which dollars are escaped so each backslash has only one possible parse.
 MATH_SPANS = re.compile(r'\\\(.*?\\\)|\\\[.*?\\\]|(?<!\\)\$\$.*?(?<!\\)\$\$|'
-                        r'(?<!\\)\$(?!\$)(?:\\.|[^$])*?(?<!\\)\$', re.S)
+                        r'(?<!\\)\$(?!\$).*?(?<!\\)\$', re.S)
 
 
 _RATIONAL = r'\d{1,9}(?:/[1-9]\d{0,8})?'
