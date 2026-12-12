@@ -2023,11 +2023,6 @@ class Orchestrator:
                 raise ValueError(f'{key} must be nonempty text')
         if not isinstance(args['files'], list):
             raise ValueError('files must be a list of workspace references')
-        from .proof_routing import check_review_sources
-        if all(isinstance(name, str) for name in args['files']):
-            check_review_sources(args['mode'], args['files'] if planned else self._worker_files(args),
-                                 (self.state.get('proof_routing') or {}).get('source_roles', ()),
-                                 self.state.get('required_mode'))
         self._slides_answer(args)
         files = args['files']
         workspace = getattr(self.agent, 'workspace', None)

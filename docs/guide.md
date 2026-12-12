@@ -734,10 +734,11 @@ refused with a short message and the buttons redraw to the current state.
   the skill's name; the earlier ones (`@check`, `@quick_review`, `@referee`, `@typo_check`) still work.
   Hover over the chip above the text box to read what the skill does. New work uses High effort, including automatic
   selections and jobs delegated by the Assistant. The former `@detailed_review` command still starts a Review.
-  You can select `@proof_check`, `@review` or `@typo` even if your only attachment is
-  code. Give the mathematical argument or text to check in your message and
-  explain how the code relates to it. For a review of the implementation itself,
-  ask in ordinary chat.
+  For a mathematical review, point to the argument wherever you wrote it.
+  It can be in a paper, a program's documentation or your message. If another
+  attachment only supplies notation or examples, say so. You can also select
+  `@proof_check`, `@review` or `@typo` directly. For a review of the implementation
+  itself, ask in ordinary chat.
   Each skill is built for a specific goal. The Assistant can divide a larger
   task into jobs the skills can handle.
   A skill forced onto a larger task can fail in unexpected ways (for example,
@@ -2392,7 +2393,10 @@ what the document now says (what a new exercise asks and how it is solved, what
 a proof argues), so that you can check the substance without reading the
 source. If the worker stops early, an edit remains refused or the file changes
 on disk while the worker is editing it, Revise leaves the file alone. The
-reply can show proposed changes that were not saved.
+reply can show proposed changes that were not saved. A correction has to
+identify the edit it retries. Changing another passage leaves the earlier
+refusal open. A long preview of unsaved changes can be cut short, with a
+notice at the end.
 
 Select **View changes** beside the revision to compare the saved versions,
 including Markdown and plain text. The viewer shows deleted and added lines,
@@ -2491,8 +2495,9 @@ run it themselves when a calculation could change their reasoning.
 For a run in ordinary chat, state the computation and its inputs in your own
 message, for example “Run `solver.py` for n = 10, 20, 40.” The Assistant
 checks complete instructions from the current message against the proposed
-computation, its inputs and other planned runs. Quoted examples, text inside
-a file and a previous reply do not give permission. Asking for a script to
+computation, its inputs and other planned runs. An approved instruction keeps
+the exact text you typed, including punctuation and spacing inside a formula.
+Quoted examples, text inside a file and a previous reply do not give permission. Asking for a script to
 be written does not by itself ask for a run.
 
 If the check is inconclusive, the planned run can appear as a proposal.

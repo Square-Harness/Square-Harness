@@ -78,18 +78,20 @@
 - Ask the Assistant to review or debug code in chat. Use Revise for changes to existing files
   and Document for new files. A supporting file stays read-only even when it contains code.
   If a planned edit conflicts with that role, the Assistant checks the plan again or asks which file to change.
-- You can still select `@typo`, `@proof_check` or `@review` when the only attachment is code.
-  Give the mathematical argument in your message and use the code as supporting material.
+- A mathematical review can check a proof in a program's documentation or in your
+  message. Supporting attachments stay available without displacing the main text.
   The older `@detailed_review` command still selects Review.
 - **Attach files** lets you choose any file and explains a refused upload. The viewer and file workers
   now handle more C++ files (`.cc`, `.cxx`, `.hh`, `.hxx`), FreeFEM (`.edp`, `.idp`) and build files
   (`.mk`, `.cmake`, `.dockerfile`, `Makefile`, `GNUmakefile`, `Dockerfile`, `Containerfile`).
   You can request a new file by one of these names. Numbered copies such as `Makefile-2` remain usable.
-- Revise leaves the original file alone if an edit remains refused. Python and JSON revisions must pass
+- Revise tracks each refused edit separately. Correcting a different passage or stopping
+  midway leaves the original in place. Python and JSON revisions must pass
   a syntax check before being saved. Document can try one repair of a new draft and keeps the first
   draft with a warning if the repair fails. These checks do not run the program.
 - For a Python Lab computation planned in chat, a separate check compares the proposed run and its
-  inputs with your current request. If permission is unclear, use the card to approve or dismiss the run.
+  inputs with your current request. The run keeps the exact wording of the approved
+  instruction. If permission is unclear, use the card to approve or dismiss the run.
   Your next message expires an unapproved proposal. Independent work can continue while the card waits.
   Approval keeps the original inputs and dependencies. Jobs that require the result still wait for it.
 - A successful revision that needed no changes can satisfy a later job. A missing or unreadable

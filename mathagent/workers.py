@@ -427,6 +427,9 @@ def run_worker(host, parent, budget, action, child, save):
     excluded_files = {name for name, role in roles.items() if role == 'excluded'}
     if kind in REVIEW_MODES:
         files.sort(key=lambda name: roles.get(name) != 'primary')
+        file_roles = {name: roles[name] for name in files if name in roles}
+        if file_roles:
+            context = {**context, 'file_roles': file_roles}
         primary_urls = [name for name, role in roles.items() if role == 'primary' and '://' in name]
         nonprimary = [name for name, role in roles.items() if role != 'primary' and '://' in name]
         if len(primary_urls) == 1 or nonprimary:
@@ -1494,15 +1497,20 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
         return ({'status': 'incomplete', 'job_id': None, 'warnings': [reason], 'answer': answer},
                 f'Revision not saved: {reason}')
 
-    if agent.last_stats.get('done_reason') not in ('stop', 'tool_calls') or agent.last_stop_reason:
-        return incomplete(agent.last_stop_reason or 'The worker stopped before it finished.')
-    if draft.refused:
-        return incomplete(next(iter(draft.refused.values())))
-    unfinished = next((line.partition(':')[2].strip() for line in note.splitlines()
-                       if line.startswith('UNFINISHED:')), '')
-    if unfinished:
-        return incomplete(unfinished)
+    def unfinished(reply):
+        if agent.last_stats.get('done_reason') not in ('stop', 'tool_calls') or agent.last_stop_reason:
+            return agent.last_stop_reason or 'The worker stopped before it finished.'
+        if draft.refused:
+            return next(iter(draft.refused.values()))
+        for line in reply.splitlines():
+            if line.lstrip().startswith('UNFINISHED:'):
+                return line.partition(':')[2].strip() or 'The worker left part of the revision unfinished.'
+
+    if reason := unfinished(note):
+        return incomplete(reason)
     if draft.text == working:
+        if draft.changed:
+            return incomplete('The changes were undone before the revision finished.')
         return ({'status': 'complete', 'job_id': None, 'warnings': [], 'unchanged': True,
                  'answer': f'No change was made to {target}. The worker said: {note.strip() or "(nothing)"}'},
                 f'No change made to {target}.')
@@ -1519,16 +1527,16 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
                 for _ in range(revisions.CHECK_ROUNDS):
                     emit('notice', 'Fixing what the changes broke')
                     try:
-                        agent.run(revisions.fix_prompt(message), emit)
-                    except (AgentError, ValueError, OSError):
-                        break
+                        repair = agent.run(revisions.fix_prompt(message), emit)
+                    except (AgentError, ValueError, OSError) as exc:
+                        return incomplete(f'The repair did not finish. {exc}')
+                    if reason := unfinished(repair):
+                        return incomplete(reason)
                     if draft.text == working:
                         break
                     ok, message = checker(draft.text)
                     if ok is True:
                         break
-                if draft.refused:
-                    return incomplete(next(iter(draft.refused.values())))
                 if draft.text != working and ok is not True:
                     return incomplete(f'The proposed revision failed the check for {name}: {message}')
             else:
@@ -1559,7 +1567,7 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
               'turn_id': child.get('turn_id'), 'path': target, 'format': fmt, 'created': _now(),
               'request': action['request'], 'before_sha': revisions.sha256(original), 'after_sha': revisions.sha256(after),
               'added': added, 'removed': removed, 'summary': None, 'reverted': None,
-              'unfinished': unfinished,
+              'unfinished': '',
               'check': ({'py': 'Python syntax check passed.', 'json': 'JSON parsed successfully.',
                          'tex': 'LaTeX compilation passed.'}.get(fmt) if ok is True else None),
               'pdf': pdf_path.relative_to(agent.workspace.root).as_posix() if pdf is not None else None,

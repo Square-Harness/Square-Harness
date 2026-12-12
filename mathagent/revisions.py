@@ -154,9 +154,11 @@ class Draft:
     def __init__(self, name, text, codec='utf-8', check=None, check_note='', look=None, looks=LOOKS, slides=None,
                  guard=None):
         self.name, self.text = name, text
-        # A refused edit is still outstanding if the model stops or edits an unrelated passage.
+        # A retry names its own refusal, even when it needs a different anchor or a full rewrite.
         self.guard = guard
         self.refused = {}
+        self._next_refusal = 1
+        self.changed = False
         self.codec = codec  # the codec the file is saved in, or a function of the working copy's text giving it
         self.check = check  # the working copy's text -> (ok, message), or None for a format without a check
         self.check_note = check_note
@@ -172,6 +174,8 @@ class Draft:
 
     def schemas(self):
         string, integer = {'type': 'string'}, {'type': 'integer'}
+        retries = {'type': 'array', 'items': integer, 'description':
+                   'Only on a correction, list the IDs of refused changes this edit actually fixes.'}
         result = [
             schema('read_document', f'Read numbered lines of your working copy of {self.name}, with your changes so far. '
                    'Without end_line, as much as fits; a longer excerpt says where to continue.',
@@ -181,10 +185,11 @@ class Draft:
             schema('edit_document', 'Replace an exact passage of your working copy. old_text must appear in it exactly '
                    'once (copy it from read_document, without the line numbers) unless replace_all is true. To insert, '
                    'include a neighbouring line in both old_text and new_text; to delete, give an empty new_text.',
-                   {'old_text': string, 'new_text': string, 'replace_all': {'type': 'boolean'}}, ['old_text', 'new_text']),
+                   {'old_text': string, 'new_text': string, 'replace_all': {'type': 'boolean'},
+                    'retry_ids': retries}, ['old_text', 'new_text']),
             schema('write_document', 'Replace the whole working copy with new content. Only for a change that rewrites '
                    'most of the file (a reorganisation, a translation); otherwise use edit_document, which leaves the '
-                   'rest of the file as it is.', {'content': string}, ['content']),
+                   'rest of the file as it is.', {'content': string, 'retry_ids': retries}, ['content']),
         ]
         if self.check:
             result.append(schema('check_document', self.check_note, {}))
@@ -196,7 +201,7 @@ class Draft:
     def execute(self, name, arguments):
         modifying = name in ('edit_document', 'write_document')
         before = self.text
-        passage = None
+        retries = []
         try:
             if isinstance(arguments, str):
                 arguments = json.loads(arguments or '{}')
@@ -206,27 +211,34 @@ class Draft:
                 raise ValueError('This format has no check')
             if name == 'look_document' and not self.look:
                 raise ValueError('This file cannot be shown here')
-            if name == 'edit_document' and isinstance(arguments.get('old_text'), str):
-                passage = arguments['old_text'].replace('\r\n', '\n')
+            if modifying:
+                arguments = arguments.copy()
+                ids = arguments.pop('retry_ids', [])
+                if (not isinstance(ids, list) or any(type(i) is not int or i not in self.refused for i in ids)
+                        or len(ids) != len(set(ids))):
+                    raise ValueError('Give each outstanding retry ID at most once and omit retry_ids for a new edit.')
+                retries = ids
             value = str(getattr(self, name)(**arguments))
-            if modifying and self.text != before:
-                if name == 'write_document':
-                    self.refused.clear()
-                else:
-                    for old, replacement in list(self.refused):
-                        if (old and old in passage) or (replacement and replacement == arguments['new_text']):
-                            del self.refused[old, replacement]
+            if modifying:
+                if self.text == before:
+                    raise ValueError('The edit did not change the working copy.')
+                self.changed = True
+                for i in retries:
+                    del self.refused[i]
+                if self.refused:
+                    value = f'Outstanding IDs {list(self.refused)}. Specify retry_ids on corrections.\n' + value
             return value if len(value) <= self.result_chars else value[:self.result_chars] + '\n[TRUNCATED]'
         except (ValueError, TypeError) as exc:
             if modifying:
-                # A mistyped anchor can be corrected while retaining the requested replacement.
-                replacement = None
-                if name == 'edit_document' and (not passage or passage not in before) and isinstance(arguments, dict):
-                    if isinstance(arguments.get('new_text'), str):
-                        replacement = arguments['new_text']
-                self.refused[passage, replacement] = str(exc)
-                return (f'Tool error: {exc} Retry the refused change on the same passage or write the corrected '
-                        'working copy. Nothing will be saved while a change remains refused.')
+                self.text = before
+                if not retries:
+                    retries = [self._next_refusal]
+                    self._next_refusal += 1
+                for i in retries:
+                    self.refused[i] = str(exc)
+                return (f'Tool error: {exc} Correct this change with edit_document or write_document using '
+                        f'retry_ids={retries}. Nothing will be saved until all refused changes are fixed. '
+                        f'Outstanding IDs: {list(self.refused)}.')
             return f'Tool error: {exc}'
 
     @staticmethod

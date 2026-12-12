@@ -19,22 +19,26 @@ def without_web_links(text):
     return _WEB_LINK.sub(' ', text)
 
 
-def instruction_prose(query, *, keep_quoted_urls=False, keep_inline=False):
-    # Quoted documents and examples cannot select a workflow. Keep contractions,
-    # but omit quoted prose, fenced examples, inline code and Markdown quotes.
-    value = re.sub(r'```[\s\S]*?```|~~~[\s\S]*?~~~', ' ', query)
-    value = re.sub(r'(?m)^\s*>.*$', ' ', value)
+def instruction_prose(query, *, keep_quoted_urls=False, mask_literals=False):
+    """Hide quoted material. A length-preserving mask keeps offsets into the original request."""
+    def omit(match):
+        return ' ' * len(match[0]) if mask_literals else ' '
+
     def quoted(match):
-        if keep_inline and match.group().startswith('`'):
-            return match.group()
         content = match.group()[1:-1].strip()
-        return content if keep_quoted_urls and re.fullmatch(r'https?://[^\s<>]+', content, re.I) else ' '
+        return content if keep_quoted_urls and re.fullmatch(r'https?://[^\s<>]+', content, re.I) else omit(match)
+
+    if mask_literals:
+        # Keep offsets even across line breaks. An unterminated fence still encloses its contents.
+        value = re.sub(r'```[\s\S]*?(?:```|\Z)|~~~[\s\S]*?(?:~~~|\Z)', omit, query)
+        value = re.sub(r'(?m)^[^\S\n]*>.*$', omit, value)
+        value = re.sub(r'"[^"]*"|“[^”]*”|«[^»]*»|`[^`]*`|(?<!\w)‘[^’]*’(?!\w)', omit, value)
+        return re.sub(r"(?<!\w)'[^']*'(?!\w)", omit, value)
+
+    value = re.sub(r'```[\s\S]*?```|~~~[\s\S]*?~~~', omit, query)
+    value = re.sub(r'(?m)^\s*>.*$', omit, value)
     value = re.sub(r'"[^"\n]*"|“[^”\n]*”|«[^»]*»|`[^`\n]*`', quoted, value)
-    singles = r"(?<!\w)'[^'\n]*\s[^'\n]*'(?!\w)"
-    if keep_inline:
-        return re.sub(r'`[^`\n]*`|' + singles, quoted, value)
-    value = re.sub(singles, ' ', value)
-    return value
+    return re.sub(r"(?<!\w)'[^'\n]*\s[^'\n]*'(?!\w)", omit, value)
 
 
 def review_paper_urls(query):

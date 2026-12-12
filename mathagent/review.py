@@ -400,6 +400,8 @@ class ReviewBase(ResearchRunner):
         self._requested_coverage = coverage
         self._target = str(target or '').strip()
         self._reference = _reference_snapshot(reference_context)[0] if reference_context is not None else None
+        roles = (self._reference or {}).get('file_roles', {})
+        self._support_only = bool(source_files) and all(roles.get(name) == 'supporting' for name in source_files)
         self._conversation_sources = False
         has_paste = bool(manuscript.checkable(manuscript.build(goal, 'pasted-text.md')))
         if not source_files and not has_paste and self.VARIANT not in MANUSCRIPT_VARIANTS:
@@ -413,12 +415,19 @@ class ReviewBase(ResearchRunner):
         return SKILLS[self.VARIANT]
 
     def _pin(self, names, prefix):
-        return [] if getattr(self, '_pasted', False) else super()._pin(names, prefix)
+        if getattr(self, '_pasted', False):
+            return []
+        # Conversation and linked manuscripts already use M1, M2, ... for their own sources.
+        return super()._pin(names, 'S' if getattr(self, '_support_only', False) else prefix)
 
     def _extra_sources(self):
-        if not getattr(self, '_pasted', False):
+        # A supporting attachment must not displace a proof supplied in the user's message.
+        supporting = getattr(self, '_support_only', False)
+        if supporting and self.VARIANT == 'review' and self._reference.get('primary_url'):
+            return []  # The reading workflow opens the selected link in its budgeted plan phase.
+        if not supporting and not getattr(self, '_pasted', False):
             return []
-        content = self._goal_text
+        content = self._reference['query'] if supporting else self._goal_text
         # A short delegated request such as "check the previous proof" is not the proof.
         # Keep each native message separate so repeated theorem numbers in a chat do not
         # get merged by the manuscript parser. The selected message stays byte-for-byte.
@@ -964,11 +973,26 @@ class ReviewBase(ResearchRunner):
         sid = self.state['sources'][0]['id']
         return len(self._numbered(sid, 1, len(self._lines(sid)), mark=False).encode()) // 3
 
+    def _source_role(self, source):
+        if source['id'] == 'P1' or source.get('role') or source.get('requested_url'):
+            return 'primary'
+        if source.get('derived_from_images'):
+            return None
+        roles = (self.state.get('reference_context') or {}).get('file_roles', {})
+        return roles.get(source.get('source_archive') or source['path'])
+
     def _select_pinned_source(self):
         sources = self.state['sources']
-        suffixes = ('.tex', '.ltx', '.latex', '.pdf', '.md', '.txt')
-        manuscripts = [s for s in sources if Path(s['path']).suffix.lower() in suffixes]
-        selectable = manuscripts if self.VARIANT in MANUSCRIPT_VARIANTS and manuscripts else sources
+        roles = (self.state.get('reference_context') or {}).get('file_roles')
+        if roles:
+            primary = [s for s in sources if self._source_role(s) == 'primary']
+            selectable = manuscripts = primary or [s for s in sources if self._source_role(s) is None]
+            if not selectable:
+                raise WorkerInputError('Select the manuscript to check.', code='needs_source')
+        else:
+            suffixes = ('.tex', '.ltx', '.latex', '.pdf', '.md', '.txt')
+            manuscripts = [s for s in sources if Path(s['path']).suffix.lower() in suffixes]
+            selectable = manuscripts if self.VARIANT in MANUSCRIPT_VARIANTS and manuscripts else sources
         request = '\n'.join((self.state.get('goal', ''), self.state.get('target', ''),
                               (self.state.get('reference_context') or {}).get('query', '')))
         def named(path):
@@ -988,7 +1012,9 @@ class ReviewBase(ResearchRunner):
                     source = assembled
                 out.append(source)
             return out
-        matches = [source for source in selectable if named(source['path'])]
+        matches = documents(selectable) if roles else []
+        if len(matches) != 1:
+            matches = [source for source in selectable if named(source['path'])]
         if not matches:
             matches = [source for source in selectable if named(Path(source['path']).name)]
         if not matches:
@@ -1020,13 +1046,14 @@ class ReviewBase(ResearchRunner):
         self.state['sources'] = [chosen] + [source for source in sources if source is not chosen]
 
     def _select_conversation_source(self):
-        sources = self.state['sources']
-        if len(sources) == 1:
-            return
+        pinned = self.state['sources']
+        sources = [source for source in pinned if self._source_role(source) != 'supporting']
         request = self.state.get('target') or self.state['goal']
         matches = [source for source in sources if self.state.get('target')
                    and manuscript.resolve(manuscript.build(source['content'], source['path']), request)]
-        if len(matches) == 1:
+        if len(sources) == 1:
+            chosen = sources[0]
+        elif len(matches) == 1:
             chosen = matches[0]
         else:
             schema = {'type': 'object', 'additionalProperties': False, 'required': ['source'],
@@ -1043,7 +1070,7 @@ class ReviewBase(ResearchRunner):
             chosen = next((source for source in sources if source['id'] == source_id), None)
             if chosen is None:
                 raise WorkerInputError('Say which result or conversation message to check.', code='target_not_found')
-        self.state['sources'] = [chosen] + [source for source in sources if source is not chosen]
+        self.state['sources'] = [chosen] + [source for source in pinned if source is not chosen]
 
     def _locate_result(self, request, proof_of=None):
         """Ask the model which lines the request means; None when it cannot tell or the text does not fit."""

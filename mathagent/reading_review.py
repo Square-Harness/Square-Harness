@@ -182,8 +182,13 @@ class ReadingReviewRunner(PaperReviewRunner):
             self.state['rounds_started'] = len(self.state['calls'])
             super()._save()
 
+    def _needs_manuscript(self):
+        # Support files alone leave the same manuscript choices as an empty attachment list.
+        return all(self._source_role(s) == 'supporting' for s in self.state['sources'])
+
     def _prepare_images(self):
-        if not self.state['sources']:
+        reference = self.state.get('reference_context') or {}
+        if not self.state['sources'] or self._needs_manuscript() and not reference.get('primary_url'):
             super()._prepare_images()
 
     def _inferred_sources(self, goal):
@@ -257,8 +262,8 @@ class ReadingReviewRunner(PaperReviewRunner):
     def _step(self, phase):
         if phase == 'plan':
             self._resolve_review_scope()
-            if not self.state['sources']:
-                self.state['sources'] = self._linked_manuscripts()
+            if self._needs_manuscript():
+                self.state['sources'] = self._linked_manuscripts() + self.state['sources']
             self._assemble_archives()
             if len(self.state['sources']) > 1:
                 self._select_pinned_source()

@@ -175,8 +175,9 @@ _CODE_RUNS = """- Code runs only in python_lab, only for Python, only when the c
 CODE_SCOPE = """Choose the worker by the user's objective and the role of each input.
 - Review or debug code directly in chat. For each confirmed fault give the file, line, cause and minimal fix.
   Distinguish errors from choices, missing information and untested assumptions.
-- Mathematical review and proof concern arguments, which may use code as supporting evidence. For mixed
-  requests handle the implementation yourself and connect the findings to the mathematical result.
+- Choose a mathematical reviewer for an argument, wherever it is written. Identify the argument and
+  distinguish primary sources from supporting code. For a mixed request, inspect the implementation
+  yourself and connect the findings to the mathematical result.
 - Correct a file in place: one revise per file, which reads it, finds and corrects the errors, changes
   only the lines they require, and ends with the list of its corrections. A proof or computation it
   needs is its own task before it.

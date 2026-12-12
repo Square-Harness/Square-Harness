@@ -15,20 +15,21 @@ import json
 import math
 import posixpath
 import re
+from typing import NamedTuple
 import unicodedata
 
 from .agent import AgentError
 from .call_policy import allocate_call, CallContextError
 from .model_limits import DEFAULT_TEMPERATURE, MODEL_OUTPUT_TOKENS
-from .jsonutil import loads_single
+from .jsonutil import loads_single, loads_strict
 from .documents import FORMATS, valid_format
 from .router import CODE_SCOPE, DELIVERABLE_SCOPE, JOB_MODES, PUBLIC_WEB_SCOPE, WRITING_SCOPE, previous_web_objective
-from .tools import CODE, source_suffix
+from .tools import source_suffix
 from .source_tasks import (RESTRICTIONS, SOURCE_POLICY, SOURCE_SCHEMA, instruction_prose,
                            named_attachments, plan_inspection, source_flags, stricter)
 
 
-POLICY_VERSION = 27
+POLICY_VERSION = 28
 WRITERS = ('revise', 'document', 'writeup')
 PROOF_SOURCES = ('none', 'supplied', 'saved', 'new')
 TASK_OPTIONS = {
@@ -71,7 +72,9 @@ SCHEMA = {
                 # Given only when the material holds earlier_results: the run ids of those this task works from.
                 'uses': {'type': 'array', 'items': {'type': 'string'}},
                 **{k: spec for k, spec in TASK_OPTIONS.items() if k != 'proof_source'},
-                'authorization': {'type': 'string'},
+                'authorization': {'type': 'string', 'description':
+                                  'Copy complete user sentences verbatim through the end of the last clause, '
+                                  'including inline arguments and punctuation. Leave empty to request approval.'},
                 'card_reason': {'type': 'string'},
                 'continues_web_topic': {'type': 'boolean'},
                 'whole_request': {'type': 'boolean'},
@@ -323,7 +326,7 @@ Use route=workers for a plan, including computations awaiting approval and tasks
 Use this exact JSON shape and field order, with no other text:
 {"deliverables":[{"kind":"reply","what":"explanation of the construction","proof_source":"none"},{"kind":"reply","what":"simulation results","proof_source":"none"}],
 "route":"workers","effort":"high","tasks":[{"id":"a","mode":"explore","request":"Explain the requested construction."},
-{"id":"b","mode":"python_lab","request":"Run the requested simulation.","authorization":"run a numerical simulation"}],
+{"id":"b","mode":"python_lab","request":"Run the requested simulation.","authorization":"Run the simulation and report the results."}],
 "web_restriction":"none","source_roles":[],"web_scope":"turn","workspace_access":"","chat_recap":false,"review_followup":false,"compare_literature":false,"office_operation":"none","open_problem":false,"reason":"Two independent requests."}
 or, when one task needs another:
 {"deliverables":[{"kind":"new_file","what":"note stating the theorem with its reference","file":"","proof_source":"none","producer":"b"}],
@@ -442,65 +445,73 @@ Give a short reason (about eight words) without supplying proof steps or claimin
 # here reads what the words mean (no word list, any language): the routing model judges that; the controller checks
 # only that the words are the user's and whole, and binds the run to them. Without such a quote the computation
 # stays in the dependency graph until the user approves its card.
-# Sentence ends, in any script: a full stop before a space or the end, the full stops of scripts written without spaces,
-# ! ? ; : and their other forms. A line end also ends a sentence.
-_SENTENCE_END = re.compile(r'(?:[.\u2026](?=\s|$)|[\u3002\uFF0E\uFF61\u0964\u0965!?;:\u203C\u2047-\u2049\uFF01\uFF1F'
-                           r'\uFF1B\uFF1A\u061F\u061B])+')
-_SENTENCE_OPEN = '\u00BF\u00A1'  # opening marks of a Spanish sentence
+# Match whole sentences rather than substrings. Colons and semicolons can introduce
+# conditions or reported speech, and punctuation within an argument is part of the argument.
+_SENTENCE_END = re.compile(r'(?:[.!?\u2026]+(?=\s|$)|[\u3002\uFF0E\uFF61\u0964\u0965\u203C\u2047-\u2049\uFF01\uFF1F\u061F]+)')
 _BULLET = re.compile(r'^\s*(?:[-*\u2022\u2023\u25E6\u2043]|\d+[.)])\s+')
 _APOSTROPHES = str.maketrans({'\u2019': "'", '\u2018': "'", '\u02BC': "'", '\uFF07': "'"})
 
 
 def _normalized(text):
-    """NFC, one apostrophe, single spaces."""
-    return ' '.join(unicodedata.normalize('NFC', text).translate(_APOSTROPHES).split())
+    """Comparison only. Never pass normalized content to a worker."""
+    return ' '.join(unicodedata.normalize('NFC', text).translate(_APOSTROPHES).casefold().split())
+
+
+class _Sentence(NamedTuple):
+    start: int
+    stop: int
+    words: str
+    punctuation: str
+    has_prose: bool
 
 
 def _sentences(text):
-    """Keep the original words and punctuation. An inline argument cannot begin a new instruction."""
-    out = []
-    for line in text.splitlines():
-        line = _BULLET.sub('', line.strip())
-        boundaries = re.sub(r'`[^`\n]*`', lambda m: 'x' * len(m[0]), line)
-        start = 0
-        for end in [*_SENTENCE_END.finditer(boundaries), None]:
-            words = line[start:end.start() if end else len(line)].strip(_SENTENCE_OPEN + ' ')
+    """Yield original offsets and the comparison key. Quoted arguments cannot start a sentence."""
+    mask = instruction_prose(text, mask_literals=True)
+    offset = 0
+    for line in text.splitlines(keepends=True):
+        visible = mask[offset:offset + len(line)]
+        bullet = _BULLET.match(line)
+        start = bullet.end() if bullet else 0
+        for end in [*_SENTENCE_END.finditer(visible), None]:
+            stop = end.start() if end else len(line)
+            raw = line[start:stop]
+            words = _normalized(raw)
             if words:
-                out.append((words, end.group() if end else ''))
+                first = offset + start + len(raw) - len(raw.lstrip())
+                last = offset + (end.end() if end else start + len(raw.rstrip()))
+                yield _Sentence(first, last, words, end[0] if end else '', bool(re.search(r'\w', visible[start:stop])))
             if end:
                 start = end.end()
-    return out
+        offset += len(line)
 
 
 def _authorization_span(query, phrase):
-    """Match complete sentences in the current request, retaining inline arguments and the original boundaries.
-    Bare quoted examples are never instructions. A wrapped sentence can be copied with spaces instead of newlines."""
-    if not isinstance(phrase, str) or not instruction_prose(phrase).strip(' \t\n.?!'):
+    """Find a unique complete instruction, allowing soft wraps and omitted final punctuation."""
+    if not isinstance(phrase, str) or not phrase.strip():
         return None
-    own = _sentences(instruction_prose(query, keep_inline=True))
-    quote = _sentences(phrase)
-    if not quote:
+    own = list(_sentences(query))
+    target = ' '.join(part.words + part.punctuation for part in _sentences(phrase))
+    if not target:
         return None
-
-    # Track normalized offsets, including sentence ends. A soft line break matches a space,
-    # while an assertion starting in the middle of a sentence remains ineligible.
-    target = ' '.join(_normalized(w).casefold() + (end if i + 1 < len(quote) else '')
-                      for i, (w, end) in enumerate(quote))
-    source = ' '.join(_normalized(w).casefold() + end for w, end in own)
+    source = ' '.join(part.words + part.punctuation for part in own)
     starts, ends, offset = {}, {}, 0
-    for i, (words, end) in enumerate(own):
+    for i, part in enumerate(own):
         starts[offset] = i
-        offset += len(_normalized(words).casefold())
-        ends[offset] = i + 1
-        offset += len(end) + 1
+        offset += len(part.words)
+        ends[offset] = ends[offset + len(part.punctuation)] = i + 1
+        offset += len(part.punctuation) + 1
+
+    found = None
     pos = source.find(target)
     while pos >= 0:
         if pos in starts and pos + len(target) in ends:
             i, j = starts[pos], ends[pos + len(target)]
-            sentence = ''.join(w + (end + ' ' if end else '\n') for w, end in own[i:j]).strip()
-            return sentence, range(i, j)
+            if found is not None or not all(item.has_prose for item in own[i:j]):
+                return None
+            found = query[own[i].start:own[j - 1].stop], range(i, j)
         pos = source.find(target, pos + 1)
-    return None
+    return found
 
 
 def quoted_authorization(query, phrase):
@@ -516,6 +527,37 @@ RUN_CHECK_SCHEMA = {'type': 'object', 'properties': {'asks_run': {'type': 'boole
                     'additionalProperties': False}
 
 
+def _routing_completion(client, payload):
+    """Both the planner and the permission check require a single complete text response."""
+    text, stats, done = '', {}, False
+    events = client.stream(payload)
+    try:
+        for event in events:
+            if (not isinstance(event, dict) or done or event.get('error')
+                    or type(event.get('done', False)) is not bool):
+                raise AgentError('Proof routing received an invalid completion stream')
+            # A terminal event can carry just the usage counters.
+            message = event.get('message', {} if event.get('done') else None)
+            if not isinstance(message, dict) or message.get('tool_calls'):
+                raise AgentError('Proof routing returned an unexpected tool call')
+            content = message.get('content', '')
+            if not isinstance(content, str):
+                raise AgentError('Proof routing returned nontext output')
+            text += content
+            if event.get('done'):
+                done = True
+                stats = {key: event.get(key) for key in ('done_reason', 'eval_count', 'prompt_eval_count')}
+    finally:
+        if hasattr(events, 'close'):
+            events.close()
+    if (not done or stats.get('done_reason') != 'stop'
+            or any(type(stats.get(key)) is not int or stats[key] < 0
+                   for key in ('eval_count', 'prompt_eval_count'))
+            or stats['eval_count'] > payload['options']['num_predict']):
+        raise AgentError('Proof routing did not finish with valid usage; the requested workflow is still undecided')
+    return text, stats
+
+
 def asks_run(client, model, ctx, temperature, query, phrase, computation):
     """Confirm the precise proposed computation. Missing or invalid judgments leave the task awaiting consent."""
     payload = {'model': model, 'stream': True, 'think': getattr(client, 'always_reasons', lambda model: True)(model),
@@ -529,21 +571,13 @@ def asks_run(client, model, ctx, temperature, query, phrase, computation):
         remaining = getattr(client, 'remaining_tokens', None)
         cap = (max(0, int(remaining)) if isinstance(remaining, (int, float)) and not isinstance(remaining, bool)
                and math.isfinite(remaining) else None)
-        payload, _ = allocate_call(client, payload, OUTPUT_TOKENS, minimum=16, explicit_cap=cap)
-        text, done = '', None
-        events = client.stream(payload)
-        try:
-            for event in events:
-                message = event.get('message') if isinstance(event, dict) else None
-                content = message.get('content', '') if isinstance(message, dict) else ''
-                text += content if isinstance(content, str) else ''
-                if isinstance(event, dict) and event.get('done'):
-                    done = event.get('done_reason')
-        finally:
-            if hasattr(events, 'close'):
-                events.close()
-        answer = loads_single(text) if done == 'stop' else None
-    except (AgentError, CallContextError, ValueError, TypeError, OSError):
+        payload, allocation = allocate_call(client, payload, OUTPUT_TOKENS, minimum=16, explicit_cap=cap)
+        if allocation['input_tokens'] > getattr(client, 'remaining_input_tokens', float('inf')):
+            return False
+        text, _ = _routing_completion(client, payload)
+        # Consent requires a bare JSON value. A quoted example in explanatory prose is ambiguous.
+        answer = loads_strict(text)
+    except (AgentError, CallContextError, ValueError, TypeError, OSError, RecursionError):
         return False
     return (isinstance(answer, dict) and set(answer) == {'asks_run'} and answer['asks_run'] is True)
 
@@ -784,17 +818,6 @@ def _as_listed(value, allowed):
     return value
 
 
-def check_review_sources(mode, files, roles, selected=None):
-    """A mathematical reviewer can use code as context. Ask for correction when code is its only subject."""
-    if mode == selected or mode not in ('typo_check', 'quick_review', 'referee', 'detailed_review'):
-        return
-    context = {r['source'] for r in roles if r['role'] in ('supporting', 'excluded')}
-    targets = set(files) - context
-    if targets and all(source_suffix(f) in CODE | {'.py'} for f in targets):
-        raise InvalidPlan('Review code directly. For a mathematical review specify the mathematical subject and '
-                          'mark any code used only as context as supporting.')
-
-
 def _authorize_computations(tasks, query, allowed, check, roles=()):
     """Resolve permissions after validating the graph. Pending tasks retain their edges and deliverables."""
     occupied = set()
@@ -815,13 +838,20 @@ def _authorize_computations(tasks, query, allowed, check, roles=()):
                                       'as excluded and leave them out of the computation.')
         task['authorization'] = phrase
     # Compare against a stable snapshot so one verdict cannot change another computation's inputs.
-    descriptions = [{k: t[k] for k in ('id', 'request', 'files', 'after', 'requires', 'uses', 'web_restriction')
-                     if k in t} for t in computations]
-    for task, description in zip(computations, descriptions):
+    fields = ('id', 'mode', 'request', 'files', 'target', 'after', 'requires', 'uses', 'web_restriction')
+    descriptions = {t['id']: {k: t[k] for k in fields if k in t} for t in tasks}
+    for task in computations:
         phrase = task.pop('authorization', None)
         reason = task.pop('card_reason', '')
+        description = descriptions[task['id']]
+        # The graph is topologically sorted. Show the checker which inputs the upstream tasks supply.
+        upstream = set(task.get('after', ()))
+        for parent in reversed(tasks):
+            if parent['id'] in upstream:
+                upstream.update(parent.get('after', ()))
         proposal = {**description, 'request': phrase, 'planned_request': description['request'],
-                    'other_computations': [d for d in descriptions if d is not description]}
+                    'input_tasks': [d for key, d in descriptions.items() if key in upstream],
+                    'other_computations': [descriptions[t['id']] for t in computations if t is not task]}
         if phrase and check and check(phrase, proposal):
             task.update(authorization=phrase, request=phrase)
         else:
@@ -963,6 +993,15 @@ def _validated_tasks(decision, query, files=(), reading=(), known=(), results=()
                 # A plan can leave the path out and name the file in the task's words: one file named there is it.
                 named = named_attachments(task['request'], sorted(allowed))
                 target = named[0] if len(named) == 1 else None
+            if target is None and task.get('id'):
+                # A task can name several inputs but bind just one change to its producer ID.
+                changes = [d.get('file') for d in decision.get('deliverables', ())
+                           if isinstance(d, dict) and d.get('kind') == 'file_change'
+                           and d.get('producer') == task['id']]
+                primary = [r['source'] for r in decision.get('source_roles', ())
+                           if r['role'] == 'primary' and r['source'] in refs]
+                if len(primary) == 1 and changes == primary and primary[0] in named_attachments(query, refs):
+                    target = primary[0]
             if target is None:
                 incomplete = True
                 continue
@@ -1217,30 +1256,7 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
                                             explicit_cap=explicit_cap)
         if allocation['input_tokens'] > getattr(client, 'remaining_input_tokens', float('inf')):
             raise CallContextError('The exact router request exceeds the remaining input allowance.', allocation)
-        text, stats, done = '', {}, False
-        events = client.stream(payload)
-        try:
-            for event in events:
-                if not isinstance(event, dict) or done:
-                    raise AgentError('Proof routing received an invalid completion stream')
-                message = event.get('message') or {}
-                if not isinstance(message, dict) or message.get('tool_calls'):
-                    raise AgentError('Proof routing returned an unexpected tool call')
-                content = message.get('content', '')
-                if not isinstance(content, str):
-                    raise AgentError('Proof routing returned nontext output')
-                text += content
-                if event.get('done'):
-                    done = True
-                    stats = {key: event.get(key) for key in ('done_reason', 'eval_count', 'prompt_eval_count')}
-        finally:
-            if hasattr(events, 'close'):
-                events.close()
-        if (not done or stats.get('done_reason') != 'stop'
-                or any(type(stats.get(key)) is not int or stats[key] < 0
-                       for key in ('eval_count', 'prompt_eval_count'))
-                or stats['eval_count'] > payload['options']['num_predict']):
-            raise AgentError('Proof routing did not finish with valid usage; the requested workflow is still undecided')
+        text, stats = _routing_completion(client, payload)
         try:
             decision = loads_single(text)
         except (ValueError, TypeError):
@@ -1422,7 +1438,6 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
                 and isinstance(outputs, list) and len(outputs) == 1 and isinstance(outputs[0], dict)
                 and outputs[0].get('kind') == 'reply' and not decision.get('missing_statement')):
             decision = {**decision, 'route': 'prove'}
-        missing = undelivered(decision, known_files)
         try:
             try:
                 scoped = source_flags({**decision, 'web_restriction': stricter(*restrictions)},
@@ -1433,6 +1448,9 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
             plan = _validated_tasks(decision, query, files, reading, known_files, prior_runs,
                                     check=confirm_run, scope=scoped.get('web_restriction'))
             batch = plan.get('tasks', []) + plan.get('later', [])
+            # Match file changes to the resolved target, regardless of the order of the inputs.
+            assigned = {**decision, 'tasks': batch} if any(t['mode'] == 'revise' for t in batch) else decision
+            missing = undelivered(assigned, known_files)
             if (isinstance(office_context, dict) and not office_context.get('inputs') and not office_context.get('recent')
                     and any(isinstance(item, dict) and item.get('producer') == 'office' and not item.get('file')
                             for item in decision.get('deliverables', [])) and not plan.get('question')):
@@ -1458,7 +1476,6 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
             roles = scoped.get('source_roles', [])
             read_only = {r['source'] for r in roles if r['role'] in ('supporting', 'excluded')}
             for task in batch:
-                check_review_sources(task['mode'], task['files'], roles, selected_mode)
                 if task.get('target') in read_only:
                     raise AmbiguousAssignment('An edit targets a supporting or excluded file. '
                                               'Reconcile write targets with the request or clarify which file may change.')
@@ -1475,6 +1492,7 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
             else:
                 problem = ''
         except InvalidPlan as exc:
+            missing = undelivered(decision, known_files)
             if attempt and isinstance(exc, AmbiguousAssignment):
                 # Do not let a conflicting plan fall back to ordinary writable tools or interrupt the chat.
                 decision = {**decision, 'route': 'workers', 'tasks': [], 'deliverables': []}

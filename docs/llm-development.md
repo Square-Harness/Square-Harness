@@ -1130,10 +1130,13 @@ The source of truth for the machine-readable version is
     passing syntax check. An invalid source can be repaired in stages.
     The final changed file must pass. Standalone TeX is compiled and a
     regression must be repaired before publication.
-    `Draft.refused` tracks rejected edits until a matching retry or a
-    corrected rewrite. Outstanding refusals, an interrupted edit or an
-    `UNFINISHED` report leave the original intact and return any unsaved
-    diff. Only a successful revision that needed no change sets `unchanged`.
+    `Draft.refused` gives each rejected change a stable ID. A successful
+    `edit_document` or `write_document` clears only the outstanding `retry_ids`
+    it names, and only if the working copy changes. The model judges whether
+    its correction addresses those edits. Outstanding refusals, interruption,
+    a net reversal or `UNFINISHED` (including during TeX repair) leave the
+    original intact. The reply shows a bounded diff of unsaved changes and
+    flags truncation. Only a completed inspection with no edits sets `unchanged`.
     The controller preserves the source's encoding, BOM and line endings.
     `revisions.replace_file` compares the expected digest under the shared
     writer lock and atomically replaces each file. New files are created
@@ -1254,14 +1257,17 @@ The source of truth for the machine-readable version is
     on its card. DS4 can also route a run with separate authorization for
     each computation. After graph validation, `proof_routing._authorize_computations`
     matches `authorization` to complete sentences of the current user's
-    instruction prose (`_authorization_span`). Inline arguments stay in the
-    sentence. Instructions cannot overlap. Assigned files must include
+    instruction prose (`_authorization_span`). Normalization is for matching
+    only. Take the unique original slice, including inline arguments, with
+    no change to punctuation or whitespace. Quoted material alone cannot
+    authorize a run. Instructions cannot overlap. Assigned files must include
     every named input except excluded sources, which must stay out.
     A separate model call (`asks_run`) checks the quoted sentences in the
-    full message against the planned request, files, dependencies, source
-    restrictions and other computations. This is a model judgment. Only an
-    explicit positive answer admits the run. The cache key includes the
-    quote and computation so a changed plan gets a fresh check.
+    full message against the planned request, files, upstream task descriptions,
+    source restrictions and other computations. This is a model judgment.
+    `_routing_completion` checks the stream and final usage. Only one bare JSON
+    object containing just `"asks_run": true` admits the run. Cache by quote
+    and proposed computation, including its inputs and other planned runs.
     The quote becomes the admitted request. `execution_grant` binds it to
     the current message, task ID, files, web restriction and effort.
   - A missing quote, negative judgment or failed check leaves the task in
@@ -3409,11 +3415,16 @@ The reasoning allowance, selected provider policy and effort for workers stay un
 
 `router.CODE_SCOPE` directs implementation review and debugging to chat.
 Use `document` for new source and one `revise` per primary file for edits.
+If a multi-input revision omits its target and names several files, the
+single change bound to its producer ID must agree with the sole primary
+input and a filename in the user's message to resolve that ambiguity.
 If the request is ambiguous, review before changing files. For a mixed
 request, separate implementation findings from the mathematical argument.
-`proof_routing.check_review_sources` asks for correction when every review
-target is code, except for a review skill the user explicitly selected.
-Code can support a mathematical review. `CODE_CHECKS` asks for a term-by-term
+The model identifies the subject of the review independently of file
+extensions. Pass each review's own file roles in its reference context.
+Select a declared primary source ahead of any supporting material. Keep
+supporting files available when checking a pasted proof. Older plans without
+roles retain the existing selection rules. `CODE_CHECKS` asks for a term-by-term
 comparison against the source when the implementation must follow it.
 
 A `workers` decision gives each task a unique `id`. Its `after` list names
