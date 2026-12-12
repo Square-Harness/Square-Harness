@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Posters.** Write-up has a new kind of document, the research poster of a poster session: ask for a poster of a
+  paper, of notes or of a conversation's results. The writer gives the head, one main block that states the result
+  and five to eight blocks in reading order; the controller lays the page out (A0 portrait unless the request says
+  otherwise), balances the columns and sets the size of the type from what LaTeX measures, has an overlong block
+  shortened, then looks at the compiled page. A poster is not sent to the paper review. Not yet in the Assistant's
+  flow for an attached complete `.tex` paper (it is taken as a template, as for every write-up but slides): attach
+  the PDF, or use the terminal.
 - **Reply** to a passage of the Assistant's replies: select it and a Reply button appears. In its bubble, Enter
   adds the passage, with a comment if you wrote one, to the message box (several passages can go with one message);
   Ctrl/⌘+Enter sends your words at once as a reply to it. Formulas are quoted as their TeX. The Assistant, the

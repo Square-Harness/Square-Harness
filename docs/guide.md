@@ -1822,7 +1822,10 @@ slides of a talk (a Beamer presentation: attach the paper as a PDF or a `.tex`
 file and its figures as images; the Assistant has the paper read first, shows
 you the plan of the talk, and writes the slides once you agree: press **Yes,
 write the slides** under its reply, or answer in your own words, with the
-changes you want or to ask for another plan). It
+changes you want or to ask for another plan), or a research poster for a
+poster session (one large page, A0 portrait unless you ask for another size:
+one main block states the result and five to eight blocks tell its story; the
+page is fitted and looked at by the controller, see below). It
 is exposition, not research: every statement, hypothesis and constant of the
 material is kept as it is, and nothing reviews the mathematics, so write up
 results you have checked. What the request asks for beyond the material (an
@@ -2053,7 +2056,11 @@ How it works:
    asked: each frame is fitted to its slide, and with poppler and a model that
    reads images the compiled slides are looked at and the frames with a layout
    defect rewritten; the reply says what this covered, and that the
-   mathematical content was not reviewed. A fresh check compares it with your material and request: a result,
+   mathematical content was not reviewed. Nor is a poster: its page is fitted
+   from what LaTeX measures (the blocks are dealt into balanced columns, and
+   the type is set between 24 and 34 pt at A0 so that the columns are full
+   and nothing runs off the page; a block is shortened when the page still
+   holds too much), then looked at in the same way. A fresh check compares it with your material and request: a result,
    hypothesis or constant that changed, something left out, mathematics added
    where the text restates your notes, a generated exercise or solution that is
    wrong, a requirement not met. A style check reads it section by section

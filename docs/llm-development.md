@@ -2756,6 +2756,26 @@ from the job's id: `writeup.BEAMER_PALETTES`, `BEAMER_TEMPLATES` and a tint
 (`beamer_look`). Every template's foot ends its last line of text with
 "n / total", which the `look` phase reads (`pdf_figures.frame_numbers`).
 
+A poster is the Write-up kind `poster`; everything of its own is in
+`mathagent/poster.py` (no model call there) and the guideline sheet
+`skills/writeup/guidelines/poster.md`. The writer gives a `\postersetup`
+line, the head's commands, one `postermain` and the `posterblock`
+environments (`poster.WRITING`); it never places a block. The controller
+writes the preamble (`WriteupRunner._poster_preamble`, `poster.preamble`:
+`article` class, `tcolorbox` blocks, the paper's size), deals the blocks into
+columns (`_poster_layout`, `poster.arrange`) and, after each compilation,
+reads the heights that the preamble's macros write to the log
+(`POSTER-BLOCK`, `POSTER-COLUMN`; `poster.measures`) to balance the columns
+or set the size of the type again (`_poster_fit`, `poster.fit`, from
+`_after_tidy`). A page that still holds too much at the smallest type has its
+tallest blocks shortened by the model (`_poster_shorten`). The `look` phase
+shows the model the page and its four quarters (`_look_poster`). What is left
+(more than one page, an overflow, a page largely empty, a block with a defect)
+fails gate G7. A poster is not offered the paper review (`_review_held`).
+There is no reading or plan step in the Assistant for a poster: the request
+goes to Write-up directly, and an attached complete `.tex` file is still
+taken as a template there (`workers.py`).
+
 Literature review screens candidates in batches and keeps half of its screening
 allowance, in equal parts, for the papers each citation round discovers. A
 candidate that cites a paper on the topic itself, or that such a paper cites,

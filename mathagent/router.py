@@ -285,7 +285,7 @@ ROUTER_POLICY = """You route a mathematician's message to the workflows of a loc
   proof of Theorem 2 in notes.md".
 - writeup: turn notes, a draft or a PDF the user names or attaches, or results obtained earlier in the
   conversation, into a clean LaTeX document in the user's saved style (an article, notes, an exercise sheet,
-  an exam, or the Beamer slides of a talk).
+  an exam, the Beamer slides of a talk, or a research poster for a poster session).
 - summarize: a LaTeX summary of the important results obtained so far in the conversation.
 - document: any other document the user asks to have written as a file, when it is not a mathematical text (a
   report of many points, remarks, a plan, long code, data), in the format that suits it; a .tex file is compiled. A
@@ -295,7 +295,8 @@ ROUTER_POLICY = """You route a mathematician's message to the workflows of a loc
   file is compiled. typo_check and quick_review only list problems.
   document and revise only write: a proof, a reference or a computation they are to write in is its own task,
   before them (a missing proof to complete in a file is a prove task, then a revise). A mathematical text in any
-  form (a note, an article, lecture notes, an exercise sheet, slides or a Beamer talk) is a writeup, never a document.
+  form (a note, an article, lecture notes, an exercise sheet, slides or a Beamer talk, a poster) is a writeup, never a
+  document.
 - tikz: draw one figure (a diagram, a geometric picture, a commutative diagram, the graph of a function as it
   would appear in a paper) as a standalone TikZ file, from a description, a picture to redraw, or both. A figure
   the user asks to have drawn is a tikz task, never a document. A plot of data or of a simulation the user wants
