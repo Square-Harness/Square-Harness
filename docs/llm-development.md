@@ -2768,17 +2768,20 @@ columns (`_poster_layout`, `poster.arrange`) and, after each compilation,
 reads the heights that the preamble's macros write to the log
 (`POSTER-BLOCK`, `POSTER-COLUMN`; `poster.measures`) to balance the columns
 or set the size of the type again (`_poster_fit`, `poster.fit`, from
-`_after_tidy`). A page that still holds too much at the smallest type has its
-tallest blocks of the columns that run off it shortened by the model (`_poster_shorten`).
-A poster is printed almost full: when the tallest column is full and another
-is filled to less than `poster.FILL_LOW`, the model is given the blocks of the
-short columns, what LaTeX measured (how full each is, about how many lines it
-lacks) and the material, and completes them in one call (`_poster_complete`,
-`poster.COMPLETE`); a column filled to `SPREAD_LOW` at least is then spread to
-the foot of the page. Neither kind of round has a fixed count: another one
-runs while the round before reduced what it was to reduce by a tenth at least
-(`_poster_round`, `poster.PROGRESS`). A block rewritten by any of these
-steps that breaks a poster that compiled is undone: the compile step puts
+`_after_tidy`). The type is never set under the size read from a distance
+(`SCALE_FLOOR`: 28pt at A0 in three columns), and a poster is printed almost
+full. When the size of the type cannot do that (the page still holds too much
+at the smallest type, or a column is filled to less than `poster.FILL_LOW`
+while the tallest one is full), the model is given what LaTeX measured, in
+lines of text (the room of a column, the height of each block and column),
+the blocks and, to complete a column, the material, and writes the blocks
+again in one call
+(`_poster_balance`, `poster.BALANCE`): it may shorten or complete a block,
+move a statement, split, merge or drop blocks. Such rounds have no fixed
+count: another one runs while the round before reduced what is wrong with the
+page by a tenth at least (`poster.PROGRESS`). A column filled to `SPREAD_LOW`
+at least is spread to the foot of the page. A rewrite of blocks, here or in
+the look, that breaks a poster that compiled is undone: the compile step puts
 back the text that compiled (`poster['compiled']`) and spends no repair call.
 The `look` phase
 shows the model the page and its four quarters (`_look_poster`); an area left

@@ -6035,16 +6035,17 @@ class WriteupRunner(ResearchRunner):
 
     def _poster_fit(self):
         """Fit the compiled poster to its page from what LaTeX measured (poster.fit): deal the blocks again by their
-        measured heights, or set the type smaller or larger; when the page still holds too much at the smallest
-        type, the tallest blocks of the columns that run off it are shortened by the model (_poster_shorten); when
-        the tallest column is full and another stays partly empty, or the page stays empty at the largest type, the
-        blocks of the short columns are completed by the model (_poster_complete). True when something changed and
-        the document must be assembled and compiled again. What is left when nothing more can be done (a page that
-        overflows, or stays partly empty) is recorded for the gates."""
+        measured heights, or set the type smaller or larger; when that cannot fill the page (it still holds too much
+        at the smallest type, or a column stays partly empty while the tallest one is full), the model writes the
+        blocks again from the measures (_poster_balance). True when something changed and the document must be
+        assembled and compiled again. What is left when nothing more can be done (a page that overflows, or stays
+        partly empty) is recorded for the gates."""
         fitted = self.state.setdefault('poster', {})
         measured = poster.measures(self._compile_log())
         if not measured or (self.state.get('outline') or {}).get('keep_latex'):
             return False
+        if fitted.pop('trying', None):
+            fitted['retried'] = False  # the blocks as they were last rewritten compile
         page = poster.setup(self.state['body'])
         counts = fitted.get('counts') or []
         scale = fitted.get('scale', 1.0)
@@ -6052,8 +6053,6 @@ class WriteupRunner(ResearchRunner):
                                    fitted.get('trials') or (), fitted.get('dealt') or ())
         fitted.update(pages=measured['pages'], fill=[round(used / available, 3) if available else 0 for used, available in measured['columns']],
                       heights=measured['blocks'], over=0, under=0, compiled=self.state['body'])
-        if action != 'over':
-            fitted.setdefault('rounds', {}).pop('shorten', None)
         if action == 'columns':
             fitted.update(counts=value, dealt=(fitted.get('dealt') or []) + [list(counts)], trials=[])
             self.emit('notice', 'Balancing the columns of the poster')
@@ -6063,121 +6062,87 @@ class WriteupRunner(ResearchRunner):
             self.emit('notice', f'Setting the type of the poster {"smaller" if value < scale else "larger"} to fill its page')
             fitted['scale'] = round(value, 4)
             return True
-        if action == 'over':
-            if self._poster_shorten(measured, counts, value):
-                return True
-            fitted['over'] = round(value, 3)
-        elif self._poster_complete(measured, counts):
+        short = [used for used, available in measured['columns'] if available > 0 and used < available * poster.FILL_LOW]
+        if (action == 'over' or short) and self._poster_balance(measured, counts, action == 'over'):
             return True
+        if action == 'over':
+            fitted['over'] = round(value, 3)
         elif action == 'under':
             fitted['under'] = round(value, 3)
         return False
 
-    def _poster_round(self, kind, left):
-        """Whether another round in which the model shortens ('shorten') or completes ('complete') blocks is worth
-        its calls: the first one is, and a later one when the round before did its work, that is when what it was
-        to reduce (`left`: the share that runs off the page, the empty share of the emptiest column) is at most
-        poster.PROGRESS of what it was then. A kind of round whose work is done (the page no longer runs over, no
-        column is short) starts afresh the next time it is needed. The rounds of a job so end by themselves."""
-        rounds = self.state['poster'].setdefault('rounds', {})
-        if kind in rounds and left > poster.PROGRESS * rounds[kind]:
-            return False
-        rounds[kind] = round(left, 4)
-        return True
-
-    def _poster_shorten(self, measured, counts, share):
-        """The page holds more than fits at the smallest type: in every column that runs off the page, the two
-        tallest blocks are rewritten shorter, one call each, by what that column needs; again for as long as a
-        round reduces what runs off (_poster_round). True when a block changed."""
-        heights = measured['blocks']
-        if len(heights) != sum(counts) or not self._affordable():
-            return False
-        body = self.state['body']
-        spans = poster.blocks(body)
-        if len(spans) != len(heights):
-            return False
-        asked = {}  # block -> (how much its column runs off, how much shorter the block should be), in percent
-        for column, (used, available) in enumerate(measured['columns']):
-            if available <= 0 or used <= available * poster.FILL_HIGH:
-                continue
-            first = sum(counts[:column])
-            chosen = sorted(range(first, first + counts[column]), key=lambda i: -heights[i])[:2]
-            over = used / available - 1
-            cut = round(100 * (over / (1 + over)) * (sum(heights[first:first + counts[column]]) / max(1.0, sum(heights[i] for i in chosen)))) + 8
-            asked.update({index: (max(1, round(100 * over)), min(60, max(10, cut))) for index in chosen})
-        if not asked or not self._poster_round('shorten', share):
-            return False
-        self.emit('notice', 'The poster holds more than its page: shortening its longest blocks')
-        changed = False
-        for index in sorted(asked, reverse=True):  # from the last: the earlier spans stay valid
-            begin, end = spans[index]
-            block = body[begin:end]
-            over, cut = asked[index]
-            instruction = poster.SHORTEN % {'over': over, 'cut': cut} + '\n\n' + self._notation() + '\n\nBLOCK:\n' + block
-            try:
-                fixed = self._block_call(instruction, block)
-            except ResearchBudget:
-                break
-            if fixed and len(fixed) < 0.97 * len(block):
-                body, changed = body[:begin] + fixed + body[end:], True
-        if changed:
-            self.state['body'] = body
-        return changed
-
-    def _poster_complete(self, measured, counts):
-        """The tallest column is full and others are not, or the whole page stays empty at the largest type: the
-        model is given the blocks of every column filled to less than poster.FILL_LOW, what LaTeX measured (how full
-        the column is, and about how many lines of text it lacks) and the material, and rewrites those blocks so
-        that their columns are full (poster.COMPLETE), in one call; again for as long as a round reduces the empty
-        share (_poster_round). True when a block changed."""
+    def _poster_balance(self, measured, counts, over):
+        """The size of the type cannot fill the page as the blocks are: it holds too much at the smallest type
+        (`over`), or a column stays under poster.FILL_LOW while the tallest one is full. The model is given what
+        LaTeX measured, in lines of text (the room of a column, the height of each block and of each column), the
+        blocks and, to complete a column, the material, and writes the blocks again so that they fill the columns
+        (poster.BALANCE): it may shorten or complete a block, move a statement, split or merge blocks. One call; again for as long as a
+        round reduces what is wrong with the page by a tenth at least (poster.PROGRESS), so the rounds end by
+        themselves. True when the blocks changed."""
         fitted = self.state['poster']
-        heights, body = measured['blocks'], self.state['body']
+        heights, columns = measured['blocks'], measured['columns']
+        body = poster.strip_layout(self.state['body'])
         spans = poster.blocks(body)
         if len(heights) != sum(counts) or len(spans) != len(heights) or not self._affordable():
             return False
-        page = poster.setup(body)
-        line = poster.base_size(page) * fitted.get('scale', 1.0) * poster.LEADING
-        short, listed, emptiest = [], [], 0.0
-        for column, (used, available) in enumerate(measured['columns']):
-            numbers = list(range(sum(counts[:column]), sum(counts[:column + 1])))
-            if available <= 0 or not numbers or used >= available * poster.FILL_LOW:
-                continue
-            emptiest = max(emptiest, 1 - used / available)
-            listed += numbers
-            short.append(f'Column {column + 1}: {round(100 * used / available)}% full. It lacks about '
-                         f'{max(1, round(((poster.FILL_LOW + poster.FILL_AIM) / 2 * available - used) / line))} lines of text of its width. Its '
-                         f'blocks: {", ".join(str(n + 1) for n in numbers)}.')
-        if not listed:
-            fitted.setdefault('rounds', {}).pop('complete', None)
-        if not listed or not self._poster_round('complete', emptiest):
+        # What is wrong with the page, as one share of a column: how far the tallest runs off, or how empty the
+        # emptiest is.
+        wrong = max([used / available - 1 for used, available in columns if available > 0]
+                    + [1 - used / available for used, available in columns if available > 0 and used < available * poster.FILL_LOW])
+        rounds = fitted.setdefault('balanced', [])
+        if rounds and wrong > poster.PROGRESS * rounds[-1]:
             return False
-        self.emit('notice', 'Part of the poster\'s page is empty: completing the blocks of its short columns')
-        parts = self.state['parts']
-        instruction = (poster.COMPLETE % {'columns': len(measured['columns']), 'short': '\n'.join(short)} + '\n'
-                       + self._fidelity_rules() + '\n\n' + self._notation() + '\n\nTHE POSTER AS IT IS (its blocks are '
-                       'numbered in their order, the main block apart):\n' + body + '\n\nTHE BLOCKS TO REWRITE:\n'
-                       + '\n\n'.join(f'BLOCK {n + 1}:\n{body[spans[n][0]:spans[n][1]]}' for n in listed)
-                       + '\n\n' + self._request(0, len(parts)))
+        rounds.append(round(wrong, 4))
+        page = poster.setup(body)
+        size = poster.base_size(page) * fitted.get('scale', 1.0)
+        line = size * poster.LEADING
+        room = columns[0][1] / line
+        named = [heading for heading, *_ in poster.headings(body)][-len(spans):]
+        measures, at = [], 0
+        for column, (used, _) in enumerate(columns):
+            inside = '; '.join(f'block {n + 1} "{named[n]}", {round(heights[n] / line)} lines' for n in range(at, at + counts[column]))
+            measures.append(f'Column {column + 1}: {round(used / line)} lines, the space between its blocks included ({inside or "no block"}).')
+            at += counts[column]
+        total = sum(used for used, _ in columns) / line
+        verdict = f'The columns hold {round(total)} lines in all for {round(len(columns) * room)}.'
+        if over:
+            lose = max(1, round(total - poster.FILL_AIM * len(columns) * room))
+            verdict = (f'With the type at its smallest, the columns hold {round(total)} lines in all for '
+                       f'{round(len(columns) * room)}: the blocks must lose about {lose} lines.')
+            held, asked = fitted.get('asked') or (0, 0)
+            if held > round(total):  # what the rewrite before this one did, for the model to judge its own cuts
+                verdict += (f' The rewrite before this one was given {held} lines and asked to take away {asked}: '
+                            f'it took away {held - round(total)}.')
+            fitted['asked'] = [round(total), lose]
+        self.emit('notice', 'The poster does not fill its page as it is: its blocks are rewritten from the measures of the page')
+        instruction = (poster.BALANCE % {'columns': len(columns), 'size': f'{size:.0f}pt', 'room': round(room),
+                                         'low': round(poster.FILL_LOW * room), 'aim': round(poster.FILL_AIM * room),
+                                         'measures': '\n'.join(measures), 'verdict': verdict}
+                       + '\n' + self._fidelity_rules() + '\n\n' + self._notation() + '\n\nTHE POSTER AS IT IS:\n' + body
+                       # The material is what a column is completed from; a page that holds too much needs none.
+                       + ('' if over else '\n\n' + self._request(0, len(self.state['parts']))))
         remaining = remaining_limit(self.state['settings'], 'max_tokens', self.state['tokens_charged'])
         cap = int(min(output_limit(self.agent, 'writeup', self.WRITE_TOKENS), remaining))
         self._repairing = True
         try:
-            result = self._call('repair', instruction, cap=cap, think=False, minimum_output=min(cap, 1024),
-                                top_p=self.WRITING_TOP_P, trailer='Output the blocks now.')
+            result = self._call('repair', instruction, cap=cap, think=True, minimum_output=min(cap, 1024),
+                                thinking_budget=min(self.THINK_TOKENS, cap // 2), top_p=self.WRITING_TOP_P,
+                                trailer='Output the blocks now.')
         except ResearchBudget:
             return False
         finally:
             self._repairing = False
         written = [result['text'][begin:end] for begin, end in poster.blocks(result['text'])]
-        if not result['complete'] or len(written) != len(listed):
+        if not result['complete'] or not written:
             return False
-        for number, block in sorted(zip(listed, written), reverse=True):  # from the last: the earlier spans stay valid
-            begin, end = spans[number]
-            body = body[:begin] + block + body[end:]
+        # What stood between two blocks (the controller's comment lines) is kept, after the blocks.
+        between = ''.join(body[spans[i][1]:spans[i + 1][0]] for i in range(len(spans) - 1)).strip()
+        balanced = (body[:spans[0][0]] + '\n\n'.join(written) + ('\n' + between if between else '') + body[spans[-1][1]:])
         # A figure the material does not have is not a way to fill a column.
-        if body == self.state['body'] or set(self._figures(body)[1]) - set(self._figures(self.state['body'])[1]):
+        if balanced == body or set(self._figures(balanced)[1]) - set(self._figures(body)[1]):
             return False
-        self.state['body'] = body
+        self.state['body'] = balanced
+        fitted['trying'] = True  # until this text compiles
         return True
 
     def _look_poster(self):
@@ -6761,6 +6726,10 @@ class WriteupRunner(ResearchRunner):
             # A block rewritten to fit the page or to mend its layout broke a poster that compiled: the rewrite is
             # undone, and the poster goes on from the text that compiled.
             self.state['body'] = kept
+            fitted = self.state['poster']
+            if fitted.pop('trying', None) and not fitted.get('retried') and fitted.get('balanced'):
+                fitted['balanced'].pop()  # the blocks rewritten from the measures: asked once more
+                fitted['retried'] = True
             note = 'A rewrite of a block of the poster did not compile and was undone.'
             if note not in self.state['warnings']:
                 self.state['warnings'].append(note)

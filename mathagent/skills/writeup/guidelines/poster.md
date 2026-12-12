@@ -23,7 +23,7 @@ there to start a conversation with its author. It is not the paper printed large
   tell the story.
 - Z6 [style] No paragraph. A block holds two to five short statements, each a sentence or a fragment of at most two
   lines, with a bold lead-in where it says what the statement is. A list is for three or four truly parallel items,
-  in one or two blocks at most. The whole poster holds 350 to 650 words outside its formulas.
+  in one or two blocks at most. The whole poster holds 300 to 450 words outside its formulas.
 - Z7 [style] Nothing idle. Every statement says something the visitor would miss if it were erased. None repeats
   the picture, the formula or another line; none only says that something depends on, governs or measures something
   without saying how; none announces what the poster will do.
