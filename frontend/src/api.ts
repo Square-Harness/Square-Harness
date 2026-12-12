@@ -129,7 +129,7 @@ export type ModelChoice = {
 
 /** The button of the interface that sends a message, sent as data beside the text shown as the user's message: the
  * server acts on it, never on the words. */
-export type TurnButton = 'write_slides'
+export type TurnButton = 'write_slides' | 'write_poster'
 
 type ChatSubmission = {
   model?: string
@@ -772,6 +772,8 @@ export type TranscriptItem = AgentOrigin & {
   orchestrated?: boolean
   /** An Explore card whose reading designed a talk: the slides are written on the user's answer to that design. */
   talk_design?: boolean
+  /** What that reading designed: the slides of a talk (also when absent) or a research poster. */
+  talk_kind?: 'slides' | 'poster'
   outcome?: string
   // A sandbox run's files (role 'experiment'), served by /api/artifacts/<id>/<name>.
   experiment?: string

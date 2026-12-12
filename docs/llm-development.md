@@ -2705,8 +2705,9 @@ Slides (the outline's kind `slides`) are a write-up with a talk design before
 it and their own verification after it. Whether a message asks for slides
 about the documents attached to it is asked to the model, once a turn and
 only when a PDF or `.tex` document is attached (`Orchestrator._slides_asked`,
-`SLIDES_ASKED`; the answer is saved in the turn's `slides_asked`, and a call
-that fails counts as no). No list of words decides it. For such a request
+`SLIDES_ASKED`; the same answer says whether it asks for a poster, see below;
+it is saved in the turn's `talk_asked`, and a call that fails counts as no).
+No list of words decides it. For such a request
 with no selected skill, `Orchestrator._slides_steps` starts an Explore worker
 with `SLIDES_BRIEF` and the user's request; no slide is written in that turn
 (`_slides_wait` refuses a write-up, `SLIDES_DESIGNED` tells the Assistant to
@@ -2772,9 +2773,24 @@ tallest blocks of the columns that run off it shortened by the model (`_poster_s
 shows the model the page and its four quarters (`_look_poster`). What is left
 (more than one page, an overflow, a page largely empty, a block with a defect)
 fails gate G7. A poster is not offered the paper review (`_review_held`).
-There is no reading or plan step in the Assistant for a poster: the request
-goes to Write-up directly, and an attached complete `.tex` file is still
-taken as a template there (`workers.py`).
+In the Assistant, a poster about an attached PDF or `.tex` document takes the
+two steps of slides, by the same code: the model's answer to `SLIDES_ASKED`
+says `poster`, the reading gets `POSTER_BRIEF` (the main result, the message
+and the title, the notions, the idea of the proof, the story, what to leave
+out, the main block and the blocks with their pictures, the head, the
+sources), and the mark of its calls carries `'kind': 'poster'`
+(`orchestrator.talk_kind`; a mark without a kind is a talk's). All that
+differs between the two kinds is in `orchestrator.TALK_WORDS`: the brief, the
+words that carry the user's answer, the button (`write_poster`), the notes to
+the Assistant (`POSTER_DESIGNED`, `POSTER_AWAITED`, `POSTER_DELIVERED`) and
+the refusals of `_slides_wait`. A write-up marked `write` with that kind
+starts its worker with `poster_requested`: a complete `.tex` attached is the
+paper, never a template (`workers.py`), the figures of a PDF are cut out
+before the plan, and `poster.WRITING` tells the writer to write the poster
+that the plan in the material describes. The card of the reading carries
+`talk_kind` beside `talk_design`, and `SlidesAnswer` shows **Yes, write the
+poster**. From the terminal, or with a selected `@writeup`, there is no plan
+step: the request goes to Write-up directly.
 
 Literature review screens candidates in batches and keeps half of its screening
 allowance, in equal parts, for the papers each citation round discovers. A

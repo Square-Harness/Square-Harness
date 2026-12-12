@@ -1825,7 +1825,10 @@ write the slides** under its reply, or answer in your own words, with the
 changes you want or to ask for another plan), or a research poster for a
 poster session (one large page, A0 portrait unless you ask for another size:
 one main block states the result and five to eight blocks tell its story; the
-page is fitted and looked at by the controller, see below). It
+page is fitted and looked at by the controller, see below; for a poster about
+a paper you attach, the Assistant has it read first and shows you the plan of
+the poster, as for slides: press **Yes, write the poster**, or answer in your
+own words). It
 is exposition, not research: every statement, hypothesis and constant of the
 material is kept as it is, and nothing reviews the mathematics, so write up
 results you have checked. What the request asks for beyond the material (an

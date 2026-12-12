@@ -27,7 +27,7 @@ from .prompts import MODES
 from .model_limits import input_limit as model_input_limit, output_limit, is_ds4, HOSTED_DS4, ProviderChanged
 from .numerics import SandboxUnavailable
 from .numerics.executor import PROTOCOL_BYTES
-from .orchestrator import CUT_MARK, FINAL_PREDICT, PROOF_OUTCOMES, TALK_WRITE, talk_step
+from .orchestrator import CUT_MARK, FINAL_PREDICT, POSTER, PROOF_OUTCOMES, TALK_WRITE, talk_kind, talk_step
 from .proof import ProofRunner
 from .proof_support import complete_proof_evidence
 from .refcheck import EFFORTS as REFCHECK_EFFORTS, CheckRunner, nested_checker
@@ -982,16 +982,20 @@ def run_worker(host, parent, budget, action, child, save):
                 elif mode in ('writeup', 'summarize'):
                     # A complete manuscript is mathematical material when the user asks to append to it.
                     append = operation == 'append'
-                    # So is the paper to present when this write-up is the slides of a talk (the controller marks it):
-                    # only a Beamer document is their template.
-                    slides = talk_step(action) == TALK_WRITE
+                    # So is the paper to present when this write-up is the slides of a talk or a poster (the controller
+                    # marks it): only a Beamer document is the template of slides, and a poster takes none.
+                    presented = talk_step(action) == TALK_WRITE
+                    poster = presented and talk_kind(action) == POSTER
+                    slides = presented and not poster
                     def template(f):
                         text = agent.workspace.text(agent.workspace.path(f)) if f.lower().endswith('.tex') else ''
-                        return '\\begin{document}' in text and not append and (not slides or texcheck.is_beamer(text))
+                        return '\\begin{document}' in text and not append and not poster and (
+                            not slides or texcheck.is_beamer(text))
                     templates = [f for f in files if Path(f).suffix.lower() in ('.sty', '.cls', '.bib') or template(f)]
                     kwargs['append_requested'] = append
                     if mode == 'writeup':
                         kwargs['slides_requested'] = slides
+                        kwargs['poster_requested'] = poster
                         kwargs['writeup_operation'] = operation
                     kwargs['template_files'] = templates
                     kwargs['source_files'] = [f for f in selected_files if f not in templates]

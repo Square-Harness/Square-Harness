@@ -6,9 +6,10 @@
   paper, of notes or of a conversation's results. The writer gives the head, one main block that states the result
   and five to eight blocks in reading order; the controller lays the page out (A0 portrait unless the request says
   otherwise), balances the columns and sets the size of the type from what LaTeX measures, has an overlong block
-  shortened, then looks at the compiled page. A poster is not sent to the paper review. Not yet in the Assistant's
-  flow for an attached complete `.tex` paper (it is taken as a template, as for every write-up but slides): attach
-  the PDF, or use the terminal.
+  shortened, then looks at the compiled page. A poster is not sent to the paper review. For a poster about an
+  attached paper (a PDF or a `.tex` file), the Assistant has the paper read first, shows the plan of the poster
+  (title, main block, blocks and pictures) and writes it once you agree: **Yes, write the poster**, or an answer
+  in your own words.
 - **Reply** to a passage of the Assistant's replies: select it and a Reply button appears. In its bubble, Enter
   adds the passage, with a comment if you wrote one, to the message box (several passages can go with one message);
   Ctrl/⌘+Enter sends your words at once as a reply to it. Formulas are quoted as their TeX. The Assistant, the

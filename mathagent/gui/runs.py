@@ -619,9 +619,10 @@ PARENT_KEYS = ('id', 'query', 'images', 'files', 'required_mode', 'required_effo
 
 
 def talk_design(action):
-    """Whether a delegation is the design step of a talk (its card gets the Yes button)."""
-    from ..orchestrator import TALK_DESIGN, talk_step
-    return talk_step(action) == TALK_DESIGN
+    """What the design step of a talk designs ('slides' or 'poster': its card gets that Yes button), or '' for any
+    other delegation."""
+    from ..orchestrator import TALK_DESIGN, talk_kind, talk_step
+    return talk_kind(action) if talk_step(action) == TALK_DESIGN else ''
 
 
 def stub(child):
@@ -917,7 +918,7 @@ class RunExecutor:
                             files=list(action.get('files') or []), images=[], effort=action.get('effort'),
                             reason=action.get('reason'), orchestrated=True, task=handle.id, time=stamp, chain=chain_id)
                 if talk_design(action):
-                    card['talk_design'] = True
+                    card.update(talk_design=True, talk_kind=talk_design(action))
                 fields = {'model': step.model,
                           'origin': {'by': 'step', 'chain': chain_id, 'child': child['id'], 'call': call_id},
                           'for': chain_id, 'job': {'kind': job_kind(mode), 'id': child.get('job_id') or child.get('native_id')},
@@ -940,7 +941,8 @@ class RunExecutor:
                             self.hub.root, chat_id, start, fields,
                             {key: card[key] for key in ('status', 'child_id', 'turn_id', 'batch_id', 'started_at',
                                                         'status_time', 'task', 'chain', 'request', 'files', 'effort')
-                             if key in card} | ({'talk_design': True} if card.get('talk_design') else {}),
+                             if key in card} | ({'talk_design': True, 'talk_kind': card['talk_kind']}
+                                                if card.get('talk_design') else {}),
                             live=self.live_check, on_id=carry)
                     except (Refused, store.NotFound) as exc:
                         self._forget(handle)

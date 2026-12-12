@@ -1747,7 +1747,9 @@ and its question, the setting and the one to three notions the result needs, wha
 case or example, the idea of the proof, what follows or stays open, and the references. thread lists what the block
 shows, one entry each: its statements, its formula if any (at most one, the paper's own), and its picture (which
 figure of the material, or the drawing to make, described precisely). A poster is not the paper in its order, and it
-leaves out most of it.
+leaves out most of it. When the material holds a plan made for this poster (its main result, message, title, blocks and
+pictures), the outline is that plan: its main block, then one section per block of the plan, in its order, with the plan's
+headings and pictures, changed only as the user's answer to the plan asks.
 An empty list for other kinds.
 An introduction is ONE section, with role introduction, that provides all the required parts of an introduction.
 level: 1 for a section, 2 for a subsection of the level-1 section before it. A section is a part of the paper with its
@@ -3394,7 +3396,7 @@ class WriteupRunner(ResearchRunner):
     def start(self, goal, *, template_files=(), template_texts=(), notes='', output='', source_files=(),
               conversation='', variant=None, scoped=False, deliver='folder', style_choice=None, attached_files=None,
               explain_templates=False, experiment_ids=(), reference_records=(), previous_markdown=None, waive_needs=False, ask_review=False,
-              append_requested=None, slides_requested=None, writeup_operation=None, **budgets):
+              append_requested=None, slides_requested=None, poster_requested=None, writeup_operation=None, **budgets):
         self._writeup_operation = writeup_operation
         if writeup_operation is not None:
             append_requested = writeup_operation == 'append'
@@ -3404,6 +3406,8 @@ class WriteupRunner(ResearchRunner):
         # slides_requested: the caller knows the request is for the slides of a talk about the attached documents (or
         # is not). Unknown (None), the plan of the document decides, as for every other kind.
         self._slides_requested = slides_requested if variant is None else False
+        # poster_requested: the same for a research poster about the attached documents.
+        self._poster_requested = poster_requested if variant is None else False
         self._waive_needs = bool(waive_needs)
         # ask_review: deliver the compiled document first and let the author decide whether the review runs.
         self._ask_review = bool(ask_review) and variant is None
@@ -3681,7 +3685,7 @@ class WriteupRunner(ResearchRunner):
                 'phase': 'style', 'output_name': self._output, 'variant': self._variant, 'scoped': self._scoped,
                 'attached_files': self._attached_files, 'append_requested': self._append_requested,
                 'writeup_operation': self._writeup_operation,
-                'slides_requested': self._slides_requested,
+                'slides_requested': self._slides_requested, 'poster_requested': self._poster_requested,
                 'inline_material': bool(self._inline_material),
                 'deliver': self._deliver, 'request_macros': self._request_macros,
                 'request_environments': self._request_environments, 'style_choice': self._style_choice,
@@ -3810,7 +3814,7 @@ class WriteupRunner(ResearchRunner):
             last = self.state['parts'][-1]  # nothing is written yet: the writer of the last part reads the list
             last['text'] = (last['text'] + '\n\n' + block).strip()
         self.emit('notice', f'{len(found)} figure{"s" if len(found) > 1 else ""} cut out of the PDF for the '
-                            + ('poster.' if self._poster() else 'slides.'))
+                            + ('poster.' if self._poster() or self.state.get('poster_requested') else 'slides.'))
 
     def _slides(self):
         """Whether the document is a presentation: Beamer frames, written in one call from the whole material."""
@@ -4260,7 +4264,7 @@ class WriteupRunner(ResearchRunner):
         self.state['macros'], self.state['theorems'], self.state['definitions'] = template_vocabulary(self._templates_in())
         if self.state.get('variant') == 'summary':
             self._pin_experiment_code()  # no outline for a summary
-        if self.state.get('slides_requested'):
+        if self.state.get('slides_requested') or self.state.get('poster_requested'):
             self._pdf_figures()
         labels = {('M0', 'conversation.md'): 'CONVERSATION (as the user saw it: messages, answers and job results)',
                   ('M0', 'typed-notes.md'): 'NOTES TYPED BY THE USER'}

@@ -54,7 +54,7 @@ from ..explore_samples import MAX_EXPLORE_SAMPLES, combined_reading
 from ..mode_calls import ModeOrchestrator
 from ..router import JOB_MODES, reviewed_proof
 from ..orchestrator import (DEFAULT_ACTIONS, MAIN_PREDICT, TALK_DESIGN, WRITEUP_NEEDS, WorkerInterrupted, assistant_transport,
-                            check_assistant_transport, talk_step)
+                            check_assistant_transport, talk_kind, talk_step)
 from ..numerics import PythonSandbox
 from ..tools import Workspace, is_project_notebook, source_suffix
 from ..writeup import WriteupRunner, requested_package_removal
@@ -168,6 +168,7 @@ class _ChatWorkerHost:
             item['run'] = self.run.run_id  # the card names its run: later updates find it by this field
         if talk_step(action) == TALK_DESIGN:
             item['talk_design'] = True  # the reply that shows this design gets a button that answers yes
+            item['talk_kind'] = talk_kind(action)  # which button: the slides of a talk, or a poster
         index, job = store.start_worker_card(self.root, self.chat_id, item, child.get('card_index'))
         child['card_index'] = index
         if job and not child.get('job_id'):
