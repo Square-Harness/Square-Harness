@@ -48,7 +48,7 @@ EVENTS = ('create', 'admit', 'pause', 'stop', 'interrupted', 'finish', 'fail', '
 FIELDS = ('id', 'kind', 'skill', 'request', 'effort', 'files', 'model', 'origin', 'for', 'state', 'reason', 'error',
           'stop_requested', 'boot', 'job', 'value', 'result', 'created_at', 'started_at', 'running_since', 'ended_at',
           'updated_at', 'seconds', 'target', 'checkpoint', 'frozen', 'usage',
-          'after', 'action', 'brief', 'exact', 'offer', 'version', 'plan_id', 'requires', 'proof_override')
+          'after', 'action', 'brief', 'exact', 'offer', 'version', 'plan_id', 'requires', 'proof_override', 'wait_only')
 
 MESSAGES = {'final': 'This job has already ended.', 'not_paused': 'This job is not paused.',
             'not_running': 'This job is already paused.', 'already_pausing': 'This job is already pausing.',
@@ -426,6 +426,20 @@ def current_work(record):
     return record.get('state') in CURRENT_WORK and record.get('reason') != 'prerequisite_failed'
 
 
+def independent_work(rid, records):
+    """Current work other than this proposal and tasks waiting on it, directly or indirectly."""
+    # Follow the full graph, including pending proposals between active nodes.
+    by_id = {r['id']: r for r in records}
+    dependent = {rid}
+    while True:
+        waiting = {key for key, r in by_id.items()
+                   if key not in dependent and (dependent.intersection(r.get('after') or ())
+                                                or dependent.intersection(r.get('wait_only') or ()))}
+        if not waiting:
+            return [key for key, r in by_id.items() if key not in dependent and current_work(r)]
+        dependent.update(waiting)
+
+
 def actions(record, records, *, starting=False):
     """The buttons a run's card offers (2.3 of the stage-3 specification), from its effective state. ``records``:
     the conversation's effective records; ``starting``: a scheduled record that is due already has its `due` event
@@ -435,8 +449,7 @@ def actions(record, records, *, starting=False):
     if state == 'proposed':
         if record.get('offer') == 'open_problem':
             return ['start']
-        busy = any(other.get('id') != record.get('id') and current_work(other)
-                   for other in (records.values() if isinstance(records, dict) else records))
+        busy = independent_work(record['id'], records.values() if isinstance(records, dict) else records)
         return ['start', *(['start_after'] if busy else []), 'dismiss']
     if state == 'scheduled' and origin != 'investigation':
         by_id = records if isinstance(records, dict) else {r.get('id'): r for r in records}

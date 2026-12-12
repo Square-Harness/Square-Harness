@@ -712,6 +712,11 @@ refused with a short message and the buttons redraw to the current state.
 - **Copy** under an answer copies it as Markdown with its LaTeX source; code
   blocks have their own **Copy**. Selecting typeset mathematics and copying it
   gives its LaTeX between `$` signs.
+- **Code blocks are coloured** as in the file viewer when the block names its
+  language (```` ```julia ````, ```` ```cpp ````, ```` ```freefem ````, ```` ```rust ````, ```` ```python ````, or a file
+  extension such as ```` ```jl ````). A block with no language, or one the viewer does
+  not colour, stays plain. Very large blocks, dense arrays and long runs
+  of spaces or tabs can also stay plain. You can still copy the full text.
 - **The text box always works** in a conversation with the Assistant: jobs run in
   the background and never block it. A message sent while the Assistant is writing
   a reply is saved at once: it waits at the bottom of the conversation, marked
@@ -729,8 +734,13 @@ refused with a short message and the buttons redraw to the current state.
   the skill's name; the earlier ones (`@check`, `@quick_review`, `@referee`, `@typo_check`) still work.
   Hover over the chip above the text box to read what the skill does. New work uses High effort, including automatic
   selections and jobs delegated by the Assistant. The former `@detailed_review` command still starts a Review.
-  This is for users who know the skills: each one is built for a specific goal,
-  while the Assistant divides a large task into jobs the skills can handle.
+  For a mathematical review, point to the argument wherever you wrote it.
+  It can be in a paper, a program's documentation or your message. If another
+  attachment only supplies notation or examples, say so. You can also select
+  `@proof_check`, `@review` or `@typo` directly. For a review of the implementation
+  itself, ask in ordinary chat.
+  Each skill is built for a specific goal. The Assistant can divide a larger
+  task into jobs the skills can handle.
   A skill forced onto a larger task can fail in unexpected ways (for example,
   `@writeup` on a whole 80-page paper). The start page shows example
   requests, one after another, and lights the skill the assistant would call
@@ -758,9 +768,14 @@ refused with a short message and the buttons redraw to the current state.
   below `--gui-root` (by default only the workspace itself). Other open tabs
   follow the new workspace and say so. Drop files onto the
   window to add them to the folder (`.tex .sty .cls .bib .md .txt .log .pdf`, code
-  such as `.py .jl .rs .c .cpp .r .m .js .sh`, data in `.json .yaml .toml .csv`,
-  and `.png .jpg` figures for write-ups; up to 20 MB). An existing file is never
-  replaced: the new one is renamed. Empty files are refused, and so is a `.pdf`
+  such as `.py .jl .rs .c .h .cpp .cc .cxx .hpp .hh .hxx .edp .idp .r .m .js .sh`,
+  build files (`Makefile`, `GNUmakefile`, `Dockerfile`, `Containerfile`,
+  `.mk .cmake .dockerfile`), data in `.json .yaml .toml .csv`,
+  and `.png .jpg` figures for write-ups, up to 20 MB). **Attach files** lets you
+  choose any file and explains why an unsupported upload is refused. When a
+  name is taken, the new file gets a number. For example, another `Makefile`
+  is saved as `Makefile-2`. A further copy can become `Makefile-3`. A name such
+  as `Makefile (1)` is not recognised as a build file. Empty files are refused, and so is a `.pdf`
   that is not a PDF (a LaTeX file named `.pdf`) or is cut short. Dropped files
   stay private to the draft while you preview or remove them. They appear
   in the folder when the message is sent. A rejected send keeps the
@@ -810,7 +825,7 @@ refused with a short message and the buttons redraw to the current state.
   The file viewer shows a PDF in the browser's PDF viewer, fitted to the
   viewer's width (the PDF of a LaTeX source: see below), Markdown rendered with its mathematics, an image as is, and
   other text files as text, coloured as in VS Code for TeX, BibTeX, Python,
-  Julia, Rust, JavaScript, C and C++, shell, JSON, TOML and YAML. Archives and
+  Julia, Rust, JavaScript, C, C++ (a `.h` header as C++), FreeFEM, shell, JSON, TOML and YAML. Archives and
   other files are marked as not supported. The viewer can open and save text
   files up to the 20 MiB per-file upload allowance. To edit Markdown or text, click in the text
   (on a Markdown page, click the rendered text or **Edit**), type, then **Save**
@@ -852,8 +867,9 @@ refused with a short message and the buttons redraw to the current state.
   button to fit the width. Other PDFs open in the browser's viewer.
   Closing or leaving an editor with unsaved changes asks first.
   Text files are best saved as UTF-8. Older files in Latin-1 or
-  Windows-1252 (accents saved by an older editor) are read too, in the encoding
-  their `\usepackage[…]{inputenc}` declares when they declare one. UTF-16 files
+  Windows-1252 (accents saved by an older editor) are read too. For a TeX
+  source the reader respects a declared encoding such as `\usepackage[…]{inputenc}`.
+  Quoting the same command in a program or a data file leaves its encoding alone. UTF-16 files
   with a byte-order mark (as some Windows editors save them) are accepted and
   read as UTF-16; the confirmation says so. A file that
   cannot be read as text is named in the error so that you can remove it.
@@ -937,9 +953,10 @@ refused with a short message and the buttons redraw to the current state.
   on a trusted network, or through an SSH tunnel or a VPN.
 
 In a new workspace the model may list, search and read TeX and BibTeX, PDF,
-Markdown and text, code (Python, Julia, Rust, C and C++, R, MATLAB, JavaScript,
-shell) and data files. Folders with saved file-type restrictions keep those
-choices. In an older restricted folder the new code group requires explicit
+Markdown and text, code (Python, Julia, Rust, C and C++, FreeFEM, R, MATLAB,
+JavaScript, shell), build files and data files. You can ask the Assistant to
+read, write or edit code in these languages. Python Lab runs Python only.
+Folders with saved file-type restrictions keep those choices. In an older restricted folder the new code group requires explicit
 permission through `POST /api/settings`. Explicitly attached files stay
 available to their conversation and its fresh review. You can ask Document
 to save text from the conversation as a new file, including an exact copy.
@@ -1125,11 +1142,20 @@ its status and what remains open, and decides what to do next. Independent
 workers can run at the same time on an OpenAI-compatible server
 (`--assistant-concurrency`: 1–4 for the original profiles, 1–5 for DS4). All
 background workers have their own run budgets. The conversation reports their
-combined usage. A worker cannot start other workers. Python Lab starts when you select **@python_lab**, or, with DS4,
-when your message itself asks for a computation, a simulation or a plot to be
-run ("simulate…", "plot…", "compute… numerically"). A suggestion in a document,
-in an earlier turn or from the model never starts it, and neither does a
-message that declines it ("do not run code", "by hand").
+combined usage. A worker cannot start other workers.
+
+**Working with code.** To find a bug, ask in chat and describe the behaviour
+you expected. To change the file, name the file to edit. For example, “Fix
+`solver.cpp` to match the algorithm in `reference.py`. Leave `reference.py`
+unchanged.” The Assistant can plan one revision per file to change. Supporting
+files remain read-only. If the proposed changes conflict with the roles of the
+files, the Assistant checks the plan again and can ask you to clarify the target.
+Ask for a new file by name to have Document create it.
+
+Select **@python_lab** to request a calculation. With DS4, a request to run
+a computation, simulation or plot in ordinary chat can also start Python Lab.
+If permission is unclear, check the proposed computation on its card. See
+[Python Lab and the sanity check](#python-lab-and-the-sanity-check).
 
 **Reply to a passage.** Select part of a reply with the mouse (or the keyboard,
 or a touch screen's handles) and a **Reply** button appears under it. Click it:
@@ -1187,10 +1213,12 @@ to its reply.
 4. **In words**, you can ask the Assistant to pause, resume, stop, start,
    schedule or cancel a job ("pause the proof", "resume it", "don't run the
    write-up"). It acts only when you ask, and says what now waits for you. A
-   resumed job goes on from its saved work; no second job is started.
-5. **Proposals.** The Assistant can propose a job instead of starting it: its
-   card offers **Start now**, **Start after the current work** and **Dismiss**.
-   A proposal lasts until you start other work; a question does not end it.
+   resumed job goes on from its saved work. A proposed Python Lab computation
+   needs approval on its card.
+5. **Proposals.** A proposed job usually has **Start now** and **Dismiss** on its card.
+   When independent work is under way, you can also choose **Start after the
+   current work**. A question generally leaves proposals open. An unapproved
+   Python Lab proposal expires with your next message, even a question.
 6. **Scheduled work.** Suppose you ask the Assistant to check a reference,
    use it to prove a lemma, then add the proof to your notes. Proof waits
    for the reference check and the edit waits for Proof. A separate request
@@ -1201,6 +1229,14 @@ to its reply.
    The same goes for jobs that depend on the blocked job. **Run now** cannot
    skip a required result. You can cancel the blocked work and ask again
    with the missing material.
+
+   Approving a Python Lab proposal keeps the files, earlier results and
+   dependencies of the planned run. **Start now** still waits for required
+   inputs. A report that needs the calculation waits for its result. Jobs
+   independent of the calculation can continue while you decide.
+
+   A revision that finishes with no changes can pass that outcome to a later
+   job. A missing or unreadable result cannot stand in for a successful revision.
 
    A writer waiting for a proof receives the reviewed text when the review
    found no issue and Proof established the claim. Otherwise the file stays
@@ -2280,10 +2316,18 @@ that file however short it is. A file you name as an input or as a model
 output name. Otherwise the worker derives the name from the title, and the
 format is the one the content calls for (Python for code, CSV or JSON for data)
 or else Markdown.
+You can also ask for a build file by name, such as `Makefile`, `GNUmakefile`,
+`Dockerfile` or `Containerfile`.
+
 A LaTeX document is compiled with up to three repair attempts. A successful
 build saves the source and PDF with the same stem. If compilation fails, the
-source is available with a warning. A Python or JSON draft that fails its
-syntax check also carries a warning. CSV output is checked for consistent record widths and quoting. If a repair still fails that check, the worker reports the error before publishing the table.
+source is available with a warning. For a complete new Python or JSON draft
+with a syntax error, Document tries one correction. It accepts a correction
+only if it passes the check. A Python repair consisting only of comments,
+a docstring, `pass` or `...` is refused. If the repair fails, the original
+draft is saved with a warning. CSV output is checked for consistent record
+widths and quoting. If a repair still fails that check, the worker reports
+the error before publishing the table.
 
 Files are saved in the open folder or, for a project conversation, the
 project's folder. If the requested name or its companion PDF is taken, the
@@ -2347,17 +2391,35 @@ When it finishes, the file is saved in place and the reply explains the
 changes in plain words, from the actual difference between the two versions:
 what the document now says (what a new exercise asks and how it is solved, what
 a proof argues), so that you can check the substance without reading the
-source. Nothing is saved if the worker does not finish, or if the file changes
-on disk while it works.
+source. If the worker stops early, an edit remains refused or the file changes
+on disk while the worker is editing it, Revise leaves the file alone. The
+reply can show proposed changes that were not saved. A correction has to
+identify the edit it retries. Changing another passage leaves the earlier
+refusal open. A long preview of unsaved changes can be cut short, with a
+notice at the end.
 
 Select **View changes** beside the revision to compare the saved versions,
 including Markdown and plain text. The viewer shows deleted and added lines,
 highlights the changed words, and displays the line numbers before and after.
-Use the arrows beside "Change 2 of 7", or the strip beside the scroll bar, to
-jump between changes in a long file. Long unchanged stretches are folded, and
-their buttons open up to 250 more lines at a time from either end. The reply
-in the conversation says what changed in words; the panel keeps that account
-folded under **What changed, in words** so that the changes come first.
+Widen the panel to see the earlier version on the left and the revised version
+on the right. A narrow panel shows both in one column. Use the arrows beside
+“Change 2 of 7” or the strip beside the scroll bar to move between changes.
+The panel keeps the summary under **What changed, in words**.
+
+**Copying.** In the wide view, start the selection on the side you want.
+In one column, start on a removed line to copy from the earlier version or
+on an added or unchanged line to copy from the revised version. The copy
+omits line numbers and signs. You can expand long unchanged stretches by
+up to 250 lines from either end. Copy includes folded lines when available.
+If any are unavailable, a warning appears and nothing is copied. Select a
+smaller range or copy from the file.
+
+**Editing.** The comparison stays read-only. Select **View file** to edit the
+current file, or Cmd+click (Ctrl+click) a line. Typing in the comparison
+offers a link to the current file when available. After a partial revert,
+the link follows the new line number. If the line is gone, the file has
+changed separately or you have unsaved edits, the viewer opens the file
+without selecting a line. If the file itself is gone, the comparison remains.
 
 Once the turn finishes, **Revert this change** restores a single block and
 keeps the other edits. Point at the block, tab to its button or use the
@@ -2368,10 +2430,14 @@ The saved comparison stays in **Results** afterwards. You can also ask for a
 new revision using the earlier changes, for example “undo the change to the
 conclusion and keep the new introduction”.
 
-Python and JSON revisions are checked for syntax. A standalone LaTeX
-document is compiled with its local inputs. If the original passed its check
-and the revision still fails after repair, the original file is kept. When
-the original already failed, the revision can be saved with a warning.
+A Python or JSON revision must pass its syntax check before it can replace
+the file, even if the original already had errors. Python is compiled without
+execution. JSON is parsed and nonstandard numbers such as `NaN` are refused.
+These checks cannot establish whether the program works or the data is correct.
+
+A standalone LaTeX document is compiled with its local inputs. If the
+original compiled and the revision still fails after repair, the original is
+kept. If the original already failed, the revision can be saved with a warning.
 A successful LaTeX revision saves the compiled PDF beside its source. The
 build uses the bibliography, index and glossary files saved beside the source
 (`paper.bbl`…). If it would still leave citations or references undefined that
@@ -2398,7 +2464,7 @@ review finds no issue.
 | The change needs | Produced first by |
 |---|---|
 | a proof: a missing one, a new one, or how to prove a result (the path or outline of its proof) | Prove (inserted only if its review found no issue) |
-| numbers, a table or a figure from a computation or a simulation | Python Lab, when your message asks for the run ("run solver.py for n = 10, 20, 40"); otherwise the Assistant asks you to run it |
+| numbers, a table or a figure from a computation or a simulation | Python Lab, when you request the computation or approve its card |
 | a reference or a citation | Literature Check |
 | an account of earlier work | Literature |
 | the typos of the file | Typo check |
@@ -2426,10 +2492,20 @@ is the one you call. The **sanity check** is the one the other skills call: it
 is not in the `@` menu or on the About page, because Explore, Proof and Review
 run it themselves when a calculation could change their reasoning.
 
-For a run in ordinary chat, state the computation in your own message.
-Text inside a file, an example or a previous reply cannot authorize a run.
-If the Assistant cannot establish permission, use `@python_lab` with the
-exact operation you want. Delayed runs keep the approved request.
+For a run in ordinary chat, state the computation and its inputs in your own
+message, for example “Run `solver.py` for n = 10, 20, 40.” The Assistant
+checks complete instructions from the current message against the proposed
+computation, its inputs and other planned runs. An approved instruction keeps
+the exact text you typed, including punctuation and spacing inside a formula.
+Quoted examples, text inside a file and a previous reply do not give permission. Asking for a script to
+be written does not by itself ask for a run.
+
+If the check is inconclusive, the planned run can appear as a proposal.
+Review its card and choose **Start now** or, when offered, **Start after the
+current work**. This approves that computation with its original inputs and
+dependencies. Choose **Dismiss** to decline it. An unapproved proposal expires
+when you send another message. You can also give a new, explicit request with
+`@python_lab`.
 
 Both run in the same local Docker sandbox: a fresh container for each run, with
 no network, no access to your files and strict limits. Each run is saved
@@ -2438,19 +2514,17 @@ conversation. Install the sandbox once (see the install guide).
 
 | | Python Lab | Sanity check |
 |---|---|---|
-| Who starts it | You (`@python_lab`, `/python-lab`, or a message that asks for a run) | The skill at work: Explore, Proof or Review |
+| Who starts it | You, with `@python_lab`, `/python-lab`, a request to run it or approval on its card | Explore, Proof or Review |
 | What it is for | The computation you asked for | Trying to falsify a claim the model is about to rely on |
 | Each run | 30 s, 4 GB, 2 CPUs | 5 s, 2 GB, 1 CPU |
 | More resources | Up to 300 s, 16 GB, 4 CPUs, with your approval | Never |
 | Skill file | `mathagent/skills/python-lab/SKILL.md` | `mathagent/skills/numerical-sanity-check/SKILL.md` |
 
-**Python Lab** runs the computations you ask for: simulations, linear algebra,
-symbolic work, plots. It starts from **@python_lab**, or, with DS4, from a
-message of yours that asks for a computation, simulation or plot to be run;
-nothing else starts it. When it asks for more than its defaults, you approve
-each request: the approval shows the new limits, the run's stated purpose and
-the start of its code. A syntax error costs no run. Selected and routed Python
-Lab jobs can keep running useful experiments within the job budget. Set
+**Python Lab** runs simulations, linear algebra, symbolic work and plots.
+Raising the default limits requires separate approval for each request.
+You see the new limits, the run's stated purpose and the start of its code.
+A syntax error costs no run. Python Lab jobs can keep running useful
+experiments within the job budget. Set
 `lab.max_runs` to a positive integer for an explicit run allowance.
 
 **The sanity check** (`numerical-sanity-check`) is the shared numerical check of
@@ -2475,8 +2549,8 @@ Where it runs:
   example to recompute a constant or test a suspected counterexample. Saved v4
   reviews use their original per-referee limits when resumed.
 
-A model can never raise these limits or switch to Python Lab by itself: a
-heavier computation needs you to ask for it.
+A heavier computation needs your permission to use Python Lab. The model
+cannot raise a sanity check's limits.
 
 The former `@sanity_check` and `/sanity-check` commands have been removed: to
 have a claim tested, ask for it in words (in Explore, or to the Assistant).
@@ -2549,8 +2623,8 @@ The Assistant is one level up: a controller whose model may hand a precise
 objective to any of the skills above, within one shared budget.
 
 Python Lab and the sanity check also declare in their `SKILL.md` header *who* may
-start them. Python Lab is explicit (your command starts it, or a message of
-yours that asks for a run, as described under Conversation). The sanity check is
+start them. Python Lab needs your request or your approval on a proposal
+card, as described under Conversation. The sanity check is
 automatic (it is offered to the model in Explore, Proof and Review). The code enforces this
 declaration, and so do the sandbox limits: the text of a skill cannot raise them.
 

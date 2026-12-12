@@ -6,7 +6,7 @@ import { api, type FileUpload } from '../api'
 import { beginUpload, dropTarget, useUploadsPending } from '../drop'
 import { useApp } from '../store'
 import { displayPath } from '../format'
-import { IMAGE_SUFFIXES, isImagePath } from './ImageAttachments'
+import { isImagePath } from './ImageAttachments'
 
 type Toast = { id: number; text: string; error?: boolean }
 
@@ -100,9 +100,9 @@ export function DropZone() {
     const choose = (event: Event) => {
       if (!input.current) return
       pickerTarget = dropTarget()
-      const formats = ['.tex', '.sty', '.cls', '.bib', '.tar.gz', '.tgz', '.tar', '.gz', '.md', '.txt', '.log', '.pdf', '.py']
-      if (imageSupport.current) formats.push(...IMAGE_SUFFIXES)
-      input.current.accept = event instanceof CustomEvent && typeof event.detail === 'string' ? event.detail : formats.join(',')
+      // No filter by default: a filter lists extensions only, so it would grey out a Makefile or a Dockerfile that
+      // an upload accepts. The server checks each file and says why it refuses one (upload).
+      input.current.accept = event instanceof CustomEvent && typeof event.detail === 'string' ? event.detail : ''
       input.current.click()
     }
     const selected = () => {

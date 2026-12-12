@@ -75,6 +75,36 @@
 - The Document worker's card says when it plans and when it writes the file, instead of showing the last file it
   looked at, and it no longer looks through the folder when the request gives it no file. The steps of a Revise
   worker are named (reading the file, changing it, checking it).
+- Ask the Assistant to review or debug code in chat. Use Revise for changes to existing files
+  and Document for new files. A supporting file stays read-only even when it contains code.
+  If a planned edit conflicts with that role, the Assistant checks the plan again or asks which file to change.
+- A mathematical review can check a proof in a program's documentation or in your
+  message. Supporting attachments stay available without displacing the main text.
+  The older `@detailed_review` command still selects Review.
+- **Attach files** lets you choose any file and explains a refused upload. The viewer and file workers
+  now handle more C++ files (`.cc`, `.cxx`, `.hh`, `.hxx`), FreeFEM (`.edp`, `.idp`) and build files
+  (`.mk`, `.cmake`, `.dockerfile`, `Makefile`, `GNUmakefile`, `Dockerfile`, `Containerfile`).
+  You can request a new file by one of these names. Numbered copies such as `Makefile-2` remain usable.
+- Revise tracks each refused edit separately. Correcting a different passage or stopping
+  midway leaves the original in place. Python and JSON revisions must pass
+  a syntax check before being saved. Document can try one repair of a new draft and keeps the first
+  draft with a warning if the repair fails. These checks do not run the program.
+- For a Python Lab computation planned in chat, a separate check compares the proposed run and its
+  inputs with your current request. The run keeps the exact wording of the approved
+  instruction. If permission is unclear, use the card to approve or dismiss the run.
+  Your next message expires an unapproved proposal. Independent work can continue while the card waits.
+  Approval keeps the original inputs and dependencies. Jobs that require the result still wait for it.
+- A successful revision that needed no changes can satisfy a later job. A missing or unreadable
+  result cannot count as a successful revision. The conversation can report a failed start and
+  continue with independent work.
+- **View changes** compares saved versions side by side in a wide panel and in one column in a narrow one.
+  Copy takes text from one version without line numbers or signs. If a selection crosses unavailable
+  folded lines, a warning appears and nothing is copied.
+  Cmd+click or Ctrl+click follows the current line after a partial revert when the line can be located.
+  Typing in the comparison shows a visible link to the file when it is available.
+- The viewer colours C++ and FreeFEM, including `.h` headers as C++. Code blocks in replies use the
+  same colours for recognised languages. Large or densely marked blocks can stay plain.
+- The account of a revision (**Changes to …**) omits tool calls the model wrote as text.
 
 ## 1.2.0 — 2026-12-08
 

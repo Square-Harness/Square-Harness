@@ -29,7 +29,7 @@ from .assistant_budget import AssistantBudget
 from .backends import MeasuredStreamCancellation, RepetitionLoop, ToolCallError
 from .call_policy import CallContextError, REPETITION_RECOVERY, allocate_call, fit_replay, prefer_different_upstream
 from .deepinfra import DeepInfraGenerationError, generation_attempts, rejected_before_inference
-from .router import (DELIVERABLE_SCOPE, EFFORTS, LEGACY_EFFORTS, JOB_MODES, PUBLIC_WEB_SCOPE, TASK_SCHEMA, WRITING_SCOPE,
+from .router import (CODE_SCOPE, DELIVERABLE_SCOPE, EFFORTS, LEGACY_EFFORTS, JOB_MODES, PUBLIC_WEB_SCOPE, TASK_SCHEMA, WRITING_SCOPE,
                      WORKER_SUCCESS, effort_for, previous_web_context, previous_web_objective)
 from .prompts import PROJECT_SCOPE, with_notebook_evidence
 from .review_position import bounded_json
@@ -116,7 +116,7 @@ or after it. Delegate a document only when the user asks for a document or a fil
 "a report", "as a file", "save it"), or when the content is too long for a reply (pages of text, many
 separate points, a program of hundreds of lines, data). New text the user asks to save or create under a
 file name ("write a script that…; save it as stats.py") is always a document, however short.
-""" + WRITING_SCOPE + """
+""" + WRITING_SCOPE + "\n" + CODE_SCOPE + """
 summarize, like writeup, writes up the results of the conversation. Use the Assistant Office tools for Word,
 Excel and PDF forms. To ask the user, end the turn with the question and delegate nothing for that deliverable.
 Delegate
@@ -1299,7 +1299,10 @@ class Orchestrator:
         check = {'mode': 'explore' if skill == 'python_lab' else skill, 'request': request.strip(), 'files': list(files),
                  'effort': effort, 'reason': reason}
         Orchestrator._validate_delegate(self, check)
-        return {'mode': skill, 'request': request.strip(), 'files': check['files'], 'effort': effort, 'reason': reason}
+        action = {'mode': skill, 'request': request.strip(), 'files': check['files'], 'effort': effort, 'reason': reason}
+        if skill == 'python_lab' and (scope := self.web_restriction()):
+            action['web_restriction'] = scope
+        return action
 
     def _batch_runs(self):
         """The runs started by the delegations of the batch being completed (schedule_run's default `after`)."""
@@ -3468,11 +3471,26 @@ class Orchestrator:
                 continue  # a delegation of this step holds it (its start is under way)
             try:
                 self._start_planned_child(entry['run'])
-            except (ValueError, TypeError, OSError) as exc:
-                with self._state_lock:
-                    self.state['due'] = [e for e in self.state.get('due') or [] if e.get('run') != entry['run']]
-                    self._save()
-                self._warning(f'Scheduled work {entry["run"]} could not start: {exc}')
+            except OSError as exc:
+                # The saved due entry and any in-flight child are still owned by this step.
+                raise AgentError(f'Could not start scheduled work {entry["run"]}. Resume to retry.') from exc
+            except (ValueError, TypeError) as exc:
+                self._reject_due(entry['run'], str(exc))
+
+    def _reject_due(self, rid, reason):
+        """Close a permanent refusal before removing the step's only reminder to start the run."""
+        if not any(e.get('run') == rid for e in self.state.get('due') or []):
+            return
+        close = (getattr(self, 'run_tools', None) or {}).get('unstartable')
+        if callable(close):
+            try:
+                close(rid, f'Could not start: {reason}')
+            except (ValueError, OSError) as exc:
+                raise AgentError(f'Could not close scheduled work {rid}. Resume to retry.') from exc
+        with self._state_lock:
+            self.state['due'] = [e for e in self.state['due'] if e.get('run') != rid]
+            self._save()
+        self._warning(f'Scheduled work {rid} could not start: {reason}')
 
     def _attach_inputs(self, task, runs, required=(), *, saved_proof=False):
         """Use saved outputs for both earlier turns and predecessors of this plan."""
@@ -3516,7 +3534,7 @@ class Orchestrator:
             from .proof_routing import execution_matches
             if entry.get('state') == 'proposed' and self.state.get('starts') != rid:
                 raise ValueError('Start a proposed computation from its card.')
-            if 'execution_grant' in action and not execution_matches(action, entry.get('plan_id')):
+            if (entry.get('plan_id') or 'execution_grant' in action) and not execution_matches(action, entry.get('plan_id')):
                 raise ValueError('The saved computation no longer matches the approved action.')
             request = None  # Starting a card never authorizes a different computation.
         prior_inputs = action.pop('prior_inputs', '')
@@ -3573,8 +3591,9 @@ class Orchestrator:
             target = None
         blocker = None if reattach else self._blocked(args.get('mode'), target)
         if blocker:
-            drop()
-            return self._blocked_result(blocker)
+            result = self._blocked_result(blocker)
+            self._reject_due(rid, result['message'])
+            return result
         if entry.get('plan_id'):
             holder['plan_id'] = entry['plan_id']
         child = self._child(holder, args, fresh=True)
@@ -3590,15 +3609,20 @@ class Orchestrator:
             self._save()
         try:
             value = self.delegate(copy.deepcopy(child['action']), child, self._save)
-        except (ValueError, OSError) as exc:
+        except OSError as exc:
+            raise AgentError(f'Could not start scheduled work {rid}. Resume to retry.') from exc
+        except (ValueError, TypeError) as exc:
             if child.get('job_id'):
                 raise
+            value = {'status': 'invalid_action', 'error': str(exc)}
+        if isinstance(value, dict) and value.get('status') == 'invalid_action':
+            self._reject_due(rid, value.get('error') or 'The start was refused.')
             with self._state_lock:
                 child['status'] = 'complete'
-                child['result'] = {'status': 'invalid_action', 'error': str(exc)}
-                drop()
+                child['result'] = copy.deepcopy(value)
+                child.pop('start', None)
                 self._save()
-            return copy.deepcopy(child['result'])
+            return value
         if isinstance(value, dict) and value.get('status') == 'started' and value.get('run'):
             with self._state_lock:
                 child['status'] = 'running'

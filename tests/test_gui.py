@@ -306,3 +306,12 @@ class TitleAndHandleTests(unittest.TestCase):
         source = (Path(__file__).resolve().parents[1] / 'frontend/src/modeCalls.ts').read_text(encoding='utf-8')
         shown = dict(re.findall(r"(\w+): '(\w+)'", re.search(r'const HANDLES[^=]*= \{([^}]*)\}', source).group(1)))
         self.assertEqual(shown, CALL_HANDLES)
+
+
+class SavedFileEncodingTests(unittest.TestCase):
+    def test_code_quoting_a_tex_encoding_declaration_stays_utf8(self):
+        from mathagent.tools import Workspace
+        with tempfile.TemporaryDirectory() as root:
+            content = '// écrit un préambule LaTeX\nconst char *preamble = "\\\\usepackage[latin1]{inputenc}";\n'
+            Workspace(root, approve=lambda preview: True).write_file('report.cpp', content)
+            self.assertEqual((Path(root) / 'report.cpp').read_bytes(), content.encode('utf-8'))

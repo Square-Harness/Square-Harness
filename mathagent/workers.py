@@ -24,17 +24,18 @@ from .ledger import ProofStore, _ID, _atomic_write, _bytes, _directory, _now, _r
 from .litreview import ReviewRunner, review_outcome
 from .mode_calls import USER_MODES, routed_python_task
 from .prompts import MODES
+from .router import CODE_CHECKS
 from .model_limits import input_limit as model_input_limit, output_limit, is_ds4, HOSTED_DS4, ProviderChanged
 from .numerics import SandboxUnavailable
 from .numerics.executor import PROTOCOL_BYTES
-from .orchestrator import CUT_MARK, FINAL_PREDICT, PROOF_OUTCOMES, TALK_WRITE, talk_step
+from .orchestrator import CUT_MARK, FINAL_PREDICT, PROOF_OUTCOMES, TALK_WRITE, _without_raw_tool_calls, talk_step
 from .proof import ProofRunner
 from .proof_support import complete_proof_evidence
 from .refcheck import EFFORTS as REFCHECK_EFFORTS, CheckRunner, nested_checker
 from .research import _read_state, _job_directory
 from .review import ReviewBase, runner_class as review_runner, runner_for_state
 from .source_tasks import exclude_urls, explore_sources, named_explore_sources, restrict, stricter
-from .tools import ENCODING_NAMES
+from .tools import CODE, ENCODING_NAMES, source_suffix
 from .worker_errors import WorkerInputError
 from .web_research import cited_data_sources, run_public_web, turn_date
 from .writeup import WriteupRunner
@@ -426,6 +427,9 @@ def run_worker(host, parent, budget, action, child, save):
     excluded_files = {name for name, role in roles.items() if role == 'excluded'}
     if kind in REVIEW_MODES:
         files.sort(key=lambda name: roles.get(name) != 'primary')
+        file_roles = {name: roles[name] for name in files if name in roles}
+        if file_roles:
+            context = {**context, 'file_roles': file_roles}
         primary_urls = [name for name, role in roles.items() if role == 'primary' and '://' in name]
         nonprimary = [name for name, role in roles.items() if role != 'primary' and '://' in name]
         if len(primary_urls) == 1 or nonprimary:
@@ -460,7 +464,7 @@ def run_worker(host, parent, budget, action, child, save):
     goal += host.project_context(context.get('project_snapshot'))
     if mode == 'document':
         name = documents.requested_name(context['query'], action.get('output_name'))
-        goal += documents.instructions(documents.valid_format(Path(name).suffix if name else action.get('format')))
+        goal += documents.instructions(documents.valid_format(source_suffix(name) if name else action.get('format')))
     elif mode == 'tikz':
         goal += tikz.instructions()
     with state_lock:
@@ -570,6 +574,8 @@ def run_worker(host, parent, budget, action, child, save):
     agent = host.engine('explore' if whole_review else kind)
     if kind != mode:
         agent.instruction = MODES[mode]
+    if mode in ('revise', 'document') and _code_file(action):
+        goal += '\n\n' + CODE_CHECKS  # a code file: how to check it against its source (router.CODE_CHECKS)
     agent.notebook_source = context.get('notebook_source', '')
     if whole_review:
         agent.project_context = host.project_context(context.get('project_snapshot'))
@@ -605,6 +611,10 @@ def run_worker(host, parent, budget, action, child, save):
     if mode == 'python_lab' and child.get('execution_task'):
         from .proof_routing import execution_matches
         numerical_assignment = execution_matches(action, child['execution_task'])
+        if numerical_assignment and action['execution_grant'].get('approval') == 'card':
+            goal += ('\n\nThe user clicked Start for this exact computation. The wait for that click is over. '
+                     'Run the delegated computation in Python Lab now, retaining all other restrictions. '
+                     'Report the recorded result or the actual failure.')
     if mode == 'python_lab' and context.get('prerequisites'):
         goal += context['prerequisites']
     if mode in USER_MODES:
@@ -1161,6 +1171,7 @@ def run_worker(host, parent, budget, action, child, save):
                              if answered else {}), outcome=outcome,
                           error=(result.get('error') or {}).get('message') or (outcome if failed else None),
                           native_status=result['status'], error_code=(result.get('error') or {}).get('code'),
+                          **({'unchanged': True} if mode == 'revise' and result.get('unchanged') is True else {}),
                           job_id=result['job_id'] if kind not in ANSWER_MODES + ('document', 'revise', 'tikz') else None,
                           **({'outputs': runner.state.get('outputs') or {}}
                              if (whole_review or mode in ('writeup', 'summarize', 'literature')) and runner and runner.state else {}),
@@ -1197,7 +1208,7 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
     figure = action['mode'] == 'tikz'
     if figure and requested and Path(requested).suffix.lower() != '.tex':
         requested = None
-    fmt = 'tex' if figure else documents.valid_format(Path(requested).suffix if requested else action.get('format'))
+    fmt = 'tex' if figure else documents.valid_format(source_suffix(requested) if requested else action.get('format'))
     output_cap = output_limit(agent, 'assistant_final', 16384)
     agent.predict = min(output_cap, agent.document_output_cap or output_cap)
     agent.max_rounds = getattr(host.args, 'max_rounds', None)
@@ -1228,7 +1239,7 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
     finally:
         agent.workspace.schemas, agent.workspace.execute = schemas, execute
     agent.workspace.schemas = lambda: []  # continuations and repairs only write
-    compiled = None
+    compiled = original_draft = None
     try:
         for _ in range(documents.CONTINUATIONS):
             if agent.last_stats.get('done_reason') != 'length' or not answer.strip():
@@ -1259,6 +1270,23 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
                     raise ValueError('The corrected CSV did not finish. No file was published.')
                 documents.csv_shape(text)
                 truncated = False
+        if fmt in revisions.PARSED_FORMATS:
+            checker = revisions.Checker(requested or f'document.{fmt}', fmt)
+            valid, error = checker(text)
+            if valid is False and not truncated:
+                # A syntax error goes back to the worker once, as the record check of a CSV does (parsed, never run).
+                emit('notice', 'Correcting the syntax of the file')
+                prompt = (f'The file did not pass its syntax check (it was never run): {error}. Return the '
+                          'complete corrected file only, changing only what the error requires, with no explanation.'
+                          '\n\nUSER REQUEST:\n' + child['context']['query'] + '\n\nASSIGNED CONTENT:\n'
+                          + action['request'] + '\n\nDRAFT:\n' + text)
+                try:
+                    fixed, _ = documents.take_document(agent.run(prompt, emit, fresh=True), fmt)
+                    if (not agent.last_stop_reason and agent.last_stats.get('done_reason') == 'stop'
+                            and checker.accepts_repair(fixed)):
+                        original_draft, text = text.encode('utf-8'), fixed
+                except (AgentError, ValueError, OSError):
+                    pass  # Keep the draft and its syntax warning if correction failed.
         if fmt == 'tex':
             def call(prompt):
                 try:
@@ -1276,11 +1304,8 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
     warnings = ['The document may be cut short: the model stopped at its length limit.'] if truncated else []
     if fmt == 'tex' and documents.compile_note(compiled):
         warnings.append(documents.compile_note(compiled))
-    if fmt in ('py', 'json'):
-        checker = revisions.Checker(requested or f'document.{fmt}', fmt)
-        valid, error = checker(text)
-        if valid is not True:
-            warnings.append(error if valid is None else f'The saved {fmt} draft failed its syntax check: {error}')
+    if fmt in revisions.PARSED_FORMATS and original_draft is None and valid is not True:
+        warnings.append(error if valid is None else f'The saved {fmt} draft failed its syntax check: {error}')
     folder = Path(root) / host.document_folder()
     with _DOCUMENT_SAVE_LOCK:
         path = documents.available_path(folder, requested or documents.file_name(text, fmt), pdf is not None)
@@ -1290,7 +1315,7 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
                   'after_pdf_sha': revisions.sha256(pdf) if pdf is not None else None, 'warnings': warnings}
         if needs:
             record['needs'] = needs
-        revisions.save_version(root, host.chat_id, record, after=data, after_pdf=pdf)
+        revisions.save_version(root, host.chat_id, record, after=data, after_pdf=pdf, draft=original_draft)
         with state_lock:
             child['creating_document'] = record['id']
             save()
@@ -1380,6 +1405,13 @@ def _publish_document(root, host, child, record, state_lock, save):
     return result, outcome
 
 
+def _code_file(action):
+    """Whether a Revise or Document task writes a code file (by the file's extension, Python included)."""
+    name = action.get('target') if action.get('mode') == 'revise' else action.get('output_name')
+    suffix = source_suffix(name) if isinstance(name, str) and name else '.' + str(action.get('format') or '').lstrip('.')
+    return suffix.lower() in CODE | {'.py'}
+
+
 def _revise_document(host, agent, action, goal, emit, child, state_lock, save, root):
     """The Revise worker: the model edits a working copy of the file the user named (revisions.Draft); the
     controller checks it (a LaTeX document compiles, Python and JSON parse) and lets the model fix what its changes
@@ -1404,7 +1436,7 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
     if not revisions.is_revisable(path):
         raise ValueError(f'{target} is not a text file of this folder that can be modified here')
     original = path.read_bytes()
-    name, fmt = path.name, path.suffix.lower().lstrip('.')
+    name, fmt = path.name, source_suffix(path).lstrip('.')
     text, encoding = revisions.decode_text(original, name)
     if encoding and '\ufffd' in text:
         # Bytes its encoding does not define were read as U+FFFD: no edit could be saved without losing them.
@@ -1433,7 +1465,8 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
     looks = min(revisions.LOOKS, (images.MAX_IMAGES - len(agent.image_refs)) // revisions.LOOK_IMAGES) if sees else 0
     draft = revisions.Draft(target, working, codec, check=checker if checks else None,
                             check_note=checker.note if checks else '', look=checker.look if looks else None, looks=looks,
-                            slides=checker.slides if beamer else None)
+                            slides=checker.slides if beamer else None,
+                            guard=checker if fmt in revisions.PARSED_FORMATS else None)
     draft.result_chars = agent.workspace.result_chars
     schemas, execute = agent.workspace.schemas, agent.workspace.execute
     agent.workspace.schemas = lambda: schemas() + draft.schemas()
@@ -1454,18 +1487,38 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
                                                    slides=table)
                      + revisions.earlier_changes(root, host.chat_id, target), emit, fresh=True, recover_empty_tool_answer=True,
                      replay_private=True)
-    if agent.last_stats.get('done_reason') not in ('stop', 'tool_calls') or agent.last_stop_reason:
-        reason = agent.last_stop_reason or 'the worker stopped before it finished'
-        return ({'status': 'incomplete', 'job_id': None, 'warnings': [reason],
-                 'answer': f'The revision of {target} did not finish ({reason}), so the file was not changed.'},
-                f'Not finished: {target} was not changed.')
+
+    def incomplete(reason):
+        answer = f'The revision of {target} did not finish. The original file was kept. {reason}'
+        if draft.text != working:
+            changes = revisions.unified(working, draft.text, name, limit=agent.workspace.result_chars,
+                                        labels=('original', 'unsaved draft'))
+            answer += '\n\nUnsaved changes:\n' + changes
+        return ({'status': 'incomplete', 'job_id': None, 'warnings': [reason], 'answer': answer},
+                f'Revision not saved: {reason}')
+
+    def unfinished(reply):
+        if agent.last_stats.get('done_reason') not in ('stop', 'tool_calls') or agent.last_stop_reason:
+            return agent.last_stop_reason or 'The worker stopped before it finished.'
+        if draft.refused:
+            return next(iter(draft.refused.values()))
+        for line in reply.splitlines():
+            if line.lstrip().startswith('UNFINISHED:'):
+                return line.partition(':')[2].strip() or 'The worker left part of the revision unfinished.'
+
+    if reason := unfinished(note):
+        return incomplete(reason)
     if draft.text == working:
-        return ({'status': 'complete', 'job_id': None, 'warnings': [],
+        if draft.changed:
+            return incomplete('The changes were undone before the revision finished.')
+        return ({'status': 'complete', 'job_id': None, 'warnings': [], 'unchanged': True,
                  'answer': f'No change was made to {target}. The worker said: {note.strip() or "(nothing)"}'},
                 f'No change made to {target}.')
     warnings, ok = [], None
     if checks or checker.applies(draft.text):
         ok, message = checker(draft.text)
+        if fmt in revisions.PARSED_FORMATS and ok is not True:
+            return incomplete(f'The syntax check for {name} did not pass. {message}')
         if checks and fmt == 'tex' and not checker.applies(draft.text):
             ok, message = False, 'The revision removed the document class from a standalone LaTeX file.'
         if ok is False:
@@ -1474,26 +1527,24 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
                 for _ in range(revisions.CHECK_ROUNDS):
                     emit('notice', 'Fixing what the changes broke')
                     try:
-                        agent.run(revisions.fix_prompt(message), emit)
-                    except (AgentError, ValueError, OSError):
-                        break
+                        repair = agent.run(revisions.fix_prompt(message), emit)
+                    except (AgentError, ValueError, OSError) as exc:
+                        return incomplete(f'The repair did not finish. {exc}')
+                    if reason := unfinished(repair):
+                        return incomplete(reason)
                     if draft.text == working:
                         break
                     ok, message = checker(draft.text)
                     if ok is True:
                         break
                 if draft.text != working and ok is not True:
-                    warning = f'The proposed revision failed the check for {name}: {message}'
-                    return ({'status': 'incomplete', 'job_id': None, 'warnings': [warning],
-                             'answer': f'{warning} The original file was kept.'}, f'Revision not saved: {warning}')
+                    return incomplete(f'The proposed revision failed the check for {name}: {message}')
             else:
                 warnings.append(f'{name} did not pass its check before these changes either: {message}')
         elif ok is None:
             warnings.append(message)
         if draft.text == working:
-            return ({'status': 'complete', 'job_id': None, 'warnings': warnings,
-                     'answer': f'No change was made to {target}: the changes were undone while fixing them.'},
-                    f'No change made to {target}.')
+            return incomplete('The changes were undone while fixing them.')
     images.bind(agent, own_images)  # the pages the worker looked at stay out of the call that lists the changes
     after = revisions.encode_as(revisions.mixed_endings(draft.text, text), original, name)
     if len(after) > revisions.MAX_BYTES:
@@ -1516,8 +1567,7 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
               'turn_id': child.get('turn_id'), 'path': target, 'format': fmt, 'created': _now(),
               'request': action['request'], 'before_sha': revisions.sha256(original), 'after_sha': revisions.sha256(after),
               'added': added, 'removed': removed, 'summary': None, 'reverted': None,
-              'unfinished': next((line.partition(':')[2].strip() for line in note.splitlines()
-                                  if line.startswith('UNFINISHED:')), ''),
+              'unfinished': '',
               'check': ({'py': 'Python syntax check passed.', 'json': 'JSON parsed successfully.',
                          'tex': 'LaTeX compilation passed.'}.get(fmt) if ok is True else None),
               'pdf': pdf_path.relative_to(agent.workspace.root).as_posix() if pdf is not None else None,
@@ -1579,7 +1629,9 @@ def _finish_revision(host, agent, action, emit, child, state_lock, save, record,
     if not summary:
         try:
             prompt = revisions.summary_prompt(target, action['request'], revisions.unified(old, new, name), slide)
-            summary = revisions.readable_summary(agent.run(prompt, emit, fresh=True))
+            # no tool is offered here: a tool call the model writes as text is markup, not an account (bug 35);
+            # a reply left with chat-template control marks is not an account either (revisions.readable_summary)
+            summary = revisions.readable_summary(_without_raw_tool_calls(agent.run(prompt, emit, fresh=True)))
             if agent.last_stop_reason:
                 summary = ''
         except (AgentError, ValueError, OSError):
@@ -1601,11 +1653,12 @@ def _finish_revision(host, agent, action, emit, child, state_lock, save, record,
               'them until their next message. ' + ' '.join(warnings) + ' In your reply, give the user this account of '
               'the changes as it is; add only what they must check, and claim no change that is not in it.\n\nCHANGES:\n'
               + summary)
-    result = {'status': 'complete', 'answer': answer, 'job_id': None, 'warnings': warnings, 'document': target,
-              'outputs': outputs, 'revision': record['id'], 'reply': reply}
+    result = {'status': 'partial' if record.get('unfinished') else 'complete', 'answer': answer, 'job_id': None,
+              'warnings': warnings, 'document': target, 'outputs': outputs, 'revision': record['id'], 'reply': reply}
     outcome = f'Modified {target} (+{added} −{removed}).' + (' ' + warnings[-1] if warnings else '')
     with state_lock:
-        child['revision_result'] = {'outputs': outputs, 'outcome': outcome, 'result': copy.deepcopy(result)}
+        child['revision_result'] = {'outputs': outputs, 'outcome': outcome, 'result': copy.deepcopy(result),
+                                    'after_sha': record['after_sha'], 'after_pdf_sha': record.get('after_pdf_sha')}
         save()
     return result, outcome
 

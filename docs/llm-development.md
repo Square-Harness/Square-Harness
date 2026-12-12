@@ -454,10 +454,11 @@ The source of truth for the machine-readable version is
   re-reviewed.
   Workspace write approvals are tied to the original target and contents;
   changed files require a fresh diff. User text files are decoded in one place,
-  `tools.decode_text`: UTF-8, else the 8-bit encoding the file declares, else
-  UTF-8 with Windows-1252 for the bytes that are not UTF-8; every error names the
-  file. Pinned and saved copies are Unicode and declare UTF-8
-  (`tools.unicode_source`), including copies decoded from UTF-16. `write_file`
+  `tools.decode_text`. A UTF-16 BOM takes precedence. Otherwise try UTF-8,
+  then a declared legacy encoding for TeX sources only, then UTF-8 with
+  Windows-1252 for undecodable bytes. Every error names the file.
+  Pinned and saved copies are Unicode and declare UTF-8 (`tools.unicode_source`),
+  including copies decoded from UTF-16. `write_file`
   uses the replacement content's declared encoding (explicit UTF-8 included),
   or UTF-8 if absent; unrepresentable characters fail before approval or writes.
   Chat attachments remain structured in the
@@ -1113,13 +1114,29 @@ The source of truth for the machine-readable version is
     extracts an explicit output basename from the user's request. Otherwise
     the document title supplies the name. `documents.available_path` checks
     both the source and optional PDF before choosing a stem. If either is
-    occupied, both use the same numbered stem. A failed syntax or compilation
-    check on a new document is reported on the saved draft.
+    occupied, both use the same numbered stem. `tools.numbered_name` keeps
+    numbered build files such as `Makefile-2` recognizable. Code workers
+    return raw source. `revisions.Checker` compiles Python without running
+    it and parses JSON, rejecting nonfinite constants. A syntax error in a
+    complete new draft gets one repair attempt. The worker must finish
+    normally and `Checker.accepts_repair` requires a nonempty correction
+    that passes the check. It rejects Python made solely of comments,
+    constants and `pass`. A successful repair keeps the first draft in
+    the private version. Otherwise the saved draft carries the warning.
   - `workers._revise_document` edits the one existing text file selected by
     `Orchestrator._revision_target`. Workspace path, file type and 20 MiB
     size checks apply. The model edits a `revisions.Draft` in memory.
-    Python and JSON are parsed and standalone TeX is compiled. An edit that
-    breaks a previously passing check must pass repair before publication.
+    For Python and JSON, `Draft._guarded` refuses a change that breaks a
+    passing syntax check. An invalid source can be repaired in stages.
+    The final changed file must pass. Standalone TeX is compiled and a
+    regression must be repaired before publication.
+    `Draft.refused` gives each rejected change a stable ID. A successful
+    `edit_document` or `write_document` clears only the outstanding `retry_ids`
+    it names, and only if the working copy changes. The model judges whether
+    its correction addresses those edits. Outstanding refusals, interruption,
+    a net reversal or `UNFINISHED` (including during TeX repair) leave the
+    original intact. The reply shows a bounded diff of unsaved changes and
+    flags truncation. Only a completed inspection with no edits sets `unchanged`.
     The controller preserves the source's encoding, BOM and line endings.
     `revisions.replace_file` compares the expected digest under the shared
     writer lock and atomically replaces each file. New files are created
@@ -1165,7 +1182,8 @@ The source of truth for the machine-readable version is
     without the table it counted the frames itself and named the wrong one.
     The routing decision supplies the intended output and its source. `documents.requested_name`
     checks the basename against the current user message. The target of a revision still needs
-    designation, a readable path and a current version. A supporting source cannot be its target.
+    designation, a readable path and a current version. A supporting or excluded
+    source cannot be a revision target.
   - For an explicit request to supply a missing proof, the writer's admission
     checks the Proof job bound to the user's original objective. It receives
     the saved argument only on a completed, positively reviewed proof. A
@@ -1179,7 +1197,13 @@ The source of truth for the machine-readable version is
     conversation removes its private versions.
   - The revision endpoint computes the saved diff for every text format,
     including historical Markdown cards. Stored block numbering is preserved
-    when reopening old revisions. The viewer folds very long unchanged runs.
+    when reopening old revisions. `ChangesPanel` shows a read-only unified
+    or side-by-side diff. Copy takes one version, including folded lines,
+    and stops with a warning if any selected lines are unavailable.
+    `liveLine` adjusts jumps to the editor for reverted blocks. Removed
+    lines, a changed source or an unsaved draft suppress line selection.
+    `highlight.ts` falls back to plain text for large or dense input.
+    `WorkPanel` waits for the matching chat before opening its tabs.
     `POST /api/chats/<id>/revisions/<revision>/revert` permits undo while the
     chat is idle and has no later user message. A block revert checks the
     expected current source digest. Full-file undo requires a second
@@ -1229,28 +1253,40 @@ The source of truth for the machine-readable version is
     two runs at once in the process (`referee.PYTHON_SLOTS`); it is off with
     `--no-numerical-checks`;
   - tool arguments can only lower limits;
-  - Python Lab starts in two cases only: the user selects `@python_lab`, or, in
-    a DS4 turn, the **current user message** itself asks for a computation,
-    simulation or plot to be run. The code check is
-    `proof_routing._python_requests`: it reads only the user's own words in
-    that message (no quotation, code block or reported speech), needs an
-    imperative clause such as "simulate …", "plot …", "run a simulation",
-    "compute … numerically" or "use Python to …", and returns nothing when the
-    message declines execution anywhere ("do not run code", "no code", "by
-    hand", "I will code it myself", "only explain"). An attached document, an
-    earlier turn, a worker result or the routing model's own wording never
-    counts. `_validated_tasks` drops a proposed `python_lab` task without such
-    a clause, and `mode_calls.routed_python_task` accepts a delegation only for
-    the exact request saved in that validated decision. The controller binds
-    each execution receipt to its user turn, task ID, approved text, assigned files,
-    source scope and effort. The scheduler carries the original action through a
-    delayed start. Earlier results enter as data, outside that action. The existing
-    wording check is retained for execution authority during this transition.
-    The gate cannot tell a
-    pasted, unquoted exercise ("Simulate a random walk …") from the user's own
-    request: there the routing model's judgment is the remaining barrier;
-  - the Assistant cannot start `sanity_check`, nor `python_lab` outside the
-    case above;
+  - The user can select `@python_lab` or approve a proposed computation
+    on its card. DS4 can also route a run with separate authorization for
+    each computation. After graph validation, `proof_routing._authorize_computations`
+    matches `authorization` to complete sentences of the current user's
+    instruction prose (`_authorization_span`). Normalization is for matching
+    only. Take the unique original slice, including inline arguments, with
+    no change to punctuation or whitespace. Quoted material alone cannot
+    authorize a run. Instructions cannot overlap. Assigned files must include
+    every named input except excluded sources, which must stay out.
+    A separate model call (`asks_run`) checks the quoted sentences in the
+    full message against the planned request, files, upstream task descriptions,
+    source restrictions and other computations. This is a model judgment.
+    `_routing_completion` checks the stream and final usage. Only one bare JSON
+    object containing just `"asks_run": true` admits the run. Cache by quote
+    and proposed computation, including its inputs and other planned runs.
+    The quote becomes the admitted request. `execution_grant` binds it to
+    the current message, task ID, files, web restriction and effort.
+  - A missing quote, negative judgment or failed check leaves the task in
+    `later` with `needs_consent`. Its inputs, dependents and deliverables
+    stay in the graph. Independent tasks can proceed. In the GUI,
+    `ModeOrchestrator._schedule_later` saves the proposal together with
+    the deferred tasks. The card gives the request, files and a reason
+    (`card_reason` or `HELD_RUN`). Without background runs no card is
+    created and the Assistant can ask the user to select `@python_lab`.
+  - For both routed and ordinary Python proposals, Start and Start after
+    approve the saved action. `Hub._run_action` issues a `card_grant` and
+    schedules that record with its original prerequisites. Approval can
+    precede readiness. Start after adds independent current work to
+    `wait_only`. These waits supply no inputs and impose no success test.
+    `runs.independent_work` excludes direct and indirect dependents, even
+    through other pending proposals. Neither `start_run` nor `schedule_run`
+    can grant approval.
+    `execution_matches` checks the task ID and action digest again at
+    dispatch. Earlier results travel as data outside the approved request.
   - `numerical-sanity-check` is the shared Python check of the other skills, not
     a skill offered to the user. Explore and Proof engines get it from
     `Hub._engine` (`PythonSandbox.automatic_session`), new Reviews from
@@ -1448,7 +1484,7 @@ ready to start (`due`). A hold records `predecessor_stopped`,
 `proof_not_accepted` or `prerequisite_failed`. Each record keeps its action,
 origin, version and card when it starts. An exact run starts from its saved
 action without asking the model for another brief. Cancellation ends the
-record with reason `user`, `expired` or `skipped`. `runs.actions` uses
+record with reason `user`, `expired`, `skipped` or `error`. `runs.actions` uses
 `runs.start_blocked` to decide whether to offer Run now. A failed requirement
 leaves only Cancel.
 
@@ -1460,21 +1496,44 @@ job. A stopped or cancelled predecessor holds ordinary dependent work.
 The remaining writes are W10 `start_planned`, W11 a start message,
 W12 proposals at the step's commit (`commit_step(expire_before=)`), W13
 `run_change` (buttons and `cancel_run`/`schedule_run`), W14 `create_planned` (idempotent by the origin's
-call/task/child). A `due` event of an open chain wakes it as a **due step** (`state['due']`, a work update with the
-saved action and the outcomes of the runs it waited for): exact records start at once (`Orchestrator._start_due
-(exact_only=True)`), the model starts the others with `start_run` or a `delegate` that binds the record
-(`child['start']`, or `_due_match` by skill), and `_finish` starts any due run the step left unstarted. A `due`
-event with no open chain gets a **start message** (`Hub._start_due_messages`, one write with the event taken) that
-opens a chain for it; Start now does the same through `post_message(starts=rid)`. The Assistant has `propose_run`
-in every step and `schedule_run`, `cancel_run` in first steps. It can use `start_run` for due runs
-and in first steps for eligible planned records. These run after the batch's other calls. Open proposals expire only when a message's first step
-starts or schedules work (`state['expires_proposals']`), or on another proposal's Start now or Start after. The
-open-problem offer is a proposed record named by its reply item (`run`); routing's `accepts_offer` adds it to
-`state['due']`. Stop all stops scheduled records and leaves proposals; Pause all holds chains, so `due` events wait;
-Resume all is also enabled by a startable event older than this process.
-`ModeOrchestrator._schedule_later` submits the routing graph's deferred tasks
-to the existing scheduler. `state['later_runs']` maps each entry of `later`
-to its saved run ID. Each run waits only for its own predecessors.
+call/task/child).
+
+A `due` event wakes an open chain with the saved action and predecessor
+outcomes in `state['due']`. `Orchestrator._start_due(exact_only=True)`
+starts exact records first. The model can start others through `start_run`
+or a matching `delegate`. `_finish` starts any remaining due work.
+Without an open chain, `Hub._start_due_messages` takes the event and writes
+a start message in one operation.
+
+`used_result` and `earlier_result` read saved evidence. A missing or
+unverified answer cannot be replaced with a status summary. Document, TikZ
+and Revise can supply their saved `delegate` reply from the live chain or
+history when the run, mode, child, status and outputs match. A complete
+Revise explicitly marked `unchanged` can supply its outcome when there is
+no answer file. An ordering dependency can report a failed predecessor
+without counting the failure as evidence.
+
+For a permanent refusal such as an unreadable required result or a changed
+computation, `_reject_due` calls `Hub.close_unstartable` before dropping
+the entry. It cancels only the owning chain's still-due record at its
+current version. Transient I/O errors interrupt the step for Resume.
+
+The Assistant has `propose_run` in every step and `schedule_run` and
+`cancel_run` in first steps. `start_run` applies to due work and, in first
+steps, eligible planned records. These tools run after the batch's other
+calls. Starting or scheduling work in a message's first step expires older
+proposals (`state['expires_proposals']`). Starting a non-Python proposal
+also expires other proposals. Approving a Python card preserves sibling
+cards. A new user instruction expires unapproved Python proposals at
+admission (`store.append_items`), including any published late from an
+older turn (`store._make_planned`). A synthetic start is not a new
+instruction.
+
+The open-problem offer is a proposed record named by its reply item
+(`run`). Routing's `accepts_offer` adds it to `state['due']`. Stop all stops
+scheduled records and leaves proposals. Pause all holds chains and their
+`due` events. Resume all is also enabled by a startable event older than
+this process. `state['later_runs']` maps each deferred task to its run ID.
 
 `store._mirror_plan` mirrors an investigation's plan in the write that saves
 its state. Each pending task gets a scheduled record (origin `investigation`, `after` its tasks' records, no card, no buttons, never
@@ -1925,7 +1984,8 @@ settled. Keep it distinct from the general target in the record and the worker.
 
 Ordinary hosted turns use the native delegation adapters. For a plan with
 several tasks, see [Routing and dependencies](#routing-and-dependencies).
-Python Lab still requires a run request in the current user message.
+Python Lab requires explicit selection, approval on its card or, on DS4,
+a confirmed run request from the current user message.
 
 The shared routing instructions assign the construction of an argument for a
 specific nontrivial claim to Proof, including when the user asks for an outline.
@@ -2118,9 +2178,10 @@ agent gets `MODES['explain']` as its instruction, the card and the saved answer 
 `explain`). Its answer is the reply as written when the user selected `@explain` or `@explore`
 (`Orchestrator._single_worker_answer`).
 
-A worker's result reaches the Assistant whole. A routed Python Lab result keeps
-the worker's interpretation in `answer` and what its runs printed in
-`recorded_measurements`. `workers._sandbox_observations` hands that output over
+Routed and card-approved Python Lab computations need a successful sandbox
+run. A complete result keeps the worker's interpretation in `answer` and
+what its runs printed in `recorded_measurements`.
+`workers._sandbox_observations` hands that output over
 within `_packet_room(parent.agent)` (the `source_overview` input limit and the
 model context). It lists every run, and the result's `experiments` names them in
 every branch: a run that did not finish (timeout, error, memory) appears with its
@@ -2147,10 +2208,11 @@ check's own allowance is hours.
 A conversational worker (Explore, Python Lab, Sanity check) that writes nothing
 after its tool results gets one answer-only call
 (`Agent.run(recover_empty_tool_answer=True)`). If it still has no text, or a
-routed run has no successful experiment, its card status is `failed`, no answer
-record is written and its result has no `job_id`. A failure result names a
-`job_id` only when that native job exists: Resume reloads the job a child
-points to. After the tool-round limit the last call has no tools and asks for
+routed or card-approved run has no successful experiment, its card status
+is `failed`, no answer record is written and its result has no `job_id`.
+A failure result names a `job_id` only when that native job exists. Resume
+reloads the job a child points to. After the tool-round limit the last call
+has no tools and asks for
 results only (`agent.RESULTS_ONLY`). A reply to it, or to the answer-only call,
 whose last sentence only announces more work (`orchestrator._ends_with_work_plan`)
 stops with `agent.ANNOUNCED_ONLY`: the result is `incomplete`, never evidence
@@ -3351,6 +3413,20 @@ for the initial text classification and simple target read. Kimi uses low.
 The override is local to that request and is applied before token allocation.
 The reasoning allowance, selected provider policy and effort for workers stay unchanged.
 
+`router.CODE_SCOPE` directs implementation review and debugging to chat.
+Use `document` for new source and one `revise` per primary file for edits.
+If a multi-input revision omits its target and names several files, the
+single change bound to its producer ID must agree with the sole primary
+input and a filename in the user's message to resolve that ambiguity.
+If the request is ambiguous, review before changing files. For a mixed
+request, separate implementation findings from the mathematical argument.
+The model identifies the subject of the review independently of file
+extensions. Pass each review's own file roles in its reference context.
+Select a declared primary source ahead of any supporting material. Keep
+supporting files available when checking a pasted proof. Older plans without
+roles retain the existing selection rules. `CODE_CHECKS` asks for a term-by-term
+comparison against the source when the implementation must follow it.
+
 A `workers` decision gives each task a unique `id`. Its `after` list names
 the tasks that must finish first. Its `requires` list is the subset whose
 results must succeed. A report can describe a failed check, while a proof
@@ -3371,18 +3447,19 @@ is ambiguous, request correction or clarification before starting work.
 Only existing IDs are accepted and a question has no run ID. If an assignment needs
 the answer to a clarification, ask first.
 A graph that remains structurally invalid stops before dispatch. The saved
-decision splits the topological order into `tasks` with no predecessors and
-`later` with one or more. The controller checks assignments before starting
-the first batch. Keep the assigned files and the original request available
-when adding a predecessor's result to a task.
+decision puts roots that can start immediately in `tasks`. Tasks with
+predecessors and computations awaiting consent go in `later`, including
+proposed computations without predecessors. The controller checks assignments
+before starting the first batch. Keep the assigned files and original request
+available when adding a predecessor's result to a task.
 
 In the GUI, `Hub.schedule_later` and `store.create_planned` translate task IDs
 into run IDs, including dependencies between two later jobs, in one write.
 `Hub._planned_context` supplies the same bindings on a wake, a card start
-and a start after the original chain closed. The controller appends saved
-inputs to the exact task. An unreadable required input stops that start.
-Without background runs, `ModeOrchestrator._advance_graph` submits ready
-batches using completed children and the same success test.
+and a start after the original chain closed. An unreadable required input
+stops that start. Without background runs, `ModeOrchestrator._advance_graph`
+skips pending proposals and submits ready batches using completed children
+and the same success test.
 
 `router.evidence_ready` checks the worker's result, including the review
 verdict for Proof. The run record keeps the verdict after its full result
@@ -3446,15 +3523,17 @@ turn before the Assistant accounts for the missing work.
 
 `Hub._routing_results` lists the run ID, skill, request and outcome of each
 earlier job in `earlier_results`. `ModeOrchestrator._attach_used` reads the
-runs named in `uses` and appends the available saved text to the objective
-when the decision is made. A writer may select the relevant part of a reviewed
-proof without changing the mathematics. A previous argument that did not pass
-review travels with an explicit warning (`USED_UNREVIEWED`).
+runs named in `uses` when the decision is made. Python Lab requires every
+such result and receives its text separately from the approved objective.
+A writer may select the relevant part of a reviewed proof without changing
+the mathematics. A previous argument that did not pass review travels with
+an explicit warning (`USED_UNREVIEWED`).
 
 The router reads the current message and standing source restrictions from
 the conversation. It records `web_restriction` as `none`, `no_web` or
 `given_sources_only`. The strongest restriction reported during inspection
-and correction stays with the decision. `ModeOrchestrator` applies
+and correction stays with the decision. Explicit source exclusions persist
+across those passes too. `ModeOrchestrator` applies
 `source_tasks.restrict` to the library again on wake. The host passes the
 restriction to each worker and freezes it with scheduled runs.
 `Orchestrator.web_restriction` also governs the Assistant's own tools.

@@ -16,6 +16,7 @@ import collections
 from contextlib import ExitStack, contextmanager
 import copy
 from datetime import datetime, timezone
+import json
 from pathlib import Path
 import socket
 import sys
@@ -1717,7 +1718,8 @@ class Hub:
             found = [made.get(spec.get('task')) for spec in specs]
             return found if all(found) else []
         _, made = store.create_planned(self.root, chat_id, [{
-            'event': 'schedule', 'action': spec['action'], 'after': list(spec.get('after') or []), 'for': chain_id,
+            'event': spec.get('event', 'schedule'), 'action': spec['action'],
+            'after': list(spec.get('after') or []), 'for': chain_id,
             'settings': settings, 'exact': bool(spec.get('exact')),
             **{key: spec[key] for key in ('plan_id', 'plan_runs', 'after_tasks', 'requires') if key in spec},
             'origin': {'by': 'routing', 'chain': chain_id, 'task': spec.get('task')},
@@ -1748,6 +1750,27 @@ class Hub:
         self.bus.publish('chat_saved', chat=chat_id)
         self._publish_runs(chat_id)
         return {'run': rid, 'state': 'cancelled', **self._dependents(chat_id, [rid], 'cancel')}
+
+    def close_unstartable(self, chat_id, chain_id, rid, reason):
+        """A due record of this chain that its step could not start (Orchestrator._start_due): nothing else starts it,
+        so it is cancelled with the reason, and the chain does not wait for it for ever (bug 45). Records of another
+        chain, or no longer scheduled, are left alone."""
+        with self._control_lock(chat_id):
+            _, seen = self._seen_runs(chat_id)
+            record = seen.get(rid)
+            if (record is None or record.get('state') != 'scheduled' or record.get('reason') != 'due'
+                    or record.get('for') != chain_id):
+                return
+            try:
+                _, saved, actions = store.run_change(
+                    self.root, chat_id, rid, 'cancel', version=record.get('version'), kwargs={'reason': 'error'},
+                    fields={'error': {'code': 'not_started', 'message': str(reason), 'retryable': False}},
+                    card={'status': 'cancelled'}, live=self.runs.live_check)
+                self._run_actions(chat_id, [(rid, saved, actions)])
+            except (runs.Refused, store.NotFound):
+                return
+        self.bus.publish('chat_saved', chat=chat_id)
+        self._publish_runs(chat_id)
 
     def _dependents(self, chat_id, rids, action):
         """What a stop, cancel or pause of `rids` means for the scheduled runs that wait for them (the Assistant's tool
@@ -1780,6 +1803,22 @@ class Hub:
     def _run_action(self, chat_id, record, action, version, open_records, model, reasoning_effort):
         rid = record['id']
         live = self.runs.live_check
+        if action in ('start', 'start_after') and record['skill'] == 'python_lab':
+            # Approve the saved action in its original graph. The normal scheduler alone decides when it is due.
+            from ..proof_routing import card_grant
+            planned = store.planned_action(record)
+            task = record.get('plan_id') or rid
+            planned['execution_grant'] = card_grant(task, planned)
+            fields = {'action': planned, 'plan_id': task}
+            if not record.get('frozen'):
+                fields.update(self._scheduled_settings(model, reasoning_effort))
+            after = list(record.get('after') or ())
+            if action == 'start_after':
+                # Additional timing constraints must not create cycles or become inputs of this computation.
+                fields['wait_only'] = [other for other in runs.independent_work(rid, open_records) if other not in after]
+            store.run_change(self.root, chat_id, rid, 'schedule', version=version, kwargs={'after': after},
+                             fields=fields, card={'status': 'scheduled'}, live=live)
+            return None
         if action == 'start':
             planned = store.planned_action(record)
             # The start message opens a chain that starts this record (W11); the others expire in the same write.
@@ -3808,7 +3847,7 @@ class Hub:
                 if run is not None:
                     try:
                         latest = store.load_chat(root, chat_id)
-                    except (OSError, ValueError, store.NotFound):
+                    except (FileNotFoundError, ValueError, store.NotFound):
                         return None
                     record = self._model_runs(latest).get(run)
                     if not isinstance(record, dict):
@@ -3821,14 +3860,36 @@ class Hub:
                     if result.get('answer_id'):
                         try:
                             saved = store.saved_chat_answer(root, chat_id, result['answer_id'], include_measurements=True)
-                        except (OSError, ValueError, store.NotFound):
-                            saved = None
-                        if saved is not None:
-                            room = main.workspace.result_chars
-                            text = {key: saved[key] for key in ('answer', 'recorded_measurements') if key in saved}
-                            cut = [key for key, value in text.items() if len(value) > room]
-                            return {**head, **{key: value[:room] for key, value in text.items()},
-                                    **({'cut': cut, 'note': 'The saved text is longer than one result.'} if cut else {})}
+                        except (FileNotFoundError, ValueError, store.NotFound):
+                            return {**head, 'note': 'The saved answer is unavailable or failed verification.'}
+                        room = main.workspace.result_chars
+                        text = {key: saved[key] for key in ('answer', 'recorded_measurements') if key in saved}
+                        cut = [key for key, value in text.items() if len(value) > room]
+                        return {**head, **{key: value[:room] for key, value in text.items()},
+                                **({'cut': cut, 'note': 'The saved text is longer than one result.'} if cut else {})}
+                    if (record.get('skill') == 'revise' and result.get('status') == 'complete'
+                            and card and card.get('unchanged') is True):
+                        # A successful no-op revision has no answer file. An unreadable answer is never a no-op.
+                        return {**head, 'answer': result.get('outcome') or ''}
+                    if record.get('skill') in runs.DOCUMENT_MODES and card and card.get('child_id'):
+                        # File workers save their text in the delegation receipt, first on the live chain,
+                        # then in history. Read only the receipt belonging to this card and its published files.
+                        chain = store.chain_state(latest, record.get('for')) or {}
+                        for message in reversed(chain.get('messages') or latest.get('history') or []):
+                            if message.get('work_update') != run or message.get('tool_name') != 'delegate':
+                                continue
+                            receipt = json.loads(message.get('content') or '{}')
+                            written = receipt.get('result') if isinstance(receipt, dict) else None
+                            if (isinstance(written, dict) and receipt.get('run') == run
+                                    and receipt.get('mode') == record.get('skill')
+                                    and receipt.get('child_id') == card['child_id']
+                                    and card['child_id'] == (record.get('origin') or {}).get('child')
+                                    and written.get('status') == result.get('status')
+                                    and written.get('outputs') == card.get('outputs')
+                                    and isinstance(written.get('answer'), str)):
+                                room = main.workspace.result_chars
+                                return {**head, 'answer': written['answer'][:room],
+                                        **({'cut': ['answer']} if len(written['answer']) > room else {})}
                     job = (record.get('job') or {}).get('id')
                     if job:
                         found = earlier_result(job, latest['transcript'])
@@ -3850,7 +3911,7 @@ class Hub:
                     else:
                         state = store.research_state(root, job_id)
                         saved = {'report': state.get('report') or state.get('document') or state.get('draft') or ''}
-                except (OSError, ValueError, LedgerError, store.NotFound):
+                except (FileNotFoundError, ValueError, LedgerError, store.NotFound):
                     return None
                 room = main.workspace.result_chars
                 cut = [name for name, text in saved.items() if len(text) > room]
@@ -3865,10 +3926,15 @@ class Hub:
                 how it ended and its saved text; for a Proof, whether its review accepted it and what it ended with."""
                 try:
                     record = self._model_runs(store.load_chat(root, chat_id)).get(run)
-                except (OSError, ValueError, store.NotFound):
+                    if not isinstance(record, dict) or record.get('state') not in ('finished', 'failed'):
+                        return None
+                    saved = record.get('value') or {}
+                    if record['state'] == 'finished' and not saved.get('answer') and not saved.get('report'):
+                        saved = earlier_result(None, run=run) or {}
+                except (FileNotFoundError, ValueError, store.NotFound):
                     return None
-                if not isinstance(record, dict) or record.get('state') not in ('finished', 'failed'):
-                    return None
+                except OSError as exc:
+                    raise AgentError(f'Could not read result {run}. Resume to retry.') from exc
                 if record['state'] == 'failed':
                     # An ordering edge may need a report of failure. A strict dependency never reaches this path.
                     error = runs.summary(record)['error'] or {}
@@ -3877,9 +3943,6 @@ class Hub:
                             'evidence_ready': False,
                             'skill': store.ROUTE_NAMES.get(record.get('skill'), record.get('skill') or 'Work'),
                             'text': failure or 'The worker failed without a result.'}
-                saved = record.get('value') or {}
-                if not saved.get('answer') and not saved.get('report'):
-                    saved = earlier_result(None, run=run) or {}
                 text = next((saved[key] for key in ('answer', 'report') if isinstance(saved.get(key), str)
                              and saved[key].strip()), '')
                 measurements = saved.get('recorded_measurements')
@@ -4157,6 +4220,9 @@ class Hub:
                 parent.run_tools = {'step_kind': step_kind,
                                     'schedule_later': lambda specs, **kw: self.schedule_later(
                                         chat_id, chain_id, specs, settings=scheduled_settings(), **kw),
+                                    # in every step: a due record its step cannot start is closed (bug 45)
+                                    'unstartable': lambda run, reason: self.close_unstartable(
+                                        chat_id, chain_id, run, reason),
                                     **({'schedule': lambda spec: self.schedule_runs(
                                         chat_id, chain_id, spec, settings=scheduled_settings()),
                                         'cancel': lambda run: self.cancel_planned(chat_id, run)} if step_kind == 'first' else {})}
@@ -4490,7 +4556,8 @@ class Hub:
             step, chat_id, action, child, call_id, chain=chain,
             frozen=lambda: {'parent': runs.frozen_parent(chain, child['id']), **frozen()},
             work=lambda handle, record: self._run_delegated(handle, record), start=start)
-        if start:
+        # _start_planned_child owns explicit starts, including closing a refused binding.
+        if start and not explicit:
             with parent._state_lock:
                 parent.state['due'] = [e for e in parent.state.get('due') or [] if e.get('run') != start]
         if kind == 'value':
