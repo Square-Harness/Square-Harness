@@ -63,6 +63,10 @@ Keep the harness independent of the model:
   message prefix already sent and bounds only the new messages by their bytes.
   Bytes alone overstate a prompt about 3.3 times (measured on OpenRouter), which
   made a tool loop stop as "context full" at 30% of the context.
+  Keep the byte reservation for accounting. For an uncounted text prompt
+  that would lose output room, use the transport estimate for physical fit.
+  Counted prefixes, images, actual server limits and explicit spending caps
+  still bind. Apply explicit caps to the wire request including reasoning.
 - A role keeps the room to write its answer. A Proof role's tool turns stop
   when one more tool reply could leave less context than its answer needs; it
   then writes from the evidence gathered. This mirrors the existing rule for
@@ -413,13 +417,12 @@ The source of truth for the machine-readable version is
   silently: `resume(add_tokens=, add_seconds=, add_rounds=)` (research:
   `additional_tokens`, `additional_seconds`) is an explicit user action, bounded
   (`MAX_ADD_*`), refused for a proof that finished with a result, and recorded in
-  `allowance_additions` and the report. A passing review is accepted as a proof or
-  refutation only if `proof.not_a_proof` finds no non-attempt (target missing, open,
-  out of reach, said by both the response and the reviewer's own words) and no
-  unsubstantiated claim about the output of a program written in the response; otherwise the
-  candidate is `uncertain` with `controller_override` on the review (the model's
-  response is kept as written). These are demotion-only text checks: they never
-  promote a review. A job with no statement (`missing_statement`) is refused
+  `allowance_additions` and the report. For review schemas 2 and 3, `proof.validate_review`
+  and `proof.not_a_proof` require a completed whole task with checked dependencies.
+  The legacy text check for a missing or open target applies only when recovering an
+  immutable schema 1 response that has no task status. Empty candidates and
+  unsubstantiated program output still trigger `controller_override` to `uncertain`.
+  The original review remains in the record. A job with no statement (`missing_statement`) is refused
   before its first solve. When every solve stops at its output cap before writing
   text, the stop is `budget_exhausted` with an output-limit reason.
   A continuation packs notes only after reserving useful solver output space.
@@ -874,20 +877,30 @@ The source of truth for the machine-readable version is
   denial should suggest a local source upload, not bypasses or mirror retries.
 - **Reference retrieval.** Keep all eligible fetched records within the existing
   request and character budgets; early results must not hide later providers.
-  Retries archive rejected records and preserve their R identifiers on rediscovery.
+  The selector receives registry identities and decides byline variants, type
+  and scope. Preserve different identifiers and editions. Retain the identity
+  of any archived record that is found again when resuming older searches.
   A zbMATH record whose title or authors zbMATH Open hides keeps its identifier
   and takes them from Crossref's record of its DOI (`LiteratureTools._unhide`,
   one cached Crossref request per search within the budget, marked
   `filled_from_crossref`); the search cache keeps zbMATH's own record.
-  A standard lookup makes one relevance selection; it searches by topic again
-  only when that selection picks no record, never because of an `unresolved`
-  note or a partial coverage. A recalled chapter or section stays with its work,
+  A standard lookup can ask for more records by topic or by a returned page ID.
+  The controller checks that the cursor advances. Identical pools and cursors
+  are not judged again. A recalled chapter or section stays with its work,
   including another record of it (`_recalled_place`, with the recalled edition
   year), and `_compose_standard` prints it as memory, never as a checked place.
   `CheckRunner.start` decides precise against standard on the user's words
   (`reference_context['query']`, else the question), never the Assistant's
   rewording; a request for an exact statement is precise. `literature.place_number`
-  reads lettered places ("Theorem A") and ignores Zbl, DOI and arXiv numbers. An
+  retains the heading for a single integer or an unfamiliar lettered label.
+  Check the complete line interval against evidence actually read. Older
+  jobs keep their saved verification round limits. New jobs use their
+  source, inference, time and delegated budgets. A citation chain has its
+  own record cursor, separate from a direct arXiv topic search and from
+  pagination within a set of quotes. Do not equate hits by word overlap.
+  Parse BibTeX and plain list entries in order. Cite registry metadata only
+  when it exists. An identifier without a supplied title can resolve while
+  the metadata comparison remains inconclusive. An
   opened document that is the work stands for its record (`_opened_work`), so a
   work that was read is never "not found".
   Latest-author requests use arXiv author queries with `sort=newest`, a separate
@@ -951,20 +964,16 @@ The source of truth for the machine-readable version is
   when scoping finishes. Every call has a finite output allowance, the size the
   controller gave its answer, on a hosted model too (`_wave_cap`). A call cut
   off by a provider failure keeps its reservation; one cut off by a pause or a
-  crash is charged its journal estimate (see Proof recovery). A `verify` call that finds an anchored sentence unfaithful
-  only disputes it (`check_work[i]['disputed']`): a second `verify` call that
-  sees the objection decides, and a sentence whose re-check never answered stays
-  unverified. A `follows` sentence that anchored sentences depend on counts as
-  connecting them (`_apply_findings`). Registry screening, drafts and the two referee calls of the
-  source check (`check`, `verify`) run without hidden model reasoning: each
-  referee writes what the
-  source states before its verdict, in the answer itself. Measured on DS4, hidden
-  reasoning at effort `high` or `low` re-decided the same sentences until the
-  allowance was spent, often without an answer, for the same verdicts. Only the
-  referee of a recovered core result (`recover-check`) reasons, at DS4 effort
-  `low`. A response that
-  spends its entire allowance thinking can retry in answer-only mode within the
-  remaining job budget. A missing core result can be reconstructed from a
+  crash is charged its journal estimate (see Proof recovery).
+  Route all roles through the agent's reasoning setting and keep the
+  answer-only retry for an empty response at the output limit. Screening
+  order may use lexical relevance. Only the model judges subject fit.
+  The model chooses numbered source spans. Check locations and quotations
+  against the saved source. A contested claim requires a new comparison.
+  Recheck dependent claims after a premise changes. Check table headings
+  with their rows and revalidate approvals in unfinished older checks.
+  Deduplicate identical sections by heading and body, preserving distinct
+  mathematical statements. A missing core result can be reconstructed from a
   primary passage and independently checked before export. Assembly prints once
   a paragraph that a later section repeats (`_without_repeats`). A job checked by
   an earlier version keeps its `editorial_check` record, which the recovery of a
@@ -1076,8 +1085,14 @@ The source of truth for the machine-readable version is
 - **Write-up outline.** The controller, not the model, decides what blocks: a
   need blocks only when the model says so and a section depends on it (a
   decision: when it settles a problem of the material), with at most three
-  decisions. A composed section is kept only when a requirement or a required
-  part asks for it. The writer receives the needs without their text, and a name
+  decisions. The planner identifies which requirement or required part calls for
+  each composed section. The controller checks that the ID exists. An exam outline
+  retains a positive `points_total` for arithmetic checks only with `scoring=sum_all`
+  and a `points_quote` found in the user's request.
+  The writer sees any mismatch and the source checker verifies the printed sum.
+  Plans without this field retain their original scores. The writing and revision
+  calls reject empty bodies structurally. The style review judges references to the
+  author's notes under rule P7. The writer receives the needs without their text, and a name
   that only a literature need mentions is a blocking finding if it reaches the
   document. The outline's kind of document is `state['document_kind']`:
   `state['kind']` is the job's type (`writeup`), which the store and the runners
@@ -1229,26 +1244,19 @@ The source of truth for the machine-readable version is
     two runs at once in the process (`referee.PYTHON_SLOTS`); it is off with
     `--no-numerical-checks`;
   - tool arguments can only lower limits;
-  - Python Lab starts in two cases only: the user selects `@python_lab`, or, in
-    a DS4 turn, the **current user message** itself asks for a computation,
-    simulation or plot to be run. The code check is
-    `proof_routing._python_requests`: it reads only the user's own words in
-    that message (no quotation, code block or reported speech), needs an
-    imperative clause such as "simulate …", "plot …", "run a simulation",
-    "compute … numerically" or "use Python to …", and returns nothing when the
-    message declines execution anywhere ("do not run code", "no code", "by
-    hand", "I will code it myself", "only explain"). An attached document, an
-    earlier turn, a worker result or the routing model's own wording never
-    counts. `_validated_tasks` drops a proposed `python_lab` task without such
-    a clause, and `mode_calls.routed_python_task` accepts a delegation only for
-    the exact request saved in that validated decision. The controller binds
-    each execution receipt to its user turn, task ID, approved text, assigned files,
-    source scope and effort. The scheduler carries the original action through a
-    delayed start. Earlier results enter as data, outside that action. The existing
-    wording check is retained for execution authority during this transition.
-    The gate cannot tell a
-    pasted, unquoted exercise ("Simulate a random walk …") from the user's own
-    request: there the routing model's judgment is the remaining barrier;
+  - Selecting Python Lab directly remains explicit. For an automatic Python
+    task, ask independently about the current user's text alone. Treat quoted
+    commands and documents as data. In \`proof_routing._authorize_runs\`,
+    require a unique verbatim instruction, preserve its full scope and check
+    the proposed files, earlier runs and dependencies separately. An isolated
+    paraphrase needs a fresh equivalence decision. Bind the execution receipt
+    to the turn, task, approved wording, files, web restrictions and effort.
+    Recheck it at dispatch, including delayed starts. A refusal withholds
+    related work while leaving independent requests and permitted inspection
+    available. This judgment can err, so retain every sandbox restriction.
+  - After a worker settles, expose ordinary tools within the turn's remaining
+    permissions. Identify a failed action by its inputs and objective.
+    Web workers follow the configured action allowance.
   - the Assistant cannot start `sanity_check`, nor `python_lab` outside the
     case above;
   - `numerical-sanity-check` is the shared Python check of the other skills, not
@@ -1789,7 +1797,7 @@ documented together when releasing these features.
 | Assistant | `orchestrator.py` | Owns the conversation, delegates to `router.JOB_MODES`, persists each child before running it and its result before returning it |
 | | `assistant_budget.py`, `mode_calls.py`, `router.py`, `source_tasks.py`, `conversation_sources.py`, `worker_errors.py`, `reporting.py` | Shared accounting; explicit `@mode` calls; mode list and task schema; source selection; permanent-failure errors; report footers |
 | | `memory.py` | The notes the Assistant keeps between conversations: the `/memories` tree, the `memory` tool, the standing context of a turn |
-| | `review_position.py` | The literature review started beside a review: its question, the own-preprint marks and the "Position in the literature" part of the reply |
+| | `review_position.py` | The literature review started beside a review: its question, manuscript identification and the "Position in the literature" part of the reply |
 | Sandbox | `numerics/` (`executor`, `policy`, `session`, `artifacts`, `docker/`), `skill_catalog.py` | Docker runs, limits bound by code, model tools, experiment records, pinned image; SKILL.md frontmatter |
 | Web app | `gui/server.py` | Standard-library HTTP server, `@route` table, token, CSP, static files |
 | | `gui/hub.py` | Tasks, queue and threads; `EventBus`; approvals; engine wiring; interruptible clients |
@@ -1894,7 +1902,12 @@ The hub constructs `Investigation` for that turn. Its frame persists an exact
 target and validates a finite acyclic plan before starting its workers. Fresh tasks use
 High effort. Task count follows explicit action/child limits and the funds available
 for each worker. A separate fixed count of Proof slots is unnecessary. The GUI renders
-the plan as it runs. File writes and other permission prompts retain their own checks. A changed
+the plan as it runs. On open tasks, the frame can name follow-up modes.
+Use settled results to decide whether another task is needed. Validate new
+edges and preserve every existing target. Resume an unresolved reservation
+once. A saved frame without follow-up modes stays closed. Keep proof status
+explicit in the report without deleting nearby mathematical text.
+File writes and other permission prompts retain their own checks. A changed
 statement is registered as a distinct variant. Always preserve the target
 hash when checking a Proof result against a claim. The stop route reads saved
 evidence and must work with the model offline.
@@ -2569,7 +2582,9 @@ out those and every finding whose quote is not in the source (`located == 'no'`,
 `DROP_UNLOCATED`): they stay in `state['checks']`, and the scope appendix counts them. A typo check's reading in
 whole mode is one proofreading call per part of about `READ_FOCUS_LINES` lines with
 the whole paper in view; typo remarks are checked `TYPO_BATCH` per call
-(`_typo_jobs`).
+(`_typo_jobs`). In the math lane, `typocheck.near` can match an approximate
+quotation. Comparing the proposed correction uses the actual TeX, including braces.
+The mathematical check decides the merit of a located remark.
 
 In an Assistant conversation a request to review an attached paper starts a
 `referee` job. For an ordinary review the Assistant returns the worker's
@@ -2598,6 +2613,10 @@ once. Referee reports quote manuscript lines addressed to a reviewer or an AI
 (`review.reviewer_instructions`, conservative patterns, plus remarks of the checks) in a
 note to the editor; the text is data and is never followed. A named result without an attached
 proof gets its proof lines from `locate` when the request asks about the proof.
+
+Proof Check uses its own `review_policy.check_prompt` and `check_schema` for line-based
+issues and a verdict. A pass marked uncertain prevents a clean aggregate even when
+its issue list is empty. Confirmed errors retain priority.
 
 Writing styles (`style.py`) run the phases `scan` (exact skeletons) →
 `classify` (domains by field and readership) → `observe` (one call per article,
@@ -2744,10 +2763,12 @@ once the plan's kind is `slides`. With a selected `@writeup`, the same
 question (`_slides_asked`) sets the mark and no design is made.
 The paper review never runs on slides and is never offered
 (`WriteupRunner._review_held`): after `tidy` has fitted the frames that run
-off their slide, the `look` phase renders the compiled deck, asks the model
-for layout defects and rewrites those frames (`LOOK_ROUNDS`,
-`LOOK_REWRITES`; it needs poppler and a model that reads images), and
-`_slides_verified` says in the result what this covered. The result's
+off their slide, the `look` phase renders the PDF in batches sized to the image
+allowance. This needs Poppler and a model that reads images. The writer preserves
+planned backup frames. After a layout check, it can rewrite affected frames within
+the remaining budget and checks the new PDF once (`LOOK_ROUNDS`). Only batches
+with usable replies count towards coverage. Unverified rewrites keep the deck a
+draft at G7. `_slides_verified` reports the number of pages checked. The result's
 `kind` is `slides`: `Orchestrator._slides_delivered` then has the Assistant
 word the short reply (`SLIDES_DELIVERED`), without a question. In the
 interface, the card of a reading that designed a talk carries `talk_design`
@@ -2886,6 +2907,11 @@ standing instructions `INSTRUCTIONS.md`, and `settings.json`). All of it is priv
 
 ## Add a feature
 
+For a review with a companion literature search, confine manuscript
+identification to the private comparison. Do not infer identity or priority
+from overlapping names. Validate the structured reference IDs before
+rendering. Never extract citations from numeric brackets in free text.
+
 ### Office file operations
 
 `office.py` handles bounded, deterministic CSV, OOXML and PDF operations.
@@ -2922,6 +2948,12 @@ columns, `office._numeric_columns` computes the count, sum, mean and sample
 and population standard deviations by cell range. It accepts a text heading
 followed by at least two finite numbers, or numbers alone. Blanks, booleans
 and mixed data disqualify a column. The summaries must fit the preview budget.
+
+The inspection tool returns whole text. For an oversized row or paragraph,
+request the same selection with \`next_text_offset\` as \`text_offset\` and
+join the JSON fragments before advancing the row offset. Account for JSON
+escaping. Saved cards keep short previews. Write spreadsheet strings as
+literal values. Only the writer constructs a requested total formula.
 
 Every value in a preview is a JSON scalar (`_short`): a workbook also holds
 dates, times and durations. The recorded dimension of a sheet is a hint, and
@@ -3610,7 +3642,12 @@ A dependent Python Lab task uses the same graph as the other workers.
 The user's authorization still applies to its original objective.
 `ModeOrchestrator._start_ready_calculation` retains the single-calculation
 path for older saved plans without task IDs.
-The worker can read complete, cited data from this turn in
+A routed calculation sees only its approved objective, assigned files and
+bound input results. Do not copy the full conversation, project notes,
+unrelated experiments or web receipts into this worker. Recheck the
+selection at resume. Limit the parent tool menu at dispatch too when a
+run is withheld. Independent source inspection remains available.
+The worker can read complete, cited data from its approved inputs in
 `PARAMS["web_data"]`. Assign keys before cache reads, with structured data before HTML. Verify
 the URL, kind and text hash locally and use at most half the sandbox protocol
 allowance. Report unavailable inputs and never substitute a partial response

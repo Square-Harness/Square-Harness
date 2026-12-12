@@ -3890,6 +3890,8 @@ class Hub:
                 found = {'run': run, 'skill': store.ROUTE_NAMES.get(record.get('skill'), record.get('skill') or 'Work'),
                          'mode': record.get('skill'), 'text': text, 'evidence_ready': runs.evidence_ready(record),
                          'outcome': (record.get('result') or {}).get('outcome') or saved.get('status') or 'finished'}
+                if record.get('skill') == 'web_research' and saved.get('web_sources'):
+                    found.update(status=saved.get('status'), web_sources=saved['web_sources'])
                 if record.get('skill') == 'prove':
                     proof = record.get('value') or self._saved_proof(record) or {}
                     accepted = reviewed_proof(proof)

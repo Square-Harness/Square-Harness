@@ -1415,15 +1415,16 @@ class ReviewBase(ResearchRunner):
 
     def _parse_check(self, result, unit, segment):
         value = result['value']
-        if value is None:
-            return {'usable': False, 'error': 'The answer was not usable JSON' + ('' if result['complete'] else ' (cut at the output limit)'),
+        schema = P.check_schema()['properties']
+        if (not isinstance(value, dict) or set(value) != set(schema)
+                or value['verdict'] not in schema['verdict']['enum'] or not isinstance(value['explanation'], str)
+                or not isinstance(value['issues'], list) or not all(isinstance(i, dict) for i in value['issues'])):
+            return {'usable': False, 'error': 'Invalid proof check response' + ('' if result.get('complete') else ' (cut at the output limit)'),
                     'issues': [], 'verdict': 'unavailable', 'explanation': ''}
         allowed = set(n for a, b in (segment or unit['proofs']) for n in range(a, b + 1))
         issues = []
-        for item in value.get('issues') or []:
-            if not isinstance(item, dict):
-                continue
-            kind = item.get('kind') if item.get('kind') in RANK else 'uncertainty'
+        for item in value['issues']:
+            kind = item.get('kind') if item.get('kind') in P.ISSUE['properties']['kind']['enum'] else 'uncertainty'
             issue = {'start_line': _int(item.get('start_line')), 'end_line': _int(item.get('end_line')),
                      'quote': str(item.get('quote') or ''), 'kind': kind,
                      'evidence': str(item.get('evidence') or '').strip(), 'suggestion': str(item.get('suggestion') or '').strip()}
@@ -1431,7 +1432,7 @@ class ReviewBase(ResearchRunner):
                 issue['end_line'] = issue['start_line']
             issue['located'] = self._locate(issue, unit['source'], allowed)
             issues.append(issue)
-        verdict = value.get('verdict') if value.get('verdict') in ('no_issue_found', 'issues_found', 'uncertain') else 'uncertain'
+        verdict = value['verdict']
         concrete = [i for i in issues if i['kind'] != 'uncertainty']
         if verdict == 'no_issue_found' and issues:
             verdict = 'issues_found' if concrete else 'uncertain'
@@ -1569,15 +1570,13 @@ class ReviewBase(ResearchRunner):
                     cluster['severity'] = confirm['severity']  # the re-check judged the consequence
         judged = [c for c in clusters if not (self.DROP_UNLOCATED and c['unlocated'])]
         statuses = {c['status'] for c in judged if not (c['unlocated'] and c['status'] != 'confirmed')}
-        # "Uncertain" needs a named undecided point: a pass that found no gap but answered "uncertain" does not
-        # make the verdict uncertain.
         if 'confirmed' in statuses:
             verdict = 'issues_found'
         elif 'unconfirmed' in statuses:
             verdict = 'issues_alleged'
         elif (statuses & {'undecided', 'uncertainty'}
               or any(c['unlocated'] and c['status'] != 'rejected' for c in judged)
-              or any(c.get('claimed') for c in usable)
+              or any(c.get('verdict') == 'uncertain' or c.get('claimed') for c in usable)
               or not self._checks_complete(unit_id)):
             verdict = 'uncertain'
         else:
@@ -1837,7 +1836,7 @@ class QuickReviewRunner(ReviewBase):
             for cluster in open_:
                 body += _item('- ', self._issue_lines(cluster, sid, unit=unit), '  ')
         if verdict == 'uncertain' and coverage['complete'] and not open_ and not loose:
-            body += ['', 'A pass reported a problem without saying where it is; read what each pass saw below.']
+            body += ['', 'At least one pass was inconclusive. The explanations appear below.']
         if loose:
             body += ['', '## Objections that could not be located', '',
                      'These were raised without a quote found in the proof; read them with care.', '']

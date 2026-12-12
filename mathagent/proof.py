@@ -204,8 +204,8 @@ def missing_statement(goal, reference_context=None, sources=(), images=()):
                    if isinstance(m, dict) and m.get('content') != query)
 
 
-# Controller checks on a passing review (demotion only, never a promotion): a response that does not
-# attempt the stated target, or rests on the output of a program nobody ran, is not a reviewed proof.
+# Only immutable legacy v1 calls lack a whole-task verdict. Preserve their original non-attempt
+# check on recovery. New reviews always include task_status and critical_dependencies.
 _NON_ATTEMPT = re.compile(r"""\b(?:
     cannot\s+proceed
   | (?:target|statement|claim|problem|lemma)\s+(?:to\s+(?:be\s+)?prove[dn]?\s+)?(?:is|was)\s+(?:missing|absent|empty
@@ -240,9 +240,13 @@ def not_a_proof(text, review, experiments=None):
     dependencies = [d for d in review.get('critical_dependencies') or [] if isinstance(d, dict)]
     said = ' '.join([str(review.get('explanation') or ''), *map(str, review.get('notes') or []),
                      *(str(d.get('claim', '')) + ' ' + str(d.get('check', '')) for d in dependencies)])
-    # Both the response and the reviewer's own words must say the target is missing or open: a proof that only
-    # mentions an open problem in passing ("the general case remains open; here n = 3") keeps its review.
-    if _NON_ATTEMPT.search(text) and (_NON_ATTEMPT.search(said) or _NOT_A_PROOF.search(said)):
+    if not text.strip():
+        return 'The candidate contains no proof or refutation.'
+    if review.get('schema_version') in (2, 3):
+        # validate_review checks the complete schema and rejects contradictory issues and dependencies.
+        if review.get('task_status') not in ('proved', 'refuted') or not dependencies:
+            return 'The verifier did not establish a proof or refutation of the requested task.'
+    elif _NON_ATTEMPT.search(text) and (_NON_ATTEMPT.search(said) or _NOT_A_PROOF.search(said)):
         return NOT_ATTEMPTED
     if experiments is not None:
         recorded = {e['experiment_id'] for e in experiments if e.get('kind') == 'experiment' and e.get('status') == 'ok'}

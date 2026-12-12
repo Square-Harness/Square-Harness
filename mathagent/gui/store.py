@@ -2487,6 +2487,11 @@ def _make_planned(chat, records, specs):
             raise ValueError('Invalid prerequisite in the routing plan.')
         record['after'] = list(dict.fromkeys(after))
         record['requires'] = list(dict.fromkeys(required))
+        grant = record['action'].get('execution_grant')
+        if grant and 'after' in grant:
+            if set(record['after']) != {lookup.get(key) for key in grant['after']}:
+                raise ValueError('The scheduled calculation prerequisites disagree with its plan.')
+            grant['input_runs'] = list(record['after'])
     if graph:
         TopologicalSorter({record['id']: record['after'] for _, record in graph}).prepare()
     return made

@@ -879,6 +879,25 @@ class DeepInfra(OpenAICompatible):
         refs = getattr(self, 'image_refs', [])
         return images.input_allowance(refs, payload['messages']) if refs else 0
 
+    def context_input_estimate(self, payload, reserved):
+        """Estimate text only when the tokenizer is unavailable. The endpoint still enforces context."""
+        if self._tokenize_supported is not False or '_sh_bounded_title' in payload or '_sh_bounded_routing' in payload:
+            return reserved
+        return self._estimated_prompt(payload, self._payload(payload, include_images=False))
+
+    def _estimated_prompt(self, payload, data):
+        from .call_policy import text_token_estimate
+        size, counted = self._counted_prefix(data)
+        messages = data['messages']
+        # A reported prefix already includes the tools. Preserve the allowance for replayed reasoning.
+        if counted is None:
+            counted = self._extras(data)
+        else:
+            counted += sum(len(str(m.get('reasoning_content') or '').encode()) for m in messages[:size])
+        tail = messages[size:]
+        return (counted + text_token_estimate(json.dumps(tail, ensure_ascii=False))
+                + self._framing(tail) + self._image_allowance(payload))
+
     def _byte_bound(self, payload, data):
         """An upper bound of a request's input tokens from its UTF-8 bytes alone."""
         return (self._bytes(data['messages']) + self._framing(data['messages']) + self._extras(data)

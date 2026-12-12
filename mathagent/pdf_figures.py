@@ -216,8 +216,8 @@ def _label(number, width, height=30, dot=5):
     return b''.join(bytes(line) for line in rows), height
 
 
-def page_pixels(pdf_bytes, dpi=130, timeout=120):
-    """[(width, height, RGB bytes)]: every page of the PDF rendered with pdftoppm; empty without poppler."""
+def page_pixels(pdf_bytes, *, first, last, dpi=130, timeout=120):
+    """Render one inclusive page range with pdftoppm. Return its (width, height, RGB) tuples in page order."""
     if not available() or b'%PDF-' not in pdf_bytes[:1024]:
         return []
     pages = []
@@ -225,7 +225,9 @@ def page_pixels(pdf_bytes, dpi=130, timeout=120):
         folder = Path(directory)
         (folder / 'deck.pdf').write_bytes(pdf_bytes)
         try:
-            if _run([shutil.which('pdftoppm'), '-r', str(dpi), str(folder / 'deck.pdf'), str(folder / 'page')], timeout).returncode:
+            command = [shutil.which('pdftoppm'), '-r', str(dpi), '-f', str(first), '-l', str(last),
+                       str(folder / 'deck.pdf'), str(folder / 'page')]
+            if _run(command, timeout).returncode:
                 return []
         except (subprocess.TimeoutExpired, OSError):
             return []
@@ -236,13 +238,11 @@ def page_pixels(pdf_bytes, dpi=130, timeout=120):
                 return []
             width, height = int(header.group(1)), int(header.group(2))
             pages.append((width, height, data[header.end():header.end() + width * height * 3]))
-            if len(pages) >= MAX_PAGES:
-                break
-    return pages
+    return pages if len(pages) == last - first + 1 else []
 
 
-def contact_sheets(pages, per_sheet=4, columns=2):
-    """[(numbers, PNG bytes)]: the pages tiled `per_sheet` to an image, each under its number (from 1), so that
+def contact_sheets(pages, per_sheet=4, columns=2, first=1):
+    """[(numbers, PNG bytes)]: the pages tiled per_sheet to an image, under their original numbers, so that
     a whole presentation fits in a few images. Pages are assumed to have one size (the first page's)."""
     if not pages:
         return []
@@ -250,7 +250,7 @@ def contact_sheets(pages, per_sheet=4, columns=2):
     gap, grey = 10, b'\x70\x70\x70'
     sheets = []
     for start in range(0, len(pages), per_sheet):
-        group = [(start + i + 1, page) for i, page in enumerate(pages[start:start + per_sheet]) if page[:2] == (width, height)]
+        group = [(first + start + i, page) for i, page in enumerate(pages[start:start + per_sheet]) if page[:2] == (width, height)]
         if not group:
             continue
         count = min(columns, len(group))

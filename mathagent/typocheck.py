@@ -119,8 +119,6 @@ convention the authors may choose are not slips. Verdict: "correction" only if t
 the proposed correction certainly right; "look" if the place is wrong or inconsistent but the right fix is not
 certain, or if what settles it is not in the lines shown; "drop" if the original is right. Return JSON
 {"check": two sentences, "verdict": "correction" | "look" | "drop"}."""
-WORDS_REMARK = re.compile(r'(?i)\b(?:mis-?spell|spelling|grammar|ungrammatical|unidiomatic|article|lower-?case|upper-?case|'
-                          r'capitali[sz]|punctuat|full stop|comma|hyphen|typo in the word|stray (?:word|fragment))')
 CHECK_REACH, EVIDENCE_REACH = 110, 25  # lines shown around a remark and its evidence
 TRIAGE = CHECK1 + ('\nA slip that changes nothing in the mathematics is still a slip, not a "drop": a variable left inside a '
                    'norm, an open interval that should be half-closed, a missing index or superscript, a set written two '
@@ -255,11 +253,6 @@ def _int(value):
         return int(value)
     except (TypeError, ValueError):
         return 0
-
-
-def _clip(text, limit):
-    text = ' '.join(str(text or '').split())
-    return text if len(text) <= limit else text[:limit].rsplit(' ', 1)[0] + ' […]'
 
 
 # -- the runner mixin ----------------------------------------------------------------------------------------------
@@ -531,21 +524,23 @@ class TypoLanes:
             if not isinstance(item, dict):
                 continue
             quote, correction = str(item.get('quote') or '').strip(), str(item.get('correction') or '').strip()
+            # Loose matching locates the passage. Even a single brace can change the formula.
+            if quote == correction:
+                continue
             n = near(lines, _int(item.get('line')), quote)
-            if WORDS_REMARK.search(str(item.get('problem') or '')):
-                continue  # spelling, grammar and punctuation belong to the rules and the language lane
-            if n is None or not first <= n <= last or squash(quote) == squash(correction):
+            if n is None or not first <= n <= last:
                 lanes['unlocated'] += 1
                 continue
             evidence = near(lines, _int(item.get('evidence_line')), str(item.get('evidence_quote') or '')) if _int(item.get('evidence_line')) else None
-            same = next((m for m in lanes['math'] if abs(m['start_line'] - n) <= 1 and squash(m['suggestion']) == squash(correction)), None)
+            same = next((m for m in lanes['math'] if abs(m['start_line'] - n) <= 1
+                         and m['quote'] == quote and m['suggestion'] == correction), None)
             if same:
                 same['votes'] += 1
                 if not same['evidence_line'] and evidence:
                     same['evidence_line'], same['evidence_quote'] = evidence, str(item.get('evidence_quote') or '')
                 continue
             lanes['math'].append({'start_line': n, 'end_line': n, 'quote': quote, 'comment': str(item.get('problem') or '').strip(),
-                                  'suggestion': _clip(correction, 600), 'evidence_line': evidence,
+                                  'suggestion': correction, 'evidence_line': evidence,
                                   'evidence_quote': str(item.get('evidence_quote') or '') if evidence else '',
                                   'source': source, 'votes': 1})
 

@@ -11,6 +11,7 @@ import json
 import re
 import unicodedata
 
+from .literature import CATALOG_PAGE
 from .writeup import entry_identifiers
 
 VERDICTS = {
@@ -19,7 +20,7 @@ VERDICTS = {
     'identifier_not_found': 'Identifier does not exist',
     'identifier_mismatch': 'Identifier names another work',
     'not_found': 'No matching record',
-    'inconclusive': 'Inconclusive (a source failed)',
+    'inconclusive': 'Inconclusive (insufficient registry evidence)',
     'not_checked': 'Not checked (budget)',
 }
 _STOP = frozenset('a an the of on in for and to with from by at as is are its into via some new note remarks über '
@@ -31,9 +32,14 @@ def _fold(text):
     return ''.join(c for c in text if not unicodedata.combining(c)).casefold().replace('�', '')
 
 
-def _words(text):
-    return {w for w in re.findall(r'[a-z0-9]+', _fold(re.sub(r'\\[A-Za-z]+|[{}$]', ' ', str(text or ''))))
-            if len(w) > 2 and w not in _STOP}
+def title_key(text):
+    """Compare the whole title across scripts. Keep order, numbers and mathematical operators."""
+    text = _detex(str(text or '')).replace('{', '').replace('}', '')
+    return ' '.join(text.split()).strip(' .').casefold()
+
+
+def _names(text):
+    return set(re.findall(r'[^\W\d_]+', _fold(text)))
 
 
 def _surname(author):
@@ -79,16 +85,17 @@ def _bib_fields(body):
 
 
 def parse_entries(text):
-    """Reference entries of a text: BibTeX entries, else the items of a numbered or bulleted list (at least two)."""
+    """Parse both formats in source order without scanning BibTeX bodies as list items."""
     text = str(text or '')
-    entries = []
+    entries, spans = [], []
     for match in re.finditer(r'@\s*(\w+)\s*\{\s*([^,\s{}]+)\s*,', text):
-        if match.group(1).lower() in ('comment', 'string', 'preamble'):
+        if spans and match.start() < spans[-1][1] or match.group(1).lower() in ('comment', 'string', 'preamble'):
             continue
         depth, i = 1, match.end()
         while i < len(text) and depth:
             depth += (text[i] == '{') - (text[i] == '}')
             i += 1
+        spans.append((match.start(), i))
         fields = _bib_fields(text[match.end():i - 1])
         authors = [a.strip() for a in re.split(r'\s+and\s+', fields.get('author', '')) if a.strip()]
         raw = ', '.join(v for v in (fields.get('author'), fields.get('title'), fields.get('journal') or fields.get('booktitle'),
@@ -98,8 +105,18 @@ def parse_entries(text):
                         'identifiers': sorted(entry_identifiers(' '.join(
                             [('doi:' + fields['doi']) if fields.get('doi') else '',
                              ('arXiv:' + fields['eprint']) if fields.get('eprint') else '', fields.get('url', '')])))})
-    if entries:
-        return entries
+    if spans:
+        out, cursor = [], 0
+        for (start, end), entry in zip(spans, entries):
+            out.extend(_list_entries(text[cursor:start]))
+            out.append(entry)
+            cursor = end
+        return out + _list_entries(text[cursor:])
+    return _list_entries(text)
+
+
+def _list_entries(text):
+    entries = []
     items, current = [], None
     for line in text.splitlines():
         head = re.match(r'\s*(?:\[\d+\]|\(\d+\)|\d+[.)]|[-*•])\s+(.*)', line)
@@ -113,17 +130,25 @@ def parse_entries(text):
             current = None
     for parts in items:
         raw = ' '.join(' '.join(parts).split())
-        year = re.search(r'(?<![\d.])(?:1[5-9]|20)\d\d(?![\d.])', raw)
+        # Registry identifiers are opaque, including any apparent years or names.
+        metadata = re.sub(r'(?:https?://\S+|\b(?:doi|arxiv)\s*:\s*\S+|\b10\.\d{4,9}/\S+)', ' ', raw, flags=re.I)
+        year = re.search(r'(?<![\d.])(?:1[5-9]|20)\d\d(?!\d|\.\d)', metadata)
         identifiers = sorted(i for i in entry_identifiers(raw) if i.startswith(('doi:', 'arxiv:')))
-        if len(raw.split()) < 4 or not (year or identifiers):
+        if not (year or identifiers):
             continue
-        quoted = re.search(r'[“"\'‘*_]([^“”"\'‘’*_]{8,250})[”"\'’*_]', raw)
-        lead = raw[:quoted.start()] if quoted else raw.split(',')[0]
+        quoted = re.search(r'[“"\'‘*_]([^“”"\'‘’*_]+)[”"\'’*_]', raw)
+        if not identifiers and not quoted and ',' not in raw:
+            # Keep ambiguous list items visible to the user without searching on private prose.
+            entries.append({'key': '', 'raw': raw, 'title': '', 'authors': [], 'year': year.group(),
+                            'venue': '', 'identifiers': [], 'ambiguous': True})
+            continue
+        lead = metadata.partition(quoted.group())[0] if quoted else (
+            metadata.partition(',')[0] if ',' in metadata else '')
         authors = [a for a in re.findall(r'[A-ZÀ-Ý][^\W\d_]+(?:-[A-ZÀ-Ý][^\W\d_]+)?', lead)
                    if a.lower() not in _STOP and len(a) > 2]
         entries.append({'key': '', 'raw': raw, 'title': quoted.group(1).strip() if quoted else '', 'authors': authors,
                         'year': year.group() if year else '', 'venue': '', 'identifiers': identifiers})
-    return entries if len(entries) >= 2 else []
+    return entries
 
 
 def attached_material(workspace, files):
@@ -145,12 +170,10 @@ def attached_material(workspace, files):
 
 
 def _compare(entry, record):
-    """(title overlap of the entry with the record, differences named)."""
-    mine = _words(entry['title'] or entry['raw'])
-    theirs = _words(record.get('title'))
-    overlap = len(mine & theirs) / len(theirs) if theirs else 0
-    if entry['title'] and theirs:
-        overlap = min(overlap, len(mine & theirs) / max(1, len(mine)))
+    """Report metadata differences. A missing field cannot certify agreement."""
+    mine, theirs = title_key(entry['title']), title_key(record.get('title'))
+    same = bool(theirs) and (mine == theirs if mine else
+                             bool(re.search(r'(?<!\w)' + re.escape(theirs) + r'(?!\w)', title_key(entry['raw']))))
     differences = []
     year = str(record.get('year') or str(record.get('published') or '')[:4] or '')
     if entry['year'] and year and entry['year'] != year:
@@ -163,30 +186,38 @@ def _compare(entry, record):
             differences.append('authors: ' + '; '.join(
                 part for part in (('the registry also lists ' + ', '.join(missing)) if missing else '',
                                   ('not in the registry: ' + ', '.join(extra)) if extra else '') if part))
-    elif actual and not (actual & ({_surname(a) for a in entry['authors']} | _words(entry['raw']))):
+    elif actual and given and not (actual & (given | _names(entry['raw']))):
         differences.append('authors: the registry lists ' + ', '.join(record.get('authors')))
-    if entry['title'] and theirs and overlap < .95:
-        differences.append(f'title: the registry has “{record.get("title")}”')
-    return overlap, differences
+    if mine and theirs and not same:
+        differences.append(f'title: the registry has “{record["title"]}”')
+    return same, differences
 
 
 def _best(entry, records):
-    scored = []
+    """Search hits need title and byline corroboration. Leave ambiguous editions unresolved."""
+    names = {_surname(a) for a in entry['authors']} if entry['key'] else _names(entry['raw'])
+    matches = []
     for record in records:
         if not isinstance(record, dict) or not record.get('title'):
             continue
-        overlap, differences = _compare(entry, record)
-        surnames = {_surname(a) for a in record.get('authors') or []}
-        author_hit = bool(surnames & ({_surname(a) for a in entry['authors']} | _words(entry['raw'])))
-        scored.append((overlap + .3 * author_hit, overlap, author_hit, record, differences))
-    scored.sort(key=lambda item: -item[0])
-    return scored[0] if scored else None
+        same, differences = _compare(entry, record)
+        if same and (names - {''}) & {_surname(a) for a in record.get('authors') or []}:
+            matches.append((record, differences))
+    exact = [pair for pair in matches if not pair[1]]
+    candidates = exact or matches
+    if len(candidates) == 1:
+        return candidates[0]
+    return None
 
 
 def check_entry(literature, entry):
     """One entry's verdict, the record it rests on, the differences and the registries asked."""
     result = {'entry': entry['raw'], 'key': entry['key'], 'verdict': 'not_found', 'record': None, 'differences': [],
               'notes': [], 'asked': []}
+    if entry.get('ambiguous'):
+        result['verdict'] = 'inconclusive'
+        result['notes'].append('No unambiguous title or identifier was available for a public search.')
+        return result
     failures = 0
     resolved = []
     for identifier in entry['identifiers']:
@@ -205,33 +236,37 @@ def check_entry(literature, entry):
             result['notes'].append(f'{identifier}: withdrawn per arXiv ({record.get("comment") or "withdrawal notice"})')
         if record.get('journal_ref'):
             result['notes'].append(f'{identifier}: journal reference {record["journal_ref"]}')
-        verdict, differences = 'matches', []
-        if record.get('title'):
-            overlap, differences = _compare(entry, record)
-            if overlap < .5 and (entry['title'] or len(_words(entry['raw'])) >= 4):
-                verdict, differences = 'identifier_mismatch', [f'{identifier} is “{record["title"]}”']
-            elif differences:
-                verdict = 'differs'
+        same, differences = _compare(entry, record)
+        if not record.get('title'):
+            verdict = 'inconclusive'
+            result['notes'].append(f'{identifier}: the registry supplied no title for comparison.')
+        elif differences:
+            verdict = 'differs'
+        elif not same:
+            verdict = 'inconclusive'
+            result['notes'].append(f'{identifier}: the record was found but the entry title could not be verified.')
+        else:
+            verdict = 'matches'
         resolved.append((verdict, record, differences))
     if resolved:
-        priority = ['identifier_mismatch', 'identifier_not_found', 'differs', 'matches']
+        priority = ['identifier_not_found', 'differs', 'inconclusive', 'matches']
         verdict, record, _ = min(resolved, key=lambda row: priority.index(row[0]))
         result.update(verdict=verdict, record=record, differences=list(dict.fromkeys(d for _, _, ds in resolved for d in ds)))
         return result
-    query = ' '.join(entry['raw'].split())[:300]
-    for provider, search in (('crossref', query),
-                             ('zbmath', ' '.join(filter(None, [('au:' + _surname(entry['authors'][0])) if entry['authors'] else '',
-                                                              'ti:' + ' '.join(sorted(_words(entry['title'] or entry['raw']),
-                                                                                      key=len, reverse=True)[:5])])))):
-        value = json.loads(literature.execute('search_papers', {'query': search, 'provider': provider, 'limit': 5}))
+    if entry['identifiers']:
+        result['verdict'] = 'inconclusive'
+        return result  # Never send the surrounding text of an identifier to a second registry.
+    query = entry['title'] or entry['raw']
+    for provider, search in (('crossref', query), ('zbmath', 'ti:' + query)):
+        value = json.loads(literature.execute('search_papers', {'query': search, 'provider': provider, 'limit': CATALOG_PAGE}))
         result['asked'].append(provider)
         if value.get('error'):
             failures += 1
             result['notes'].append(f'{provider}: {value["error"][:120]}')
             continue
         best = _best(entry, value.get('results') or [])
-        if best and best[1] >= .7 and best[2]:
-            _, _, _, record, differences = best
+        if best:
+            record, differences = best
             result.update(verdict='differs' if differences else 'matches', record=record, differences=differences)
             return result
     if failures and failures >= len(result['asked']):
