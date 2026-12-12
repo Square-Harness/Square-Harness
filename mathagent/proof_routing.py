@@ -1118,6 +1118,21 @@ def _reference_history(history):
     return chosen
 
 
+def _reference_duplicate_requests(material):
+    """When the full request does not fit, name exact copies already present in the dialogue."""
+    prior = {item['content']: index for index, item in enumerate(material['prior_reference_excerpts'])}
+    changed = False
+    for field in ('earlier_results', 'current_work'):
+        for index, run in enumerate(material.get(field, ())):
+            request = run.get('request') if isinstance(run, dict) else None
+            if isinstance(request, str) and request in prior:
+                ref = {'same_as': f"prior_reference_excerpts[{prior[request]}].content"}
+                if len(request) > len(json.dumps(ref)):
+                    material[field][index] = {**run, 'request': ref}
+                    changed = True
+    return changed
+
+
 def _inspection(inspect, request):
     """Use the workspace's paginated source tools and keep the complete returned page."""
     tool = request.get('tool') if isinstance(request, dict) else None
@@ -1258,8 +1273,10 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
             excerpt = text
             messages.append({'role': 'user', 'content': 'EARLIER USER IMAGE SOURCE (reference only):\n' + excerpt,
                              'images': copy.deepcopy(item['images'])})
-    messages.append({'role': 'user', 'content': json.dumps(material, ensure_ascii=False),
-                     **({'images': copy.deepcopy(current_images)} if current_images is not None else {})})
+    request_message = {'role': 'user', 'content': json.dumps(material, ensure_ascii=False)}
+    if current_images is not None:
+        request_message['images'] = copy.deepcopy(current_images)
+    messages.append(request_message)
     # Initial classification and a simple target read can use the model's cheaper routing setting.
     # Leave the selected effort intact for exploration, independence checks, images and corrections.
     always_reasons = getattr(client, 'always_reasons', lambda model: True)(model)
@@ -1278,10 +1295,19 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
         remaining = getattr(client, 'remaining_tokens', None)
         explicit_cap = (max(0, int(remaining)) if isinstance(remaining, (int, float))
                         and not isinstance(remaining, bool) and math.isfinite(remaining) else None)
-        payload, allocation = allocate_call(client, payload, OUTPUT_TOKENS, minimum=256,
-                                            explicit_cap=explicit_cap)
-        if allocation['input_tokens'] > getattr(client, 'remaining_input_tokens', float('inf')):
-            raise CallContextError('The exact router request exceeds the remaining input allowance.', allocation)
+        def fit():
+            fitted, info = allocate_call(client, payload, OUTPUT_TOKENS, minimum=256, explicit_cap=explicit_cap)
+            if info['input_tokens'] > getattr(client, 'remaining_input_tokens', float('inf')):
+                raise CallContextError('The exact router request exceeds the remaining input allowance.', info)
+            return fitted, info
+
+        try:
+            payload, allocation = fit()
+        except CallContextError:
+            if not _reference_duplicate_requests(material):
+                raise
+            request_message['content'] = json.dumps(material, ensure_ascii=False)
+            payload, allocation = fit()
         text, stats = _routing_completion(client, payload)
         try:
             decision = loads_single(text)

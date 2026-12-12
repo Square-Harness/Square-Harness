@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Preserve line breaks, literal reasoning tags and escaped mathematics in
+  structured replies. Require exact text for file edits, including any
+  numbers at the start of a line.
+- Use the full request to distinguish jobs. Let investigations use complete
+  findings when they fit and flag decisions made with incomplete evidence.
+  Count mandatory reasoning against the provider and job allowances.
+- Keep distinct objections on the same proof line separate. An unrelated
+  edit can no longer clear a missing proof warning in a write-up.
+
 - Ask for a conversation title after the message excerpt so the model
   is less likely to answer the original question in the sidebar.
 

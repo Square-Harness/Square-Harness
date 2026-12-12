@@ -203,13 +203,34 @@ def _writing_payload(agent, client, context, cap, input_cap):
     # Preserve the original question, examined statements and reviewed scopes. Each
     # omitted evidence span is marked, and each branch gets space before a long draft.
     fields = [row.get('finding', '') for row in context['findings']] + [context.get('previous draft', '')]
-    empty = {**context, 'findings': [{**row, 'finding': ''} for row in context['findings']], 'previous draft': ''}
-    _, base = fit(empty)
+
+    def with_excerpts(parts):
+        return fit({**context, 'findings': [{**row, 'finding': part} for row, part in zip(context['findings'], parts)],
+                    'previous draft': parts[-1]})
+
+    return fit_excerpts(fields, with_excerpts, input_cap)
+
+
+def fit_excerpts(fields, fit, input_cap, *, full=None):
+    """Fit marked excerpts to an actual request, leaving its other fields intact."""
+    _, base = fit([''] * len(fields))
     physical = min(input_cap, base['context_tokens'] - base['context_margin_tokens'] - 128)
     available = int(physical - base['input_tokens'])
     if available <= 0:
-        raise AgentError('The original question and evidence labels exceed the available writing context.')
+        raise AgentError('The original question and evidence labels exceed the available context.')
     lengths = [len(text) for text in fields]
+    if full is not None:
+        # Estimate the space in characters from how this client counted the full
+        # and empty requests. Keep the decision's output room when possible.
+        room = min(input_cap, base['context_tokens'] - base['context_margin_tokens'] - base['output_tokens'])
+        room -= base['input_tokens']
+        cost = full['input_tokens'] - base['input_tokens']
+        if cost > 0:
+            # A preferred output size can leave too little for even one
+            # marked span per record. In that case retain the normal minimum.
+            preferred = max(0, room) * sum(lengths) // cost
+            markers = sum(len(_excerpt(text, 1)) for text in fields)
+            available = preferred if preferred >= markers else available * sum(lengths) // cost
     high = max(lengths, default=0)
     low = 0
     # Allocate equally to long records; redistribute the room that short records do not need.
@@ -221,14 +242,11 @@ def _writing_payload(agent, client, context, cap, input_cap):
             high = mid - 1
     width = low
     while width > 0:
-        parts = [_excerpt(text, width) for text in fields]
-        value = {**context, 'findings': [{**row, 'finding': part} for row, part in zip(context['findings'], parts)],
-                 'previous draft': parts[-1]}
-        payload, info = fit(value)
+        payload, info = fit([_excerpt(text, width) for text in fields])
         if payload:
             return payload, info
         width = int(width * min(.8, physical / max(1, info['input_tokens'])))
-    raise AgentError('The available writing context cannot carry excerpts from the findings.')
+    raise AgentError('The available context cannot carry excerpts from the findings.')
 
 
 def write_answer(agent, context, *, budget=None, usage=None, shares=1, emit=lambda *_: None):

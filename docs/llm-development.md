@@ -1019,7 +1019,7 @@ The source of truth for the machine-readable version is
   controller derives readiness from issue severities and never uses a model
   verdict or category, drops issues whose quote is not in the body (except a
   finding with no passage that is a blocker, or a major `F-requirement` or
-  `F-missing`: `_whole_issue` keeps it against that body digest only), and treats
+  `F-missing`, recorded by `_whole_issue` against its original digest), and treats
   a fix that changes a formula as the author's. Revisions pass
   `_revision_guard` or are discarded: only `may_change_mathematics` findings
   (fidelity, `formula_ok`) change a theorem-like statement's mathematics, and a
@@ -1027,6 +1027,15 @@ The source of truth for the machine-readable version is
   in `statement_changes` and told in the reply and the report. Findings live in `state['ledger']` across
   rounds with a status (open, fixed, refuted, disputed, gone); the writer
   answers each with an edit or a rebuttal and the role `judge` rules on both.
+  A fidelity edit needs an explicit ruling. A changed digest or a lost
+  quote leaves an open fidelity finding pending and invalidates a stale
+  location. A changed draft with open findings or generated mathematics
+  can reuse the next fidelity pass or schedule one within the existing
+  budget. `RECHECK_SCHEMA` identifies pending findings by number. A resolution
+  needs a complete response, a reason and a quote in the current body
+  outside comments. A skipped pass leaves the finding open. Resume also
+  recovers fidelity findings marked `gone` by earlier runners in an active
+  ledger. Keep historical review snapshots and exported files intact.
   Each round has one focus (`_focus`). Flow findings (reader, `skeleton-*`,
   `frame-links`) and second attempts go to `_rewrite_section`: the section is
   `freeze`d (displays, statements, floats, generated passages, headings and
@@ -1141,6 +1150,9 @@ The source of truth for the machine-readable version is
   - `workers._revise_document` edits the one existing text file selected by
     `Orchestrator._revision_target`. Workspace path, file type and 20 MiB
     size checks apply. The model edits a `revisions.Draft` in memory.
+    Match the requested text literally after newline normalization.
+    Never strip a possible line number from either side of an edit.
+    A mismatch follows the usual refusal and retry path.
     For Python and JSON, `Draft._guarded` refuses a change that breaks a
     passing syntax check. An invalid source can be repaired in stages.
     The final changed file must pass. Standalone TeX is compiled and a
@@ -2010,6 +2022,14 @@ and kind ("step 2 (Exploration)"), never by plan ID.
 The dependency scheduler protects planned Proof slots and their prerequisites
 from discretionary skips. Select a restricted claim when its prerequisites have
 settled. Keep it distinct from the general target in the record and the worker.
+Case selection and follow-up planning first try complete scoped findings.
+On input or context overflow, `fit_excerpts` distributes space among findings,
+marks each omission and reruns allocation locally with the question, target
+and plan intact. The decision receipt flags `partial_evidence` for excerpts
+and unavailable records. Keep the existing fallback if even that cannot fit.
+The controller counts mandatory reasoning with `wire_output_cap`.
+`BudgetClient` still reserves the call under the worker, tree and context
+limits and charges the provider's measured usage.
 
 Ordinary hosted turns use the native delegation adapters. For a plan with
 several tasks, see [Routing and dependencies](#routing-and-dependencies).
@@ -2621,7 +2641,10 @@ again on resume; `_complete` needs every attack attempted. The benchmark
 
 Checks answer `P.AUDIT_SCHEMA`: every problem, with an `effect` (`P.EFFECTS`);
 severity is derived (`P.MAJOR_EFFECTS` are major). Findings are clusters of the
-passes' issues (`_clusters`, which carry the gravest effect). As soon as a unit's
+passes' issues. `_clusters` shares a confirmation only for the same location,
+kind, quote, evidence and suggested repair, carrying the gravest effect.
+A digest distinguishes objections on the same lines. Reuse an earlier
+line-based key only when the correspondence is unambiguous. As soon as a unit's
 checks are complete, its eligible findings get a second opinion
 (`_adjudication_jobs`, at most `PAPER['adjudications']`, the main chain's major
 findings first): `defend` (the paper's advocate), `arbiter` (`_judged`: always for a
@@ -2694,7 +2717,12 @@ proof gets its proof lines from `locate` when the request asks about the proof.
 
 Proof Check uses its own `review_policy.check_prompt` and `check_schema` for line-based
 issues and a verdict. A pass marked uncertain prevents a clean aggregate even when
-its issue list is empty. Confirmed errors retain priority.
+its issue list is empty. Confirmed errors retain priority. `_locate` preserves
+symbols and case. A whitespace-only match at the cited lines is approximate.
+Correct a mistaken line number only for a unique literal quote within a
+contiguous range the check actually read. Each confirmation judges the
+assertion challenged by its objection. A different error in the same quote
+cannot support that verdict.
 
 Writing styles (`style.py`) run the phases `scan` (exact skeletons) →
 `classify` (domains by field and readership) → `observe` (one call per article,
@@ -3441,6 +3469,12 @@ the request timeout.
 
 ### Routing and dependencies
 
+Decode model JSON as supplied. Keep literal reasoning tags inside strings.
+`jsonutil` tries escape recovery only after a decoding error. It escapes
+invalid backslashes and refuses ambiguous mixtures of control and broken
+escapes in one field. Never reinterpret already decoded strings as TeX.
+Keep the single-answer and duplicate-key checks at decision boundaries.
+
 For ordinary Assistant turns across profiles, `proof_routing.route_request`
 asks the selected model for a structured decision. The first call sets
 `think=False` when the model supports it and the current message has no images.
@@ -3570,7 +3604,11 @@ the remaining budget and prevents a single worker's reply from closing the
 turn before the Assistant accounts for the missing work.
 
 `Hub._routing_results` lists the run ID, skill, request and outcome of each
-earlier job in `earlier_results`. `ModeOrchestrator._attach_used` reads the
+earlier job in `earlier_results`. Both this list and `_routing_work` keep
+full requests. On allocation failure the router can point an exact duplicate
+at its copy in `prior_reference_excerpts` and check the size again. Only
+the routing input changes. Distinct oversized inputs still take the
+restricted context fallback. `ModeOrchestrator._attach_used` reads the
 runs named in `uses` when the decision is made. Python Lab requires every
 such result and receives its text separately from the approved objective.
 A writer may select the relevant part of a reviewed proof without changing

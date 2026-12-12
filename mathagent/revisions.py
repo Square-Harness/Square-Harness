@@ -138,9 +138,6 @@ def encode_as(text, original, name):
 
 # -- the working copy and its tools -------------------------------------------------------------------------------
 
-_NUMBERED = re.compile(r'^\d+: ', re.M)
-
-
 # Formats checked without running the code. A change that breaks a passing check is refused.
 PARSED_FORMATS = ('py', 'json')
 
@@ -332,14 +329,9 @@ class Draft:
             raise ValueError('Give a nonempty old_text and a new_text')
         old_text, new_text = old_text.replace('\r\n', '\n'), new_text.replace('\r\n', '\n')
         count = self.text.count(old_text)
-        if not count and _NUMBERED.match(old_text):
-            # The line numbers of read_document were copied with the passage.
-            old_text = _NUMBERED.sub('', old_text)
-            new_text = _NUMBERED.sub('', new_text) if _NUMBERED.match(new_text) else new_text
-            count = self.text.count(old_text) if old_text else 0
         if not count:
             raise ValueError('old_text does not appear in the working copy. Read the passage again with read_document '
-                             'and copy it exactly, with its spaces and line breaks.')
+                             'and copy it exactly, omitting only the line numbers added by the tool.')
         if count > 1 and not replace_all:
             raise ValueError(f'old_text appears {count} times. Include more of the surrounding text so that it appears '
                              'once, or set replace_all to change every occurrence.')

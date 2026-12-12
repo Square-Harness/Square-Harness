@@ -20,10 +20,10 @@ from pathlib import Path
 from .agent import AgentError
 from .assistant_budget import AssistantBudget
 from .backends import ToolCallError
-from .call_policy import CallContextError, allocate_call
+from .call_policy import CallContextError, allocate_call, wire_output_cap
 from .deepinfra import generation_attempts
 from .ledger import MAX_FILE_BYTES, _atomic_write, _directory, _read
-from .investigation_writing import ProgressiveAnswer, exact_review, writer_output_limit
+from .investigation_writing import ProgressiveAnswer, exact_review, fit_excerpts, writer_output_limit
 from .orchestrator import Orchestrator, WorkerInterrupted
 from .prompts import with_notebook_evidence
 from .refcheck import EVIDENCE
@@ -377,6 +377,9 @@ def report(state):
         return inv['reason']
     target = inv.get('target')
     lines = ['## Investigation report', '', inv.get('reason', 'Investigation finished.')]
+    if any(d.get('partial_evidence') for d in inv.get('decisions', ())):
+        lines += ['', 'A planning decision could not use every finding in full. '
+                      'Some records were unavailable or too long for the planning call.']
     if inv.get('synthesis'):
         lines += ['', '### Research answer', '']
         late = _uncovered(inv)
@@ -596,7 +599,7 @@ class Investigation(Orchestrator):
             history.append({'role': 'assistant', 'content': self.state['answer']})
         return history
 
-    def _controller_call(self, policy, messages, tools, cap, required=None, *, input_cap=None, funds=None):
+    def _controller_call(self, policy, messages, tools, cap, required=None, *, input_cap=None, funds=None, on_overflow=None):
         agent = self.agent
         if funds is not None:
             agent = copy.copy(agent)
@@ -615,10 +618,25 @@ class Investigation(Orchestrator):
         if min(cap, client.remaining_tokens) < 128:
             raise AssistantBudget('The investigation has used up its output budget for planning.')
         cap = min(cap, int(client.remaining_tokens)) if math.isfinite(client.remaining_tokens) else cap
-        payload, allocation = allocate_call(client, payload, cap, explicit_cap=getattr(self.agent, 'document_output_cap', None))
         available_input = min(getattr(client, 'remaining_input_tokens', math.inf), input_cap if input_cap is not None else math.inf)
-        if allocation['input_tokens'] > available_input:
-            raise CallContextError('The planning request of this investigation is longer than its input allowance.', allocation)
+
+        def allocate(request):
+            fitted, info = allocate_call(client, request, cap, explicit_cap=getattr(agent, 'document_output_cap', None))
+            if info['input_tokens'] > available_input:
+                raise CallContextError('The planning request of this investigation is longer than its input allowance.', info)
+            return fitted, info
+
+        try:
+            payload, allocation = allocate(payload)
+        except CallContextError as exc:
+            info = exc.details
+            if on_overflow is None or (info['explicit_cap'] is not None
+                                       and info['explicit_cap'] < info['minimum_output_tokens']):
+                raise
+            payload, allocation = on_overflow(payload, allocate, available_input, info)
+        # The stream guard counts both answer and reasoning text. The meter
+        # separately reserves the actual tokens under the shared budget lock.
+        stream_cap = min(wire_output_cap(client, payload), allocation['available_output_tokens'], client.remaining_tokens)
         # Optional decisions overlap independent workers. Stream transport updates
         # its working state per chunk. Publish only coherent snapshots to the shared
         # parent, without holding its lock while waiting for an inference slot.
@@ -636,7 +654,7 @@ class Investigation(Orchestrator):
             with generation_attempts(client, self.emit, replay=False) as attempts:
                 for attempt in attempts:
                     with attempt:
-                        return stream._stream(payload, output_char_limit=4 * cap + 4096)
+                        return stream._stream(payload, output_char_limit=4 * stream_cap + 4096)
         finally:
             publish(stream.state)
 
@@ -945,13 +963,42 @@ class Investigation(Orchestrator):
             for key in eligible:
                 slots[key].update(status='skipped', reason='Model requested early stop: ' + stop)
 
-    def _decide(self, policy, facts, tool, *, funds=None):
+    def _decide(self, policy, facts, tool, *, funds=None, receipt=None):
         name = tool['function']['name']
-        message = {'role': 'user', 'content': json.dumps(facts, ensure_ascii=False)}
+
+        def message(value):
+            return {'role': 'user', 'content': json.dumps(value, ensure_ascii=False)}
+
+        rows = facts.get('evidence')
+        if receipt is not None and (any(r.get('full_record_available') is False for r in rows or ())
+                                    or any(not body for body in facts.get('new_evidence', {}).values())):
+            with self._state_lock:
+                receipt['partial_evidence'] = True
+
+        def excerpts(payload, allocate, available, full):
+            # One decision is funded. Retry only its preflight, keeping the complete
+            # question, hypotheses, plan and native statuses in every candidate input.
+            with self._state_lock:
+                receipt['partial_evidence'] = True
+            fields = [r['finding'] for r in rows] if rows is not None else list(facts['new_evidence'].values())
+
+            def fit(parts):
+                if rows is not None:
+                    subset = {**facts, 'evidence': [{**r, 'finding': part} for r, part in zip(rows, parts)]}
+                else:
+                    subset = {**facts, 'new_evidence': dict(zip(facts['new_evidence'], parts))}
+                try:
+                    return allocate({**payload, 'messages': [payload['messages'][0], message(subset)]})
+                except CallContextError as exc:
+                    return None, exc.details
+
+            return fit_excerpts(fields, fit, available, full=full)
+
         control = self.inv.get('control_call', {'tokens': CONTROL_OUTPUT, 'input_tokens': CONTROL_INPUT})
         cap = control['tokens'] if funds is None else writer_output_limit(self.agent)
-        response, warning = self._controller_call(policy, [message], [tool], cap, name, funds=funds,
-                                                  input_cap=(funds or control)['input_tokens'])
+        response, warning = self._controller_call(policy, [message(facts)], [tool], cap, name, funds=funds,
+                                                  input_cap=(funds or control)['input_tokens'],
+                                                  on_overflow=excerpts if receipt is not None else None)
         calls = response.get('tool_calls', [])
         if warning or len(calls) != 1 or calls[0].get('function', {}).get('name') != name:
             raise ValueError(warning or 'The controller did not return the requested decision.')
@@ -982,14 +1029,15 @@ class Investigation(Orchestrator):
                 for dep in self._predecessors(task):
                     slot = slots[dep]
                     try:
-                        body = evidence_excerpt(self.root, slot, store, self.chat_id)
+                        body = evidence_excerpt(self.root, slot, store, self.chat_id, complete=True)
                     except (OSError, ValueError, LookupError):
                         body = ''
                     evidence.append({'mode': slot['mode'], 'status': slot.get('native_status', slot['status']),
-                                     'finding': body or slot.get('lead_excerpt') or slot.get('reason') or ''})
+                                     'finding': body or slot.get('lead_excerpt') or slot.get('reason') or '',
+                                     **({} if body else {'full_record_available': False})})
                 facts = {'target': self.inv['target']['statement'], 'request': self.inv['query'],
                          'task': task, 'evidence': evidence}
-                chosen = self._decide(CASE_POLICY, facts, SELECT_CASE)
+                chosen = self._decide(CASE_POLICY, facts, SELECT_CASE, receipt=receipt)
                 _validate_case(chosen, self.inv['target']['statement'])
                 if _normalized_statement(chosen['statement']) in used | reserved:
                     raise ValueError('This proposed case belongs to another Proof slot.')
@@ -1117,9 +1165,10 @@ class Investigation(Orchestrator):
         try:
             from .gui import store
             from .investigation_writing import evidence_excerpt
-            facts['new_evidence'] = {k: evidence_excerpt(self.root, slots[k], store, self.chat_id) for k in sorted(fresh)}
+            facts['new_evidence'] = {k: evidence_excerpt(self.root, slots[k], store, self.chat_id, complete=True)
+                                     for k in sorted(fresh)}
             tool = _follow_up_tool(inv['plan']['follow_up_modes'], completed)
-            decision = self._decide(FOLLOW_UP_POLICY, facts, tool, funds=funds)
+            decision = self._decide(FOLLOW_UP_POLICY, facts, tool, funds=funds, receipt=receipt)
             self._check_cancel()
             with self._state_lock:
                 extended = self._append_follow_up(decision, fresh, limit)

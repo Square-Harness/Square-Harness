@@ -727,7 +727,9 @@ refused with a short message and the buttons redraw to the current state.
   **Queued**, and is read as soon as that reply ends; it then takes its place after
   that reply, with its own answer below it. If you ask about a paper and then queue
   a different paper, the earlier question still refers to the first paper. While
-  work runs, the empty box says you can still chat.
+  work runs, the empty box says you can still chat. When you refer to an
+  earlier or running job, the Assistant can use the whole request to tell
+  apart jobs that start with the same words.
 - **Ask the Assistant about Square Harness** ("what can you do?", "how does the
   review work?", "what happens to my files?"): it reads the matching section of
   this guide and answers from it. A message that calls a skill with `@` is not
@@ -1411,7 +1413,10 @@ output, input and working time. The plan can contain multiple Proof tasks, and
 independent tasks can run together when the model server supports it.
 Proof waits for the preceding steps listed in its plan. When the plan calls
 for a special case, the controller selects a precise statement from the evidence
-or uses the case proposed in the plan. A change in hypotheses gets its own statement and hash. Numerical
+or uses the case proposed in the plan. When choosing a case or planning
+a follow-up, it reads the full findings when they fit. The report flags
+decisions made with only part of the evidence. A change in hypotheses gets
+its own statement and hash. Numerical
 experiments are available through Explore when the numerical sandbox is enabled.
 An investigation that explicitly asks for prior literature includes a
 reference check or literature review in its plan.
@@ -1797,7 +1802,10 @@ The review kinds work on a proof you paste, or on a manuscript you attach
   When an attached proof is written in prose, the checker can locate its
   statement and argument by line before running the same verification passes.
   A new Proof Check uses the High profile. Its verifier passes examine distinct
-  aspects of the proof, and a fresh call rechecks each alleged error. The verdict is *no issue found*, *issues found* or
+  aspects of the proof, and a fresh call rechecks each alleged error. Two
+  different objections on the same line are checked separately. Quotations
+  preserve signs and distinguish upper and lower case.
+  The verdict is *no issue found*, *issues found* or
   *uncertain*. A pass can remain uncertain even if it cannot isolate a single
   faulty line. Its explanation appears in the report. Each issue
   quotes the exact proof lines and comes with a suggested repair. The proof itself
@@ -2123,12 +2131,14 @@ How it works:
    before and after. A correction that would change a formula of your material is never
    made for you: it is put to you with both versions. Generated mathematics (an
    exercise, a solution, exam questions) is corrected when the check finds it
-   wrong, and checked again; once a check has passed over it, it no longer
-   counts as unchecked. The three kinds of checks are run in order as the job allows: first
-   fidelity and the required parts, then how the whole reads, then the
-   sentences. Every finding is kept with what became of it (fixed, set aside,
-   for you, its passage gone) and is not raised again. The writer answers each
-   one with an edit or a rebuttal, and a separate judge rules on both: an edit
+   wrong, and checked again. If a required proof is missing, editing a
+   different paragraph leaves the warning in place. A later check can
+   clear it by quoting the current draft and explaining how the proof was
+   restored. If there is no time or budget for that check, the warning stays.
+   As the job allows, the checks cover fidelity and the required parts,
+   then how the whole reads, then the sentences. The report records what
+   became of each finding. The writer can propose an edit or a rebuttal,
+   and a separate judge rules on both. An edit
    is kept only if the passage is better (partly better: kept, and the finding
    stays open with what remains), an upheld rebuttal closes the finding, and a
    rejected one is put to you in the report. A finding left without an answer
@@ -2394,9 +2404,10 @@ old version); the Assistant asks which file only when different documents could
 be meant. Any text format can be revised: code, LaTeX, data and settings,
 Markdown and plain text.
 
-The worker edits a working copy of the file and changes only what you asked
-for; the rest of the file is kept as it is, with its encoding and each line's
-own ending. A file whose bytes cannot be read in its encoding is refused at
+The worker edits a working copy of the file. The passage to replace must
+match the copy, including any numbers at the start of a line. If it does
+not match, the worker can reread the file and try again. The rest of the
+file keeps its encoding and each line's own ending. A file whose bytes cannot be read in its encoding is refused at
 once, with a request to save it as UTF-8. The worker cannot run code: for a
 bug it traces the behaviour you report by hand, and says so when it does not
 find the cause. For a visual change to a LaTeX file (redraw a figure, fix the

@@ -293,15 +293,16 @@ CONFIRM_SCHEMA = {
         'suggestion': {'type': 'string'},
     },
 }
-CONFIRM_POLICY = """Another reviewer alleges the issue below in a proof. Decide independently whether it is real; do not defer
-to the allegation, and do not invent a new objection. valid: the step is wrong (give the failed implication, a
-calculation or a counterexample, kind invalid_inference) or it needs an argument that is missing and not standard
-(name the exact unmet obligation, kind missing_justification). rejected: the step is correct as written or follows
-from the hypotheses, the statements shown or standard facts; give the short derivation. undecided: you cannot
-decide. If the allegation gives a counterexample, check it against every hypothesis yourself and say if it is wrong
-(the step may still be wrong for another reason). severity, when valid: major when the result as stated is false or
-its proof needs a new idea or an extra hypothesis; minor when an expert can fill the gap or the intended meaning is
-clear from the context. In suggestion, say how to repair the step when it is valid."""
+CONFIRM_POLICY = """Decide independently whether the specific objection below is valid. Identify which assertion,
+implication or missing justification it challenges. Assess only that point. A separate error in the same quote,
+line or proof has no bearing on this verdict. Do not invent a new objection or substitute a different one.
+Use valid if the challenged inference fails (give a calculation, failed implication or counterexample, kind
+invalid_inference) or needs a nonstandard argument that is missing (name the obligation, kind missing_justification).
+Use rejected if the challenged point is correct as written or follows from the hypotheses, the statements shown
+or standard facts. Give the short derivation. Use undecided if you cannot decide.
+Check any proposed counterexample against every hypothesis. If it fails, independently test the same assertion.
+For a valid objection, use major when the result as stated is false or the proof needs a new idea or hypothesis.
+Use minor when an expert can fill the gap or the intended meaning is clear. Suggest how to repair that point."""
 
 
 def confirm_prompt(issue, packet):

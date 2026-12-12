@@ -27,7 +27,8 @@ from .agent import ActivityOnly, AgentError
 from .api_profiles import HOSTED_PROFILES
 from .assistant_budget import AssistantBudget
 from .backends import MeasuredStreamCancellation, RepetitionLoop, ToolCallError
-from .call_policy import CallContextError, REPETITION_RECOVERY, allocate_call, fit_replay, prefer_different_upstream
+from .call_policy import (CallContextError, REPETITION_RECOVERY, allocate_call, fit_replay, prefer_different_upstream,
+                          wire_output_cap)
 from .deepinfra import DeepInfraGenerationError, generation_attempts, rejected_before_inference
 from .router import (CODE_SCOPE, DELIVERABLE_SCOPE, EFFORTS, LEGACY_EFFORTS, JOB_MODES, PUBLIC_WEB_SCOPE, TASK_SCHEMA, WRITING_SCOPE,
                      WORKER_SUCCESS, effort_for, previous_web_context, previous_web_objective)
@@ -1865,7 +1866,7 @@ class Orchestrator:
                 warning = 'The model stream ended without a completion event; displayed text is unfinished.'
             elif any(type(stats.get(key)) is not int or stats[key] < 0 for key in ('eval_count', 'prompt_eval_count')):
                 warning = 'The model did not supply valid token usage; this response is unfinished.'
-            elif stats['eval_count'] > payload['options']['num_predict']:
+            elif stats['eval_count'] > wire_output_cap(self.agent.client, payload):
                 warning = 'The model exceeded its output allowance; this response is unfinished.'
             elif stats.get('done_reason') == 'length':
                 warning = 'Generation hit its output limit; displayed text is unfinished.'

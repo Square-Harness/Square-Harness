@@ -8,7 +8,7 @@ user before anything runs: it is a suggestion, never a permission, and it
 cannot change network, Python or file-access settings. A message may ask for
 several separate jobs; each becomes its own suggestion with a suggested effort.
 """
-from .jsonutil import loads, repair_latex
+from .jsonutil import loads
 import json
 import re
 from .model_limits import DEFAULT_TEMPERATURE, output_limit
@@ -357,7 +357,7 @@ FALLBACK_QUESTION = ('Should I prove a statement, check a proof, explain a resul
 def clarify(message, files=(), question='', reason=''):
     """A suggestion that asks one question instead of starting anything."""
     return {'mode': 'clarify', 'request': message, 'files': list(files), 'effort': 'high',
-            'reason': reason, 'question': repair_latex((question or '').strip()) or FALLBACK_QUESTION}
+            'reason': reason, 'question': (question or '').strip() or FALLBACK_QUESTION}
 
 
 def _task(value, message, files):
@@ -366,10 +366,10 @@ def _task(value, message, files):
     mode = 'referee' if value['mode'] == 'detailed_review' else value['mode']  # the former name of the review
     return {
         'mode': mode,
-        'request': repair_latex(request.strip() or message),
+        'request': request.strip() or message,
         'files': list(dict.fromkeys([*files, *proposed])),
         'effort': 'high',
-        'reason': repair_latex(str(value.get('reason') or '')),
+        'reason': str(value.get('reason') or ''),
         'question': '',
     }
 

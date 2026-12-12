@@ -1469,75 +1469,75 @@ class ReviewBase(ResearchRunner):
                 'claimed': value.get('verdict') == 'issues_found' and not concrete}
 
     def _locate(self, issue, source_id, allowed):
-        """'exact' or 'approximate' when the quote is at the cited lines (moved there if it is elsewhere in the proof), else 'no'."""
+        """Keep a literal quote or a spacing variant at the cited lines. Move only a unique literal quote."""
         lines = self._lines(source_id)
-        quote = _fold(issue['quote'])
-        words = _words(issue['quote'])
-
-        def found(a, b, pad):
-            window = '\n'.join(lines[max(0, a - 1 - pad):min(len(lines), b + pad)])
-            if quote and len(quote) >= 4 and quote in _fold(window):
+        quote = issue['quote'].strip()
+        if not quote:
+            return 'no'
+        a, b = issue['start_line'], issue['end_line']
+        if 1 <= a <= b <= len(lines) and all(n in allowed for n in range(a, b + 1)):
+            window = '\n'.join(lines[a - 1:b])
+            if quote in window:
                 return 'exact'
-            if words:
-                present = set(_words(window))
-                if sum(w in present for w in words) >= max(2, .6 * len(words)):
-                    return 'approximate'
-            return None
+            if ' '.join(quote.split()) in ' '.join(window.split()):
+                return 'approximate'
 
-        if issue['start_line'] in allowed or issue['end_line'] in allowed:
-            hit = found(issue['start_line'], issue['end_line'], 1)
-            if hit:
-                return hit
-        # A miscounted line: move the issue to the line that holds its exact quote. A loose word match
-        # elsewhere could land on another step, so it never moves an issue.
-        for n in sorted(allowed):
-            if found(n, n, 0) == 'exact':
-                issue['start_line'] = issue['end_line'] = n
-                return 'exact'
-        return 'no'
+        # A miscounted line can be corrected inside the reviewed passage. Never bridge unread ranges.
+        match = None
+        for start, end in _ranges(allowed):
+            passage = '\n'.join(lines[start - 1:end])
+            pos = passage.find(quote)
+            if pos < 0:
+                continue
+            if match is not None or passage.rfind(quote) != pos:
+                return 'no'
+            match = start + passage.count('\n', 0, pos)
+        if match is None:
+            return 'no'
+        issue['start_line'], issue['end_line'] = match, match + quote.count('\n')
+        return 'exact'
 
     def _clusters(self, unit_id):
-        """Merge the issues of all usable passes on a unit by overlapping lines."""
-        items = []
+        """Only identical objections share a confirmation. Several problems can coexist on one line."""
+        groups = {}
         for key in sorted(self.state['checks']):
             check = self.state['checks'][key]
             if check.get('unit') != unit_id or not check.get('usable'):
                 continue
             for issue in check['issues']:
-                items.append(dict(issue, pass_key=key, lens=check.get('lens')))
-        located = [i for i in items if i['located'] != 'no']
-        clusters = []
-        # Independent passes that point at overlapping lines describe one issue; two issues of the same pass
-        # are two issues, however close.
-        for issue in sorted(located, key=lambda i: (i['start_line'], i['end_line'])):
-            for cluster in clusters:
-                if (issue['start_line'] <= cluster['end_line'] and issue['end_line'] >= cluster['start_line']
-                        and issue['pass_key'].split('.')[0] not in {i['pass_key'].split('.')[0] for i in cluster['items']}):
-                    cluster['items'].append(issue)
-                    cluster['start_line'] = min(cluster['start_line'], issue['start_line'])
-                    cluster['end_line'] = max(cluster['end_line'], issue['end_line'])
-                    break
-            else:
-                clusters.append({'start_line': issue['start_line'], 'end_line': issue['end_line'], 'items': [issue]})
-        for issue in items:
-            if issue['located'] == 'no':
-                clusters.append({'start_line': issue['start_line'], 'end_line': issue['end_line'], 'items': [issue], 'unlocated': True})
+                identity = (issue['located'] == 'no', issue['start_line'], issue['end_line'], issue['kind'],
+                            issue['quote'], issue['evidence'], issue['suggestion'])
+                groups.setdefault(identity, []).append(dict(issue, pass_key=key, lens=check.get('lens')))
+
+        def saved(key):
+            return any(key in (self.state.get(field) or {}) for field in
+                       ('confirms', 'legacy_confirms', 'adjudications', 'minor_checks'))
+
         out = []
-        for cluster in clusters:
-            best = max(cluster['items'], key=lambda i: (RANK[i['kind']], i['located'] == 'exact', i.get('severity') == 'major', len(i['evidence'])))
-            kind = best['kind']
-            entry = {'unit': unit_id, 'start_line': cluster['start_line'], 'end_line': cluster['end_line'],
-                     'kind': kind, 'quote': best['quote'], 'evidence': best['evidence'], 'suggestion': best['suggestion'],
-                     'passes': len({i['pass_key'].split('.')[0] for i in cluster['items']}), 'lenses': sorted({i['lens'] for i in cluster['items'] if i['lens']}),
-                     'located': best['located'], 'unlocated': bool(cluster.get('unlocated'))}
-            if any('severity' in i for i in cluster['items']):
-                entry['severity'] = 'major' if any(i.get('severity') == 'major' for i in cluster['items']) else 'minor'
+        for identity in sorted(groups, key=lambda group: group[:3]):
+            items = groups[identity]
+            loose, a, b, kind, quote, evidence, suggestion = identity
+            entry = {'unit': unit_id, 'start_line': a, 'end_line': b, 'kind': kind,
+                     'quote': quote, 'evidence': evidence, 'suggestion': suggestion,
+                     'passes': len({i['pass_key'].split('.')[0] for i in items}),
+                     'lenses': sorted({i['lens'] for i in items if i['lens']}),
+                     'located': 'exact' if any(i['located'] == 'exact' for i in items) else items[0]['located'],
+                     'unlocated': loose}
+            if any('severity' in i for i in items):
+                entry['severity'] = 'major' if any(i.get('severity') == 'major' for i in items) else 'minor'
                 # The consequence of the gravest report; checks saved before effects existed had a severity only.
-                effects = [i.get('effect') or ('breaks_proof' if i.get('severity') == 'major' else 'gap') for i in cluster['items']]
+                effects = [i.get('effect') or ('breaks_proof' if i.get('severity') == 'major' else 'gap') for i in items]
                 entry['effect'] = max(effects, key=_effect_rank)
-            entry['key'] = f'{unit_id}:L{entry["start_line"]}-L{entry["end_line"]}:{kind}'
-            if entry['unlocated'] or any(e['key'] == entry['key'] for e in out):
-                entry['key'] += ':' + hashlib.sha256((entry['quote'] + entry['evidence']).encode()).hexdigest()[:12]
+            base = f'{unit_id}:L{a}-L{b}:{kind}'
+            entry['key'] = base + ':' + hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+            # Older decisions used line numbers and kind. Never give one objection another's verdict.
+            if not saved(entry['key']):
+                legacy = base
+                if loose or not saved(base):
+                    legacy += ':' + hashlib.sha256((quote + evidence).encode()).hexdigest()[:12]
+                if saved(legacy) and sum(u == loose and k == kind and a <= x <= y <= b
+                                         for u, x, y, k, *_ in groups) == 1:
+                    entry['key'] = legacy
             out.append(entry)
         return out
 

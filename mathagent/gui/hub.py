@@ -4584,7 +4584,7 @@ class Hub:
             found.append({'run': record.get('id'), 'mode': record.get('skill'),
                           'skill': store.ROUTE_NAMES.get(record.get('skill'), record.get('skill') or 'Work'),
                           'state': 'blocked' if record.get('reason') == 'prerequisite_failed' else record.get('state'),
-                          'request': ((action or {}).get('request') or record.get('request') or '')[:300]})
+                          'request': (action or {}).get('request') or record.get('request') or ''})
         return found or None
 
     def _routing_results(self, chat):
@@ -4597,7 +4597,7 @@ class Hub:
             result = record.get('result') if isinstance(record.get('result'), dict) else {}
             found.append({'run': record.get('id'), 'mode': record.get('skill'),
                           'skill': store.ROUTE_NAMES.get(record.get('skill'), record.get('skill') or 'Work'),
-                          'request': (record.get('request') or '')[:300],
+                          'request': record.get('request') or '',
                           'outcome': result.get('outcome') or result.get('status') or 'finished'})
         return found or None
 

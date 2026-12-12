@@ -2819,6 +2819,8 @@ FIDELITY_SCHEMA = _OBJECT({'issues': {'type': 'array', 'items': _OBJECT({
     'category': {'type': 'string', 'enum': ['changed', 'missing', 'added', 'composed', 'requirement']},
     'severity': _SEVERITY, 'line': _LINE, 'last_line': _LINE, 'quote': _TEXT, 'problem': _TEXT, 'fix': _TEXT,
     'fixable': {'type': 'string', 'enum': ['rewrite', 'needs_material', 'author']}})}})
+RECHECK_SCHEMA = _OBJECT({**FIDELITY_SCHEMA['properties'], 'resolved': {'type': 'array', 'items': _OBJECT({
+    'n': _LINE, 'quote': _TEXT, 'reason': _TEXT})}})
 STYLE_SCHEMA = _OBJECT({'items': {'type': 'array', 'items': _OBJECT({
     'rule': _TEXT, 'verdict': {'type': 'string', 'enum': ['pass', 'fail', 'not_applicable']}, 'severity': _SEVERITY,
     'line': _LINE, 'last_line': _LINE, 'quote': _TEXT, 'problem': _TEXT, 'instruction': _TEXT,
@@ -4149,6 +4151,8 @@ class WriteupRunner(ResearchRunner):
             self._check()
         elif phase == 'revise':
             self._revise()
+        elif phase in ('select', 'export') and self._retired_fidelity() and self._review_due(_digest(self.state['body'])):
+            self.state['phase'] = 'check'  # an older checkpoint closed this round by dropping an objection
         elif phase == 'select':
             self._select()
         elif phase == 'review':
@@ -6913,7 +6917,7 @@ class WriteupRunner(ResearchRunner):
             fail('G4', 'figures are missing (placeholders in the PDF)')
         if missing := self._missing_pieces():
             fail('G4', 'the material lacks what the document needs: ' + '; '.join(missing))
-        model = review['issues'] if review else []
+        model = review['issues'] if review else self._snapshot()
         serious = lambda layer: [i for i in model if i['layer'] == layer and i['severity'] in ('blocker', 'major')]
         if serious('fidelity'):
             # The count only: the report lists the places, in full.
@@ -7035,12 +7039,19 @@ class WriteupRunner(ResearchRunner):
                     'reads images)') + ': only the compile log was checked for frames that run off their slide.')
         return seen + ' Their mathematical content was not reviewed.'
 
+    def _retired_fidelity(self):
+        """Only older runners marked a fidelity finding gone on relocation. Recover the active draft alone."""
+        return [i for i in self.state.get('ledger') or [] if i['layer'] == 'fidelity' and i['status'] == 'gone'
+                and not self.state.get('outputs')]
+
     def _review_due(self, digest):
-        """A review is due once per round on a text that compiles: round r looks at what its focus covers, and the
-        round after the last revision only closes the ledger."""
-        return (bool((self.state.get('compile') or {}).get('ok')) and self._rounds() > 0
-                and self.state.get('selected') is None and not self._review_held()
-                and self.state.get('review_round', 0) not in (self.state.get('focus_done') or []))
+        """One review per round on a compiled text, including revalidation after the last revision."""
+        current = self.state.get('review_round', 0)
+        progress = self.state.get('review_progress') or {}
+        return (bool((self.state.get('compile') or {}).get('ok')) and self._rounds() > 0 and not self._review_held()
+                and (self.state.get('selected') is None and current not in (self.state.get('focus_done') or [])
+                     or progress.get('candidate') == digest and progress.get('round') == current
+                     or bool(self._retired_fidelity())))
 
     def _focus(self):
         """What this round's review looks for, from the large to the small: first what is wrong (fidelity, required
@@ -7057,21 +7068,21 @@ class WriteupRunner(ResearchRunner):
         return self.state.setdefault('ledger', [])
 
     def _relocate(self):
-        """The open findings placed in the current text by their quote; one whose passage no longer exists is
-        closed (the passage was rewritten by another fix)."""
+        """Relocate open findings. Losing the passage does not settle a fidelity objection."""
         body = self.state['body']
         sections = split_sections(body)
         for item in self._ledger():
             if item['status'] not in ('open', 'disputed'):
                 continue
             if item.get('whole'):
-                # A finding about the whole text holds for the text it was raised on.
-                if item['whole'] != _digest(body) and item['status'] == 'open':
+                if item['layer'] != 'fidelity' and item['whole'] != _digest(body) and item['status'] == 'open':
                     item.update(status='gone', revision='the text changed after it was raised')
                 continue
             where = locate(body, item['quote'])
             if where is None:
-                if item['status'] == 'open':
+                if item['layer'] == 'fidelity':
+                    item.update(lines=None, section=None)  # never edit at a stale location
+                elif item['status'] == 'open':
                     item.update(status='gone', revision='its passage was rewritten')
                 continue
             seen, section = 0, len(sections) - 1
@@ -7162,10 +7173,20 @@ class WriteupRunner(ResearchRunner):
         finding already raised, whatever became of it, is not raised again), and the record keeps what still stands."""
         current = self.state.get('review_round', 0)
         progress = self.state.get('review_progress')
+        retired = self._retired_fidelity()
+        for item in retired:
+            item.update(status='open', section=None, lines=None)
+        closed = current in (self.state.get('focus_done') or [])
         if not progress or progress['candidate'] != digest or progress.get('round') != current:
             self._relocate()
             progress = self.state['review_progress'] = {'candidate': digest, 'round': current,
-                                                        'tasks': self._review_tasks(), 'done': {}}
+                                                        'tasks': [] if closed else self._review_tasks(), 'done': {}}
+        prior = (self.state.get('reviews') or [{}])[-1]
+        changed = prior.get('candidate') != digest
+        if (changed or retired) and not any(t['kind'] == 'fidelity' for t in progress['tasks']):
+            if (any(i['layer'] == 'fidelity' and i['status'] == 'open' for i in self._ledger())
+                    or any(f['rule'] == 'composed' for f in self.state.get('checks') or [])):
+                progress['tasks'].insert(0, {'key': 'fidelity', 'kind': 'fidelity', 'recheck': True})
         pending = [task for task in progress['tasks'] if task['key'] not in progress['done']]
         if pending and self._affordable():
             progress['done'][pending[0]['key']] = self._review_task(pending[0])
@@ -7187,6 +7208,8 @@ class WriteupRunner(ResearchRunner):
                 return result['skipped']
             return 'cut short by its output limit; its complete issues were kept' if result.get('truncated') else 'done'
         layers = self.state.setdefault('layers', {})
+        if changed:
+            layers.pop('fidelity', None)
         layers.update({task['key']: layer(task['key']) for task in progress['tasks']})
         merged = {}
         for task in progress['tasks']:
@@ -7196,7 +7219,8 @@ class WriteupRunner(ResearchRunner):
         for rule, (kind, seen) in merged.items():
             verdict = 'fail' if 'fail' in seen else 'pass' if 'pass' in seen else 'not_applicable'
             checked[rule] = {'by': kind, 'round': current, 'candidate': digest, 'verdict': verdict}
-        self.state.setdefault('focus_done', []).append(current)
+        if not closed:
+            self.state.setdefault('focus_done', []).append(current)
         # 'calls': the review calls this round really made (a round whose tasks were all skipped made none).
         calls = sum(1 for task in progress['tasks'] if 'skipped' not in (progress['done'].get(task['key']) or {'skipped': ''}))
         self.state.setdefault('reviews', []).append({'candidate': digest, 'round': current, 'issues': self._snapshot(),
@@ -7277,7 +7301,7 @@ class WriteupRunner(ResearchRunner):
                     # Two independent readings of the material agree: the reviser may put the material's formula back.
                     asked[number - 1].update(fixable='rewrite', formula_ok=True)
             return {'issues': [], 'dropped': 0}
-        if task['kind'] == 'fidelity' and self._assembled_only():
+        if task['kind'] == 'fidelity' and self._assembled_only() and not task.get('recheck'):
             hunks = self.state['splice'].get('hunks') or []
             if not hunks:
                 return {'issues': [], 'dropped': 0}  # the author's texts, spliced unchanged
@@ -7297,6 +7321,19 @@ class WriteupRunner(ResearchRunner):
             material = self._whole_material()
             if len(material) + len(body) > room:
                 return {'skipped': 'not run: the material and the document do not fit in one call'}
+            pending = [i for i in self._ledger() if i['layer'] == 'fidelity' and i['status'] == 'open']
+            if task.get('recheck'):
+                settled = [f'- [{i["rule"]}] {i["problem"]} (previous passage: {i["quote"]})'
+                           for i in self._ledger() if i['layer'] == 'fidelity' and i['status'] != 'open']
+                already = ('\n\nDo not repeat these objections. Report distinct problems even in the same passage.\n'
+                           + '\n'.join(settled) if settled else '')
+            if pending:
+                already += ('\n\nOPEN FINDINGS ON THE PREVIOUS TEXT. Check each against the current body and material. '
+                           'In resolved list only findings fully addressed, giving their number n, a verbatim quote '
+                           'from the current body and the reason it resolves the finding. Omitted findings stay open. '
+                           'Report only new findings in issues.\n' + '\n'.join(
+                               f'{n}. [{i["rule"]}] {i["problem"]} (previous passage: {i["quote"]})'
+                               for n, i in enumerate(pending, 1)))
             given = ('USER REQUEST AND NOTES:\n' + material if self.state.get('inline_material') else
                      'USER REQUEST:\n' + self.state['goal'] + '\n\nMATERIAL:\n' + material)
             plan = self._outline_text()
@@ -7313,8 +7350,9 @@ class WriteupRunner(ResearchRunner):
                            + 'The user\'s request counts as material: a remark, a name, a work to cite or a text that it '
                              'gives or asks to include is not an added fact.\n\n'
                            + given + already + '\n\nDOCUMENT BODY (with line numbers):\n' + numbered(body))
-            answer = self._structured('fidelity', instruction, 8192, FIDELITY_SCHEMA, salvage='issues')
-            if answer is None:
+            answer = self._structured('fidelity', instruction, 8192, RECHECK_SCHEMA if pending else FIDELITY_SCHEMA,
+                                      salvage='issues')
+            if not answer or not isinstance(answer.get('issues'), list):
                 return {'skipped': 'not run: no usable answer'}
             records = [self._issue('fidelity', 'F-' + item.get('category', 'changed'), item) for item in answer.get('issues') or []
                        if isinstance(item, dict)]
@@ -7322,6 +7360,17 @@ class WriteupRunner(ResearchRunner):
                 # A summary's labelled assessment of its material is allowed; the checker may not count it as unfaithful.
                 records = [r for r in records if not (r and r['rule'] in ('F-added', 'F-changed', 'F-requirement')
                                                       and 'assessment (not in the material)' in r['quote'].lower())]
+            if pending and not answer.get('truncated') and isinstance(answer.get('resolved'), list):
+                text = normal(without_comments(body))
+                standing = {r['id'] for r in records if r}
+                for entry in answer['resolved']:
+                    if not isinstance(entry, dict):
+                        continue
+                    n, quote, reason = entry.get('n'), entry.get('quote'), entry.get('reason')
+                    if (type(n) is int and 1 <= n <= len(pending) and pending[n - 1]['id'] not in standing
+                            and isinstance(reason, str) and reason.strip()
+                            and isinstance(quote, str) and normal(quote) and normal(quote) in text):
+                        pending[n - 1].update(status='fixed', revision=reason, evidence=quote)
         elif task['kind'] == 'style':
             sections = split_sections(body)
             group = [i for i in task['sections'] if i < len(sections)]
@@ -7414,6 +7463,13 @@ class WriteupRunner(ResearchRunner):
             return None
         return answer if isinstance(answer, dict) else None
 
+    def _fidelity_id(self, legacy, quote, problem):
+        """Two objections can cite the same passage. Keep existing checkpoint IDs for exact repeats."""
+        if any(i['id'] == legacy and normal(i['quote']) == normal(quote) and normal(i['problem']) == normal(problem)
+               for i in self._ledger()):
+            return legacy
+        return legacy + '|' + _digest(normal(quote) + '\n' + normal(problem))
+
     def _issue(self, layer, rule, item):
         """A model's issue as the controller keeps it, or None when its quote is not in the body. The model's own
         category and verdict are not used; a fix that brings a new formula into the author's material is the
@@ -7460,11 +7516,13 @@ class WriteupRunner(ResearchRunner):
         elif fix.strip() and set(formulas(fix)) - set(formulas(quote)):
             fixable = 'formula'  # new mathematics in the author's material: for the author
         severity = item.get('severity') if item.get('severity') in SEVERITIES else 'major'
+        problem = ' '.join(str(item.get('problem') or '').split())
+        ident = f'{layer}|{rule}|{section}|{normal(quote)[:80]}'
         return {'layer': layer, 'rule': rule, 'severity': severity, 'section': section, 'quote': quote[:500],
-                'problem': ' '.join(str(item.get('problem') or '').split())[:600],
+                'problem': problem[:600],
                 'instruction': ' '.join(str(item.get('instruction') or ('Replace it by: ' + fix if fix.strip() else '')).split())[:600],
                 'fix': fix[:600], 'fixable': fixable, 'lines': list(where) if where else None,
-                'id': f'{layer}|{rule}|{section}|{normal(quote)[:80]}'}
+                'id': self._fidelity_id(ident, quote, problem) if layer == 'fidelity' else ident}
 
     @staticmethod
     def _whole_text_issue(layer, rule, item):
@@ -7475,15 +7533,15 @@ class WriteupRunner(ResearchRunner):
         return severity == 'blocker' or (layer == 'fidelity' and rule in ('F-requirement', 'F-missing') and severity == 'major')
 
     def _whole_issue(self, layer, rule, item):
-        """A finding about the text as a whole (no passage): kept against this version of the text only. It is not
-        revised line by line (no section), and it closes when the text changes; the next review reads the new text."""
+        """A finding without a passage records its original version. Only a review can settle a fidelity finding."""
         digest = _digest(self.state['body'])
-        problem = ' '.join(str(item.get('problem') or '').split())[:600]
+        problem = ' '.join(str(item.get('problem') or '').split())
+        ident = f'{layer}|{rule}|whole|{digest[:12]}|{normal(problem)[:60]}'
         severity = item.get('severity') if item.get('severity') in SEVERITIES else 'major'
         return {'layer': layer, 'rule': rule, 'severity': severity, 'section': None, 'quote': '', 'whole': digest,
-                'problem': problem, 'instruction': ' '.join(str(item.get('instruction') or '').split())[:600],
+                'problem': problem[:600], 'instruction': ' '.join(str(item.get('instruction') or '').split())[:600],
                 'fix': '', 'fixable': 'needs_material' if item.get('fixable') == 'needs_material' else 'author',
-                'lines': None, 'id': f'{layer}|{rule}|whole|{digest[:12]}|{normal(problem)[:60]}'}
+                'lines': None, 'id': self._fidelity_id(ident, '', problem) if layer == 'fidelity' else ident}
 
     def _source_issues(self):
         """The source checker's findings as review issues (FIDELITY numbers are only signals)."""
@@ -7798,6 +7856,9 @@ class WriteupRunner(ResearchRunner):
         applied = 0
         for edit in proposed:  # still from the end of the section
             verdict = ruled.get(('edit', edit['issue']['id']))
+            if verdict is None and edit['issue']['layer'] == 'fidelity':
+                outcomes[edit['issue']['id']] = {'result': 'refused', 'reason': 'no ruling on the fidelity edit'}
+                continue
             if verdict and verdict['verdict'] == 'reject':
                 outcomes[edit['issue']['id']] = {'result': 'refused', 'reason': 'the judge kept the passage: ' + verdict['reason'][:200]}
                 continue
@@ -7915,7 +7976,8 @@ class WriteupRunner(ResearchRunner):
     def _judge(self, issues, proposed, outcomes, lines):
         """An independent ruling on each edit that passed the guard (is the passage better, and the finding fixed?)
         and on each rebuttal (does the finding stand?). {('edit' | 'rebuttal', finding id): {verdict, reason}};
-        without a usable answer the edits stand on the guard alone and the rebuttals go to the author."""
+        without a usable answer fidelity edits wait for a ruling, other edits stand on the guard alone
+        and rebuttals go to the author."""
         items = [('edit', e['issue'], f'EDIT\nFINDING [{e["issue"]["rule"]}]: {e["issue"]["problem"]}\nASKED: {e["issue"]["instruction"]}'
                   f'\nBEFORE:\n{e["old"]}\nAFTER:\n{e["new"]}') for e in proposed]
         for issue in issues:
