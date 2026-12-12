@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Kimi uses low reasoning for the first text routing decision and simple proof
+  target checks. It keeps your selected reasoning level when resolving dependencies
+  that need closer inspection, correcting a plan, or doing the requested work.
+
 - Fixed a freeze during literature review when a source excerpt ends partway
   through a TeX formula. The fix also applies to saved reviews on resume.
 - **Reply** to a passage of the Assistant's replies: select it and a Reply button appears. In its bubble, Enter

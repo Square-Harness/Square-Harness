@@ -45,6 +45,8 @@ class ModelChoice:
     # Some first-party models control their own sampling.
     provider_sampling: bool = False
     automatic_routing: bool = False
+    # A model that must reason can opt into a lighter first classification.
+    quick_route_effort: str | None = None
     # Shown beside the model in the interface's menu: who makes it and where, and a short comment on how it
     # does in Square Harness at present. `caution` marks a comment the user should read before choosing it.
     origin: str = ''
@@ -80,7 +82,7 @@ MODEL_CHOICES = {
                         'wafer/mxfp4', 'primalabs/mxfp4', 'pareto-inference/mxfp4', 'modal/mxfp4',
                         'baseten/fp8', 'doubleword/mxfp4'),
                        ('fp8', 'bf16', 'mxfp4', 'unknown'), '2', '10', automatic_routing=True,
-                       reasoning_efforts=('low', 'high', 'max'),
+                       reasoning_efforts=('low', 'high', 'max'), quick_route_effort='low',
                        origin='Moonshot AI, China', note='The most capable, and the most expensive.'),
 }
 
@@ -182,6 +184,10 @@ class OpenRouter(DeepInfra):
     def always_reasons(self, model):
         choice = MODEL_CHOICES.get(model)
         return choice is not None and 'none' not in choice.reasoning_efforts
+
+    def quick_route_effort(self, model):
+        choice = MODEL_CHOICES.get(model)
+        return choice.quick_route_effort if choice else None
 
     def wire_output_cap(self, payload, cap):
         """The cap _payload sends for this call (call_policy.wire_output_cap)."""
