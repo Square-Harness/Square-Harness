@@ -6,7 +6,7 @@
 `check(document, body_line, log, material, kind)` returns findings `{category, line, rule, message, excerpt}`:
 
 - BLOCKER: the text cannot go into a paper as it is (a LaTeX error, an unresolved reference, a TODO, a draft
-  notice, an equation number typed by hand, text that talks about its source, generated mathematics between
+  notice, an equation number typed by hand, generated mathematics between
   % BEGIN COMPOSED and % END COMPOSED that the review has not checked, an exam's points that are missing or do
   not add up to the total asked for);
 - MATH: mathematics typeset wrongly ($$, Unicode symbols, ASCII relations, operators in italics, words
@@ -57,8 +57,6 @@ _UNICODE_MATH = '≤≥→⇒⇔←↦∞∈∉×·≠≈≡∑∏∫∂∇∀�
 _HAND_HEADING = (r'\\textbf\{\s*(?:Theorem|Lemma|Proposition|Corollary|Definition|Remark|Proof|Exercise|Example|Claim'
                  r'|Question|Part|Th[ée]or[èe]me|Lemme|Preuve|D[ée]monstration|Exercice|D[ée]finition|Remarque|Partie'
                  r'|Aufgabe|Frage|Domanda|Pregunta)\b')
-_SOURCE_TALK = re.compile(r"\b(?:the|these|those|your|author's|user's|original) (?:rough |draft |source )?"
-                          r'(?:notes|source|material|draft|conversation|transcript)\b|\bthe (?:user|author) (?:asks?|writes?|says?|notes?)\b', re.I)
 _DRAFT_NOTICE = re.compile(r'Points to check before using this draft|\bthis is a draft\b|\b(?:preliminary|rough) draft\b', re.I)
 _OVERFULL = re.compile(r'Overfull \\hbox \(([\d.]+)pt too wide\) (?:(?:in paragraph|in alignment) at lines (\d+)--\d+'
                        r'|detected at line (\d+)|has occurred while \\output is active)')
@@ -155,10 +153,6 @@ def check(document, body_line, log='', material='', kind=None, points_total=None
         add('BLOCKER', 'draft-notice', 'draft notice printed in the text', around(prose, m, 0, 0), m.start())
     for m in _HAND_NUMBER.finditer(prose):
         add('BLOCKER', 'hand-number', 'equation number typed by hand (label the formula and use \\eqref)', m.group(0), m.start())
-    if kind != 'summary':
-        for m in _SOURCE_TALK.finditer(prose):
-            add('BLOCKER', 'source-talk', 'the text talks about its source instead of stating the mathematics',
-                around(prose, m, 0, 40), m.start())
 
     # -- generated mathematics (checked by the review, not by the source checker) and an exam's points
     begins = list(re.finditer(r'(?<!\\)%\s*BEGIN COMPOSED\b[^\n]*', text))

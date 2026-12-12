@@ -248,6 +248,8 @@ class OpenRouter(DeepInfra):
             # 65,536, and cut the answer in half of the calls at 1,024. The guards of every reasoning call
             # apply: repetition, stalls, time and the job's allowance.
             room = choice.context_tokens - self._byte_bound(payload, data) - CONTEXT_MARGIN
+            if room < choice.output_tokens and not getattr(self, 'image_refs', None):
+                room = choice.context_tokens - self._estimated_prompt(payload, data) - CONTEXT_MARGIN
             data['max_tokens'] = max(data['max_tokens'], min(choice.output_tokens, room))
         if '_sh_output_limit' in payload:
             data['max_tokens'] = min(data['max_tokens'], payload['_sh_output_limit'])

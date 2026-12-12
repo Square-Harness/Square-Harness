@@ -9,7 +9,7 @@ const digestLine = /^SHA-256 [0-9a-f]{64}$/m
 const uuid = '[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}'
 const recordId = new RegExp('^([A-Z])-(' + uuid + '|exp-\\d{8}-\\d{6}-[a-z0-9]+)(?:\\.\\d+)? \\| (.+?) \\| (?:Task|Recorded task|Recorded request): (.*)$')
 const jobEnd = new RegExp(' · job (' + uuid + ')$')
-const reportTask = /^- \*\*(t[1-8]) · (explore|check|literature|prove|quick_review) · ([a-z_]+)\*\* — (.*)$/
+const reportTask = /^- \*\*(t[1-9][0-9]*) · (explore|check|literature|prove|quick_review) · ([a-z_]+)\*\* — (.*)$/
 export type Finding = { kind: string; job: string; label: string; qualifiers: string[]; summary: string }
 export type ReportStep = { id: string; mode: RouteMode; state: string; objective: string; claim: string; job: string; evidence: Finding[]; notes: string[]; excerpt: string }
 

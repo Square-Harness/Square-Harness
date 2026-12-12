@@ -37,6 +37,7 @@ from .tools import ENCODING_NAMES, decode_text, result_budget
 from .arxiv_source import SourceArchiveError, assemble_source_manuscript, extract_source, is_source_archive
 
 BACKEND_VERSION = 'literature-v1'
+CATALOG_PAGE = 100  # maximum supported search page
 EXA_SEARCH = 'https://mcp.exa.ai/mcp?tools=web_search_advanced_exa'
 QUOTA_HOSTS = {'api.semanticscholar.org': 'semantic_scholar', 'api.crossref.org': 'crossref',
                'api.zbmath.org': 'zbmath', 'export.arxiv.org': 'arxiv', 'arxiv.org': 'arxiv',
@@ -358,26 +359,46 @@ LABEL_WORDS = r'(?:theorem|thm|lemma|proposition|prop|corollary|cor|remark)'
 
 def place_number(locator):
     """The checkable part of a locator: '9.26' in 'Theorem 9.26', 'A' or 'B.2' in 'Theorem A' or 'Lemma B.2'.
-    A theorem-like label wins over a section number; single numbers are too common to check. Identifiers
+    A bare integer is ambiguous. Keep its explicit label so it must also occur in the evidence. Identifiers
     ('Zbl 0276.60013', a DOI, an arXiv number) are not places."""
     text = re.sub(r'\b(?:zbl|mr|doi|arxiv)\b\.?:?\s*\S+|\b10\.\d{4,9}/\S+|\b\d{4}\.\d{4,5}(?:v\d+)?\b', ' ',
                   str(locator or ''), flags=re.I)
     named = re.findall(r'(?<![A-Za-z])(?i:' + LABEL_WORDS + r')\.?\s*(\d+(?:\.\d+)+[a-z]?|[A-Z](?:\.\d+)*(?![\w]|\.\d))', text)
-    found = named or re.findall(r'\d+(?:\.\d+)+[a-z]?', text)
-    return found[0] if found else None
+    if named:
+        return named[0]
+    # Single-part and non-English labels must be quoted, including their heading.
+    # Do not let an unrelated bare number in prose, a date or an equation validate them.
+    label = re.fullmatch(r'([^\W\d_]+)\.?\s+(\d+[a-z]?|[A-Z])\.?', text.strip())
+    if label:
+        return ' '.join(label.groups())
+    found = re.search(r'\d+(?:\.\d+)+[a-z]?', text)
+    return found.group() if found else None
 
 
 def _num(number):
+    if ' ' in number:
+        word, value = number.split()
+        return r'(?<!\w)(?i:' + re.escape(word) + r')\.?\s+(?-i:' + re.escape(value) + r')(?!\w|\.\d)'
     if number[:1].isalpha():  # a lettered label: the capital itself, never a word that starts with it
         return r'(?<![\w.])(?-i:' + re.escape(number) + r')(?![\w]|\.\d)'
-    return r'(?<![\d.])' + re.escape(number) + r'(?![\d])'
+    return r'(?<![\d.])' + re.escape(number) + r'(?!\w|\.\d)'
 
 
 def has_place(text, number):
     """Whether the text names this place. A lettered label counts only after a theorem word:
     'Theorem A', not the article 'A' or 'Appendix A'."""
-    label = LABEL_WORDS + r'\.?\s*' if number[:1].isalpha() else ''
+    label = LABEL_WORDS + r'\.?\s*' if number[:1].isalpha() and ' ' not in number else ''
     return bool(number) and re.search(label + _num(number), text or '', re.I) is not None
+
+
+def _title_identity(text):
+    """Compare complete Unicode titles across punctuation and line breaks."""
+    # Preserve operators and signed quantities even when the words match.
+    return ' '.join(re.findall(r'[^\W_]+|[^\w\s.,;:!?“”"‘’]', _fold(text)))
+
+
+def _contains_title(registered, text):
+    return bool(registered) and f' {registered} ' in f' {_title_identity(text)} '
 
 
 TITLE_STOP = {'theory', 'equations', 'equation', 'introduction', 'methods', 'problems', 'applications', 'second',
@@ -437,10 +458,14 @@ def bibliography_entry(lines, key):
     return ''
 
 
+def _named_place(number):
+    return ('' if ' ' in number else PLACE_WORDS + r'\.?\s*') + _num(number)
+
+
 def cited_keys(text, number, surname, keys=()):
     """The bibliography keys under which the text cites this number."""
     found = [key for key, place in keyed_citations(text, keys) if has_place(place, number)]
-    match = re.search(PLACE_WORDS + r'\.?\s*' + _num(number) + r'\s*(?:of|in)\s*\[([^\]]{1,12})\]', text, re.I)
+    match = re.search(_named_place(number) + r'\s*(?:of|in)\s*\[([^\]]{1,12})\]', text, re.I)
     if match and match.group(1).strip() in keys:
         found.append(match.group(1).strip())
     return list(dict.fromkeys(found))
@@ -452,7 +477,7 @@ def keyed_citations(text, keys):
     for bracket in re.findall(r'\[([^\[\]]{1,120})\]', text):
         for part in bracket.split(';'):
             key, comma, place = part.partition(',')
-            if comma and key.strip() in keys and re.search(r'\d|' + LABEL_WORDS + r'\.?\s*[A-Z]\b', place, re.I):
+            if comma and key.strip() in keys and (place_number(place) or re.search(r'\d', place)):
                 found.append((key.strip(), ' '.join(place.split())[:60]))
     return found
 
@@ -470,7 +495,6 @@ def cites_place(text, number, surname, keys=()):
     """Whether the text cites the author's work at this number (not merely an equation (9.26))."""
     if not number:
         return False
-    n = _num(number)
     if any(has_place(place, number) for _, place in keyed_citations(text, keys)):
         return True
     for bracket in re.findall(r'\[([^\[\]]{1,120})\]', text):
@@ -478,15 +502,15 @@ def cites_place(text, number, surname, keys=()):
             key, comma, place = part.partition(',')
             if comma and has_place(place, number):
                 return key.strip() in keys
-    if re.search(PLACE_WORDS + r'\.?\s*' + n + r'\s*(?:of|in)\s*\[([^\]]{1,12})\]', text, re.I):
-        key = re.search(PLACE_WORDS + r'\.?\s*' + n + r'\s*(?:of|in)\s*\[([^\]]{1,12})\]', text, re.I).group(1).strip()
+    if re.search(_named_place(number) + r'\s*(?:of|in)\s*\[([^\]]{1,12})\]', text, re.I):
+        key = re.search(_named_place(number) + r'\s*(?:of|in)\s*\[([^\]]{1,12})\]', text, re.I).group(1).strip()
         return key in keys
     if keys or not surname:
         return False  # the paper's own keys for this work were known and none cites this place
     # Without keys: the surname as a whole word ("Stein", not "Einstein"), with the place next to it.
     folded = _fold(text)
     for match in re.finditer(r'(?<![a-z])' + re.escape(_fold(surname)) + r'(?![a-z])', folded):
-        if re.search(PLACE_WORDS + r'\.?\s*\(?' + _num(_fold(number)), folded[max(0, match.start() - 150):match.end() + 150], re.I):
+        if re.search(_named_place(_fold(number)), folded[max(0, match.start() - 150):match.end() + 150], re.I):
             return True
     return False
 
@@ -842,8 +866,12 @@ class LiteratureTools:
                     '(OpenCitations and Crossref reference lists) and are about the topic, opens their arXiv versions and '
                     'returns the exact lines that cite the requested place, or the places cited if no number was given. '
                     'Give the title: it identifies the work '
-                    '(not the author\'s other works). Also returns the bibliography entry.' + offline,
-                    {'author': string, 'locator': string, 'topic': string, 'title': string, 'offset': integer, 'limit': integer}, ['author']),
+                    '(not the author\'s other works). Use next_offset for more quotes from these papers, '
+                    'or use search_source and next_search_offset as search_offset with offset reset to scan more papers. '
+                    'Choose chain for Crossref citations, topic for direct arXiv search. Auto tries the chain first. '
+                    'Each source has its own cursor. search_limit controls the number of topic records per page.' + offline,
+                    {'author': string, 'locator': string, 'topic': string, 'title': string, 'offset': integer, 'limit': integer,
+                     'search_offset': integer, 'search_source': string, 'search_limit': integer}, ['author']),
             _schema('lookup_identifier', 'Registry record of one DOI (Crossref, else the DOI registry) or arXiv ID (arXiv API: '
                     'title, authors, journal reference, comments, latest version, withdrawal notice). found=false means the '
                     'registry has no such identifier. One request; use it before a topic search when an identifier is given.' + offline,
@@ -1040,8 +1068,8 @@ class LiteratureTools:
 
     def search_papers(self, query, provider='arxiv', limit=5, sort='relevance', offset=0):
         query = self._query(query, limit)
-        if limit > 100:
-            raise LiteratureError('Catalog search pages accept up to 100 results')
+        if limit > CATALOG_PAGE:
+            raise LiteratureError(f'Catalog search pages accept up to {CATALOG_PAGE} results')
         if provider not in PROVIDERS:
             raise LiteratureError('Unknown provider; choose ' + ', '.join(PROVIDERS))
         if sort not in ('relevance', 'newest') or sort == 'newest' and provider != 'arxiv':
@@ -1491,7 +1519,9 @@ class LiteratureTools:
         for title in titles:
             words = [w for w in re.findall(r'[A-Za-z]{4,}', re.sub(r'\$.*?\$', ' ', str(title)))
                      if w.lower() not in TITLE_STOP and w.lower() not in ('with', 'from', 'that', 'this', 'into')][:4]
-            if len(words) < 2:
+            if not words:
+                words = re.findall(r'[^\W_]+', str(title))
+            if not words:
                 continue
             group = '(' + ' AND '.join('ti:' + w for w in words) + ')'
             if groups and len(' OR '.join(groups + [group])) > 900:
@@ -1517,19 +1547,18 @@ class LiteratureTools:
             results.update((r['identifier'], r) for r in hits)
         return list(results.values())
 
-    def _chain(self, surname, title, topic):
+    def _chain(self, surname, title, topic, search_offset=0):
         """Papers that cite the work and are about the topic, with an arXiv version (no full-text search).
 
         The work's DOI comes from Crossref; who cites it from OpenCitations and from the reference lists of
         Crossref's papers on the topic; their arXiv versions from one grouped title search."""
         info = {'work_dois': [], 'citing_known': 0, 'topic_papers': 0, 'topic_citing': 0, 'on_arxiv': 0}
-        words, name = title_words(title), _fold(surname)
+        name = re.compile(r'(?<!\w)' + re.escape(_fold(surname)) + r'(?!\w)')
         if title:
-            def fits(r):
-                found = set(title_words(r.get('title')))
-                return (words and len(set(words) & found) >= max(1, (len(words) + 1) // 2)
-                        and name in _fold(' '.join(r.get('authors') or [])))
-            info['work_dois'] = [r['doi'] for r in self.crossref(query=f'{title} {surname}', limit=6) if r.get('doi') and fits(r)]
+            # Search hints do not establish identity. Follow exact records only.
+            info['work_dois'] = [r['doi'] for r in self.crossref(query=f'{title} {surname}', limit=CATALOG_PAGE)
+                                 if r.get('doi') and _title_identity(r.get('title')) == _title_identity(title)
+                                 and any(name.search(_fold(a)) for a in r.get('authors') or [])]
         citing = set()
         for doi in info['work_dois']:
             try:
@@ -1542,39 +1571,36 @@ class LiteratureTools:
         def cites(r):
             if r.get('doi') in citing or works & set(r.get('references') or []):
                 return True
-            return any(name in _fold(t) and (not words or any(w in _fold(t) for w in words)) for t in r.get('reference_texts') or [])
-        papers, chosen = [], []
-        for offset in (0, 100, 200):  # further pages when the first holds too few citing papers
-            page = self.crossref(query=topic or title or surname, limit=100, texts=True, offset=offset)
-            papers += page
-            chosen += [r for r in page if cites(r)]
-            if len(page) < 100:
-                break
+            return any(name.search(_fold(t)) and (not title or _contains_title(_title_identity(title), t))
+                       for t in r.get('reference_texts') or [])
+        papers = self.crossref(query=topic or title or surname, limit=CATALOG_PAGE, texts=True, offset=search_offset)
         info['topic_papers'] = len(papers)
-        # Crossref's relevance order, recent papers first (likelier to have an arXiv version with HTML).
-        chosen.sort(key=lambda r: not (str(r.get('year') or '').isdigit() and int(r['year']) >= 2010))
+        info['next_search_offset'] = search_offset + len(papers) if len(papers) == CATALOG_PAGE else None
+        chosen = [r for r in papers if cites(r)]
         info['topic_citing'] = len(chosen)
         found = self.arxiv_by_titles([r['title'] for r in chosen]) if chosen else []
-        hits = []
-        for r in chosen:
-            mine = set(re.findall(r'[a-z]{4,}', _fold(re.sub(r'\$.*?\$', ' ', r['title']))))
-            for a in found:
-                theirs = set(re.findall(r'[a-z]{4,}', _fold(re.sub(r'\$.*?\$', ' ', a['title']))))
-                if mine and len(mine & theirs) / len(mine | theirs) >= 0.6:
-                    hits.append({'arxiv_id': a['identifier'][6:], 'title': r['title'], 'year': r.get('year'), 'doi': r.get('doi')})
-                    break
+        # Use the actual arXiv metadata, never attach another work's DOI by word overlap.
+        # The reader must still find the citation in the opened document.
+        titles = {_title_identity(r.get('title')) for r in chosen} - {''}
+        dois = {str(r['doi']).casefold() for r in chosen if r.get('doi')}
+        hits = [{**r, 'arxiv_id': r['identifier'][6:]} for r in found
+                if _title_identity(r.get('title')) in titles or str(r.get('doi') or '').casefold() in dois]
         info['on_arxiv'] = len(hits)
         return hits, info
 
-    def find_quotes(self, author, locator='', topic='', title='', offset=0, limit=None):
+    def find_quotes(self, author, locator='', topic='', title='', offset=0, limit=None, search_offset=0,
+                    search_source='auto', search_limit=None):
         """Find papers that cite the work, open them, and read the lines that cite it.
 
         The citation chain: papers citing the work (OpenCitations, Crossref reference lists) and about the topic,
         read through their arXiv versions. Failing that, papers on the topic from arXiv."""
-        if not isinstance(author, str) or not re.fullmatch(r"[^\W\d_][\w'\-. ]{1,60}", author.strip()):
+        if not isinstance(author, str) or not author.strip() or not all(
+                c.isalpha() or c in " ’'-." for c in author.strip()) or not any(c.isalpha() for c in author):
             raise LiteratureError('Give the author\'s surname, e.g. "Brezis"')
         if type(offset) is not int or offset < 0 or (limit is not None and (type(limit) is not int or limit < 1)):
             raise LiteratureError('Give a nonnegative quote offset and a positive limit', code='invalid_arguments')
+        if type(search_offset) is not int or search_offset < 0:
+            raise LiteratureError('Give a nonnegative search offset', code='invalid_arguments')
         surname = author.strip().split()[-1]
         locator = locator.strip() if isinstance(locator, str) else ''
         topic = ' '.join(topic.split()) if isinstance(topic, str) else ''
@@ -1584,16 +1610,24 @@ class LiteratureTools:
         if not number and not topic:
             raise LiteratureError('Give a numbered locator (e.g. "Theorem 9.26") or a topic phrase')
         hits, chain, searched = [], None, ''
-        if topic or title:
+        if search_source not in ('auto', 'topic', 'chain'):
+            raise LiteratureError('Choose auto, topic or chain for search_source', code='invalid_arguments')
+        if search_source != 'topic' and (topic or title):
             try:
-                hits, chain = self._chain(surname, title, topic)
+                hits, chain = self._chain(surname, title, topic, search_offset)
             except LiteratureError as exc:  # e.g. Crossref unreachable: fall through to the last resort
                 hits, chain = [], {'error': str(exc)[:200]}
             searched = 'citation chain: papers citing the work on the topic, via arXiv'
-        if not hits:
+        following = (chain or {}).get('next_search_offset')
+        source = 'chain'
+        if search_source == 'topic' or (search_source == 'auto' and not hits):
+            source = 'topic'
             # Last resort: papers on the topic, scanned for citations of the work.
             searched = 'arXiv topic search'
-            hits = [{**h, 'arxiv_id': h['identifier'][6:]} for h in self.search_papers(topic or surname, 'arxiv', 6)['results']]
+            options = {} if search_limit is None else {'limit': search_limit}
+            page = self.search_papers(topic or surname, 'arxiv', offset=search_offset, **options)
+            hits = [{**h, 'arxiv_id': h['identifier'][6:]} for h in page['results']]
+            following = page.get('next_offset')
         quotes, opened, failures = [], [], 0
         # Prefer the primary arXiv text when its citation brackets are available.
         seen_quotes = 0
@@ -1658,6 +1692,7 @@ class LiteratureTools:
                     more = True
                     break
         return {'author': surname, 'searched_with': searched, 'number': number,
+                'search_source': source, 'search_offset': search_offset, 'next_search_offset': following,
                 **({'citation_chain': chain} if chain else {}), 'papers_found': len(hits), 'papers_opened': opened,
                 'unreadable_papers': failures, 'quotes': quotes, 'offset': offset,
                 'next_offset': offset + len(quotes) if more else None,
@@ -2082,11 +2117,8 @@ class LiteratureTools:
         except LiteratureError:
             return  # the registry could not be asked: nothing to compare with
         expected = records[0].get('title') if records else ''
-        words = {w for w in re.findall(r'[a-z]{4,}', _fold(expected))} - {'with', 'from', 'that', 'this', 'their', 'into', 'some', 'remarks'}
-        if len(words) < 2:
-            return
-        page = set(re.findall(r'[a-z]{4,}', _fold(title + '\n' + '\n'.join(text.splitlines()[:600]))))
-        if len(words & page) < .6 * len(words):
+        registered = _title_identity(expected)
+        if registered and not (_contains_title(registered, title) or _contains_title(registered, text)):
             raise LiteratureError(f'The page this DOI leads to ({source_url}) does not show the work: Crossref registers it as '
                                   f'"{expected[:200]}", which the page never names (a journal or issue page?). '
                                   'Open the PDF or an arXiv version of the paper instead.', code='landing_page_mismatch')

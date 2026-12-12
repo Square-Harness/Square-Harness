@@ -8,7 +8,8 @@ import re
 
 from .jsonutil import loads
 
-_TITLE_STOPWORDS = frozenset({'a', 'an', 'the', 'of', 'to', 'on', 'in', 'and', 'for', 'with'})
+from .bibcheck import title_key
+from .literature import CATALOG_PAGE
 
 
 class StandardReferenceSearch:
@@ -16,10 +17,10 @@ class StandardReferenceSearch:
         return (
             'Find useful scholarly references for the exact question and its reference conversation. '
             'Retain the stated hypotheses. A source requiring stronger assumptions covers only that narrower setting. '
-            'Suggest up to three genuinely plausible alternatives, articles or books as appropriate. '
+            'Suggest genuinely plausible alternatives, articles or books as appropriate. '
             'If the user asks for an article, prefer original papers; if a book, prefer a suitable text. '
             'For a broad classical topic a book is useful. For a specialized theorem an original article '
-            'may be better. State the scope sought and 2-4 short public search phrases. '
+            'may be better. State the scope sought and short public search phrases. '
             'Never invent authors, titles or dates: leave uncertain fields empty or return no candidates; '
             'the controller can discover records by topic. For a book, put in locator only the chapter or '
             'section where you think the result is treated (e.g. "Chapter 3, Section 3.5"), even when you are '
@@ -29,10 +30,10 @@ class StandardReferenceSearch:
             'Do not confuse a journal review of a book with the book itself. '
             'An exact bibliographic record will be located and a separate pass will assess its suitability. '
             'Use public mathematical topic words in keywords, never private manuscript text. '
-            'Provide search_queries with two alternative complete short public queries, each containing '
+            'Provide search_queries with alternative complete short public queries, each containing '
             'the main topic and essential setting. Use common terminology variants, including grammatical '
             'variants where useful, keeping the mathematical meaning of the core term. '
-            'Keep each query to 4-8 words. Use the requested topic and essential setting; '
+            'Use the requested topic and essential setting; '
             'omit additional methods, hypotheses or conclusions not present in the question.')
 
     def _standard_step(self, phase):
@@ -49,25 +50,19 @@ class StandardReferenceSearch:
     def _standard_kind(self):
         return self.state.get('standard_kind', 'any')
 
-    def _standard_eligible(self, record, candidate=None):
-        kind = str(record.get('type') or '').casefold()
-        if not record.get('title') or not record.get('authors') or not record.get('identifier'):
-            return False
-        author = self.state.get('standard_author')
-        if author:
-            from .refcheck import _fold
-            words = set(re.findall(r'\w+', _fold(author)))
-            if not any(words <= set(re.findall(r'\w+', _fold(name))) for name in record['authors']):
-                return False
-        wanted = self._standard_kind()
-        if wanted == 'any' and candidate:
-            wanted = candidate.get('source_type', 'unknown')
-        if wanted == 'book':
-            return kind in ('book', 'monograph', 'reference-book', 'edited-book', 'book / book article')
-        if wanted == 'article':
-            return ('article' in kind or 'arxiv' in str(record.get('identifier')).casefold() or
-                    kind in ('preprint', 'posted-content')) and 'book' not in kind
-        return kind != 'book-review'
+    @staticmethod
+    def _standard_eligible(record):
+        """Require a citable registry record. Relevance, author variants and type belong to selection."""
+        return bool(record.get('title') and record.get('authors') and record.get('identifier'))
+
+    @staticmethod
+    def _recalled_identity(candidate, record):
+        from .refcheck import _fold, _surnames
+        def authors(row):
+            return {_fold(name) for name in _surnames(row.get('authors'))}
+        return (bool(candidate.get('title') and authors(candidate))
+                and title_key(candidate['title']) == title_key(record['title'])
+                and authors(candidate) == authors(record))
 
     def _standard_health(self):
         failed = self.state.setdefault('standard_provider_errors', {})
@@ -84,12 +79,14 @@ class StandardReferenceSearch:
                     failed[provider] = error
         return failed
 
-    def _standard_queue(self, provider, query, label):
+    def _standard_queue(self, provider, query, label, *, offset=0):
         if not self.literature or not query.strip() or provider in self._standard_health():
             return False
         if self._requests() >= self.state['settings']['max_requests'] or self._out_of_time(1):
             return False
-        arguments = {'provider': provider, 'query': query, 'limit': 8 if label == 'standard_discover' else 5}
+        arguments = {'provider': provider, 'query': query, 'limit': CATALOG_PAGE}
+        if offset:
+            arguments['offset'] = offset
         if provider == 'arxiv' and self.state.get('standard_author'):
             arguments['sort'] = 'newest'
         fresh = self._fresh([{'function': {'name': 'search_papers', 'arguments': arguments}}], label)
@@ -104,17 +101,10 @@ class StandardReferenceSearch:
         s = self.state
         pool = s.setdefault('standard_pool', [])
         archive = s.setdefault('standard_record_archive', [])
-        from .refcheck import _fold, _surnames
-        def identity(value):
-            title = tuple(re.findall(r'\w+', _fold(value.get('title'))))
-            authors = tuple(sorted(_fold(name) for name in _surnames(value.get('authors'))))
-            return title, authors
-        def doi(value):
-            return str(value.get('doi') or (str(value.get('identifier', ''))[4:]
-                       if str(value.get('identifier', '')).startswith('doi:') else '')).casefold()
+        from .refcheck import _same_registry_work
         for item in pool + archive:
             earlier = item['record']
-            if (identity(earlier) == identity(record) or doi(record) and doi(earlier) == doi(record)):
+            if (earlier.get('identifier') == record['identifier'] or _same_registry_work(earlier, record)):
                 provenance = item.setdefault('record_sources', [])
                 source = {'identifier': record.get('identifier'), 'url': record.get('url')}
                 if source not in provenance:
@@ -163,7 +153,7 @@ class StandardReferenceSearch:
                         self._standard_pool_add(fetched)
                     pooled.append(item['id'])
             record = self._record(candidate, evidence)
-            if record and self._standard_eligible(record, candidate):
+            if record and self._standard_eligible(record):
                 candidate['verdict'] = self._gate(index, {'level': 'located', 'locator': candidate['locator']})
                 self._standard_pool_add(record, index)
                 s['current'] += 1
@@ -180,15 +170,15 @@ class StandardReferenceSearch:
                 candidate['verdict'] = self._gate(index, {'level': 'located'})
                 s['current'] += 1
                 continue
-            short = ' '.join(re.findall(r'[^\W\d_]+', title)[:3])
             surname = names[0] if names else ''
             kind = self._standard_kind()
-            # An independent catalog handles outages, translated titles and books
-            # lacking a DOI. A bad recalled coauthor never constrains every query.
-            attempts = [('zbmath', 'au:' + surname + (' ti:' + title if title else '')),
-                        ('crossref', ' '.join((surname, title))),
-                        ('openlibrary' if kind != 'article' else 'zbmath',
-                         ' '.join((surname, short)) if kind != 'article' else 'ti:' + short)]
+            # Preserve the title across providers. A mistaken byline must not constrain every search.
+            attempts = [('zbmath', ('au:' + surname + ' ' if surname else '') + 'ti:' + title),
+                        ('crossref', ' '.join((surname, title)).strip())]
+            if kind != 'article':
+                attempts.append(('openlibrary', title))
+            if kind != 'book':
+                attempts.append(('arxiv', 'ti:"' + title.replace('"', ' ') + '"'))
             stage = candidate.get('standard_search_stage', 0)
             while stage < len(attempts):
                 provider, query = attempts[stage]
@@ -224,31 +214,22 @@ class StandardReferenceSearch:
                             record[field] = metadata[field]
                     self._standard_pool_add(record)
                 pooled.append(item['id'])
-        # Try terminology alternatives, then broaden a leading participle only
-        # for retrieval. Selection still uses every original human constraint.
+        if s.pop('standard_page_only', False):
+            s['phase'] = 'standard_select'
+            return
         kind = self._standard_kind()
         author = s.get('standard_author')
-        queries = s.get('standard_queries') or [' '.join(s.get('keywords', [])[:2]).strip()]
-        query = 'au:' + json.dumps(author, ensure_ascii=False) if author else queries[0]
-        alternate = queries[1] if len(queries) > 1 else query
-        words = query.split()
-        relaxed = alternate
-        if len(words) >= 5 and re.fullmatch(r'[A-Za-z]+(?:ed|ing)', words[0], re.I):
-            # Some title indexes do not stem even singular/plural nouns. This
-            # additional query broadens retrieval; human scope is never changed.
-            plural = {'domain': 'domains', 'boundary': 'boundaries', 'space': 'spaces',
-                      'operator': 'operators', 'equation': 'equations', 'process': 'processes'}
-            relaxed_words = words[1:]
-            relaxed_words[-1] = plural.get(relaxed_words[-1].casefold(), relaxed_words[-1])
-            relaxed = ' '.join(relaxed_words)
-        if not query:
-            s['phase'] = 'standard_select' if s.get('standard_pool') else 'answer'
-            return
-        attempts = ([('arxiv', query), ('zbmath', query)] if author else
-                    [('openlibrary', query), ('crossref', query), ('zbmath', query),
-                     ('openlibrary', alternate), ('crossref', alternate)] if kind == 'book' else
-                    [('crossref', query), ('zbmath', query), ('arxiv', query), ('crossref', alternate), ('crossref', relaxed)]
-                    + ([('openlibrary', query)] if kind == 'any' else []))
+        queries = s.get('standard_queries') or [' '.join(s.get('keywords', [])).strip()]
+        if author:
+            queries = ['au:' + json.dumps(author, ensure_ascii=False)]
+            providers = ('arxiv', 'zbmath')
+        else:
+            providers = ('crossref', 'zbmath', 'arxiv', 'openlibrary')
+            if kind == 'book':
+                providers = ('openlibrary', 'crossref', 'zbmath')
+            elif kind == 'article':
+                providers = ('crossref', 'zbmath', 'arxiv')
+        attempts = [(provider, query) for query in dict.fromkeys(queries) for provider in providers]
         stage = s.get('standard_discovery_stage', 0)
         while stage < len(attempts):
             provider, query = attempts[stage]
@@ -266,9 +247,23 @@ class StandardReferenceSearch:
             s['phase'] = 'answer'
             return
         from .literature import _digest
-        signature = _digest(json.dumps(sorted(
+        pages = {}
+        requested = [e['arguments'] for e in s['evidence'] if e['tool'] == 'search_papers']
+        for e in s['evidence']:
+            if e['tool'] != 'search_papers':
+                continue
+            try:
+                response = json.loads(e['result'])
+            except (TypeError, ValueError):
+                continue
+            args = e['arguments']
+            offset = response.get('next_offset') if isinstance(response, dict) else None
+            if (type(offset) is int and offset > args.get('offset', 0)
+                    and {**args, 'offset': offset} not in requested):
+                pages[e['id']] = {**args, 'offset': offset}
+        signature = _digest(json.dumps([pages, sorted(
             [(item['id'], item['record']) for item in pool + s.get('standard_record_archive', [])],
-            key=lambda item: item[0]), ensure_ascii=False, sort_keys=True))
+            key=lambda item: item[0])], ensure_ascii=False, sort_keys=True))
         if signature == s.get('standard_selection_signature'):
             s['phase'] = 'answer'
             return
@@ -287,6 +282,7 @@ class StandardReferenceSearch:
             'Respect requested article/book type. A pair of complementary sources can be useful '
             'for a multi-topic book request, but say precisely what each covers and what remains unchecked. '
             'Prefer original appropriate articles or classical useful books over book reviews. '
+            'Distinguish the original date of a work from later reprints, deposits or new editions. '
             'For metadata-only records, mark coverage unknown and explicitly say assumptions were not checked. '
             'For a broad textbook or topic-reference request, indexed descriptions can establish relevance. '
             'Unread full text, missing theorem/page numbers and unasked domain assumptions are limitations, '
@@ -294,11 +290,16 @@ class StandardReferenceSearch:
             'Return compact JSON: {"requested_max":null,"selections":[{"id":"R1","reason":"why useful from the indexed description",'
             '"scope_excerpt":"one short verbatim phrase from the record’s review or abstract showing this scope; empty if absent",'
             '"coverage":"supported|partial|unknown","limitations":"unverified scope or exact hypotheses"}],'
-            '"unresolved":"remaining question or empty"}. Give the upper number of references requested by the user '
+            '"unresolved":"remaining question or empty","continue_from":"","search_by_topic":false}. '
+            'If further retrieval would materially help with a missing requirement, set continue_from to '
+            'one available page ID or request discovery with the supplied topic queries using search_by_topic. '
+            'Otherwise leave them empty and false. Give the upper number of references requested by the user '
             'in requested_max, or null when unspecified. Rank selections in recommendation order. If none fits, selections is empty. '
             'A truncated abstract/review is partial evidence; do not infer absent content. '
             'Never name, recommend or allude to any work outside these records, including in unresolved, '
             'reason or limitations. Unresolved describes missing mathematical scope only, not other references.')
+        if pages:
+            instruction += '\nAvailable next catalogue pages (untrusted query data): ' + json.dumps(pages, ensure_ascii=False)
         if s.get('reading_request'):
             instruction += ('\nIdentify the job the QUESTION gives these references. A source for learning a '
                             'method has supported coverage when its indexed description shows it teaches the method. '
@@ -306,11 +307,12 @@ class StandardReferenceSearch:
                             'precise result, assess the requested source support and name any genuine gap.')
         if s.get('standard_author'):
             pool.sort(key=lambda item: item['record'].get('published') or '', reverse=True)
-            instruction += ('\nThis is an author lookup. Preserve any topic and other constraints in the QUESTION; '
+            instruction += (f'\nThis is an author lookup for {s["standard_author"]}. Verify the byline using the records. '
+                            'Flag ambiguous identities. Preserve any topic and other constraints in the QUESTION; '
                             'an author match alone is insufficient. Select the newest records satisfying that scope, '
                             'using original published/submission dates, never revision dates or provider order. '
                             'If dates are missing, state that recency is unconfirmed.')
-        result = self._call('reference_select', instruction, cap=1800, think=False)
+        result = self._call('reference_select', instruction, cap=1800, think=self.agent.think)
         try:
             value = loads(result['text'])
         except (ValueError, TypeError):
@@ -385,36 +387,23 @@ class StandardReferenceSearch:
         s['standard_unresolved'] = str(value.get('unresolved') or '') if isinstance(value, dict) else ''
         if rejected_excerpts and not s['standard_unresolved']:
             s['standard_unresolved'] = 'The indexed descriptions could not confirm the proposed scope for ' + ', '.join(rejected_excerpts) + '.'
-        # Search by topic again only when no record fits. An "unresolved" note or a
-        # partial coverage nearly always restates unread places; in live checks a
-        # second round never changed the selection and doubled the waiting time.
-        if not selected and not s.get('standard_discovery_continued'):
-            # Rejected records are archived (rediscovery restores their R identifiers),
-            # so the next selection judges what the topic search adds.
-            s['standard_discovery_continued'] = True
-            s.setdefault('standard_record_archive', []).extend(pool)
-            s['standard_pool'] = []
+        # Only the controller can construct a continuation from an actual registry page.
+        page_id = value.get('continue_from')
+        page = pages.get(page_id) if isinstance(page_id, str) else None
+        if page and self._standard_queue(page['provider'], page['query'], 'standard_discover', offset=page['offset']):
+            s['standard_page_only'] = True
+            s['phase'] = 'standard_discover'
+        elif not selected or value.get('search_by_topic') is True:
+            # Exhaustion of the actual query plan and the evidence signature stop repeated searches.
             s['phase'] = 'standard_discover'
         else:
             s['phase'] = 'answer'
 
     def _recalled_place(self, record):
-        """The recalled candidate for the same work, when it carries a remembered place.
-
-        The same authors and every content word of the recalled title must occur in the
-        record, so another edition or catalogue entry of that book keeps the place."""
-        from .refcheck import _fold, _surnames
-
-        def words(title):
-            return set(re.findall(r'[a-z0-9]+', _fold(title))) - _TITLE_STOPWORDS
-        names = {_fold(name) for name in _surnames(record.get('authors'))}
-        title = words(record.get('title'))
-        for candidate in self.state['candidates']:
-            expected = words(candidate.get('title'))
-            if (candidate.get('source') != 'bibliographic_discovery' and candidate.get('locator') and expected
-                    and expected <= title and {_fold(name) for name in _surnames(candidate['authors'])} <= names):
-                return candidate
-        return None
+        """A remembered place can follow its work, with the original edition still named."""
+        return next((candidate for candidate in self.state['candidates']
+                     if candidate.get('source') != 'bibliographic_discovery' and candidate.get('locator')
+                     and self._recalled_identity(candidate, record)), None)
 
     def _compose_standard(self):
         from .refcheck import describe, _fold

@@ -259,13 +259,16 @@ class OfficeTurn:
                                 'deliverable by artifact_id. PDF: select page (1-based), including local OCR for scans. '
                                 'Word: use offset to page through paragraphs and tables; the first page lists the placeholders '
                                 'of a template, wherever they are. Excel/CSV: use sheet, '
-                                'cell_range (A1 notation), and offset. Read the next offset when supplied.',
+                                'cell_range (A1 notation), and offset. If next_text_offset is supplied, use it as '
+                                'text_offset with the same selection to continue a large page. Then follow next_offset '
+                                'as offset, clearing text_offset.',
                                 {'path': string, 'artifact_id': string, 'page': int_type, 'sheet': string,
-                                 'cell_range': string, 'offset': int_type}))
+                                 'cell_range': string, 'offset': int_type, 'text_offset': int_type}))
         if self.can_create:
             tools.append(schema('create_office', 'Save a new downloadable Office deliverable for this turn. '
                                 'Use .xlsx with headers, rows, optional sum_columns (exact header names) and sheet. '
-                                'Provide only the original data rows. The writer appends a live SUM row for sum_columns. '
+                                'Provide only the original data rows. Strings are literal text, including formula syntax. '
+                                'The writer appends a live SUM row for sum_columns. '
                                 'Use .docx or .pdf with an attached template path and fields (exact names and values). '
                                 'To revise an earlier deliverable, provide previous_id: for XLSX supply changes to its '
                                 'data cells, add_rows to append data rows, or both (its other cells are kept); for DOCX '
@@ -347,7 +350,11 @@ class OfficeTurn:
             _regular(source)
         else:
             source, display = self._input(args['path'])
-        result = inspect_file(source, **selection, **page_for(getattr(self.workspace, 'result_chars', None)))
+        position = selection.pop('text_offset', 0)
+        if type(position) is not int or position < 0:
+            raise ValueError('text_offset must be a nonnegative integer.')
+        page_size = page_for(getattr(self.workspace, 'result_chars', None))
+        result = inspect_file(source, **selection, **page_size)
         if self.cancelled():
             raise KeyboardInterrupt
         if sources is not None and 'path' in args:
@@ -356,6 +363,34 @@ class OfficeTurn:
             self.remember(sources, display, page=page.get('number'),
                           sheet=sheet.get('name') if result['kind'] == 'xlsx' else None, range=sheet.get('range'))
         result['source'] = display
+        # Rows and paragraphs remain intact. Even one can exceed the tool allowance.
+        # Page the serialized selection without losing formula, location or sheet metadata.
+        if result['kind'] != 'pdf':
+            text = json.dumps(result, ensure_ascii=False)
+            if position >= len(text):
+                raise ValueError('The text offset is past the end of this page.')
+            budget = min(page_size['chars'], getattr(self.workspace, 'result_chars', None) or page_size['chars'])
+            if position or len(text) > budget:
+                def fragment(end):
+                    part = {'source': display, 'text_offset': position, 'page_json_fragment': text[position:end]}
+                    if end < len(text):
+                        part['next_text_offset'] = end
+                    elif 'next_offset' in result:
+                        part['next_offset'] = result['next_offset']
+                    return part
+
+                # Escape sequences and the continuation itself have to fit in the
+                # outer response too. Measure that response, preserving every character.
+                low, high = position, min(len(text), position + budget)
+                while low < high:
+                    end = (low + high + 1) // 2
+                    if len(json.dumps(fragment(end), ensure_ascii=False)) <= budget:
+                        low = end
+                    else:
+                        high = end - 1
+                if low == position:
+                    raise ValueError('The Office response budget cannot hold a page fragment.')
+                return fragment(low)
         return result
 
     def _create(self, args, turn_id, sources):

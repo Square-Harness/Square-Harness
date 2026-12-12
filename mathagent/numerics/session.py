@@ -110,6 +110,7 @@ class NumericsSession:
         self.result_chars = result_budget(None)
         self.runs = 0
         self.reached = {}  # Limits a run of this session ran into: a reason to approve a larger one.
+        self.readable_experiments = set() if routed else None
         self.web_data = None  # Pinned public text from this calculation's prerequisites only.
         self.web_inputs = None  # Its provenance, {key: url, page_id, kind, text_sha256, chars}, saved with each run.
         self.on_run_change = None
@@ -263,6 +264,8 @@ class NumericsSession:
         if hit:
             with self._lock:
                 self.reached[hit] = max(self.reached.get(hit, 0), getattr(limits, hit))
+        if self.readable_experiments is not None:
+            self.readable_experiments.add(record['id'])
         if self.on_record is not None:
             try:
                 self.on_record(record)
@@ -300,6 +303,8 @@ class NumericsSession:
         return value
 
     def read_experiment(self, experiment_id, part='summary', offset=0):
+        if self.readable_experiments is not None and experiment_id not in self.readable_experiments:
+            raise ValueError('This experiment does not belong to this calculation.')
         record = self.store.read_saved(experiment_id)
         if part == 'summary':
             value = {k: record.get(k) for k in ('id', 'created', 'skill', 'invocation', 'purpose', 'status', 'seed',

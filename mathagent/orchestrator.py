@@ -450,7 +450,7 @@ A talk is not the paper read aloud, and it does not tell the paper's whole story
 - its picture, planned here so that the writer only has to draw it. A picture shows what words cannot (the geometry of the setting, the shape of a function, a comparison that surprises); most main frames have one, but none is drawn to fill a frame. It is a figure of the document where one shows what the frame says (named by its number), otherwise a drawing specified exactly as in (3) (the shapes, what is shaded, the labels, the arrows; each thing labelled once, with the words and symbols of the frame's text), simple enough to be drawn in TikZ in twenty lines; a plot is the graph of a function the document gives, named with its formula. The picture of the setting may come back on a later frame with what that frame adds marked on it; any other figure appears once. Write "none" for the theorem frame, the conclusion and a frame whose point is a formula, a statement or a few numbers, and say then how the frame is laid out (the formula large in the middle with what it means under it, a small table, two cases side by side);
 - at most one displayed formula besides the theorem block, one that the document displays, as it writes it, or its special case;
 - its text as it will be written on the slide: besides the point, at most three short lines that support it, in the written style of a slide: fragments and short statements, not a paragraph and not the sentences of a speaker ("we ask", "let us", "now" are said, not written). Their form follows what they say and changes from frame to frame: a lead-in such as "Setting:" or "Goal:", a consequence after "so", a question asked as a question, a list for truly parallel items (on few frames). No line repeats what the picture, the formula or another line shows, and none only says that something depends on, governs or measures something without saying how. Plain words: no em dash or semicolon between phrases, no slogan, no empty label, no "not X but Y".
-Most links between frames are said by the speaker, not written on the slides. On the two to four frames where the story turns, the frame ends on the question the next one answers or on the consequence the next one uses, in one short line; no other frame ends on a line that leads to the next. No word is used on a frame before the frame that defines it. The last frame, headed "Conclusion", gives the one message of (2) and the reference of the presented document (its authors, title, identifier and year, each as the document prints it: one it does not print is a placeholder in square brackets, never supplied from memory), which the opening frames do not cite; with them, two or three short lines that recall what the talk showed (each result by its name, no new word or notation), the main picture of the talk shown again, and, in one line, the question the document itself leaves open, if it names one. No other headline is a word about the talk itself (such as "The message" or "Keep this one sentence"), and there is no frame on what the result does not cover. The conclusion needs none of the frames before it, so that the speaker can jump to it. The full statements, with all their hypotheses and constants, are listed after the storyboard as backup frames: at most four, one statement each.
+Most links between frames are said by the speaker, not written on the slides. On the two to four frames where the story turns, the frame ends on the question the next one answers or on the consequence the next one uses, in one short line; no other frame ends on a line that leads to the next. No word is used on a frame before the frame that defines it. The last frame, headed "Conclusion", gives the one message of (2) and the reference of the presented document (its authors, title, identifier and year, each as the document prints it: one it does not print is a placeholder in square brackets, never supplied from memory), which the opening frames do not cite; with them, two or three short lines that recall what the talk showed (each result by its name, no new word or notation), the main picture of the talk shown again, and, in one line, the question the document itself leaves open, if it names one. No other headline is a word about the talk itself (such as "The message" or "Keep this one sentence"), and there is no frame on what the result does not cover. The conclusion needs none of the frames before it, so that the speaker can jump to it. The full statements, with all their hypotheses and constants, are listed after the storyboard as backup frames, one statement each.
 
 (8) For the title frame: the authors and their institutions as the document gives them, and whatever the request says of the speaker, the event, the place and the date.
 
@@ -753,6 +753,20 @@ PROOF_HELD = ('{run} waits for the user: the proof it waited for was not validat
               'unchanged. Tell the user what the Proof found and that they can leave the file as it is, ask for the '
               'proof again, or ask to have what was found written in, marked as not reviewed. Start it only when '
               'they ask for that.')
+
+
+def calculation_context(action, context):
+    """The approved instruction and selected inputs are the entire routed worker packet, also on resume."""
+    files = action.get('files', [])
+    results = context.get('execution_results', [])
+    # A worker saved under policy 23 has an explicit text packet instead of
+    # individual input records. Never fall back to the surrounding conversation.
+    legacy = context.get('prerequisites')
+    if not results and 'uses' not in (action.get('execution_grant') or {}) and isinstance(legacy, str) and legacy:
+        results = [{'result': {'answer': legacy}}]
+    return {'query': action['request'], 'history': [], 'messages': [], 'files': list(files),
+            'images': [ref for ref in context.get('images', ()) if ref.get('name') in files],
+            'execution_results': results}
 
 
 class Orchestrator:
@@ -1127,23 +1141,17 @@ class Orchestrator:
             inherited = [name for name in inherited if not name.lower().endswith('.pdf')]
         return list(dict.fromkeys([*inherited, *explicit]))
 
+    @staticmethod
+    def _action_identity(action):
+        # The explanation for starting a worker is incidental. Its complete
+        # objective, inputs, destination and permissions are not.
+        return {k: v for k, v in action.items() if k != 'reason'}
+
     def _delegate_target(self, args):
-        from .source_tasks import _instruction_text
         files = self._worker_files(args)
-        text = _instruction_text(args.get('request', ''))
-        target = re.search(r'\b(theorem|theoreme|thm|lemma|lemme|lem|proposition|corollary|corollaire)\s*[:.]?\s*(\d+(?:\.\d+)*|[a-z])\b', text)
-        label = re.search(r'\\(?:ref|eqref)\{([^}]+)\}', args.get('request', ''))
-        if not files and target is None and label is None:
-            return None
-        canonical = None
-        if target:
-            kind = {'theoreme': 'theorem', 'thm': 'theorem', 'lemme': 'lemma', 'lem': 'lemma',
-                    'corollaire': 'corollary'}.get(target[1], target[1])
-            canonical = kind + ':' + target[2]
-        elif label:
-            canonical = 'label:' + label[1]
-        return hashlib.sha256(json.dumps([self._source_key(files), canonical],
-                                          ensure_ascii=False).encode()).hexdigest()
+        identity = self._action_identity({**args, 'files': files})
+        return hashlib.sha256(json.dumps([self._source_key(files), identity],
+                                         ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
     @staticmethod
     def _guide_schema():
@@ -1222,6 +1230,12 @@ class Orchestrator:
             office = getattr(self.agent, 'office', None)
             if office is not None:
                 tools.extend(office.schemas(self.state.get('unreadable_pdfs', ())))
+        decision = self.state.get('proof_routing') or {}
+        # Earlier checkpoints only marked the individual proposal, including on a failed preflight.
+        if decision.get('execution_withheld') or any(
+                task.get('needs_consent') for key in ('later', 'unrunnable') for task in decision.get(key) or ()):
+            # Dispatch validates against this list, even for calls the model was never shown.
+            tools = [t for t in tools if t['function']['name'] not in {'execute_python', 'run_python'}]
         return tools
 
     def _startable_runs(self):
@@ -2369,15 +2383,11 @@ class Orchestrator:
         if args['mode'] == 'prove':
             files, left_out = self._readable_proof_files(files)
         source_key = self._source_key(files)
-        # A repeated objective can have different destinations, input permissions or reading requirements.
-        # Compare the complete action. Only the explanation for starting it is incidental.
-        def identity(action):
-            return {k: v for k, v in action.items() if k != 'reason'}
-        key = identity({**args, 'files': files})
+        key = self._action_identity({**args, 'files': files})
         # `fresh`: a planned record must start, never be answered by an earlier identical child (3.4).
         duplicate = None if fresh else next((item for item in self.state['children'] if item['status'] == 'complete'
                           and not _needs_input(item.get('result'))  # a write-up waiting for material is asked again
-                          and identity(item['action']) == key
+                          and self._action_identity(item['action']) == key
                           and item.get('source_key', [] if not item['action']['files'] else None) == source_key), None)
         if duplicate is not None:
             pending['child_id'] = duplicate['id']
@@ -2407,7 +2417,9 @@ class Orchestrator:
             # The slides written on the user's answer to a design: the write-up starts from the user's words on this
             # talk (their first request, then their answers), not from the answer alone.
             child['context']['query'] = args['request']
-        if args['mode'] == 'web_research':
+        if args['mode'] == 'python_lab' and args.get('execution_grant'):
+            child['context'] = calculation_context(args, child['context'])
+        elif args['mode'] == 'web_research':
             from .web_research import same_turn_leads
             child['context'] = {'query': args['request'], 'messages': [], 'history': [], 'files': [], 'images': [],
                                 'web_leads': same_turn_leads(self.state)}
@@ -2417,7 +2429,7 @@ class Orchestrator:
             child['context'].update(project_snapshot=copy.deepcopy(self.state['project_snapshot']),
                 project_note_status='User-maintained context; not a proof certificate. Current request takes precedence. '
                                     'Preserve assumptions and conjectures; verify mathematical claims when needed.')
-        if args['mode'] != 'web_research' and self.state.get('notebook_source'):
+        if not args.get('execution_grant') and args['mode'] != 'web_research' and self.state.get('notebook_source'):
             child['context']['notebook_source'] = self.state['notebook_source']
         if shared_proof_objective:
             child['shared_proof_objective'] = shared_proof_objective
@@ -3505,6 +3517,13 @@ class Orchestrator:
                 continue
             if run in required and found.get('evidence_ready') is False:
                 raise ValueError(f'Required result {run} did not succeed.')
+            if task['mode'] == 'python_lab':
+                result = {'status': found.get('status') or found.get('outcome'), 'answer': found['text']}
+                if found.get('web_sources'):
+                    result['web_sources'] = found['web_sources']
+                task['execution_results'].append({'run': run, 'mode': found.get('mode'), 'result': result})
+                used.append(run)
+                continue
             has_proof |= found.get('mode') == 'prove'
             if found.get('mode') == 'prove' and found.get('accepted') and task['mode'] in ('revise', 'document', 'writeup'):
                 prefix = REVIEWED_PROOF
@@ -3534,10 +3553,16 @@ class Orchestrator:
             from .proof_routing import execution_matches
             if entry.get('state') == 'proposed' and self.state.get('starts') != rid:
                 raise ValueError('Start a proposed computation from its card.')
-            if (entry.get('plan_id') or 'execution_grant' in action) and not execution_matches(action, entry.get('plan_id')):
+            if (entry.get('plan_id') or 'execution_grant' in action) and not execution_matches(
+                    action, entry.get('plan_id'), saved=True):
                 raise ValueError('The saved computation no longer matches the approved action.')
             request = None  # Starting a card never authorizes a different computation.
-        prior_inputs = action.pop('prior_inputs', '')
+            grant = action.get('execution_grant') or {}
+            if 'input_runs' in grant and grant['input_runs'] != (entry.get('inputs') or []):
+                raise ValueError('The scheduled calculation prerequisites have changed.')
+        prior_inputs = action.pop('prior_inputs', [])
+        if isinstance(prior_inputs, str):
+            prior_inputs = [{'result': {'answer': prior_inputs}}]
         args = {**action, 'request': request or action.get('request') or ''}
         args.setdefault('files', [])
         args.setdefault('reason', 'Scheduled or proposed work, started.')
@@ -3561,7 +3586,7 @@ class Orchestrator:
                 args['request'] = (saved + UNREVIEWED_PROOF.format(status=bound.get('status') or 'unknown')
                                    + (bound.get('text') or '(the Proof returned no text)'))
 
-        inputs = {'mode': args['mode'], 'request': prior_inputs}
+        inputs = {'mode': args['mode'], 'request': '', 'execution_results': prior_inputs}
         if entry.get('inputs'):
             self._attach_inputs(inputs, entry['inputs'], entry.get('requires') or ())
             if args['mode'] != 'python_lab':
@@ -3601,9 +3626,8 @@ class Orchestrator:
             child['start'] = rid
             if args['mode'] == 'python_lab' and action.get('execution_grant'):
                 child['execution_task'] = entry['plan_id']
-            if args['mode'] == 'python_lab' and inputs['request']:
-                # Keep the authorized objective byte-for-byte identical. The inputs are data, not a new task.
-                child['context']['prerequisites'] = inputs['request']
+            if args['mode'] == 'python_lab':
+                child['context']['execution_results'] = inputs['execution_results']
             child['status'] = 'running'
             child.setdefault('call_id', call_id)
             self._save()

@@ -15,9 +15,6 @@ from .web import INPUT_KINDS
 from .source_tasks import excluded_url, excludes_outside
 from .worker_errors import WorkerInputError
 
-# A lookup usually needs a search, a page and a passage. A briefing can follow several independent leads.
-LOOKUP_ACTIONS = 10
-RESEARCH_ACTIONS = 32
 # General web pages can have thousands of links. Keep each paginated response small enough to
 # carry through several model rounds; narrower passage/structure searches retain access to the rest.
 WEB_RESULT_CHARS = 10_000
@@ -506,11 +503,9 @@ def run_public_web(agent, request, *, as_of, broad, state, save, emit, previous_
     """Save each accepted provider/tool step. The chat or child shows only the checked final answer."""
     if not allowed(agent.workspace, request):
         raise WorkerInputError('Public lookup is outside this task’s allowed source scope.')
-    actions = RESEARCH_ACTIONS if broad else LOOKUP_ACTIONS
-    if agent.max_rounds is not None:
-        actions = min(actions, agent.max_rounds)
-    if state:
-        actions = state['limits']['actions']
+    # New searches share the configured action, token, time and progress
+    # guards. Resume keeps the original allowance, including legacy limits.
+    actions = state['limits']['actions'] if state else agent.max_rounds
     runner = WebResearch(agent, as_of=as_of, broad=broad, actions=actions, checkpoint=save, emit=emit,
                          previous_sources=previous_sources if previous_topic else None, leads=leads)
     if previous_topic:

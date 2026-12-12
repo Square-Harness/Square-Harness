@@ -1808,11 +1808,11 @@ class Hub:
             from ..proof_routing import card_grant
             planned = store.planned_action(record)
             task = record.get('plan_id') or rid
-            planned['execution_grant'] = card_grant(task, planned)
+            after = list(record.get('after') or ())
+            planned['execution_grant'] = card_grant(task, planned, after)
             fields = {'action': planned, 'plan_id': task}
             if not record.get('frozen'):
                 fields.update(self._scheduled_settings(model, reasoning_effort))
-            after = list(record.get('after') or ())
             if action == 'start_after':
                 # Additional timing constraints must not create cycles or become inputs of this computation.
                 fields['wait_only'] = [other for other in runs.independent_work(rid, open_records) if other not in after]
@@ -3953,6 +3953,8 @@ class Hub:
                 found = {'run': run, 'skill': store.ROUTE_NAMES.get(record.get('skill'), record.get('skill') or 'Work'),
                          'mode': record.get('skill'), 'text': text, 'evidence_ready': runs.evidence_ready(record),
                          'outcome': (record.get('result') or {}).get('outcome') or saved.get('status') or 'finished'}
+                if record.get('skill') == 'web_research' and saved.get('web_sources'):
+                    found.update(status=saved.get('status'), web_sources=saved['web_sources'])
                 if record.get('skill') == 'prove':
                     proof = record.get('value') or self._saved_proof(record) or {}
                     accepted = reviewed_proof(proof)

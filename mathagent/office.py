@@ -51,7 +51,6 @@ OOXML_MAIN = {
 }
 CELL = re.compile(r'\$?([A-Za-z]{1,3})\$?([1-9][0-9]{0,6})\Z')
 FIELD = re.compile(r'[\w.-]{1,64}\Z')
-_TYPED_FORMULA = re.compile(r'\s*=\s*(?:SUM|SOMME|SUBTOTAL|AVERAGE|MOYENNE)\s*\(', re.I)
 PLACEHOLDER = re.compile(r'\{\{[ \t]*([\w.-]{1,64})[ \t]*\}\}')
 CONTROL = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]')
 
@@ -118,7 +117,7 @@ def _short(value, size=240):
         value = str(value)  # an Excel duration, for example 1:30:00
     elif isinstance(value, float) and not math.isfinite(value) or not isinstance(value, (str, int, float, type(None))):
         value = str(value)
-    if isinstance(value, str) and len(value) > size:
+    if isinstance(value, str) and size is not None and len(value) > size:
         return value[:size - 1] + '…'
     return value
 
@@ -243,32 +242,37 @@ def _word_blocks(document):
                 yield location, row_number, row.cells
 
 
-def _word_preview(document, offset, page=PAGE_ROWS):
+def _word_preview(document, offset, page=PAGE_ROWS, chars=PAGE_CHARS):
     paragraphs, locations, styles, tables = [], [], [], {}
-    selected = list(islice(_word_blocks(document), offset, offset + page + 1))
-    wide = False
-    for location, row_number, value in selected[:page]:
+    used, count = 0, 0
+    for location, row_number, value in islice(_word_blocks(document), offset, None):
+        if count == page:
+            break
+        item = value.text if row_number is None else [cell.text for cell in value]
+        used += len(json.dumps(item, ensure_ascii=False))
+        if count and used > chars:
+            break
         if row_number is None:
-            paragraphs.append(_short(value.text, 800))
+            paragraphs.append(item)
             locations.append(location)
-            styles.append(_short(getattr(value.style, 'name', '') or '', 80))
+            styles.append(getattr(value.style, 'name', '') or '')
         else:
             table = tables.setdefault(location, {'block': location, 'start_row': row_number, 'rows': []})
-            table['rows'].append([_short(cell.text, 120) for cell in value[:PAGE_COLUMNS]])
-            wide |= len(value) > PAGE_COLUMNS
+            table['rows'].append(item)
+        count += 1
+    else:
+        count = 0  # reached the end
     result = {'paragraphs': paragraphs, 'paragraph_blocks': locations, 'paragraph_styles': styles,
               'tables': list(tables.values())}
-    if wide:
-        result['warnings'] = [f'Tables show up to {PAGE_COLUMNS} columns in this preview.']
-    if len(selected) > page:
-        result['next_offset'] = offset + page
+    if count:
+        result['next_offset'] = offset + count
     return result
 
 
-def _read_word(path, offset, page):
+def _read_word(path, offset, page, chars):
     validate_ooxml(path, '.docx')
     document = _library('docx').Document(path)
-    result = _word_preview(document, offset, page)
+    result = _word_preview(document, offset, page, chars)
     if not offset and (placeholders := _word_placeholders(document)):
         # A template: its fields, wherever they are in the document.
         result['placeholders'] = placeholders
@@ -305,6 +309,11 @@ def _write_word(destination, template, fields):
     if checked != expected:
         raise ValueError('The generated document did not preserve the filled text.')
     result = _word_preview(reopened, 0)
+    # This is the saved card, not an inspection response. A paragraph or
+    # table row may itself exceed the persistent metadata envelope.
+    result['paragraphs'] = [_short(text) for text in result['paragraphs']]
+    for table in result['tables']:
+        table['rows'] = [[_short(text) for text in row] for row in table['rows']]
     result.update(fields=[{'name': name, 'value': _short(value), 'count': counts[name]} for name, value in fields.items()])
     if left:
         result.setdefault('warnings', []).append('Placeholders still visible in the document: ' + ', '.join(sorted(left)[:MAX_FIELDS]) + '.')
@@ -436,11 +445,11 @@ def _read_workbook(path, sheet, cell_range, offset, page, chars=PAGE_CHARS):
             for column, cell in enumerate(row, left):
                 if cell.data_type == 'f':
                     formulas.append({'cell': f'{_column_name(column)}{row_number}',
-                                     'formula': _short(cell.value) if isinstance(cell.value, str) else '(complex formula)',
+                                     'formula': cell.value if isinstance(cell.value, str) else getattr(cell.value, 'text', None) or '(complex formula)',
                                      'cached_value': None})
                     values.append(None)
                 else:
-                    values.append(_short(cell.value, 120))
+                    values.append(_short(cell.value, None))
             rows.append(values)
         warnings = []
         if formulas:
@@ -453,13 +462,13 @@ def _read_workbook(path, sheet, cell_range, offset, page, chars=PAGE_CHARS):
                     for index, cell in enumerate(cache_row):
                         field = cells.get(getattr(cell, 'coordinate', None))
                         if field is not None:
-                            field['cached_value'] = values[index] = _short(cell.value, 120)
+                            field['cached_value'] = values[index] = _short(cell.value, None)
             finally:
                 cached.close()
             warnings.append(SAVED_RESULTS)
         if wide:
             warnings.append(f'Showing the first {PAGE_COLUMNS} columns. Request a cell range to read other columns.')
-        result = {'sheet_names': names[:100], 'sheets': [_table_preview(name, rows, left, start, width)]}
+        result = {'sheet_names': names, 'sheets': [_table_preview(name, rows, left, start, width)]}
         if formulas:
             result['formulas'] = formulas
         if warnings:
@@ -519,7 +528,7 @@ def _read_csv(path, cell_range, offset, page, chars=PAGE_CHARS):
             last = number
             if len(rows) >= page:
                 continue  # past this page: only counted
-            values = [_short(value, 120) for value in row[left - 1:right]]
+            values = row[left - 1:right]
             used += len(json.dumps(values, ensure_ascii=False))
             if used > chars and rows:
                 page = len(rows)
@@ -562,20 +571,10 @@ def _workbook_data(data):
         raise ValueError('Each sum column must be an exact column header.')
     if len(set(sums)) != len(sums):
         raise ValueError('Each sum column may appear once.')
-    sum_indexes = {headers.index(header) for header in sums}
     total_chars = 0
     for row in rows:
         if not isinstance(row, list) or len(row) != len(headers):
             raise ValueError('Every row must have exactly the same number of cells as headers.')
-        if any(index not in sum_indexes and isinstance(value, str)
-               and value.strip().casefold() in {'total', 'sum', 'subtotal', 'somme'} for index, value in enumerate(row)):
-            # A total typed as a row is a number that no longer follows the cells above it.
-            raise ValueError('Provide only data rows: leave the total row out and name its column in sum_columns, '
-                             'so that the writer adds a live SUM row.')
-        if any(isinstance(value, str) and _TYPED_FORMULA.match(value) for value in row):
-            # Cell text is stored as text, so a formula typed in a row would show as its own characters.
-            raise ValueError('A formula given as a cell value is saved as text and calculates nothing. Provide '
-                             'only data rows and request each total with sum_columns.')
         for value in row:
             if isinstance(value, str):
                 total_chars += len(_text(value, 'Workbook cell'))
@@ -614,9 +613,16 @@ def _write_workbook(destination, data):
                                           'strings_to_urls': False}) as book:
         sheet = book.add_worksheet(name)
         bold = book.add_format({'bold': True})
-        sheet.write_row(0, 0, headers, bold)
+        # Only the writer creates formulas. XlsxWriter can interpret even an array
+        # formula in braces when strings_to_formulas is off, so type all text explicitly.
+        for column, header in enumerate(headers):
+            sheet.write_string(0, column, header, bold)
         for row_number, row in enumerate(rows, 1):
-            sheet.write_row(row_number, 0, row)
+            for column, value in enumerate(row):
+                if isinstance(value, str):
+                    sheet.write_string(row_number, column, value)
+                else:
+                    sheet.write(row_number, column, value)
         sheet.freeze_panes(1, 0)
         sheet.set_column(0, len(headers) - 1, 19)
         if totals:
@@ -942,7 +948,7 @@ def inspect_file(path: Path, *, page=None, sheet=None, cell_range=None, offset=0
         raise ValueError('Pages select PDFs, while sheet names and cell ranges select spreadsheets.')
     try:
         if suffix == '.docx':
-            result = _read_word(path, offset, rows)
+            result = _read_word(path, offset, rows, chars)
         elif suffix == '.xlsx':
             result = _read_workbook(path, sheet, cell_range, offset, rows, chars)
         elif suffix == '.csv':

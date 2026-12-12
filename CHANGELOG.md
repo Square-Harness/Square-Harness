@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Check permission for a Python run and its inputs separately. Keep independent
+  work available after a refusal or a completed worker. Open investigations
+  can follow up on new findings within the agreed scope and budget. The
+  conversation shows results separately even after the eighth task.
+- Preserve mathematical intervals in review comparisons. Check the passages
+  behind literature claims and reconsider dependent claims after a correction.
+  Reference checks can follow more leads and read longer passages.
+- Preserve uncertainty in Proof Check. Use the proof assessment and its
+  dependencies when evaluating new proofs. Keep short sections, requested
+  grading rules and backup slides. Continue visual checks through long decks.
+- Read long Word paragraphs and spreadsheet cells in full. Preserve literal
+  spreadsheet labels. Let long text use the available model context while
+  keeping the input reservation and explicit spending limits.
+
 - Kimi uses low reasoning for the first text routing decision and simple proof
   target checks. It keeps your selected reasoning level when resolving dependencies
   that need closer inspection, correcting a plan, or doing the requested work.

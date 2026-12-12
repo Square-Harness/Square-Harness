@@ -52,13 +52,8 @@ RANK = {'read': 4, 'cited': 3, 'located': 2, 'contradicted': 1, 'not_found': 0, 
 LABELS = {'read': 'Read in the source', 'cited': 'Cited by another paper', 'located': 'Located, place unconfirmed',
           'contradicted': 'Contradicted', 'not_found': 'Not found',
           'inconclusive': 'Inconclusive (a source failed)'}
-# Per effort: guesses to check, tool rounds for each, whether to look for new
-# candidates when no guess is confirmed, and the overall budgets.
-EFFORTS = {
-    'low': dict(candidates=3, verify_rounds=3, discover=True, seconds=300, requests=45, chars=80_000),
-    'medium': dict(candidates=3, verify_rounds=4, discover=True, seconds=480, requests=60, chars=120_000),
-    'high': dict(candidates=3, verify_rounds=5, discover=True, seconds=720, requests=80, chars=160_000),
-}
+# Local elapsed-time profiles. Delegated work also observes its parent and source budgets.
+EFFORTS = {name: {'seconds': seconds} for name, seconds in (('low', 300), ('medium', 480), ('high', 720))}
 TOOLS = ('search_papers', 'find_quotes', 'open_paper', 'read_paper', 'search_paper', 'lookup_identifier')
 
 
@@ -113,7 +108,7 @@ the topic, but no read line cites a place for this result; contradicted = a sour
 to a different statement; not_found = no evidence.
 locator: the place as the read lines cite it (correct the guess if needed), e.g. "Theorem 9.26" or "Section 5.7".
 document_id and lines: the exact document and shortest read span containing this numbered statement and its hypotheses,
-e.g. "doc-…" and "L120-L122". Each range can contain at most 41 lines; a wider range is rejected.
+e.g. "doc-…" and "L120-L122". Every line of the range must be in the read evidence.
 Give one numbered place per entry. When additional_places is available, put each other required numbered
 result and its own exact read lines and statement there. Empty fields are appropriate if nothing was read.
 record: identifier of the work's record (e.g. "zbl:1220.46002" or a DOI), empty if none.
@@ -161,7 +156,7 @@ def _surnames(authors):
         # "Brezis, Haim" -> Brezis; "H. Brezis" -> Brezis
         name = author.split(',')[0] if ',' in author else author.split()[-1]
         name = re.sub(r'[^\w\-]', '', name)
-        if len(name) >= 2:
+        if name:
             names.append(name)
     return names
 
@@ -175,7 +170,7 @@ def _lines(value):
     if not match:
         return None
     a, b = int(match.group(1)), int(match.group(2) or match.group(1))
-    return (a, b) if 1 <= a <= b <= a + 40 else None
+    return (a, b) if 1 <= a <= b else None
 
 
 def _places(candidates):
@@ -201,7 +196,7 @@ def _clean_candidate(value, source):
     raw_authors = value.get('authors') or []
     if not isinstance(raw_authors, list):
         return None
-    authors = [a.strip()[:60] for a in raw_authors if isinstance(a, str) and a.strip() and not placeholder.search(a)]
+    authors = [a.strip() for a in raw_authors if isinstance(a, str) and a.strip() and not placeholder.search(a)]
     title = str(value.get('title') or '').strip()
     if placeholder.search(title):
         title = ''
@@ -366,7 +361,7 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
                 value(kind, text)
         self._emit = quiet
 
-    def start(self, question, *, guesses=(), effort='medium', lookup='precise', reference_context=None, asker=None, job_id=None,
+    def start(self, question, *, guesses=(), effort='high', lookup='precise', reference_context=None, asker=None, job_id=None,
               material='', reading_request='', explore_request='', **overrides):
         # An attached reference list (.bib or text) whose entries are each checked against the registries.
         self._bibliography_material = str(material or '')
@@ -380,19 +375,14 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
         self._explore_request = str(explore_request or '') if lookup == 'precise' else ''
         if effort not in EFFORTS:
             raise ValueError('Choose low, medium or high effort')
-        effort = 'high'
         level = EFFORTS[effort]
         profile = workflow_budget(effort) if is_ds4(self.agent) else None
         if profile:
             level = {**level, 'seconds': profile['seconds']}
-        if lookup == 'standard':
-            level = {**level, 'candidates': 3, 'verify_rounds': 1, 'discover': False,
-                     'seconds': level['seconds']}
         self._asker = asker
         self._lookup = lookup
         self._guesses = [g for g in (_clean_candidate(g, 'caller') for g in guesses or []) if g]
-        self._level = dict(level)
-        budgets = dict(max_rounds=level['candidates'] * level['verify_rounds'] + level['verify_rounds'],
+        budgets = dict(max_rounds=UNLIMITED_SOURCE,
                        max_tokens=profile['tokens'] if profile else None, max_input_tokens=None, max_seconds=level['seconds'],
                        max_requests=getattr(self.literature, 'max_requests', UNLIMITED_SOURCE),
                        max_chars=getattr(self.literature, 'max_chars', UNLIMITED_SOURCE))
@@ -404,8 +394,7 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
     def _call(self, role, instruction, *, cap, **kwargs):
         # Recall, verifying source passages and selecting applicable references all
         # require a substantive judgment, including when the result is structured.
-        if role != 'scope':
-            cap = substantive_output(self.agent, cap)
+        cap = substantive_output(self.agent, cap)
         return super()._call(role, instruction, cap=cap, **kwargs)
 
     def _pin(self, names, prefix):
@@ -417,7 +406,7 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
                 **({'explore_request': self._explore_request} if self._explore_request else {}),
                 'statement': '', 'keywords': [], 'candidates': list(self._guesses), 'current': 0,
                 'discovered': False, 'answer': '', 'standard_author': '',
-                'check': {**{k: self._level[k] for k in ('candidates', 'verify_rounds', 'discover')},
+                'check': {'discover': self._lookup != 'standard',
                           'lookup': self._lookup, 'evidence': self._evidence, 'asker': self._asker,
                           **({'proof_source': self.proof_source} if self.proof_source else {})}}
 
@@ -446,7 +435,7 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
             c = s['candidates'][s['current']]
             fixed += ('\nGUESS TO CHECK:\n' + describe(c) + (f', {c["locator"]}' if c['locator'] else '') +
                       (f'\nWhy it was suggested: {c["why"]}' if c['why'] else '') + '\n')
-            fixed += f'Tool rounds used for this guess: {c["rounds"]} of {s["check"]["verify_rounds"]}.\n'
+            fixed += f'Tool rounds used for this guess: {c["rounds"]}.\n'
             for note in c['notes'][-2:]:
                 optional.append('Your earlier working note (unverified):\n' + note)
             evidence = [e for e in s['evidence'] if e.get('candidate') == s['current']]
@@ -527,7 +516,7 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
                       'statement for the wording or hypotheses of a result, and bibliography only for an '
                       'entry-by-entry audit of a supplied list. A question citing works is not a list audit. '
                       'Return a single JSON object with the evidence field.')
-            result = self._call('scope', prompt, cap=256, think=False, format_schema={
+            result = self._call('scope', prompt, cap=self.agent.predict, think=self.agent.think, format_schema={
                 'type': 'object', 'additionalProperties': False, 'required': ['evidence'],
                 'properties': {'evidence': {'type': 'string', 'enum': list(EVIDENCE)}}})
             try:
@@ -540,7 +529,7 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
                                        code='invalid_worker_input')
         check['evidence'] = evidence
         if evidence == 'standard':
-            check.update(lookup='standard', candidates=3, verify_rounds=1, discover=False)
+            check.update(lookup='standard', discover=False)
         if evidence == 'bibliography':
             if not entries:
                 raise WorkerInputError('Supply a parseable reference list or a BibTeX file.', code='needs_source')
@@ -759,7 +748,7 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
             instruction += '\nThe asking agent already suggested: ' + '; '.join(
                 describe(c) + f', {c["locator"]}' for c in self.state['candidates']) + '. Keep these first.'
         if standard:
-            instruction += ('\nThis is a standard-reference lookup: suggest up to three relevant sources, with alternatives if recall is uncertain. '
+            instruction += ('\nThis is a standard-reference lookup: suggest relevant sources, with alternatives if recall is uncertain. '
                             'For a book, give in locator the chapter or section you think treats the result, even if '
                             'unsure; it is shown as your memory and need not be verified. '
                             'Keep the statement and keywords brief. '
@@ -782,8 +771,8 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
         if standard:
             instruction += ('Include requested_kind: book or article only if the user restricts the answer '
                             'to that type, otherwise any. Keep it separate from each candidate’s source_type. '
-                            'Also include search_queries: two short alternative complete public topic queries. '
-                            'The second uses a common terminology variant or removes a nonessential modifier; '
+                            'Also include search_queries: short alternative complete public topic queries. '
+                            'Use common terminology variants or remove nonessential modifiers; '
                             'keep the essential setting and do not include guessed authors. '
                             'Include author as the explicitly named author of a latest-publication request, '
                             'or an empty string for all other requests.\n')
@@ -961,7 +950,6 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
         if s['pending_tools']:
             self._execute_pending()
             self._tag(index)
-        settings = s['settings']
         if not c.get('seeded'):
             c['seeded'] = True
             c['requests_before'] = self._requests()
@@ -1005,8 +993,9 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
                 return
             if not primary and self._queue_evidence(self._quote_seed(c), index):
                 return
-        if (c['rounds'] < s['check']['verify_rounds'] and s['rounds_started'] < settings['max_rounds']
-                and not self._out_of_time()):
+        # Resumed jobs keep their original per-candidate limits. New ones can use
+        # any remaining round for a fresh read, including the first after discovery.
+        if (c['rounds'] < s['check'].get('verify_rounds', UNLIMITED_SOURCE) and self._can_search()):
             c['rounds'] += 1
             s['rounds_started'] += 1
             self._save()
@@ -1221,13 +1210,18 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
         else:
             s['phase'] = 'answer'
 
+    def _can_search(self):
+        s = self.state
+        return (s['rounds_started'] < s['settings']['max_rounds'] and not self._out_of_time()
+                and self.literature is not None and self.literature.result_room() >= 100)
+
     def _discover(self):
         s = self.state
         if s['pending_tools']:
             self._execute_pending()
             self._tag('discover')
         rounds = sum(1 for e in s['notes'] if e.get('round') == 'discover')
-        if rounds < 2 and not self._out_of_time():
+        if self._can_search() and ('verify_rounds' not in s['check'] or rounds < 2):
             broader = bool(self._confirmed())
             if rounds == 0:
                 self.emit('notice', 'Looking for the additional sources requested' if broader else
@@ -1265,7 +1259,8 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
                     if e.get('candidate') == 'discover':
                         e['candidate'] = index
                 s['current'] = index
-                c['rounds'] = s['check']['verify_rounds'] - 1  # one more round to read the exact place
+                if 'verify_rounds' in s['check']:  # legacy one-round discovery allowance
+                    c['rounds'] = s['check']['verify_rounds'] - 1
                 s['phase'] = 'verify'
                 self.emit('notice', 'Found a new lead: ' + describe(c).replace('*', '') + (f', {c["locator"]}' if c['locator'] else ''))
                 return
@@ -1294,12 +1289,19 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
 
     def _record(self, candidate, evidence, wanted='', *, unique=False):
         surnames = [_fold(n) for n in _surnames(candidate['authors'])]
+        if self.state['check'].get('lookup') == 'standard':
+            # Link a remembered place only to an unambiguous record for the same work.
+            # All other catalogue hits still reach the model's suitability selection.
+            matches = [r for r in self._records(evidence) if self._standard_eligible(r)
+                       and self._recalled_identity(candidate, r)
+                       and (not candidate.get('year') or str(r.get('year')) == str(candidate['year']))]
+            if not matches or any(not _same_registry_work(matches[0], r) for r in matches[1:]):
+                return None
+            return matches[0]
         words = _words(candidate['title'])
         best, score = None, 0
         matches = []
         for r in self._records(evidence):
-            if self.state['check'].get('lookup') == 'standard' and not self._standard_eligible(r, candidate):
-                continue
             authors = {_fold(n) for n in _surnames(r['authors'])}
             if surnames and not set(surnames).issubset(authors):
                 continue
@@ -1308,45 +1310,11 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
                 continue
             if not words or overlap < max(min(2, len(words)), .8 * len(words)):
                 continue  # A surname and one shared word do not identify a work.
-            if self.state['check'].get('lookup') == 'standard':
-                # One common title word and an author do not identify a work.
-                # An ambiguous hit must leave the recalled source unverified.
-                if not set(surnames).issubset({_fold(n) for n in _surnames(r['authors'])}):
-                    continue
-                stopwords = {'a', 'an', 'the', 'of', 'to', 'on', 'in', 'and', 'for', 'with'}
-                expected = set(re.findall(r'[a-z0-9]+', _fold(candidate['title']))) - stopwords
-                actual = set(re.findall(r'[a-z0-9]+', _fold(r['title']))) - stopwords
-                if not expected or len(expected & actual) / len(expected | actual) < .8:
-                    continue
             if unique:
                 matches.append(r)
             value = overlap + (3 if wanted and str(r.get('identifier')) == wanted else 0) + (1 if r.get('review') else 0)
-            if self.state['check'].get('lookup') == 'standard' and str(r.get('year')) == str(candidate.get('year')):
-                value += 20
             if value > score:
                 best, score = r, value
-        if best is None and self.state['check'].get('lookup') == 'standard':
-            # All authors and three leading content words must match.
-            # Different nearby book titles remain ambiguous.
-            stopwords = {'a', 'an', 'the', 'of', 'to', 'on', 'in', 'and', 'for', 'with'}
-            def tokens(title):
-                return [w for w in re.findall(r'[a-z0-9]+', _fold(title)) if w not in stopwords]
-            expected = tokens(candidate['title'])
-            nearby = []
-            for record in self._records(evidence):
-                if not self._standard_eligible(record, candidate):
-                    continue
-                actual = tokens(record['title'])
-                authors = {_fold(n) for n in _surnames(record['authors'])}
-                if (not surnames or not set(surnames).issubset(authors)
-                        or min(len(expected), len(actual)) < 4
-                        or expected[:3] != actual[:3]
-                        or abs(len(expected) - len(actual)) > 1):
-                    continue
-                if len(set(expected) & set(actual)) / len(set(expected) | set(actual)) >= .6:
-                    nearby.append(record)
-            if len({tuple(tokens(record['title'])) for record in nearby}) == 1:
-                best = nearby[0]
         if unique and (not best or not all(_same_registry_work(best, r) for r in matches)
                        or candidate.get('year') and best.get('year') and candidate['year'] != str(best['year'])):
             return None
@@ -1496,7 +1464,7 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
                 if level == 'read':
                     names = _surnames(c['authors']) or ['']
                     keys = [k for n in names if n for k in bibliography_keys(full or [], n, c['title'])]
-                    if any(cites_place(text, number, n, keys) for n in names) or re.search(r'\[[^\]]{0,40}' + re.escape(number or '#') + r'\s*\]', text):
+                    if any(cites_place(text, number, n, keys) for n in names):
                         level = 'cited'
                     elif not self._document_is_work(doc, c, record):
                         reasons.append('the read document was not identified as the candidate work')

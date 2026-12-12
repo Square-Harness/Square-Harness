@@ -647,6 +647,10 @@ form is attached to the message that uses it. A later message can reuse the
 one saved with an earlier result. Deleting a conversation deletes its Office
 files.
 
+The Assistant can continue reading a long paragraph or cell beyond its
+first preview. Spreadsheet labels remain literal even when they resemble
+formulas or totals. Ask explicitly for a calculated total if you want one.
+
 Word and Excel files are read in an ordinary message. A selected worker
 (`@explore`, `@review`…) reads text, LaTeX and PDF sources. Office extraction
 runs in SH. Your configured model can receive the selected excerpts used to
@@ -1154,7 +1158,9 @@ Ask for a new file by name to have Document create it.
 
 Select **@python_lab** to request a calculation. With DS4, a request to run
 a computation, simulation or plot in ordinary chat can also start Python Lab.
-If permission is unclear, check the proposed computation on its card. See
+The Assistant checks which files and earlier results the computation can use.
+If permission is unclear, check the proposal on its card. Independent work
+can continue while the computation waits for your approval. See
 [Python Lab and the sanity check](#python-lab-and-the-sanity-check).
 
 **Reply to a passage.** Select part of a reply with the mouse (or the keyboard,
@@ -1537,9 +1543,9 @@ output. An unfinished generation follows a separate continuation path, which
 does reuse saved reasoning notes, or a labelled ending excerpt when necessary.
 
 Square Harness checks a passing review in code before calling the response a
-model-reviewed proof or refutation. A response that says the target is missing,
-open or out of reach and whose review agrees is recorded as uncertain. A
-claim that relies on executing code must be backed by the recorded experiment.
+model-reviewed proof or refutation. The verifier assesses the requested statement.
+Mentioning an open question about a different case does not override that assessment.
+A claim that relies on executing code must be backed by the recorded experiment.
 The verifier still has to check what the calculation establishes. Sampling a
 range of values alone cannot prove a universal bound. A proof request with no statement at all (only
 "@prove", with no earlier message or file) is refused before any solve. When the
@@ -1638,19 +1644,23 @@ Use it for "a reference for the tubular neighbourhood theorem", or "is Theorem
 
 How it works:
 
-1. The model recalls up to three candidate books or papers and, for a book, the
+1. The model recalls candidate books or papers and, for a book, the
    chapter or section where it remembers the result. The answer gives that place
    as memory ("By memory, I think it is in Chapter 3, Section 3.5"), never as
    checked.
 2. The code checks that they exist in bibliographic indexes (zbMATH, Crossref,
-   arXiv), and the model picks the records that fit the question. Only when none
-   fits does the code search once more by topic.
+   arXiv), and the model picks the records that fit the question. It can
+   consult another page or search by topic if a requirement remains open.
 3. For a precise request (an exact or numbered theorem, page or edition, a
    result's exact statement, or checking a given citation), the code opens
    open-access papers that cite the work and reads how they cite it, and the
    work itself when it is open (an arXiv paper). A statement read in the work is
    quoted in the answer. Your own words decide whether a check is precise, even
    when the Assistant words the request it passes on.
+
+You can mix BibTeX with a numbered reference list. An identifier can point
+to a real paper even when the entry supplies too little information to
+compare titles or authors. The report distinguishes these cases.
 
 A DOI or arXiv identifier in your question is looked up first, in Crossref or
 the DOI registry and in arXiv's own records (title, authors, journal reference,
@@ -1702,6 +1712,12 @@ uses that review's saved records and the full texts it cached.
 ### Literature review
 
 Ask the mathematical question you want to investigate. You can specify an audience, a length, or a particular setting. Literature review opens with the problem and what the sources establish. It organises the remaining results around the differences that matter for the answer, such as competing hypotheses, a counterexample or a later improvement. It chooses the works its reader needs. A teaching question can ask for a worked example and a short reading path. A survey can ask for broader coverage or a complete catalogue. A focused question normally calls for 600–1,500 words. A broad survey can use 3,000–4,000. A comparison table is optional. The chat shows the review itself and offers Markdown and BibTeX downloads: **Download review (.md)** is a standalone Markdown file (title, text with numbered citations, numbered reference list with DOI and arXiv links, mathematics as `$…$`), and **BibTeX (.bib)** holds the works the text cites, in citation order, with keys such as `erdos1947theory`.
+
+A literature review checks claims against source passages, including
+claims in tables. A correction can require a second reading of dependent
+claims. This can take more time. The comparison in a companion review
+keeps the original mathematical notation and lists the references used
+for each result. A shared author name alone cannot establish priority.
 
 The search uses zbMATH, arXiv, Crossref and Semantic Scholar. For a key paper available by DOI, it can use OpenAIRE to locate a deposited manuscript. It follows references from relevant works, including papers with different terminology. Search terms, claims in a supplied brief and works recalled by the model are leads to investigate. Each citation in the review points to a retrieved record. A dagger in the references identifies works for which the review used only an abstract or a bibliographic record. The other entries used passages from the paper. A new outline chooses which additional works to recommend under **Further reading**. The references include all works cited in the published text. Older saved outlines can list other works assigned to the plan. A bibliography entry establishes the identity of a work but a precise theorem still depends on its hypotheses and on the passage supporting it.
 
@@ -1782,7 +1798,8 @@ The review kinds work on a proof you paste, or on a manuscript you attach
   statement and argument by line before running the same verification passes.
   A new Proof Check uses the High profile. Its verifier passes examine distinct
   aspects of the proof, and a fresh call rechecks each alleged error. The verdict is *no issue found*, *issues found* or
-  *uncertain*; *uncertain* always names the step that was not settled. Each issue
+  *uncertain*. A pass can remain uncertain even if it cannot isolate a single
+  faulty line. Its explanation appears in the report. Each issue
   quotes the exact proof lines and comes with a suggested repair. The proof itself
   is never rewritten. When the proof is in an attached file and the model has a
   large context (DS4), every pass also sees the whole file, so definitions and
@@ -2067,8 +2084,7 @@ How it works:
    changed; the report lists what would have been fixed.
 5. A source checker reads the LaTeX and the compile log, with no model call. It
    reports what keeps the text from going into a paper as it is: `% TODO`
-   comments, a draft notice, equation numbers typed by hand ("by (3)"), text that
-   talks about its notes ("the notes record…"), mathematics typeset wrongly
+   comments, a draft notice, equation numbers typed by hand ("by (3)"), mathematics typeset wrongly
    (`$$`, Unicode symbols such as `≤`, `<=`, `sin` without a backslash,
    `\mathrm{Z}`, words without `\text`, `...`), leftovers of rough notes or
    Markdown (`wlog`, `**bold**`, `\textbf{Theorem}`, straight quotes), and lines
@@ -2087,10 +2103,11 @@ How it works:
    generated mathematics, which only the review checks, keeps it a draft. A
    summary, the terminal and `POST /api/writeup` without `ask_review` run the
    review directly. Slides are not reviewed this way and the question is not
-   asked: each frame is fitted to its slide, and with poppler and a model that
-   reads images the compiled slides are looked at and the frames with a layout
-   defect rewritten; the reply says what this covered, and that the
-   mathematical content was not reviewed. A fresh check compares it with your material and request: a result,
+   asked. With Poppler and a model that reads images, the writer checks the
+   rendered slides in batches and can rewrite frames with layout defects. The
+   reply says how many PDF pages were checked, including overlays. Unverified
+   changes leave the deck a draft. The mathematics on slides is not reviewed.
+   For a written document, a fresh check compares it with your material and request. It looks for a result,
    hypothesis or constant that changed, something left out, mathematics added
    where the text restates your notes, a generated exercise or solution that is
    wrong, a requirement not met. A style check reads it section by section
@@ -2141,7 +2158,9 @@ How it works:
    not cite a result it uses, or a result cited before it is stated, is sent to
    the reviser and, if it stays, listed for you; it does not keep the document
    a draft (nor does a lemma cited nowhere or a listed formula never cited).
-   For an exam, the points must add up to the total the request asks for. A
+   For an exam, the checker compares the sum of all printed question scores with
+   an explicit total identified in the plan when all those points count. It skips
+   that sum when students choose between questions. A
    name of a person or work that only the plan mentions, with no source, keeps
    the document a draft.
    Otherwise it is a **Draft**: the reply starts with `Draft:` and says why, and
