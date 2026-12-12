@@ -15,6 +15,12 @@ from test_gui import APPROVAL, PROOF
 from test_research import FakeClient, response, tool
 
 
+def search_workspace(root):
+    library = LiteratureTools(root)
+    library.restriction = 'none'
+    return Workspace(root, literature=library)
+
+
 class ProofTurnTests(unittest.TestCase):
     def test_truncated_surplus_turn_finishes_the_same_role_and_attempt(self):
         read = tool('search_papers', query='example')
@@ -24,7 +30,7 @@ class ProofTurnTests(unittest.TestCase):
         client = FakeClient([response(calls=[read], count=750), limited_solver, response(PROOF, count=300),
                              response(calls=[read], count=500), limited_review, response(json.dumps(APPROVAL))])
         with TemporaryDirectory() as root:
-            agent = Agent(client, Workspace(root), ctx=16384)
+            agent = Agent(client, search_workspace(root), ctx=16384)
             runner = ProofRunner(agent)
             def pause_after_journal(kind, value):
                 if kind == 'end' and len(runner.state['calls']) == 2:
@@ -79,7 +85,7 @@ class ProofTurnTests(unittest.TestCase):
                              response(PROOF), response(json.dumps(APPROVAL))])
         records = [{'title': 'Heat kernel bounds on manifolds', 'doi': '10.1000/shared'}]
         with TemporaryDirectory() as root:
-            runner = ProofRunner(Agent(client, Workspace(root), ctx=16384))
+            runner = ProofRunner(Agent(client, search_workspace(root), ctx=16384))
             with patch.object(LiteratureTools, '_search', return_value=records):
                 out = runner.start('Show x=x.', max_predict=1200, verify_tokens=1200, max_tokens=12000, max_rounds=2)
         self.assertEqual(out['status'], 'candidate_complete', out['stop_reason'])

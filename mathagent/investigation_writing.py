@@ -6,7 +6,6 @@ import copy
 import json
 import math
 import time
-import re
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 
@@ -116,32 +115,30 @@ def _with_reviews(answer, verdicts, cases):
 
 
 def _source_fallback(evidence):
-    # The full native record is always available in the notebook. Quote a whole
-    # paragraph only when it can stand as attributed evidence without metadata.
+    """Quote whole attributed findings. A fragment cannot represent a possibly retracted result."""
     labels = {'explore': 'Explore’s proposed argument', 'literature': 'From the literature review',
               'check': 'From the reference check', 'prove': 'From the proof attempt', 'quick_review': 'From the paper review'}
-    parts, covered = [], []
+    parts = ['Synthesis is incomplete. See the saved findings under Work and evidence.']
+    covered = []
+    remaining = MAX_FILE_BYTES - len(parts[0].encode())
     for key, item in evidence:
+        body = item['finding'].strip()
         label = labels.get(item['source'], 'Saved finding')
-        body = item['finding'].removeprefix((item.get('evidence') or '') + '\n')
-        paragraphs = re.split(r'\n\s*\n', body.strip())
-        excerpt = next((p for p in paragraphs if 35 <= len(p) <= 1000 and not p.startswith(('#', '{', '`', 'Recorded computation:'))
-                        and 'excerpt omitted' not in p
-                        and not re.search(r"(?:I.ll work|[Nn]o (?:files|tools)|delegated (?:objective|task))", p)
-                        and not re.search(r'\b[0-9a-f]{8}-[0-9a-f]{4}-|\b[0-9a-f]{64}\b', p)), '')
         if item.get('review'):
-            # A short native proof can be quoted intact. Its precise statement
-            # still identifies the result if the argument is too long to quote.
             label = item['review'].capitalize() + (' of the related statement' if item['scope'] == 'related statement' else ' of the research question')
-            excerpt = body if 0 < len(body) <= 2200 and 'excerpt omitted' not in body else excerpt
-            parts.append('**' + label + '**\n\n' + _examined_statement(item))
-            covered.append(key)
-            if excerpt:
-                parts.append('\n'.join('> ' + line for line in excerpt.splitlines()))
+        if not body and not item.get('review'):
             continue
-        if excerpt:
-            parts.append('**' + label + '**\n\n' + '\n'.join('> ' + line for line in excerpt.splitlines()))
-            covered.append(key)
+        block = f'**{key} · {label}**'
+        if item.get('review'):
+            block += '\n\n' + _examined_statement(item)
+        if body:
+            block += '\n\n' + '\n'.join('> ' + line for line in body.splitlines())
+        size = len(block.encode()) + 2
+        if size <= remaining:
+            parts.append(block)
+            remaining -= size
+            if body:
+                covered.append(key)
     return '\n\n'.join(parts), covered
 
 
@@ -154,15 +151,19 @@ def _excerpt(text, limit):
 
 
 def evidence_excerpt(root, slot, store, chat_id, *, complete=False):
+    return _finding(root, slot, store, chat_id, complete=complete)[0]
+
+
+def _finding(root, slot, store, chat_id, *, complete):
     """Only the receipt's job and its index-authorized experiments are eligible."""
     excerpt = (lambda text, limit: text.strip()) if complete else _excerpt
     job = slot.get('job_id')
     if not job:
-        return ''
+        return '', ''
     view = store.index_view(root, chat=chat_id) if chat_id else store.index_view(root)
     entries = [e for e in view['entries'] if e['job_id'] == job and e['mode'] == slot['mode']]
     if not entries:
-        return ''
+        return '', ''
     first = next((e for e in entries if e['id'] == slot.get('entry_id')), entries[0])
     if slot['mode'] == 'literature':
         labels = [f"{e['summary']} ({e['status']})" for e in entries]
@@ -170,8 +171,14 @@ def evidence_excerpt(root, slot, store, chat_id, *, complete=False):
             _, review = store.research_review_file(root, job, 'review')
         except (OSError, LookupError, ValueError):
             review = b''
-        return excerpt(review.decode('utf-8'), 4400) + '\nSource coverage:\n' + excerpt('\n'.join(labels), 1300)
+        text = review.decode('utf-8')
+        return excerpt(text, 4400) + '\nSource coverage:\n' + excerpt('\n'.join(labels), 1300), text
     text = read_text(root, view, first['id'])
+    # read_text also supplies metadata and serialized experiments to the writer. Only a
+    # native, intact answer or report is eligible for direct quotation on writer failure.
+    folder, info = first.get('folder'), first.get('evidence') or {}
+    prose = (folder == 'answers' or folder == 'research' and info.get('report_sha256')
+             or folder == 'proofs' and info.get('artifact') and not info.get('issues'))
     parts = [first['status'], excerpt(text, 4600)]
     linked = first.get('linked_job_ids', [])
     if slot['mode'] == 'prove':
@@ -179,7 +186,7 @@ def evidence_excerpt(root, slot, store, chat_id, *, complete=False):
     for e in view['entries']:
         if e['job_id'] in linked and e['kind'] == 'experiment':
             parts.extend(['Recorded computation: ' + e['status'], excerpt(read_text(root, view, e['id']), 850)])
-    return excerpt('\n'.join(parts), 6000)
+    return excerpt('\n'.join(parts), 6000), text if prose else ''
 
 
 def _writing_payload(agent, client, context, cap, input_cap):
@@ -373,14 +380,15 @@ class ProgressiveAnswer:
             slots = {key: copy.deepcopy(inv['tasks'][key]) for key in keys}
             children = {c['id']: c.get('result') or {} for c in run.state['children']}
             variants = {v['task']: v for v in inv['variants']}
-        evidence = []
+        evidence, originals = [], {}
         for key, slot in slots.items():
             try:
-                body = evidence_excerpt(run.root, slot, store, run.chat_id, complete=writing_budget is not None)
+                body, original = _finding(run.root, slot, store, run.chat_id, complete=writing_budget is not None)
             except (OSError, ValueError, LookupError):
                 body = ''
             if not body:
                 body = children.get(slot.get('child_id'), {}).get('answer') or ''
+                original = body
                 if writing_budget is None:
                     body = _excerpt(body, 4600)
             finding = {'source': slot['mode'], 'finding': body, 'completion': slot.get('native_status')}
@@ -396,6 +404,7 @@ class ProgressiveAnswer:
                     finding.pop('evidence', None)  # An unbound receipt cannot confer a ruling on this statement.
             if body or finding.get('review'):
                 evidence.append((key, finding))
+                originals[key] = original
         if not evidence or run.agent.workspace.cancelled():
             return
         # A completed native Proof may correct an exploratory normalization or even refute its proposed target.
@@ -435,7 +444,7 @@ class ProgressiveAnswer:
             if previous and set(inv.get('synthesis_steps', ())) == set(covered):
                 answer = previous
             else:
-                answer, covered = _source_fallback(evidence)
+                answer, covered = _source_fallback((key, dict(row, finding=originals[key])) for key, row in evidence)
             if not answer:
                 raise AgentError('Read the individual findings for their original statements and scope.')
         else:

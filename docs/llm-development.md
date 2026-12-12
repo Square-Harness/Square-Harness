@@ -115,6 +115,21 @@ Supply a smaller allowance explicitly in tests that exercise exhaustion.
 
 ## Worker source coverage
 
+Continuations keep the assignment and authorized source readers. If the
+draft cannot fit beside the assignment, expose a read-only draft and
+its tail. A non-progressing or unaffordable continuation leaves a partial
+result. Bind required slide material by section identifier. Recover PDF
+pages only from a selected source with the original fingerprint. Crops
+are candidates. A style choice is a validated identifier and can request
+more evidence from the source.
+
+Keep mandatory review inputs available to synthesis, including reference
+checks. Locate the requested argument in the source when a unique explicit
+identifier is absent. Treat a map as partial evidence. Language checks
+adjudicate individual edits with their original positions. A comparison
+brief with a protected passage requires a safe reformulation and a second
+copy check before any handoff. Preserve a clear failure if this fails.
+
 Write-Up's terminal phase records that processing ended. Its native status,
 readiness gates and PDF output determine the delivery message. Return the
 saved draft diagnosis directly for a document requested alone or as the final
@@ -422,6 +437,12 @@ The source of truth for the machine-readable version is
   The legacy text check for a missing or open target applies only when recovering an
   immutable schema 1 response that has no task status. Empty candidates and
   unsubstantiated program output still trigger `controller_override` to `uncertain`.
+  New verifier requests extend schema 3 with execution_claims. Each claimed
+  observation needs an exact candidate passage and a matching observation
+  in a successful inspected experiment. Match the referenced code block
+  when one is named. Reopen saved requests under their recorded schema.
+  For a candidate with code or experiment evidence, request a fresh review
+  if an earlier approval lacks the execution assessment.
   The original review remains in the record. A job with no statement (`missing_statement`) is refused
   before its first solve. When every solve stops at its output cap before writing
   text, the stop is `budget_exhausted` with an output-limit reason.
@@ -949,11 +970,15 @@ The source of truth for the machine-readable version is
   the same numbered selection and served by the review and bib research endpoints.
   `review_export` renders the downloads (`download.md`, `download.bib`) from the
   same state without changing `review.md`/`references.bib`, whose keys saved
-  write-ups use. When the question names an eponymous object none of whose names any
-  pool record mentions while at least two sources answered (`_unfound_subject`), the plan and
-  draft are told so and assembly titles the review "No work defining or studying
-  … was found"; without checked prose the title is the request, never the
-  model's planned title. Offline cache misses are not provider failures.
+  write-ups use. Report measured search gaps and use the request as the
+  fallback title. Capitalization and absence of an exact name in the pool
+  cannot establish a negative result. Preserve distinct mathematical titles
+  and conflicting identifiers. Check individual Markdown blocks and table
+  rows against their source. A source's own passage requires explicit
+  attribution before a nearby citation can displace it. Broad web reports
+  need read evidence for each cited source and exact observed destinations.
+  Record unfinished coverage independently of the prose. Offline cache misses
+  are not provider failures.
   The Assistant displays the review verbatim in the conversation.
   New jobs use the High workflow profile across the Assistant, direct GUI and
   CLI entry points. Use the same profile for discovery, screening and reading
@@ -3032,7 +3057,11 @@ explicit export rules.
 
 The optional `office` extra installs the structured file libraries. Poppler
 and Tesseract run locally for OCR. The Assistant receives bounded, source
-labelled excerpts and structured previews. Use the existing Markdown renderer
+labelled excerpts and structured previews. Page form fields independently
+of text and keep native and OCR readings separate. Generated workbooks
+must fit the editable JSON allowance as well as native sheet dimensions
+and package limits. Reopen and check totals before publication.
+Use the existing Markdown renderer
 for answer text and typed preview fields for tables and charts.
 
 `OfficeTurn.active` changes the routing, the file listing and the workspace
@@ -3327,6 +3356,11 @@ need no host slot. Container startup timing starts after admission.
 
 ### Hosted provider profiles (DeepInfra, OpenRouter)
 
+Use explicit provider error identifiers for billing and service state.
+Only recognized standalone billing refusals can stand in for a missing
+machine-readable reason. Keep the bounded retry policy for transient
+rate limits and never echo raw request content in a public error.
+
 The long-cycle detector retains a bounded text tail and fingerprints recurring sequences of complete passages. It distinguishes changes to numbers, symbols, and internal text. A positive signal requires consecutive matching blocks. The fingerprint path can recognize periods longer than the literal text tail.
 
 For each accepted OpenRouter stream, the service journal records the reported generation ID and upstream provider. The first eligible stream event also carries the validated metadata under `generation`. When the stream ends before both fields arrive, the journal marks any missing field unknown. Look up the recorded ID in OpenRouter to correlate an interruption with the provider's own record. The fields are scoped to one HTTP response, including when calls run concurrently.
@@ -3468,6 +3502,23 @@ limit. A continuing rejection checkpoints the job for Resume. Initial connection
 the request timeout.
 
 ### Routing and dependencies
+
+Try the full policy first. If exact duplicates can be referenced, try
+that lossless representation before using the shorter policy. Keep the
+same decision schema, scope rules, input evidence, execution authorization
+and dependency validation on both paths. A request still too large
+retains the restricted fallback. Literal text never dispatches tools.
+An explicitly retryable completed failure can leave the selected read-only
+skill available within the remaining budgets. An interrupted native call
+resumes its own transaction.
+
+Archive reads expose line and column cursors and a digest of the displayed
+source. Only cache a complete conversation search index. Signal incomplete
+coverage when the request budget runs out. Count failed memory reviews over
+their actual overlapping transcript ranges so that later additions keep
+their remaining attempts. The numerical executor passes its artifact count
+to the sandbox, which spends it on explicit files before automatic figures.
+The host checks both counts and bytes again.
 
 Decode model JSON as supplied. Keep literal reasoning tags inside strings.
 `jsonutil` tries escape recovery only after a decoding error. It escapes
@@ -3623,7 +3674,12 @@ across those passes too. `ModeOrchestrator` applies
 `source_tasks.restrict` to the library again on wake. The host passes the
 restriction to each worker and freezes it with scheduled runs.
 `Orchestrator.web_restriction` also governs the Assistant's own tools.
-Turns without a routing decision retain the source checks in `source_tasks`.
+Direct requests without a plan use a separate structured scope decision.
+Disable retrieval until a valid decision is available. Constrain that
+decision by inherited restrictions, the configured network policy and
+selected files. Check the saved transport before any resumed inference.
+Direct jobs can spend an additional classification call before the worker
+budget begins. Local conversion and recompilation need no such call.
 The web setting remains a hard limit. A plan that calls for public web
 retrieval when it is unavailable returns to the Assistant with route `other`.
 

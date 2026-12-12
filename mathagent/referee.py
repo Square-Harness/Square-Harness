@@ -38,7 +38,7 @@ from .model_limits import is_ds4
 from .numerics.artifacts import ExperimentStore
 from .research import ResearchBudget, usable_completion
 from .review import PIPELINES, PaperReviewRunner, _clip, _fold, _int, _lines_text, degenerate
-from .review_position import COPIED_WORDS, _words as _public_words
+from .review_position import COPIED_WORDS, _privacy_words as _public_words
 
 PIPELINE = 'review-v4'
 LEAD_ROUNDS, CO_ROUNDS, JUDGE_ROUNDS = 40, 15, 3

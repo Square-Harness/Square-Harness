@@ -90,13 +90,13 @@ class ProofDesk:
     def protect(self, private_texts):
         self.private_texts = (private_texts,) if isinstance(private_texts, str) else tuple(private_texts)
 
-    def scope(self, goal, statement, reference_context, sources):
+    def scope(self, goal, statement, reference_context, sources, *, restriction=None):
         original = reference_context.get('query') if isinstance(reference_context, dict) else None
         instructions = [q for q in (goal, statement, original) if isinstance(q, str)]
         if self.workspace.literature is None:
             # A direct caller may omit the library; its page size still follows the active model context.
             self._library.result_chars = self.workspace.result_chars
-        self.literature = scoped_literature(self._library, *instructions, sources=sources)
+        self.literature = scoped_literature(self._library, *instructions, sources=sources, restriction=restriction)
         self.assigned_documents = getattr(self.literature, 'assigned_sources', None)
         self.requested_urls = set()
         request = original if isinstance(original, str) else goal or ''

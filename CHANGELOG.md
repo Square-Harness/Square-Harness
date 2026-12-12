@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- Fit routing instructions to smaller contexts, preserve literal examples
+  in answers and carry source permissions into direct and resumed work.
+- Let readers reopen long evidence and drafts. Check the requested proof,
+  distinguish program illustrations from claims about runs, and review
+  individual language corrections in context.
+- Preserve distinct publications, cited passages, checked tables and later
+  corrections. Flag incomplete reviews and synthesis explicitly.
+- Keep required inputs attached to their sections and make more figures
+  from selected PDFs available to the writer. Continue long documents
+  and TikZ output within the existing file and job allowances.
+- Allow larger editable workbooks, inspect mixed native and scanned PDF
+  pages, page through form fields and prioritize explicit sandbox outputs.
+- Keep new messages eligible after memory-review failures and search
+  long conversations through the last message. Distinguish temporary
+  provider errors from explicit billing refusals.
+
 - Preserve line breaks, literal reasoning tags and escaped mathematics in
   structured replies. Require exact text for file edits, including any
   numbers at the start of a line.

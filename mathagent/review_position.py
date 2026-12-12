@@ -78,7 +78,7 @@ def _words(text):
     # LaTeX accents first (Leli\`evre, {\'E}cole, \v{S}): the letter stays, so that names match their Unicode form.
     text = re.sub(r'\\[`\'^"~=.]\s*\{?([A-Za-z])\}?|\\[uvHck]\s*\{([A-Za-z])\}', lambda m: m.group(1) or m.group(2), str(text))
     text = unicodedata.normalize('NFKD', re.sub(r'\\[a-zA-Z]+|[{}$~]', ' ', text))
-    return re.findall(r'[a-z0-9]+', ''.join(c for c in text if not unicodedata.combining(c)).casefold())
+    return re.findall(r'[^\W_]+', ''.join(c for c in text if not unicodedata.combining(c)).casefold())
 
 
 def manuscript_head(text, budget=None):
@@ -126,39 +126,56 @@ def bounded_json(client, model, ctx, system, user, schema, output, *, temperatur
     return value
 
 
+def _brief_items(value):
+    """Stable identifiers bind each private item to its own public replacement."""
+    yield 'question', value.get('question') or ''
+    for field in ('results', 'closest'):
+        for index, item in enumerate(value.get(field) or ()):
+            yield f'{field}[{index}]', item
+
+
+def _privacy_words(text):
+    # Text without word boundaries still needs a copy check. Uncased
+    # letters in a run can carry entire words without separating spaces.
+    return [piece for token in _words(text)
+            for piece in (list(token) if all(unicodedata.category(c) == 'Lo' for c in token) else [token])]
+
+
 def copied_phrases(value, head):
-    """The runs of COPIED_WORDS consecutive manuscript words that a brief repeats (its question and results)."""
-    source = ' ' + ' '.join(_words(head)) + ' '
-    found = []
-    for item in [value.get('question')] + list(value.get('results') or []) + list(value.get('closest') or []):
-        tokens = _words(item or '')
-        starts = [i for i in range(len(tokens) - COPIED_WORDS + 1)
-                  if ' ' + ' '.join(tokens[i:i + COPIED_WORDS]) + ' ' in source]
-        spans = []  # overlapping runs joined into one phrase
-        for i in starts:
-            if spans and i <= spans[-1][1]:
-                spans[-1][1] = i + COPIED_WORDS
-            else:
-                spans.append([i, i + COPIED_WORDS])
-        found += [' '.join(tokens[a:b]) for a, b in spans if ' '.join(tokens[a:b]) not in found]
-    return found
+    """The brief items containing a run of protected manuscript text, by field and index."""
+    source = ' ' + ' '.join(_privacy_words(head)) + ' '
+    def copied(item):
+        words = _privacy_words(item)
+        return any(' ' + ' '.join(words[i:i + COPIED_WORDS]) + ' ' in source
+                   for i in range(len(words) - COPIED_WORDS + 1))
+    return {key: item for key, item in _brief_items(value) if copied(item)}
 
 
-def literature_goal(value, head):
-    """The request of the literature review, from the brief the model wrote, or None when nothing usable is left.
-
-    Public words only: an item that repeats COPIED_WORDS consecutive words of the manuscript is dropped."""
-    source = ' ' + ' '.join(_words(head)) + ' '
-
-    def public(item):
-        item = re.sub(r'\s+', ' ', str(item or '')).strip()
-        tokens = _words(item)
-        copied = any(' ' + ' '.join(tokens[i:i + COPIED_WORDS]) + ' ' in source for i in range(len(tokens) - COPIED_WORDS + 1))
-        return '' if copied else item
-    question = public(value.get('question'))
-    results = [r for r in (public(r) for r in (value.get('results') or []) if isinstance(r, str)) if r]
-    closest = [c for c in (public(c) for c in (value.get('closest') or []) if isinstance(c, str)) if c]
-    if not question or not results:
+def literature_goal(value, head, *, rewrite=None):
+    """Fail closed if a protected item cannot be reformulated. Never silently omit a result."""
+    if (not isinstance(value.get('question'), str) or not isinstance(value.get('results'), list)
+            or not isinstance(value.get('closest', []), list)
+            or not all(isinstance(item, str) for _, item in _brief_items(value))):
+        return None
+    private = copied_phrases(value, head)
+    if private:
+        if rewrite is None:
+            return None
+        schema = {'type': 'object', 'additionalProperties': False, 'required': list(private),
+                  'properties': {key: {'type': 'string'} for key in private}}
+        replacements = rewrite(private, schema)
+        if (not isinstance(replacements, dict) or replacements.keys() != private.keys()
+                or not all(isinstance(v, str) and v.strip() for v in replacements.values())):
+            return None
+        value = {'question': replacements.get('question', value['question']),
+                 **{field: [replacements.get(f'{field}[{i}]', item) for i, item in enumerate(value.get(field, []))]
+                    for field in ('results', 'closest')}}
+        if copied_phrases(value, head):
+            return None
+    question = ' '.join(value['question'].split())
+    results = [' '.join(item.split()) for item in value.get('results', [])]
+    closest = [' '.join(item.split()) for item in value.get('closest', [])]
+    if not question or not results or not all(results + closest):
         return None
     goal = ('Literature review beside the referee report of a manuscript: where its main results stand in the '
             'literature.\nQuestion: ' + question + '\nResults whose closest earlier results are wanted:\n'

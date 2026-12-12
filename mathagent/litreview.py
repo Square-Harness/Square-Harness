@@ -21,12 +21,13 @@ import os
 import re
 import threading
 import time
+import unicodedata
 from xml.etree.ElementTree import ParseError
 
 from .agent import AgentError
 from .backends import RepetitionLoop, TokenBudgetError
 from .call_policy import allocate_call, CallContextError, prefer_different_upstream, REPETITION_RECOVERY, wire_output_cap
-from .jsonutil import complete_fields, loads
+from .jsonutil import complete_fields, loads, loads_single
 from .ledger import _atomic_write, _bytes
 from .literature import ARXIV_ID, UNLIMITED_SOURCE, LiteratureError, _fold, _crossref_title
 from .model_limits import is_ds4, substantive_output, workflow_budget, HOSTED_DS4
@@ -35,7 +36,7 @@ from .deepinfra import (DeepInfraGenerationError, DeepInfraRateLimit, DeepInfraS
 from .assistant_budget import AssistantBudget
 from .reporting import usage_footer
 from .research import (ResearchRunner, ResearchBudget, _job_directory, _read_state, _reference_prompt,
-                       announces_only, remaining_limit, usable_completion)
+                       remaining_limit, usable_completion)
 from .worker_errors import WorkerInputError
 from .writeup import record_bibliography
 
@@ -80,6 +81,11 @@ def _string():
 def _strings():
     return {'type': 'array', 'items': _string()}
 
+
+SECTION_SCHEMA = {
+    'type': 'object', 'additionalProperties': False, 'required': ['blocks', 'status'],
+    'properties': {'blocks': _strings(), 'status': {'type': 'string', 'enum': ['complete', 'partial']}},
+}
 
 SCOPE_SCHEMA = {
     'type': 'object', 'additionalProperties': False,
@@ -203,7 +209,8 @@ Answer with one JSON object {"verdicts": [...]} holding exactly one verdict per 
   "follows": the unit states no result of its own: it only introduces, summarises, connects or contrasts other
   units of this section, or fixes the notation and the standard definitions they use, and claims no more than they
   do. List those units in depends_on. Any new assertion, including the status of a problem, needs direct support.
-  "unsupported": the supplied evidence does not state it, even if it is plausible.
+  "unsupported": the supplied evidence does not state it, even if it is plausible. This includes internal
+  workflow notes or response metadata that do not belong in the requested mathematical review.
   "wrong": the evidence contradicts the unit, or the unit attributes a statement to the wrong work.
 - support: for "supported", one entry per work cited in the unit: {"source": 7, "condition": "E12", "conclusion": "E13"}.
   source is the number of the work [@7]. condition is the label printed before the evidence sentence that gives the
@@ -350,22 +357,13 @@ def _has_stray_tex(text):
     return bool(re.search(r'\\(?:[a-zA-Z]+|[()\[\]])|(?<!\\)\$', MATH_SPANS.sub('', text)))
 
 
-def _trim(text):
-    """A cut-off answer back to its last complete paragraph, with no unclosed display or fence."""
-    cut = text.rfind('\n\n')
-    text = text[:cut] if cut > len(text) * .5 else text
-    for mark in ('$$', '```'):
-        if text.count(mark) % 2:
-            text = text[:text.rfind(mark)]
-    return text.rstrip()
-
-
-def _norm(title):
-    return re.sub(r'[^a-z0-9]', '', _fold(title))[:80]
-
-
 def _full_title(title):
-    return re.sub(r'[\W_]', '', _fold(title))[:300]
+    """For identity, preserve the entire formula, including signs, case, accents and indices."""
+    return unicodedata.normalize('NFC', ' '.join(str(title or '').split())).rstrip('.')
+
+
+def _conflicting_ids(a, b):
+    return any(a.get(k) and b.get(k) and a[k] != b[k] for k in ('doi', 'arxiv', 's2', 'zbl'))
 
 
 def _arxiv_identity(value):
@@ -425,7 +423,7 @@ def _math_commands(value):
 def _section_heading(value):
     heading = ' '.join(_math_commands(value).split()).strip('#* ')
     return re.sub(r'^(?:(?:(?i:section)\s+(?:\d+(?:\.\d+)*|[IVXLCDM]+)[.):]?|'
-                  r'\d+(?:\.\d+)*[.)]|[IVXLCDM]+[.)])\s+)+', '', heading).strip().rstrip('.')[:100]
+                  r'\d+(?:\.\d+)*[.)]|[IVXLCDM]+[.)])\s+)+', '', heading).strip().rstrip('.')
 
 
 def _surname(author):
@@ -433,50 +431,19 @@ def _surname(author):
     return (author.split(',')[0] if ',' in author else (author.split() or [''])[-1]).strip()
 
 
-# Nouns that an eponym names in a question: "the Boulard–Carillo conjecture", "Linnik's constant".
-_EPONYM_OBJECTS = frozenset('conjecture conjectures theorem theorems lemma problem problems hypothesis inequality inequalities '
-                            'constant constants principle criterion formula equation equations identity identities bound '
-                            'bounds estimate estimates property invariant invariants polynomial polynomials number numbers '
-                            'space spaces group groups algebra algebras operator operators transform program programme '
-                            'method condition correspondence duality flow measure process model graph graphs function '
-                            'functions series sequence sequences theory phenomenon paradox'.split())
-# Capitalised words that start a request or qualify an object without naming anyone.
-_NOT_NAMES = frozenset('the a an this that these those survey review give write explain describe summarize summarise list '
-                       'what which who is are was were does do did how why when where recent main strong weak '
-                       'generalized generalised extended fundamental central prime last great little big small local '
-                       'global four three two first second third new old modern classical please can could i we my our '
-                       'abc on of in for and to its their literature review reviews survey overview introduction '
-                       'recent results status'.split())
+def _names_author(text, author):
+    name = _fold(_surname(author))
+    return bool(name and re.search(r'(?<!\w)' + re.escape(name) + r'(?!\w)', _fold(text)))
+
+
+def _entry_title(text, title):
+    """The entire title ends at an entry separator, not before a mathematical suffix."""
+    return bool(title and title in text and re.search(r'(?<!\w)' + re.escape(title) + r'(?=$|[.,;”"])', text))
 
 
 def _clip_words(text, limit):
     text = ' '.join(str(text or '').split())
     return text if len(text) <= limit else text[:limit - 1].rsplit(' ', 1)[0].rstrip(',;:') + '…'
-
-
-def _eponym(question):
-    """(phrase, names) of the first object the question names after people, e.g. ("Boulard–Carillo conjecture",
-    ["Boulard", "Carillo"]); None when it names none."""
-    text = str(question or '')
-    tokens = [(m[0], m.start(), m.end()) for m in re.finditer(r"[^\W\d_][\w'’.]*(?:[-–—][^\W\d_][\w'’.]*)*|[,;:?!()]", text)]
-    for i, (token, _, end) in enumerate(tokens):
-        if token.lower() not in _EPONYM_OBJECTS or i == 0:
-            continue
-        names, j, start = [], i - 1, None
-        while j >= 0:
-            word = re.sub(r"['’]s$", '', tokens[j][0])
-            parts = [part.rstrip('.') for part in re.split(r'[-–—]', word) if part]
-            if word.lower() == 'and' and names:
-                pass
-            elif not parts or not all(part[:1].isupper() for part in parts):
-                break
-            elif word.lower() not in _NOT_NAMES:
-                names = [part for part in parts if part.lower() not in _NOT_NAMES and len(part) >= 3] + names
-                start = tokens[j][1]
-            j -= 1
-        if names and start is not None:
-            return text[start:end], names
-    return None
 
 
 def _given_first(author):
@@ -547,21 +514,6 @@ def _int(value):
         return value
     match = re.fullmatch(r'\s*#?(\d{1,6})\s*', str(value)) if isinstance(value, str) else None
     return int(match.group(1)) if match else None
-
-
-def _comparison_table(text, allowed):
-    """Keep the planned Markdown table and omit duplicate tables including their standalone bold captions."""
-    pattern = (r'(?m)(?:^\*\*[^\n]+\*\*[ \t]*\n(?:[ \t]*\n)?)?'
-               r'^[^\n]*\|[^\n]*\n(?=[ |:\t-]*-)[ \t]*\|?[ \t]*:?-+:?[ \t]*'
-               r'(?:\|[ \t]*:?-+:?[ \t]*)+\|?[ \t]*$(?P<rows>(?:\n(?=[^\n]*\|)[^\n]+)*)')
-
-    def keep(match):
-        nonlocal allowed
-        if allowed and match.group('rows'):
-            allowed = False
-            return match.group()
-        return ''
-    return re.sub(pattern, keep, text)
 
 
 def _without_foreign_references(text):
@@ -673,7 +625,7 @@ class ReviewRunner(ResearchRunner):
         super().__init__(agent, emit)
         limit = 5 if is_ds4(agent) else 4
         self.concurrency = max(1, min(limit, int(concurrency or 1)))
-        self._keys, self._indexed, self._title_words, self._counts = {}, 0, {}, {}
+        self._keys, self._indexed, self._counts = {}, 0, {}
         self._companion = False
         self._stop, self._timeout_depth, self._timeout_saved = threading.Event(), 0, None
         self._generation_failure_streak, self._provider_pause = 0, None
@@ -1296,35 +1248,22 @@ class ReviewRunner(ResearchRunner):
         pool = self.state['pool']
         if self._indexed > len(pool):
             self._keys, self._indexed = {}, 0
+        if not self._indexed:
+            self._entry_titles = {}
         for r in pool[self._indexed:]:
             _publication_record(r)
+            self._entry_titles[r['n']] = _full_title(r.get('title'))
             for key in self._ids(r):
                 self._keys.setdefault(key, r['n'])
         self._indexed = len(pool)
 
     @staticmethod
     def _ids(r):
-        keys = []
-        if r.get('s2'):
-            keys.append('s2:' + r['s2'])
-        if r.get('doi'):
-            keys.append('doi:' + r['doi'].lower())
-        if r.get('arxiv'):
-            keys.append('arxiv:' + _arxiv_identity(r['arxiv']))
-        title = _full_title(r.get('title'))
-        if len(title) >= 12 and r.get('authors'):
-            # The last word of the family name: "Le Rousseau, J." and "J. Le Rousseau" give the same key.
-            family = (_surname(r['authors'][0]).split() or [''])[-1]
-            keys.append('t:' + title + ':' + re.sub(r'[\W_\d]', '', _fold(family))[:40])
-        # Deposit and journal titles occasionally differ by a single preposition. Keep
-        # word order, formula signs, numbers and every author's name in this secondary key.
-        if r.get('authors') and len(title) >= 50:
-            words = _fold(r['title']).replace(r'\(', '').replace(r'\)', '').replace('$', '')
-            words = re.findall(r'\w+|[-−+*/^=<>≤≥≠]', words)
-            if len(words) >= 9 and any(w in ('of', 'for', 'in', 'on') for w in words):
-                authors = '/'.join(_full_title(_given_first(a)) for a in r['authors'])
-                keys.append('v:' + ' '.join('*prep*' if w in ('of', 'for', 'in', 'on') else w for w in words)
-                            + ':' + authors)
+        keys = [field + ':' + r[field] for field in ('doi', 'arxiv', 's2', 'zbl') if r.get(field)]
+        if r.get('title') and r.get('authors') and r.get('year'):
+            # Old saved aliases discarded operators and sometimes retained only a prefix.
+            authors = tuple(' '.join(_given_first(a).split()).casefold() for a in r['authors'])
+            keys.append((r.get('title_identity') or _full_title(r['title']), authors, r['year']))
         return keys
 
     def _record(self, raw, source, via):
@@ -1356,6 +1295,8 @@ class ReviewRunner(ResearchRunner):
                                                  + [str(c['doi']).lower() for c in cited if isinstance(c, dict) and c.get('doi')])),
                   'cites': [], 'msc': [str(m) for m in _list(raw.get('msc'))][:8], 'found_by': [via], 'sources': [source],
                   'title_from': source, 'year_from': source, 'authors_from': source, 'titles': [_full_title(raw.get('title'))] if raw.get('title') else []}
+        # A display title may have lost subscript/superscript markup or been shortened by a catalog.
+        record['title_identity'] = _full_title(raw.get('title'))
         arxiv = str(record['arxiv'] or _arxiv_doi(record['doi']) or '')
         record['arxiv'] = _arxiv_identity(arxiv) or None
         _publication_record(record)
@@ -1373,18 +1314,8 @@ class ReviewRunner(ResearchRunner):
             existing = self._by_n(self._keys.get(key))
             if not existing:
                 continue
-            if key.startswith(('t:', 'v:')) and any(
-                    record[k] and existing.get(k) and record[k] != existing[k] for k in ('doi', 'arxiv')):
+            if _conflicting_ids(record, existing) or key not in self._ids(existing):
                 continue
-            if key.startswith('v:'):
-                # Accept this looser key only across editions, with nearby known years.
-                # It never merges two independently numbered preprints or two journal DOIs.
-                cross_version = (record.get('arxiv') and existing.get('doi') or record.get('doi') and existing.get('arxiv'))
-                prep = lambda paper: re.findall(r'\b(?:of|for|in|on)\b', _fold(paper['title']))
-                if (not cross_version or not record['year'] or not existing.get('year')
-                        or abs(record['year'] - existing['year']) > 3
-                        or sum(a != b for a, b in zip(prep(record), prep(existing))) != 1):
-                    continue
             match = existing['n']
             break
         if match is None:
@@ -1402,7 +1333,7 @@ class ReviewRunner(ResearchRunner):
                     match[field] = record[field]
         rank = {'zbmath': 0, 'arxiv': 1, 'crossref': 2, 'semantic_scholar': 3}  # registries before the aggregator
         for key, value in record.items():
-            if key == 'n':
+            if key in ('n', 'title_identity'):
                 continue
             if key in ('found_by', 'sources', 'msc', 'ref_dois', 'titles'):
                 match[key] = list(dict.fromkeys((match.get(key) or []) + value))
@@ -1413,6 +1344,8 @@ class ReviewRunner(ResearchRunner):
                 match[key] = max(match.get(key) or 0, value or 0) or None
             elif key == 'title' and rank.get(source, 9) < rank.get(match.get('title_from'), 9) and not value.isupper():
                 match['title'], match['title_from'] = value, source
+                match['title_identity'] = record['title_identity']
+                self._entry_titles[match['n']] = _full_title(value)
             elif key == 'year' and value and source in ('crossref', 'zbmath') and record.get('venue') and match.get('year_from') in (None, 'arxiv'):
                 match['year'], match['year_from'] = value, source  # the publication year, not the preprint's
             elif key == 'preprint_year' and source == 'arxiv' and value:
@@ -1613,7 +1546,7 @@ class ReviewRunner(ResearchRunner):
             'reading_policy': 'selective' if value.get('reading_policy') == 'selective' else 'exhaustive',
             'full_catalogue': value.get('full_catalogue') is True,
             # Seeds are searched with their titles: the same guard as queries keeps private text out.
-            'seeds': list({_norm(s['title']): {'authors': [str(a) for a in _list(s.get('authors')) if str(a).strip()],
+            'seeds': list({_full_title(s['title']): {'authors': [str(a) for a in _list(s.get('authors')) if str(a).strip()],
                                                'title': ' '.join(str(s['title']).split()),
                                                'year': (re.search(r'(?:1[5-9]|20)\d\d', str(s.get('year') or '')) or [''])[0]}
                            for s in _items(value.get('seeds')) if str(s.get('title') or '').strip()
@@ -1632,37 +1565,6 @@ class ReviewRunner(ResearchRunner):
     def _review_question(self):
         query = (self.state.get('reference_context') or {}).get('query')
         return query if isinstance(query, str) and query.strip() else self.state['goal']
-
-    def _unfound_subject(self):
-        """The named object of the question ('the Boulard–Carillo conjecture') when the searches answered and no
-        retrieved record mentions its names: then nothing establishes that it exists. None otherwise."""
-        s = self.state
-        answered = {row['source'] for row in s.get('sweep_log') or [] if not row.get('error')}
-        if len(answered) < 2:
-            return None  # offline, or the sources failed: absence of evidence says nothing here
-        subject = _eponym(self._review_question())
-        if not subject:
-            return None
-        phrase, names = subject
-        patterns = [re.compile(r'\b' + re.escape(_fold(name))) for name in names]
-        for record in s.get('pool') or []:
-            text = _fold(' '.join([str(record.get('title') or ''), str(record.get('abstract') or ''), str(record.get('review') or ''),
-                                   ' '.join(str(a) for a in record.get('authors') or [])]))
-            # Any one of the names found in a record is enough: the override is only for a named object none of
-            # whose names any retrieved work mentions ("Literature Review on Mean Curvature Flow" finds "mean").
-            if any(p.search(text) for p in patterns):
-                return None
-        return phrase
-
-    def _subject_note(self):
-        """An instruction for the plan and the draft when the question's named object was never found."""
-        subject = self._unfound_subject()
-        if not subject:
-            return ''
-        return (f'\nIMPORTANT: no retrieved record mentions "{subject}". Nothing here establishes that it exists. '
-                f'Do not present it as an established object, and do not describe any work as a result, special case '
-                f'or partial result of it. Present the works only as literature on the nearby topic, and say in the '
-                f'opening that no work defining or studying "{subject}" was found.\n')
 
     def _web_failures(self):
         """(searches refused because web research was off, requests refused by a rate limit) in the search log."""
@@ -1780,20 +1682,11 @@ class ReviewRunner(ResearchRunner):
 
     @staticmethod
     def _fits(seed, raw):
-        words = _words(seed['title'])
-        found = _words(raw.get('title'))
-        if '\ufffd' in str(raw.get('title') or ''):
-            # A registry title with lost characters ("Endlichkeitss\ufffdtze"): each lost character matches one letter.
-            tokens = re.findall(r'[\w\ufffd]+', _fold(raw['title']))
-            patterns = [re.compile(re.escape(t).replace('\ufffd', '[a-z]{1,2}')) for t in tokens if '\ufffd' in t]
-            found = {w for w in _words(' '.join(t for t in tokens if '\ufffd' not in t))} | {
-                w for w in words if any(p.fullmatch(w) for p in patterns)}
-        parts = lambda title: re.findall(r'\d+|\b[ivx]+\b', _fold(title))
-        names = [_fold(_surname(a)) for a in seed['authors'] if str(a).strip()]
-        authors = _fold(' '.join(str(a) for a in raw.get('authors') or []))
-        return (len(words) >= 2 and len(words & found) >= max(2, math.ceil(.8 * len(words)))
-                and len(words & found) >= .7 * len(found) and parts(seed['title']) == parts(raw.get('title'))
-                and (not names or any(re.search(r'(?<![a-z])' + re.escape(n) + r'(?![a-z])', authors) for n in names)))
+        """Near matches are candidates, never confirmation of a remembered title."""
+        title = _full_title(seed['title'])
+        authors = ' '.join(str(a) for a in raw.get('authors') or [])
+        return bool(title and title == _full_title(raw.get('title'))
+                    and all(_names_author(authors, a) for a in seed['authors'] if str(a).strip()))
 
     def _resolve_seeds(self):
         """Look up remembered works; unresolved ones are reported on the job page, never cited."""
@@ -2093,10 +1986,10 @@ class ReviewRunner(ResearchRunner):
             hits = self._fetch('openaire', f'open repository versions of work #{n}',
                                lambda: self.literature.repository_versions(r['doi']),
                                log=paper.log, unavailable=self._repository_down)
-        authors = {_norm(_surname(a)) for a in r.get('authors', [])}
+        authors = {_fold(_surname(a)) for a in r.get('authors', [])} - {''}
         for hit in hits:
             if (_full_title(hit.get('title')) != _full_title(r['title'])
-                    or not any(_norm(_surname(a)) in authors for a in hit.get('authors', []))):
+                    or not any(_fold(_surname(a)) in authors for a in hit.get('authors', []))):
                 continue
             if _intact_abstract(hit.get('abstract')) and not _intact_abstract(r.get('abstract')):
                 r['abstract'] = hit['abstract']
@@ -2136,11 +2029,12 @@ class ReviewRunner(ResearchRunner):
             if r.get('arxiv'):
                 return lines
             end, _ = _paper_bibliography(lines)
-            opening = re.sub(r'[^a-z0-9]', '', _fold(' '.join(lines[:min(end, 160)])[:14000]))
-            title = _norm(r.get('title'))
-            authors = [_norm(_surname(a)) for a in r.get('authors', [])]
-            if (title and title in opening and any(a and a in opening for a in authors)
-                    and any(STATEMENT.match(line.strip()) for line in lines[:end])
+            first = next((i for i, line in enumerate(lines[:end]) if STATEMENT.match(line.strip())), None)
+            if first is None:
+                return None
+            opening = _full_title(' '.join(lines[:first]))
+            title = _full_title(r.get('title'))
+            if (title and title in opening and any(_names_author(opening, a) for a in r.get('authors', []))
                     and any(PROOF_START.match(line) for line in lines[:end])
                     and sum(map(len, lines[:end])) >= 2500):
                 return lines
@@ -2224,23 +2118,23 @@ class ReviewRunner(ResearchRunner):
         """Resolve an entry against the pool. A different explicit identifier excludes a text match."""
         self._index()
         doi, arxiv = self._entry_ids(text)
-        for key in ('doi:' + doi, 'arxiv:' + arxiv):
-            if key in self._keys:
-                return self._keys[key]
-        words, folded, best = _words(text), _fold(text), (0, None)
-        for r in self.state['pool']:
-            if ((doi and r.get('doi') and doi != r['doi'])
-                    or (arxiv and r.get('arxiv') and arxiv != r['arxiv'])):
+        if doi or arxiv:
+            numbers = {self._keys[key] for key in ('doi:' + doi, 'arxiv:' + arxiv) if key in self._keys}
+            if len(numbers) == 1:
+                n = numbers.pop()
+                if not _conflicting_ids(self._by_n(n), {'doi': doi, 'arxiv': arxiv}):
+                    return n
+            return None
+        # Word overlap is a discovery lead. Only link an unambiguous entry containing the actual title.
+        normalized = _full_title(text)
+        hits = []
+        for n, title in self._entry_titles.items():
+            if title not in normalized or not _entry_title(normalized, title):
                 continue
-            mine = self._title_words.get(r['n'])
-            if mine is None:
-                mine = self._title_words[r['n']] = _words(r['title'])
-            if len(mine) < 3 or not r['authors']:
-                continue
-            share = len(mine & words) / len(mine)
-            if share >= .85 and share > best[0] and _fold(_surname(r['authors'][0])) in folded:
-                best = (share, r['n'])
-        return best[1]
+            authors = self._by_n(n)['authors']
+            if authors and _names_author(text, authors[0]):
+                hits.append(n)
+        return hits[0] if len(hits) == 1 else None
 
     def _match_bibliography(self, n, entries, contexts=None):
         for text in entries:
@@ -2252,7 +2146,7 @@ class ReviewRunner(ResearchRunner):
                     self._by_n(found).setdefault('cited_in_context', context)
             else:  # Keep all unresolved leads. _resolve_leads orders them under the discovery budget.
                 doi, arxiv = self._entry_ids(text)
-                key = ('arxiv:' + arxiv if arxiv else 'doi:' + doi if doi else _norm(text)[:80])
+                key = ('arxiv:' + arxiv if arxiv else 'doi:' + doi if doi else _full_title(text))
                 lead = self.state['leads'].setdefault(key, {'text': text, 'cited_by': [], 'status': 'open'})
                 if n not in lead['cited_by']:
                     lead['cited_by'].append(n)
@@ -2271,6 +2165,9 @@ class ReviewRunner(ResearchRunner):
         if not leads or not self._discovery_room('expand'):
             return
         def resolve(lead, record):
+            doi, arxiv = self._entry_ids(lead['text'])
+            if _conflicting_ids(record, {'doi': doi, 'arxiv': arxiv}):
+                return
             lead['status'] = 'resolved'
             if lead.get('context'):
                 record.setdefault('cited_in_context', lead['context'])
@@ -2280,7 +2177,7 @@ class ReviewRunner(ResearchRunner):
         self._index()
         for lead in leads:
             doi, arxiv = self._entry_ids(lead['text'])
-            existing = self._keys.get('arxiv:' + arxiv) or self._keys.get('doi:' + doi)
+            existing = self._entry_record(lead['text'])
             if existing:
                 resolve(lead, self._by_n(existing))
                 continue
@@ -2311,16 +2208,16 @@ class ReviewRunner(ResearchRunner):
             if title_lookups >= self._level()['newest'] + 2 or not self._discovery_room('expand'):
                 break
             title_lookups += 1
-            text, words = lead['text'], _words(lead['text'])
+            text = lead['text']
             lead['status'] = 'not found'
             # Remove links, reviews and back-references printed after the bibliographic citation.
             query = re.split(r'External Links:|Cited by:|MathReview', text, maxsplit=1, flags=re.I)[0][:280]
             for raw in self._fetch('crossref', 'cited: ' + query[:120], lambda: lit.crossref(query=query, limit=3)):
-                mine = _words(raw.get('title'))
+                mine = _full_title(raw.get('title'))
                 authors = raw.get('authors') or []
                 doi, _ = self._entry_ids(text)
-                if (len(mine) >= 2 and len(mine & words) / len(mine) >= .85 and authors
-                        and _fold(_surname(authors[0])) in _fold(text) and (not doi or doi == raw.get('doi'))):
+                if (_entry_title(_full_title(text), mine) and authors
+                        and _names_author(text, authors[0]) and (not doi or doi == raw.get('doi'))):
                     found = self._record(raw, 'crossref', 'cited by recent work')
                     if found:
                         resolve(lead, found)
@@ -2466,41 +2363,21 @@ class ReviewRunner(ResearchRunner):
 
     def _duplicates(self, numbers):
         """Suppress an exact title/author duplicate, preserving distinct parts and conflicting IDs."""
-        found, kept = {}, []
-        def titles(record):
-            # Old checkpoints retained only the first 80 normalised characters of each alias.
-            return {_full_title(record['title'])} | {t for t in record.get('titles') or [] if len(t) != 80}
+        found, kept = {}, {}
         for n in numbers:
-            r = self._by_n(n)
-            mine = {t for t in titles(r) if len(t) >= 30}
-            for m in kept:
-                other = self._by_n(m)
-                if any(r.get(k) and r[k] == other.get(k) for k in ('doi', 'arxiv')):
-                    found[str(n)] = m
-                    break
-                if any(r.get(k) and other.get(k) and r[k] != other[k] for k in ('doi', 'arxiv')):
-                    # Two DOIs for one text (a blog post registered twice, a reposted record): the same full title,
-                    # the same authors and the same year are one work.
-                    same = (len(_full_title(r['title'])) >= 12 and _full_title(r['title']) == _full_title(other['title'])
-                            and r.get('year') == other.get('year') and r.get('authors')
-                            and [_fold(_surname(a)) for a in r['authors']] == [_fold(_surname(a)) for a in other.get('authors') or []])
-                    if same:
-                        found[str(n)] = m
-                        break
-                    continue
-                close_years = not (r.get('year') and other.get('year')) or abs(r['year'] - other['year']) <= 1
-                if (close_years and mine & titles(other) and r.get('authors') and other.get('authors')
-                        and _fold(_surname(r['authors'][0])) == _fold(_surname(other['authors'][0]))):
-                    found[str(n)] = m
+            record = self._by_n(n)
+            keys = self._ids(record)
+            for key in keys:
+                if key in kept and not _conflicting_ids(record, self._by_n(kept[key])):
+                    found[str(n)] = kept[key]
                     break
             else:
-                kept.append(n)
+                for key in keys:
+                    kept.setdefault(key, n)
         return found
 
     def _match_arxiv(self, numbers=None):
-        """arXiv versions of selected journal articles, so their full text can be read. A match needs the same
-        normalised title (or nearly, with the same numbers), the first author, a compatible DOI, and an arXiv
-        ID no other record holds."""
+        """Bind only a unique deposit with the same DOI or exact title and first author."""
         lit = self.literature
         level = self._level()
         missing = []
@@ -2528,18 +2405,14 @@ class ReviewRunner(ResearchRunner):
 
         def matches(n, found):
             r = self._by_n(n)
-            mine = _words(r['title'])
             own = _fold(_surname(r['authors'][0])).split()[-1:] if r['authors'] else []
-            numbers = lambda text: re.findall(r'\d+|\b[ivx]+\b', _fold(text))
             for raw in found:
                 identifier = _arxiv_identity(raw.get('identifier'))
-                theirs = _words(raw.get('title'))
                 authors = _list(raw.get('authors'))
                 first = _fold(_surname(authors[0])).split()[-1:] if authors else []
                 same = _full_title(raw.get('title')) == _full_title(r['title'])
-                close = mine and len(mine & theirs) / len(mine | theirs) >= .85 and numbers(raw.get('title')) == numbers(r['title'])
                 doi = str(raw.get('doi') or '').lower()
-                if (ARXIV_ID.fullmatch(identifier) and (same or close) and own and own == first
+                if (ARXIV_ID.fullmatch(identifier) and (same or doi and doi == r.get('doi')) and own and own == first
                         and not (doi and r.get('doi') and doi != r['doi'])
                         and self._keys.get('arxiv:' + identifier, n) == n):
                     yield identifier, raw, same
@@ -2568,10 +2441,10 @@ class ReviewRunner(ResearchRunner):
                         return
                     found = lookup(group) or []
                 for n in group:
-                    match = next(matches(n, found), None)
-                    if match is None:
+                    candidates = {m[0]: m for m in matches(n, found)}
+                    if len(candidates) != 1:
                         continue
-                    identifier, raw, same = match
+                    identifier, raw, same = next(iter(candidates.values()))
                     r = self._by_n(n)
                     r['arxiv'] = identifier
                     _keep_arxiv_revision(r, raw)
@@ -3137,9 +3010,10 @@ class ReviewRunner(ResearchRunner):
                           for n in s['selected'] for line in [self._evidence_line(n)])
         prompt = (
             f'Plan the mathematical answer in the language and for the audience of the request.\n'
-            f'REQUEST: {self._review_question()}\nDiscovery topic: {scope["topic"]}\n{self._subject_note()}\n'
+            f'REQUEST: {self._review_question()}\nDiscovery topic: {scope["topic"]}\n'
             'The original request governs the answer. The search topic and candidates can extend well beyond what '
             'the reader asked to learn. Neither the request nor the search scope is mathematical evidence. '
+            'Distinguish direct evidence from nearby work even when the terminology differs. '
             'Choose the sources and depth the reader needs for the requested deliverable. For a learning question, '
             'center the sections on the statement, an instructive example and the proof idea. An explanation with '
             'a few suggested references ordinarily needs three to five distinct works in total across the opening, '
@@ -3180,7 +3054,7 @@ class ReviewRunner(ResearchRunner):
             'Keep a section to one question: a theme that needs more than about four '
             'works explained in detail is two sections with different questions. Start with the problem, the model '
             'and its most instructive result; define notation there once. Later sections address different questions. '
-            'Plan at most one comparison table in the entire review, only for genuinely comparable theorems. '
+            'Plan tables only when they help compare results and meet the request. '
             'Keep the hypotheses and the strength of each conclusion visible. Include an open-questions section '
             'only if dated, explicit questions survive comparison with the other evidence. An early result missing '
             'a case does not make that case open today. Do not add sections or words to use more works.\n\n'
@@ -3220,7 +3094,6 @@ class ReviewRunner(ResearchRunner):
         if not isinstance(value, dict):
             return None
         selected, sections = set(self.state['selected']), []
-        has_table = False
         unfounded = []
         planned = _items(value.get('sections'))
         for x in planned + [None]:
@@ -3231,7 +3104,7 @@ class ReviewRunner(ResearchRunner):
                 # dated question: it is a results section mislabelled, not an empty plan.
                 x = dict(unfounded[0], kind='results')
             heading = _section_heading(x.get('heading'))
-            if not heading or any(_norm(heading) == _norm(sec['heading']) for sec in sections):
+            if not heading or any(_full_title(heading) == _full_title(sec['heading']) for sec in sections):
                 continue
             works = list(dict.fromkeys(n for n in (_int(w) for w in _list(x.get('works'))) if n in selected))
             kind = x.get('kind') if x.get('kind') in SECTION_KINDS else 'other'
@@ -3240,10 +3113,7 @@ class ReviewRunner(ResearchRunner):
             if kind == 'open_problems' and not self._has_documented_question(works):
                 unfounded.append(x)
                 continue
-            columns = [' '.join(str(c).split())[:40] for c in _list(x.get('table_columns')) if str(c).strip()]
-            if has_table or len(columns) < 2 or kind == 'open_problems':
-                columns = []
-            has_table |= bool(columns)
+            columns = [' '.join(str(c).split()) for c in _list(x.get('table_columns')) if str(c).strip()]
             context = list(dict.fromkeys(n for n in (_int(w) for w in _list(x.get('context_works'))) if n in selected))
             sections.append({'heading': heading, 'kind': kind, 'purpose': ' '.join(str(x.get('purpose') or '').split()),
                              'works': works, 'context': [] if kind == 'open_problems' else context,
@@ -3265,7 +3135,7 @@ class ReviewRunner(ResearchRunner):
         catalogue = str(value.get('catalogue_request') or '').strip()
         if self.state['scope'].get('full_catalogue') is True and catalogue and catalogue in self._review_question():
             further = list(dict.fromkeys([*further, *self.state['selected']]))
-        return {'title': ' '.join(_math_commands(value.get('title') or self.state['scope']['title']).split())[:150],
+        return {'title': ' '.join(_math_commands(value.get('title') or self.state['scope']['title']).split()),
                 'word_target': max(1, target) if requested else min(4000, max(1, target)), 'sections': sections, 'answer_works': answers,
                 'length_requested': requested, 'further_reading': further}
 
@@ -3433,10 +3303,6 @@ class ReviewRunner(ResearchRunner):
         answers = outline.get('answer_works') or [sec['works'][0] for sec in outline['sections'][1:] if sec['works']]
         return list(dict.fromkeys([*home[:2], *answers[:2], *home[2:], *answers[2:4], *context]))
 
-    def _table_section(self):
-        return next((i for i, sec in enumerate(self.state['outline']['sections'])
-                     if sec.get('table_columns')), None)
-
     def _write(self):
         s = self.state
         outline = s['outline']
@@ -3489,13 +3355,16 @@ class ReviewRunner(ResearchRunner):
                          for n in section['works']) + 40 * sum(n not in section['works'] and n not in context for n in works)
         words = (self._section_words(i) if s['outline'].get('length_requested') else
                  min(self._section_words(i), room)) + 25 * len(context)
-        table = i == self._table_section()
         other_topics = ' / '.join(sec['heading'] for j, sec in enumerate(s['outline']['sections']) if j != i)
         directions = [
             'Write the section body in connected Markdown, in the language of the request. '
-            'Start directly with the mathematics. Leave the heading to the controller. '
+            'Put only publishable text in blocks, one full paragraph, display or table per block. '
+            'Leave out the section heading and enclosing fence. Give completion status only in the status field. '
+            'Use status complete for a finished answer, including a finding that the evidence is limited. '
+            'Use partial only for an unfinished section. '
             f'Aim for {words} words total including table cells. Use fewer where the evidence is thin.',
             'Give each theorem its setting, decisive hypotheses and actual direction of implication. '
+            'Distinguish direct results from related work. Report missing support within the scope of this search. '
             'Keep constants and quantifiers in their source order. Write a displayed formula or an explicit '
             'model computation only when its terms, normalization and conventions can be checked in the '
             'primary evidence. If the source gives a verbal statement, retain that level of precision. '
@@ -3560,41 +3429,63 @@ class ReviewRunner(ResearchRunner):
         if section['kind'] == 'open_problems':
             directions.append('Discuss at most three explicit questions or conjectures, with the closest proved case '
                               'and the date and source of each question. If later evidence resolves one, report the resolution.')
-        if table:
-            directions.append('Use at most one compact Markdown comparison table with at most five rows when it helps; '
-                              'write only comparisons whose hypotheses fit in full. Include endpoint status where relevant '
-                              'and a source for every row. No separate row for an equivalent dual statement. '
-                              'Prose should explain the comparison once. Suggested columns: '
-                              + ' | '.join(section['table_columns']) + r'. In math cells use \lvert, \rvert and \Vert.')
-        else:
-            directions.append('Use prose, without a table.')
-        prompt = ('\n'.join(directions) + f'\n\nREQUEST:\n{self._review_question()}\n{self._subject_note()}\nSECTION: {section["heading"]}\n'
+        directions.append('When using comparison tables, give the full conditions and a source in each row. '
+                          r'Use leading and trailing pipes and write \lvert, \rvert or \Vert inside formulas.')
+        if section.get('table_columns'):
+            directions.append('Suggested columns: ' + ' | '.join(section['table_columns']))
+        prompt = ('\n'.join(directions) + f'\n\nREQUEST:\n{self._review_question()}\nSECTION: {section["heading"]}\n'
                   + f'Other sections (avoid repeating them): {other_topics}\n\n'
                   + 'SOURCES FOR THIS SECTION:\n' + self._pack(works, budget=self._evidence_room(WRITE_EVIDENCE)))
         text = cut = ''
         for attempt in range(2):
-            result = self._ask('write', prompt, cap=cap, units=[i])
-            candidate = self._clean_section(result['text'], section['heading'], allowed=works, table=table)
-            if len(candidate) >= min(80, words * 2) and not announces_only(candidate):
-                if result['complete']:
-                    text = candidate
+            result = self._ask('write', prompt, cap=cap, schema=SECTION_SCHEMA, units=[i])
+            # Only a complete response can finish a section. A length stop may retain whole blocks.
+            try:
+                value = loads_single(result['text']) if result['complete'] else complete_fields(result['text'])
+            except (TypeError, ValueError):
+                value = None
+            blocks = value.get('blocks') if isinstance(value, dict) else None
+            problem = 'Supply complete Markdown blocks with supporting citations and an explicit status.'
+            if (isinstance(blocks, list) and all(isinstance(b, str) for b in blocks)
+                    and (not result['complete'] or value.get('status') in ('complete', 'partial'))):
+                candidate = self._clean_section('\n\n'.join(blocks), section['heading'], allowed=works)
+                if self._uneven_table(candidate):
+                    problem = 'Use the same number of columns in each Markdown table header, separator and data row.'
+                elif candidate and result['complete']:
+                    # Resubmitting the same sources cannot repair a declared gap in the evidence.
+                    if value.get('status') == 'complete':
+                        text = candidate
+                    else:
+                        cut = candidate
                     break
                 cut = cut or candidate
             if result.get('stopped') == 'time' or self._late('write'):
                 break
-            prompt += ('\nThe previous draft was incomplete. Finish within the same space by choosing fewer results '
-                       'and keeping their full hypotheses.')
+            prompt += '\nThe previous draft was incomplete. ' + problem
         with self._mutex:
             if text:
                 s['sections'][str(i)] = {'text': text}
             elif cut:
-                s['sections'][str(i)] = {'text': _trim(cut), 'truncated': True}
-                self._warn(f'Section "{section["heading"]}" was cut off; complete paragraphs were retained.')
+                s['sections'][str(i)] = {'text': cut, 'truncated': True}
+                self._warn(f'Section "{section["heading"]}" is incomplete. Complete Markdown blocks were retained for checking.')
             else:
                 s['sections'][str(i)] = {'text': '', 'failed': 'no usable section text'}
                 self._warn(f'Section "{section["heading"]}" could not be written.')
 
-    def _clean_section(self, text, heading='', *, allowed=None, table=True):
+    @staticmethod
+    def _uneven_table(text):
+        """Check column counts without choosing the number, content or layout of tables."""
+        for block in text.split('\n\n'):
+            lines = block.splitlines()
+            if len(lines) < 2 or ReviewRunner._needs_judgment(lines[1]):
+                continue
+            widths = {len(re.findall(r'(?<!\\)\|', row.strip().removesuffix('|')))
+                      for row in lines if row.lstrip().startswith('|')}
+            if len(widths) > 1:
+                return True
+        return False
+
+    def _clean_section(self, text, heading='', *, allowed=None):
         """Model Markdown made safe for the review: no reasoning or fences, the controller's heading levels,
         citations only of selected works, theorem locators only from verified evidence, and tables whose
         formulas do not split cells."""
@@ -3602,13 +3493,13 @@ class ReviewRunner(ResearchRunner):
         text = re.sub(r'^```(?:markdown|md)?[ \t]*\n(.*?)(?:\n```[ \t]*)?$', r'\1', text, flags=re.S).strip()
         text = _without_foreign_references(text)
         lines = text.split('\n')
-        if lines and re.match(r'^#{1,3}\s', lines[0]) and (not heading or _norm(heading)[:20] in _norm(lines[0])):
+        if (lines and re.match(r'^#{1,3}\s', lines[0])
+                and (not heading or _section_heading(lines[0]) == _section_heading(heading))):
             text = '\n'.join(lines[1:]).strip()
         text = re.sub(r'(?m)^#{1,2}(\s)', r'###\1', text)  # the controller owns section levels
         # Some models write a theorem locator inside the author's braces instead of a citation bracket.
         text = re.sub(r'\{\s*(@\d+\s*[,;][^{}\n]{1,160})\}', r'[\1]', text)
         allowed = set(self.state['selected'] if allowed is None else allowed)
-        text = _comparison_table(text, table)
         dropped = set()
 
         def token(match):
@@ -4652,13 +4543,15 @@ class ReviewRunner(ResearchRunner):
                 return '', len(withheld)
         section = self.state['outline']['sections'][i]
         allowed = self._cited_works(original, self._section_works(i))
+        # Remove the line break of a withheld row, preserving paragraph breaks between distinct tables.
+        for k in withheld:
+            if k and not pieces[k] and pieces[k - 1] == '\n':
+                pieces[k - 1] = ''
         text = ''.join(pieces)
         text = re.sub(r'(?<=\S)[ \t]{2,}(?=\S)', ' ', text)
-        # Withheld table rows otherwise leave a blank line inside the table, splitting it in two.
-        text = re.sub(r'(?m)(^\s*\|[^\n]*\|)[ \t]*\n(?:[ \t]*\n)+(?=[ \t]*\|)', r'\1\n', text)
         text = re.sub(r'\n{3,}', '\n\n', text).strip()
         text = re.sub(r'(?m)^[ \t]+(?=\S)|[ \t]+(?=\n|$)', '', text)
-        return self._clean_section(text, section['heading'], allowed=allowed, table=i == self._table_section()), len(withheld)
+        return self._clean_section(text, section['heading'], allowed=allowed), len(withheld)
 
     def _checked_text(self, i):
         """The export also honors findings in a legacy checkpoint stopped before its revision."""
@@ -4870,7 +4763,7 @@ class ReviewRunner(ResearchRunner):
             if text:
                 heading = _section_heading(section['heading'])
                 # Resumed jobs may contain older, differently formatted citation tokens and tables.
-                body = self._clean_section(text, heading, table=i == self._table_section())
+                body = self._clean_section(text, heading)
                 if body:
                     parts.append((heading, body))
                     published.add(i)
@@ -4914,22 +4807,10 @@ class ReviewRunner(ResearchRunner):
                 return 'the authors'
             return self._names(n) + ('' if n in cited else f' [{number(n)}]')
         title = TOKENS.sub(token, self._clean_section(title)).strip() or 'Literature review'
-        subject = self._unfound_subject()
-        if subject:
-            # The model's title takes the question's object as given; nothing retrieved establishes it.
-            title = f'No work defining or studying the {subject} was found'
-        elif not parts:
+        if not parts:
             # Without checked prose the planned title would assert what no source supports.
             title = 'Literature search: ' + _clip_words(self._review_question(), 120)
         out = [f'# {title}', '']
-        if subject:
-            names = {'zbmath': 'zbMATH Open', 'arxiv': 'arXiv', 'crossref': 'Crossref', 'semantic_scholar': 'Semantic Scholar',
-                     'opencitations': 'OpenCitations', 'publisher': 'publisher pages'}
-            asked = list(dict.fromkeys(names.get(row['source'], row['source']) for row in s['sweep_log'] if not row.get('error')))
-            out += [f'No work defining or studying the {subject} was found in the sources searched ({", ".join(asked)}): '
-                    f'none of the {len(s["pool"])} records retrieved mentions it. '
-                    + ('The works discussed below are on nearby topics. They are not results about the '
-                       f'{subject}, and nothing here confirms that it exists.' if s['pool'] else ''), '']
         for i, (heading, text) in enumerate(parts, 1):
             heading = TOKENS.sub(token, self._clean_section(heading)).strip() or 'Results'
             body = TOKENS.sub(token, self._checked_chronology(text)).strip()
@@ -5143,7 +5024,7 @@ class ReviewRunner(ResearchRunner):
             issues.append(f'{len(failed)} sections were not written ({", ".join(failed[:3])})')
         cut = [x['heading'] for i, x in enumerate(sections) if s['sections'].get(str(i), {}).get('truncated')]
         if cut:
-            issues.append(f'{len(cut)} sections were cut off by the output limit ({", ".join(cut[:3])})')
+            issues.append(f'{len(cut)} sections have incomplete drafts ({", ".join(cut[:3])})')
         open_findings = [x['heading'] for i, x in enumerate(sections)
                          if (s['checks'].get(str(i)) or {}).get('findings') and not (s['checks'].get(str(i)) or {}).get('revised')]
         if open_findings:
@@ -5175,9 +5056,6 @@ class ReviewRunner(ResearchRunner):
             if name in ('zbmath', 'arxiv', 'crossref') and asked >= 3 and v['answered'] < asked / 2:
                 issues.append('arXiv limited the request rate (HTTP 429), so some papers were read from their abstracts '
                               'only; resuming later can read them' if name == 'arxiv' and limited else f'most {name} requests failed')
-        subject = self._unfound_subject()
-        if subject:
-            issues.insert(0, f'no work defining or studying the {subject} was found')
         return issues
 
     def _recover(self):

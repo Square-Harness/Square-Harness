@@ -14,7 +14,7 @@ from pathlib import Path
 
 from .agent import Agent
 from .conversation_sources import review_paper_urls, without_web_links
-from .explore_samples import CHECK_CHARS, _combined_goal, _reference_checks, _stopped
+from .explore_samples import _combined_goal, _reference_checks, _reference_document, _stopped
 from .ledger import _atomic_write, _bytes, _read
 from .literature import LiteratureError
 from .proof_tools import outbound_terms
@@ -331,14 +331,13 @@ class ReadingReviewRunner(PaperReviewRunner):
         rows = sorted(record['readings'], key=lambda r: r['index'])
         if all(row['complete'] for row in rows) and len(rows) == record['samples']:
             self.emit('progress', 'Checking the combined review against the manuscript')
-            limit = min(CHECK_CHARS, 2 * self.agent.workspace.result_chars)
-            read('combined', _combined_goal(request, rows, limit))
+            read('combined', _combined_goal(request, rows), checks=_reference_document(rows))
         else:
             stops = [r['stop_reason'] for r in rows if not r['complete']]
             s['review_stop'] = ' '.join(dict.fromkeys(stops)) or 'An independent reading did not finish.'
         s['phase'] = 'done'
 
-    def _read(self, index, goal, *, request, library, numerics, source_words):
+    def _read(self, index, goal, *, request, library, numerics, source_words, checks=''):
         base, s = self.agent, self.state
         combine = index == 'combined'
         label = 'Combined review' if combine else f'Reading {index}'
@@ -374,7 +373,8 @@ class ReadingReviewRunner(PaperReviewRunner):
 
         started = time.monotonic()
         answer, coverage = explore_sources(reader, [src['path'] for src in s['sources']], goal, display,
-                                           saved, checkpoint, requested=request, replay_private=True)
+                                           saved, checkpoint, requested=request, replay_private=True,
+                                           reference_checks=checks)
         reason = reader.last_stop_reason or ''
         complete = bool(answer.strip()) and not _stopped(reason)
         checks = saved.get('checks', []) if saved and saved.get('final') else _reference_checks(reader.history, 0)

@@ -625,6 +625,9 @@ preview to return to the inspected files.
   in row 1 and the checked total in its own row, and for compatible two-column
   tables a bar chart. **Show all rows** reads the rest of a long table.
   Formula values read from an existing workbook are its saved values.
+  The editable data for a new workbook must fit in 4 MiB of JSON. Sheet
+  dimensions, numeric precision and package size also limit what can be saved.
+  A large table can be read by sheet and range even when its preview is omitted.
   For an Excel selection that fits on one page and contains no formulas,
   the Assistant can also read a summary of each numeric column. It gives the
   range, count, sum, mean and both sample and population standard deviations.
@@ -635,7 +638,10 @@ preview to return to the inspected files.
   the order of the document. A placeholder left without a value stays visible
   and is listed on the result.
 - **PDF.** Read native text by page, and use local OCR for scanned pages when
-  Poppler and Tesseract are installed. For a standard AcroForm with text fields
+  Poppler and Tesseract are installed. A page may contain a typed heading
+  and a scanned body. The Assistant can read both and distinguish the OCR
+  estimate from the native text. Check numbers against the original. It can
+  also continue through more fields on the same page. For a standard AcroForm with text fields
   or checkboxes, ask the Assistant to fill the supplied form and check the
   result in the PDF viewer. Forms with scripts, radio buttons or lists, and
   encrypted PDFs, are not filled.
@@ -1149,6 +1155,25 @@ workers can run at the same time on an OpenAI-compatible server
 (`--assistant-concurrency`: 1–4 for the original profiles, 1–5 for DS4). All
 background workers have their own run budgets. The conversation reports their
 combined usage. A worker cannot start other workers.
+
+You can limit a request to supplied material or rule out online lookups.
+The Assistant records the restriction with its plan. A direct job without a
+plan may make a separate call to the chosen model to interpret the restriction.
+That call can add time and token charges before the job starts. If permission
+is unclear, retrieval stays limited to supplied material. Older saved work
+without a recorded decision can also resume with this narrower scope.
+
+If a manuscript contains several arguments, name the one you want checked.
+Even an unnumbered argument in prose may be the target. An ambiguous request
+can prompt a question. The verifier distinguishes illustrative code from an
+observation that relies on running a program. For the latter, keep the saved
+experiment with its code and output available for inspection.
+
+Long document and TikZ drafts can continue across several model calls. The
+writer can reopen earlier draft text and selected sources. Each continuation
+uses the remaining job allowance. A partial draft can still need editing.
+For slides, inspect the proposed PDF crops and ask for the whole page when
+a crop misses part of the figure.
 
 **Working with code.** To find a bug, ask in chat and describe the behaviour
 you expected. To change the file, name the file to edit. For example, “Fix
@@ -2587,7 +2612,10 @@ have a claim tested, ask for it in words (in Explore, or to the Assistant).
 Saved conversations that used them open as before.
 
 A run stopped at its time or memory limit keeps what it printed and the files it
-saved before it stopped. Its record keeps the error, the limits, why it stopped
+saved before it stopped. Explicit files take priority over automatic captures
+of open figures. A run returns up to 20 files and figures in total, subject to
+its byte allowance. Check the warnings for omitted outputs.
+Its record keeps the error, the limits, why it stopped
 and how long it ran. At most two sandbox containers run at once
 (`--python-concurrency`, 1–8); further runs wait their turn.
 

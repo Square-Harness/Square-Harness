@@ -553,43 +553,6 @@ def _talk_words(args):
             [f for f in args.get('slides_files') or [] if isinstance(f, str)])
 
 
-_PROMISE = re.compile(r"(?:(?:now|next|then|first|so)\s*,?\s+)?(?:let me|let's|i will|i'll|i am going to|i'm going to|"
-                      r"i need to|i must|we will|we'll|je vais|laissez-moi|nous allons)\s+"
-                      r"(?:(?:now|next|first)\s+)?(?:re-?)?(?:check|verify|search|look|read|ask|delegate|run|test|"
-                      r"investigate|examine|analyse|analyze|compute|calculate|prove|review|prepare|write|"
-                      r"summarize|do|v[ée]rifier|chercher|lire|examiner|calculer|prouver|demander)\b", re.I)
-_POLITE = re.compile(r"\b(?:let me know|feel free|happy to|glad to|if you (?:want|wish|like|need|prefer)|"
-                     r"hope (?:this|that)|n'h[ée]sitez)", re.I)
-
-
-# A tool call the provider did not parse arrives as text ("<｜DSML｜ calls> <｜DSML｜ invoke name=...", <tool_call>,
-# <function_calls>): markup for the harness, never an answer for the user.
-_RAW_TOOL_CALL = re.compile(r'<\s*[|｜]\s*DSML\s*[|｜][^>]*>.*?(?:</\s*[|｜]\s*DSML\s*[|｜]\s*(?:function_)?calls\s*>|\Z)'
-                            r'|<(tool_call|function_calls)>.*?(?:</\1>|\Z)', re.S)
-
-
-def _without_raw_tool_calls(content):
-    """The reply without tool-call markup written as text; unchanged when it has none."""
-    return _RAW_TOOL_CALL.sub('', content).strip() if _RAW_TOOL_CALL.search(content) else content
-
-
-def _ends_with_work_plan(text):
-    """Catch an explicit unexecuted follow-up, not judge mathematical validity.
-
-    Only the last sentence counts, so an opening 'Let me check ...' followed by an
-    answer is unaffected. "Let me do targeted checks for these works." is a promise;
-    "Let me know if you want more." and "I'll summarize: the bound holds." are not.
-    """
-    paragraph = text.strip().split('\n\n')[-1].strip()
-    sentences = [s for s in re.split(r'(?<=[.!?])\s+', paragraph) if s.strip()]
-    last = sentences[-1].strip().replace('’', "'") if sentences else ''
-    if not last or len(last) > 400 or _POLITE.search(last):
-        return False
-    if ':' in last and len(last.split(':', 1)[1].split()) > 3:
-        return False  # a colon followed by the content itself
-    return _PROMISE.match(last) is not None
-
-
 def _needs_input(value):
     """A write-up worker's result that stopped for missing material (nothing was written)."""
     return isinstance(value, dict) and value.get('status') == 'needs_input'
@@ -883,7 +846,7 @@ class Orchestrator:
             'children': [], 'pending_calls': [], 'actions': 0, 'main_calls': 0,
             'answer': '', 'warnings': [], 'last_call': None, 'blockers': [], 'force_final': False,
             'empty_final_retried': False,
-            'continuation_final_retried': False, 'continuation_recovery_pending': False, 'tool_call_retried': False,
+            'tool_call_retried': False,
             'tool_call_recovery_pending': False, 'rejected_tool_calls': [],
             'tool_cache': {}, 'observed_actions': [], 'stagnant_rounds': 0, 'memory_projects': {},
             'limits': {'actions': self.max_actions, 'children': self.max_children,
@@ -936,6 +899,35 @@ class Orchestrator:
     @staticmethod
     def _cut(text):
         return CUT_MARK in text or LEGACY_CUT_MARK in text
+
+    def _archive_page(self, record, text, lines, args):
+        start, end = args['start_line'], args['end_line']
+        first, last = args.get('start_column', 1), args.get('end_column', len(lines[end - 1]))
+        if (not 1 <= first <= max(1, len(lines[start - 1])) or not 0 <= last <= len(lines[end - 1])
+                or 'end_column' in args and (last < 1 or start == end and last < first)):
+            raise ValueError('Choose an existing 1-based column range.')
+        page = {'index': args['index'], 'role': record['role'], 'start_line': start, 'start_column': first,
+                'source_sha256': hashlib.sha256(text.encode()).hexdigest()}
+        room = getattr(self.agent.workspace, 'result_chars', None) or 6000
+        parts = []
+        for n in range(start, end + 1):
+            line = lines[n - 1]
+            left = first - 1 if n == start else 0
+            right = last if n == end else len(line)
+            label = f'{n}: '
+            if parts and room <= len(label) + 1:
+                page.update(next_start_line=n, next_start_column=1)
+                break
+            room -= len(label) + bool(parts)
+            stop = min(right, left + max(1, room))
+            parts.append(label + line[left:stop])
+            page.update(end_line=n, end_column=stop)
+            if stop < right:
+                page.update(next_start_line=n, next_start_column=stop + 1)
+                break
+            room -= stop - left
+        page['source_excerpt'] = '\n'.join(parts)
+        return page
 
     def _working_history(self, history):
         """Keep human premises and written answers; archive prior tool payloads.
@@ -1007,8 +999,7 @@ class Orchestrator:
         self.state.setdefault('blockers', [])
         self.state.setdefault('force_final', False)
         self.state.setdefault('empty_final_retried', False)
-        self.state.setdefault('continuation_final_retried', False)
-        self.state.setdefault('continuation_recovery_pending', False)
+        # Honor a pending recovery on an older saved turn only.
         self.state.setdefault('tool_call_retried', False)
         self.state.setdefault('tool_call_recovery_pending', False)
         self.state.setdefault('rejected_tool_calls', [])
@@ -1171,8 +1162,9 @@ class Orchestrator:
             'of this conversation returns what that job saved; job_id may also be a run id such as r5.',
             {'job_id': {'type': 'string', 'description': 'A job_id or a run id such as r5.'}}, ['job_id']),
             schema('read_conversation',
-            'Read complete lines from an exact archived previous conversation message. Preserve hypotheses and verify source evidence before relying on it.',
-            {'index': {'type': 'integer'}, 'start_line': {'type': 'integer'}, 'end_line': {'type': 'integer'}},
+            'Read exact archived text. Lines and optional columns are 1-based inclusive. For long lines use '
+            'next_start_line and next_start_column with the same end. Check source_sha256 before joining pages.',
+            {key: {'type': 'integer'} for key in ('index', 'start_line', 'end_line', 'start_column', 'end_column')},
             ['index', 'start_line', 'end_line'])]
         if getattr(self.agent, 'memory', None) is not None:
             tools.append(memory.Memory.schema(read_only=not self.agent.memory.writable))
@@ -1204,7 +1196,6 @@ class Orchestrator:
         workspace = getattr(self.agent, 'workspace', None)
         if workspace is not None:
             from .web_research import allowed
-            from .source_tasks import declines_lookup, only_assigned_sources
             if allowed(workspace, self.state['query']) and not self.state.get('required_mode'):
                 tools[0]['function']['parameters']['properties']['mode']['enum'].append('web_research')
                 lookup = {'request': {'type': 'string'}}
@@ -1219,8 +1210,7 @@ class Orchestrator:
             writable = {'write_file'} if self._direct_saves() else set()
             reads = READ_ONLY_TOOLS
             stated = self.web_restriction()
-            if (stated != 'none' if stated is not None else
-                    declines_lookup(self.state['query']) or only_assigned_sources(self.state['query'])):
+            if stated != 'none':
                 reads = reads - WEB_TOOLS
             tools.extend(copy.deepcopy(item) for item in workspace.schemas()
                          if item.get('function', {}).get('name') in reads | APPROVED_TOOLS | writable)
@@ -1958,12 +1948,24 @@ class Orchestrator:
         self._save()
 
     def web_restriction(self):
-        """The restriction on outside sources the routing step read in the request ('none', 'no_web' or
-        'given_sources_only'), or None when it planned nothing for this turn: the wording detectors of source_tasks
-        then decide."""
+        """Reuse only an explicit, saved source decision."""
         from .source_tasks import RESTRICTIONS
-        stated = (self.state.get('proof_routing') or {}).get('web_restriction')
+        stated = (self.state.get('proof_routing') or {}).get('web_restriction') or self.state.get('source_scope')
         return stated if stated in RESTRICTIONS else None
+
+    def _direct_source_scope(self):
+        from .proof_routing import resolve_source_scope
+        from .source_tasks import apply_source_plan, restrict
+        scope = self.web_restriction()
+        files = self.state.get('files') or ()
+        if scope is None:
+            scope = resolve_source_scope(self.agent, self.state['query'], files)
+            self.state['source_scope'] = scope
+            self._save()
+        else:
+            restrict(getattr(self.agent.workspace, 'literature', None), scope, files)
+        if scope == 'given_sources_only':
+            apply_source_plan(self.agent, self.state, {'web_restriction': scope})
 
     def _writer_proof_child(self):
         route = self.state.get('proof_routing') or {}
@@ -2388,6 +2390,8 @@ class Orchestrator:
         # `fresh`: a planned record must start, never be answered by an earlier identical child (3.4).
         duplicate = None if fresh else next((item for item in self.state['children'] if item['status'] == 'complete'
                           and not _needs_input(item.get('result'))  # a write-up waiting for material is asked again
+                          and not (args['mode'] == self.state.get('required_mode')
+                                   and self._may_retry_selected(item.get('result') or {}))
                           and self._action_identity(item['action']) == key
                           and item.get('source_key', [] if not item['action']['files'] else None) == source_key), None)
         if duplicate is not None:
@@ -2548,7 +2552,8 @@ class Orchestrator:
                 except LookupError as exc:
                     raise ValueError('The selected Office deliverable is unavailable in this conversation') from exc
             if name == 'read_conversation':
-                if set(args) != {'index', 'start_line', 'end_line'} or any(type(v) is not int for v in args.values()):
+                if (set(args) - {'start_column', 'end_column'} != {'index', 'start_line', 'end_line'}
+                        or any(type(v) is not int for v in args.values())):
                     raise ValueError('read_conversation requires integer index, start_line and end_line')
                 index, start, end = args['index'], args['start_line'], args['end_line']
                 if not 0 <= index < len(self.state['history']) or not 1 <= start <= end:
@@ -2564,8 +2569,7 @@ class Orchestrator:
                 if key in self.state['tool_cache']:
                     pending['cached'] = True
                     return copy.deepcopy(self.state['tool_cache'][key])
-                value = {'index': index, 'role': record['role'], 'start_line': start, 'end_line': end,
-                         'source_excerpt': '\n'.join(f'{n}: {lines[n-1]}' for n in range(start, end+1))}
+                value = self._archive_page(record, text, lines, args)
                 if self._cut(text):
                     value['excerpt'] = EXCERPT_NOTE
                 self.state['tool_cache'][key] = value
@@ -2984,7 +2988,7 @@ class Orchestrator:
             c['action']['mode'] == 'document' and (c.get('status') in ('running', 'pending')
                                                     or (c.get('result') or {}).get('needs'))
             for c in self.state['children'])
-        if required is not None and not handed_back and finish:
+        if required is not None and not handed_back and finish and not self._may_retry_selected(required):
             # An explicit document request has one durable reading/checking plan.
             # Synthesize its saved result, including pending coverage, instead
             # of starting another whole-manuscript scan in the parent.
@@ -3033,6 +3037,26 @@ class Orchestrator:
             # Optional precision is not an unfinished obligation. Finish this
             # simple lookup even if the model would prefer another citation hunt.
             self.state['force_final'] = True
+
+    def _may_retry_selected(self, result):
+        """Keep the original read-only skill available for an explicitly recoverable failure.
+
+        A live or interrupted transaction already has its own resume path.
+        Never replay execution, publishing, or an operation requiring a new provider.
+        """
+        mode = self.state.get('required_mode')
+        if mode not in ('explain', 'quick_review', 'referee', 'detailed_review', 'typo_check', 'literature'):
+            return False
+        error = result.get('error')
+        if (result.get('status') not in ('error', 'failed', 'incomplete') or not isinstance(error, dict)
+                or error.get('retryable') is not True or error.get('scope') not in (None, 'operation', 'provider')
+                or result.get('document') or self.state.get('force_final') or self.state.get('proof_unreviewed')):
+            return False
+        client = self.agent.client
+        return (self._action_room() and self._call_room()
+                and (self.max_children is None or len(self.state['children']) < self.max_children)
+                and all(getattr(client, key, math.inf) > 0
+                        for key in ('remaining_tokens', 'remaining_input_tokens', 'remaining_seconds')))
 
     def _required_worker(self, pending):
         """The result of the worker the user selected, once every call of its batch has returned; None before.
@@ -3740,7 +3764,7 @@ class Orchestrator:
                 self._warning('Recovering one final answer from the saved source readings; no source work is repeated.')
                 self._save()
             # Each tool round consumes >=1 action. Final synthesis and bounded
-            # empty/continuation recovery may follow; bad peers remain bounded.
+            # empty-answer recovery may follow. Bad peers remain bounded.
             while self._call_room() or final_rescue:
                 final_rescue = False
                 # While work is due, a predecessor's result is not answered verbatim: the due work starts first (3.4).
@@ -3765,7 +3789,7 @@ class Orchestrator:
                     self._save()
                     continue
                 self.state['tool_call_recovery_pending'] = False
-                self.state['continuation_recovery_pending'] = False
+                self.state.pop('continuation_recovery_pending', None)
                 if warning:
                     self.state['last_call']['status'] = 'incomplete'
                     return self._finish('incomplete', assistant['content'], warning)
@@ -3778,12 +3802,8 @@ class Orchestrator:
                         return self._finish('incomplete', assistant['content'],
                             'The main agent requested an action while further tools were disabled.')
                     continue
-                cleaned = _without_raw_tool_calls(assistant['content'])
-                if cleaned != assistant['content']:
-                    # The model wrote a tool call as text (no tool was offered, or the provider did not parse it):
-                    # the markup is dropped, and what is left is judged as the reply (nothing left: one retry).
-                    assistant['content'] = cleaned
-                    self._warning('The model wrote a tool call as text; it was not run and is not shown.')
+                # Only native tool_calls carry actions. Literal markup and quoted
+                # intentions in a completed reply are ordinary answer content.
                 assistant['content'] = self._offer_reply(assistant['content'])
                 self.state['messages'].append(assistant)
                 if not assistant['content'].strip():
@@ -3796,18 +3816,6 @@ class Orchestrator:
                         continue
                     return self._finish('failed', warning='The model returned no final answer after one recovery attempt. '
                                         'The sources and work are saved; start a new request rather than repeating Resume.')
-                if _ends_with_work_plan(assistant['content']):
-                    self.state['last_call']['status'] = 'incomplete'
-                    if not self.state['continuation_final_retried']:
-                        self.state['continuation_final_retried'] = True
-                        self.state['continuation_recovery_pending'] = True
-                        self._warning('The reply announced further work without performing it; continuing once from the saved results.')
-                        self._save()
-                        continue
-                    # A second promise is kept as the answer: resuming would only repeat it and lock the turn.
-                    self._show_reviews(assistant['content'])
-                    return self._finish('complete', assistant['content'],
-                        'The reply announces further work it did not do. Ask for that work explicitly in a new message.')
                 self._show_reviews(assistant['content'])
                 self.agent.history = self.conversation_history()
                 for item in self.agent.history:

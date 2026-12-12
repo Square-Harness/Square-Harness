@@ -157,19 +157,20 @@ class _Source:
             for env in OPAQUE_ENVS:
                 for m in re.finditer(r'\\begin\{%s\*?\}.*?\\end\{%s\*?\}' % (env, env), text, re.S):
                     blank(m.start(), m.end(), ARG, ARG, ARG)
-            pattern = (r'\\begin\{(%s)(\*?)\}.*?\\end\{\1\2\}|\\\[.*?\\\]|(?<!\\)\$\$.*?(?<!\\)\$\$'
-                       % '|'.join(DISPLAY_ENVS))
-            for m in re.finditer(pattern, text, re.S):
-                if prose[m.start()] not in (ARG, FILL, OPEN):
-                    blank(m.start(), m.end(), OPEN, FILL, CLOSE)
-                    self.displays.append((m.start(), m.end()))
-            masked = ''.join(prose)
-            for m in re.finditer(r'\\\((?:[^\n]|\n(?!\s*\n))*?\\\)|(?<![\\$])\$(?!\$)(?:[^$\n]|\\\$|\n(?!\s*\n))+?(?<!\\)\$', masked):
-                if FILL not in m.group() and ARG not in m.group():
-                    blank(m.start(), m.end(), OPEN, FILL, CLOSE)
-            masked = ''.join(prose)
-            for m in re.finditer(r'\\(?:%s)\s*(?:\[[^\]\n]*\]\s*)*\{([^{}]*)\}' % REF_COMMANDS, masked):
-                blank(m.start(1), m.end(1), ARG, ARG, ARG)
+        # Markdown manuscripts can also contain delimited formulas and LaTeX references.
+        pattern = (r'\\begin\{(%s)(\*?)\}.*?\\end\{\1\2\}|\\\[.*?\\\]|(?<!\\)\$\$.*?(?<!\\)\$\$'
+                   % '|'.join(DISPLAY_ENVS))
+        for m in re.finditer(pattern, text, re.S):
+            if prose[m.start()] not in (ARG, FILL, OPEN):
+                blank(m.start(), m.end(), OPEN, FILL, CLOSE)
+                self.displays.append((m.start(), m.end()))
+        masked = ''.join(prose)
+        for m in re.finditer(r'\\\((?:[^\n]|\n(?!\s*\n))*?\\\)|(?<![\\$])\$(?!\$)(?:[^$\n]|\\\$|\n(?!\s*\n))+?(?<!\\)\$', masked):
+            if FILL not in m.group() and ARG not in m.group():
+                blank(m.start(), m.end(), OPEN, FILL, CLOSE)
+        masked = ''.join(prose)
+        for m in re.finditer(r'\\(?:%s)\s*(?:\[[^\]\n]*\]\s*)*\{([^{}]*)\}' % REF_COMMANDS, masked):
+            blank(m.start(1), m.end(1), ARG, ARG, ARG)
         self.prose = ''.join(prose)
 
     def line(self, offset):

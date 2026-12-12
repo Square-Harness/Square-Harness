@@ -28,7 +28,6 @@ from .writeup import compile_latex, renewing
 FORMATS = tuple(sorted(suffix.lstrip('.') for suffix in TEXT if suffix not in ('.sty', '.cls')))
 REPAIR_ROUNDS = 3
 COMPILE_SECONDS = 60
-CONTINUATIONS = 3
 _FORMAT_LINE = re.compile(r'\A\s*FORMAT:\s*\.?([A-Za-z0-9]+)\s*\n')
 _FENCE = re.compile(r'\A\s*```[^\n`]*\n(?P<body>.*)\n```\s*\Z', re.S)
 
@@ -280,8 +279,6 @@ def repair(text, errors, call):
             lines[begin:begin] = additions.split('\n')
         repaired = '\n'.join(lines)
         return repaired if repaired != text else None
-    if len(text) > 60_000:
-        return None  # an error without a line in a long document: no whole rewrite
     messages = '\n'.join(e['message'] for e in errors[:5])
     reply = call('This LaTeX document does not compile. Fix these errors and change nothing else: the same text, '
                  'mathematics and notation. Reply with the whole corrected document and no other text.\n\nERRORS:\n'

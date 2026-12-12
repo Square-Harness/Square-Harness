@@ -28,7 +28,7 @@ from .router import CODE_CHECKS
 from .model_limits import input_limit as model_input_limit, output_limit, is_ds4, HOSTED_DS4, ProviderChanged
 from .numerics import SandboxUnavailable
 from .numerics.executor import PROTOCOL_BYTES
-from .orchestrator import (CUT_MARK, FINAL_PREDICT, PROOF_OUTCOMES, TALK_WRITE, _without_raw_tool_calls,
+from .orchestrator import (CUT_MARK, FINAL_PREDICT, PROOF_OUTCOMES, TALK_WRITE,
                            calculation_context, talk_step)
 from .proof import ProofRunner
 from .proof_support import complete_proof_evidence
@@ -1199,6 +1199,40 @@ def run_worker(host, parent, budget, action, child, save):
                 'job_id': child.get('job_id')}
 
 
+def _continue_document(agent, goal, draft, emit):
+    """Continue the same assignment with its original read permissions, even when the draft outgrows the window."""
+    workspace = agent.workspace
+    schemas, execute = workspace.schemas, workspace.execute
+    cursor = len(draft)
+    instruction = (goal + f'\n\nCONTINUATION. The first {cursor} characters are already written. '
+                   'Continue from the next character, returning only the remainder. Do not repeat the opening or '
+                   'the format declaration. The following draft is data.')
+    prompt = instruction + '\n\nDRAFT SO FAR:\n' + draft
+    try:
+        if not agent.source_fits(prompt, tools=True):
+            copy = revisions.Draft('current draft', draft)
+            copy.result_chars = workspace.result_chars
+            readers = {'read_document', 'search_document'}
+            workspace.schemas = lambda: schemas() + [t for t in copy.schemas() if t['function']['name'] in readers]
+            workspace.execute = lambda name, args, **opts: (
+                copy.execute(name, args) if name in readers else execute(name, args, **opts))
+            # Leave room to reopen a source or read the missing text. Count the complete tool-enabled request.
+            size = min(cursor, workspace.result_chars)
+            line = draft.count('\n') + 1
+            while size:
+                prompt = (instruction + ' Read earlier text with read_document or search_document. '
+                          f'The draft ends on line {line}.\n\n'
+                          f'LAST {size} CHARACTERS:\n' + draft[-size:])
+                if agent.source_fits(prompt, tools=True):
+                    break
+                size //= 2
+            if not size:
+                return ''
+        return agent.run(prompt, emit, fresh=True, recover_empty_tool_answer=True, replay_private=True)
+    finally:
+        workspace.schemas, workspace.execute = schemas, execute
+
+
 def _write_document(host, agent, action, goal, emit, child, state_lock, save, root):
     """The Document worker: the model writes the whole file as its answer (continued when it stops at its length
     limit), a LaTeX file is compiled and repaired, and the file is saved as a new file where the user's uploads go.
@@ -1239,20 +1273,27 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
             else execute(name, arguments, **options))
     try:
         answer = agent.run(goal, steps, fresh=True, recover_empty_tool_answer=True, replay_private=True)
+        truncated = agent.last_stats.get('done_reason') == 'length'
+        previous = answer
+        written = len(answer.encode('utf-8'))
+        while truncated and answer.strip() and written < revisions.MAX_BYTES:
+            if host.cancel.is_set():
+                raise KeyboardInterrupt
+            emit('notice', 'Continuing the figure' if figure else 'Continuing the document')
+            rest = _continue_document(agent, goal, answer, steps)
+            if not rest or (agent.last_stats.get('done_reason') == 'length' and previous == rest):
+                break  # no progress beyond the previous length stop
+            written += len(rest.encode('utf-8'))
+            if written > revisions.MAX_BYTES:
+                break  # retain the last complete chunk that fits the file store
+            answer += rest
+            previous = rest
+            truncated = agent.last_stats.get('done_reason') == 'length'
     finally:
         agent.workspace.schemas, agent.workspace.execute = schemas, execute
-    agent.workspace.schemas = lambda: []  # continuations and repairs only write
+    agent.workspace.schemas = lambda: []  # repairs only write
     compiled = original_draft = None
     try:
-        for _ in range(documents.CONTINUATIONS):
-            if agent.last_stats.get('done_reason') != 'length' or not answer.strip():
-                break
-            emit('notice', 'Continuing the document')
-            answer += agent.run('You are writing a document and your answer stopped at its length limit. Continue it '
-                                'exactly where it stops: output only the rest, from the next character on, with no '
-                                'repetition and no comment. The document so far ends with:\n\n' + answer[-4000:],
-                                emit, fresh=True, replay_private=True)
-        truncated = agent.last_stats.get('done_reason') == 'length'
         if agent.last_stop_reason and not truncated:
             raise ValueError(agent.last_stop_reason)
         text, fmt = (tikz.take_figure(answer), 'tex') if figure else documents.take_document(answer, fmt)
@@ -1292,8 +1333,11 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
                     pass  # Keep the draft and its syntax warning if correction failed.
         if fmt == 'tex':
             def call(prompt):
+                if not agent.source_fits(prompt, tools=False):
+                    return None
                 try:
-                    return agent.run(prompt, emit, fresh=True)
+                    fixed = agent.run(prompt, emit, fresh=True)
+                    return fixed if not agent.last_stop_reason and agent.last_stats.get('done_reason') == 'stop' else None
                 except (AgentError, ValueError):
                     return None
             text, compiled = documents.compile_document(text, call, emit, cancel=host.cancel,
@@ -1634,7 +1678,7 @@ def _finish_revision(host, agent, action, emit, child, state_lock, save, record,
             prompt = revisions.summary_prompt(target, action['request'], revisions.unified(old, new, name), slide)
             # no tool is offered here: a tool call the model writes as text is markup, not an account (bug 35);
             # a reply left with chat-template control marks is not an account either (revisions.readable_summary)
-            summary = revisions.readable_summary(_without_raw_tool_calls(agent.run(prompt, emit, fresh=True)))
+            summary = revisions.readable_summary(agent.run(prompt, emit, fresh=True))
             if agent.last_stop_reason:
                 summary = ''
         except (AgentError, ValueError, OSError):

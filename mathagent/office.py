@@ -40,9 +40,12 @@ PAGE_COLUMNS = 16
 PREVIEW_ROWS = 8
 MAX_FIELDS = 40
 MAX_FORM_VALUES = 200
-MAX_ROWS = 1000
-MAX_COLUMNS = 32
-MAX_CELL_CHARS = 2000
+# Excel dimensions include the header and any generated total. A published
+# workbook must also fit its editable snapshot and pass the package limits.
+MAX_ROWS = 1_048_576
+MAX_COLUMNS = 16_384
+MAX_CELL_CHARS = 32_767
+WORKBOOK_BYTES = 4 * 1024 * 1024
 MAX_TOTAL_CHARS = 150_000
 SAVED_RESULTS = 'Formula results are the values saved by the source workbook and may be stale or missing.'
 OOXML_MAIN = {
@@ -122,7 +125,7 @@ def _short(value, size=240):
     return value
 
 
-def _text(value, label, limit=MAX_CELL_CHARS):
+def _text(value, label, limit=2000):
     if not isinstance(value, str) or len(value) > limit or CONTROL.search(value):
         raise ValueError(f'{label} must be text of at most {limit} characters without control characters.')
     return value
@@ -558,11 +561,12 @@ def _workbook_data(data):
     if not isinstance(headers, list) or not 1 <= len(headers) <= MAX_COLUMNS:
         raise ValueError(f'Provide between 1 and {MAX_COLUMNS} column headers.')
     for header in headers:
-        _text(header, 'Column header', 120)
+        _text(header, 'Column header', MAX_CELL_CHARS)
     if not all(header.strip() for header in headers) or len(headers) != len(set(headers)):
         raise ValueError('Column headers must be nonempty and distinct.')
-    if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_ROWS:
-        raise ValueError(f'Supply between 1 and {MAX_ROWS} workbook rows.')
+    capacity = MAX_ROWS - 1 - bool(sums)
+    if not isinstance(rows, list) or not 1 <= len(rows) <= capacity:
+        raise ValueError(f'Supply between 1 and {capacity} workbook data rows.')
     _text(name, 'Sheet name', 31)
     if (not name.strip() or re.search(r'[\[\]:*?/\\]', name) or name.startswith("'") or name.endswith("'")
             or name.casefold() == 'history'):
@@ -571,13 +575,12 @@ def _workbook_data(data):
         raise ValueError('Each sum column must be an exact column header.')
     if len(set(sums)) != len(sums):
         raise ValueError('Each sum column may appear once.')
-    total_chars = 0
     for row in rows:
         if not isinstance(row, list) or len(row) != len(headers):
             raise ValueError('Every row must have exactly the same number of cells as headers.')
         for value in row:
             if isinstance(value, str):
-                total_chars += len(_text(value, 'Workbook cell'))
+                _text(value, 'Workbook cell', MAX_CELL_CHARS)
             elif type(value) in (int, float):
                 if (not -10**15 <= value <= 10**15 or not math.isfinite(value)
                         or value and abs(value) < sys.float_info.min):
@@ -586,16 +589,20 @@ def _workbook_data(data):
                     raise ValueError('Workbook numbers may have up to 15 significant digits.')
             elif value is not None and type(value) is not bool:
                 raise ValueError('Workbook cells must be text, numbers, booleans, or null.')
-    if total_chars > MAX_TOTAL_CHARS:
-        raise ValueError('The workbook contains too much text for one operation.')
+    size = 0
+    for part in json.JSONEncoder(ensure_ascii=False, allow_nan=False).iterencode(data):
+        size += len(part.encode('utf-8'))
+        if size > WORKBOOK_BYTES:
+            raise ValueError(f'The editable workbook data exceeds {WORKBOOK_BYTES} bytes.')
     return headers, rows, name, sums
 
 
 def _write_workbook(destination, data):
     headers, rows, name, sums = _workbook_data(data)
     totals = {}
+    columns = {name: index for index, name in enumerate(headers)}
     for header in sums:
-        column = headers.index(header)
+        column = columns[header]
         values = [row[column] for row in rows if row[column] is not None]
         if not values or any(type(value) not in (int, float) for value in values):
             raise ValueError(f'The {header!r} sum column requires numeric cells or blanks.')
@@ -609,7 +616,8 @@ def _write_workbook(destination, data):
         totals[column] = total
     xlsxwriter = _library('xlsxwriter')
     formulas = {}
-    with xlsxwriter.Workbook(destination, {'tmpdir': str(destination.parent), 'strings_to_formulas': False,
+    with xlsxwriter.Workbook(destination, {'tmpdir': str(destination.parent), 'constant_memory': True,
+                                          'strings_to_formulas': False,
                                           'strings_to_urls': False}) as book:
         sheet = book.add_worksheet(name)
         bold = book.add_format({'bold': True})
@@ -640,11 +648,14 @@ def _write_workbook(destination, data):
     for data_only in (False, True):
         reopened = openpyxl.load_workbook(destination, read_only=True, data_only=data_only, keep_links=False)
         try:
-            for cell, (formula, total) in formulas.items():
-                value = reopened[name][cell].value
-                expected = float(total) if data_only else formula
-                if value != expected:
-                    raise ValueError('The generated workbook did not preserve its checked formula or result.')
+            if formulas:
+                last = len(rows) + 2
+                values = next(reopened[name].iter_rows(min_row=last, max_row=last, values_only=True), ())
+                for column, total in totals.items():
+                    cell = f'{_column_name(column + 1)}{last}'
+                    expected = float(total) if data_only else formulas[cell][0]
+                    if column >= len(values) or values[column] != expected:
+                        raise ValueError('The generated workbook did not preserve its checked formula or result.')
         finally:
             reopened.close()
     result = {'sheet_names': [name], 'sheets': [{'name': name, 'headers': headers,
@@ -654,6 +665,10 @@ def _write_workbook(destination, data):
                           'formula': f'=SUM({_column_name(column + 1)}2:{_column_name(column + 1)}{len(rows) + 1})'}
                          for column, total in totals.items()],
               'row_count': len(rows)}
+    # A wide data file can be perfectly valid but larger than the chat record.
+    if len(json.dumps(result, ensure_ascii=False).encode()) > MAX_TOTAL_CHARS:
+        result.update(sheets=[], totals=[], column_count=len(headers),
+                      warnings=['Large preview omitted. Inspect the saved workbook by sheet and cell range.'])
     return result
 
 
@@ -781,14 +796,27 @@ def _pdf_child(request):
         if request['extract']:
             source_text = reader.pages[page - 1].extract_text() or ''
         listed = list(fields.values())
-        preview = {'page_count': page_count, 'native_text': source_text[:MAX_TOTAL_CHARS], 'form_supported': bool(fields),
+        preview = {'page_count': page_count, 'native_text': source_text[:MAX_TOTAL_CHARS],
+                   'native_truncated': len(source_text) > MAX_TOTAL_CHARS, 'form_supported': bool(fields),
                    'field_count': len(fields)}
+        # A Form XObject can contain nested images. Unknown resource types should
+        # not make otherwise readable PDF text inaccessible.
+        resources = reader.pages[page - 1].get('/Resources')
+        resources = resources.get_object() if resources else None
+        objects = resources.get('/XObject') if isinstance(resources, dict) else None
+        objects = objects.get_object() if objects else None
+        preview['has_images'] = isinstance(objects, dict) and any(
+            isinstance(obj, dict) and obj.get('/Subtype') in ('/Image', '/Form')
+            for obj in (ref.get_object() for ref in objects.values()))
         if len(listed) > MAX_FIELDS:
             # A long form is read page by page, like its text.
             on_page = _page_fields(reader.pages[page - 1])
             listed = [fields[name] for name in dict.fromkeys(on_page) if name in fields]
             preview['fields_page'] = page
-        preview['fields'] = [{**field, 'value': _short(field['value'])} for field in listed[:MAX_FIELDS]]
+        start = request.get('field_offset', 0)
+        preview['fields'] = [{**field, 'value': _short(field['value'])} for field in listed[start:start + MAX_FIELDS]]
+        if start + MAX_FIELDS < len(listed):
+            preview['next_field_offset'] = start + MAX_FIELDS
         return preview
 
     if not fields:
@@ -872,7 +900,7 @@ def _ocr_page(path, page, directory):
             uncertain += 1
         key = (row.get('block_num'), row.get('par_num'), row.get('line_num'))
         lines.setdefault(key, []).append(word)
-    text = '\n'.join(' '.join(words) for words in lines.values())[:MAX_TOTAL_CHARS]
+    text = '\n'.join(' '.join(words) for words in lines.values())
     if not text:
         return '', ['This page has no text, and OCR found none in its image.']
     warnings = ['OCR text is an estimate. Check important dates and amounts against the original page.']
@@ -881,7 +909,7 @@ def _ocr_page(path, page, directory):
     return text, warnings
 
 
-def _read_pdf(path, page, offset, chars=PAGE_CHARS):
+def _read_pdf(path, page, offset, chars=PAGE_CHARS, *, field_offset=0, ocr=None):
     if page is None:
         page = 1
     if type(page) is not int or page < 1:
@@ -889,28 +917,40 @@ def _read_pdf(path, page, offset, chars=PAGE_CHARS):
     poppler = shutil.which('pdftotext')
     with tempfile.TemporaryDirectory(prefix='square-office-pdf-') as name:
         directory = Path(name)
-        info = _pdf_process(path, directory, operation='inspect', page=page, extract=not poppler)
+        info = _pdf_process(path, directory, operation='inspect', page=page, extract=not poppler,
+                            field_offset=field_offset)
         text = info.pop('native_text')
+        truncated = info.pop('native_truncated')
         if poppler:
             try:
                 data = _process([poppler, '-f', page, '-l', page, '-layout', '-enc', 'UTF-8', path, '-'],
                                 directory=directory, output_size=4 * 1024 * 1024)
-                text = data.decode('utf-8', 'replace')[:MAX_TOTAL_CHARS]
+                text = data.decode('utf-8', 'replace')
             except ValueError:
-                text = _pdf_process(path, directory, operation='inspect', page=page, extract=True)['native_text']
+                fallback = _pdf_process(path, directory, operation='inspect', page=page, extract=True)
+                text, truncated = fallback['native_text'], fallback['native_truncated']
         text = text.strip().replace('\x0c', '\n')
         warnings, method = [], 'native'
-        letters = sum(character.isalnum() for character in text[:2000])
-        if letters < 12:
-            # Probably a scan. A page that really holds a few words keeps its own text.
-            ocr_text, ocr_warnings = _ocr_page(path, page, directory)
-            if sum(character.isalnum() for character in ocr_text[:2000]) > letters:
-                text, method, warnings = ocr_text, 'ocr', ocr_warnings
-            elif not text:
-                warnings = ocr_warnings
-        if 'fields_page' in info:
-            warnings.append(f"This form has {info['field_count']} editable fields. Listed here: the "
-                            f"{len(info['fields'])} on page {page}. Read the other pages for their fields.")
+        # Scan the rendered page when it contains image content, even with a
+        # native header. Keep both readings separate so discrepancies are visible.
+        if ocr is True or ocr is None and (not text or info['has_images']):
+            reading, warnings = _ocr_page(path, page, directory)
+            if reading and text and reading.strip() != text:
+                info['ocr_text'] = reading[offset:offset + chars]
+                if len(reading) > offset + chars:
+                    info['next_offset'] = offset + chars
+            elif reading and not text:
+                text, method = reading, 'ocr'
+            if not reading and info['has_images']:
+                warnings.append('Image content may be missing from the native text.')
+        elif info['has_images']:
+            warnings.append('Only the native text was read. Request ocr=true to inspect image content.')
+        if truncated:
+            warnings.append('Native text was truncated by the fallback PDF parser.')
+        if 'next_field_offset' in info:
+            warnings.append('More fields on this page. Use next_field_offset as field_offset with the same page.')
+        if 'fields_page' in info and info['page_count'] > 1:
+            warnings.append('Fields on other pages can be read by selecting those pages.')
         if not text:
             method = 'missing'
         info['pages'] = [{'number': page, 'text': text[offset:offset + chars], 'method': method,
@@ -922,7 +962,8 @@ def _read_pdf(path, page, offset, chars=PAGE_CHARS):
         return info
 
 
-def inspect_file(path: Path, *, page=None, sheet=None, cell_range=None, offset=0, rows=PAGE_ROWS, chars=PAGE_CHARS):
+def inspect_file(path: Path, *, page=None, sheet=None, cell_range=None, offset=0, rows=PAGE_ROWS, chars=PAGE_CHARS,
+                 field_offset=0, ocr=None):
     """Return a bounded preview and continuation for an authorized local source.
 
     rows is the number of table rows, or Word paragraphs and table rows, in one preview; chars bounds the text
@@ -930,6 +971,10 @@ def inspect_file(path: Path, *, page=None, sheet=None, cell_range=None, offset=0
     path = Path(path).absolute()
     _check_file(path)
     suffix = path.suffix.lower()
+    if type(field_offset) is not int or field_offset < 0 or (ocr is not None and type(ocr) is not bool):
+        raise ValueError('Supply a nonnegative field_offset and a boolean ocr selection.')
+    if suffix != '.pdf' and (field_offset or ocr is not None):
+        raise ValueError('Only PDF files accept field_offset and ocr.')
     if type(offset) is not int or not 0 <= offset <= 1_048_576:
         raise ValueError('Office preview offset must be a nonnegative integer.')
     if type(rows) is not int or rows < 1 or type(chars) is not int or chars < 1:
@@ -954,7 +999,7 @@ def inspect_file(path: Path, *, page=None, sheet=None, cell_range=None, offset=0
         elif suffix == '.csv':
             result = _read_csv(path, cell_range, offset, rows, chars)
         elif suffix == '.pdf':
-            result = _read_pdf(path, page, offset, chars)
+            result = _read_pdf(path, page, offset, chars, field_offset=field_offset, ocr=ocr)
         else:
             raise ValueError('Office inspection supports PDF, DOCX, XLSX, and CSV.')
     except ValueError:

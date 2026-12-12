@@ -381,6 +381,7 @@ class DockerExecutor:
         request = json.dumps({'code': code, 'nonce': nonce, 'timeout': limits.timeout_seconds, 'seed': seed,
                               'parameters': parameters or {},
                               'limits': {'output_bytes': limits.output_bytes, 'cpus': limits.cpus,
+                                         'max_artifacts': MAX_ARTIFACTS,
                                          'artifact_bytes': limits.artifact_bytes}}, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
         if len(request) > PROTOCOL_BYTES:
             raise ValueError(f'The encoded Python request exceeds the {PROTOCOL_BYTES}-byte sandbox protocol limit')

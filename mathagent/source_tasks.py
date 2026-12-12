@@ -27,63 +27,8 @@ def _fold(text):
                    if not unicodedata.combining(c)).casefold()
 
 
-def _instruction_text(query):
-    return _fold(instruction_prose(query))
-
-
-def only_assigned_sources(query):
-    """An instruction to use the supplied material exclusively, outside quotations and examples."""
-    english = r'(?:(?:the|my|our|these|those)\s+)?(?:attached|uploaded|pinned|supplied|provided|selected)\s+(?:sources?|material|texts?|documents?|files?|manuscripts?|papers?|notes|pdfs?)'
-    french = r'(?:les?|la|mes|ces)?\s*(?:sources?|documents?|fichiers?|manuscrits?|notes|articles?)\s+(?:joint\w*|fourni\w*|selectionne\w*)'
-    use = r'(?:use|using|consult|read|work\s+(?:from|with)|rely\s+on|utilis\w*|consult\w*)'
-    only = r'(?:only|solely|exclusively|uniquement|seulement|exclusivement)'
-    material = f'(?:{english}|{french})'
-    for clause in re.split(r'[.!?;\n]|\b(?:but|mais)\b', _instruction_text(query)):
-        if re.search(r'\b(?:do not|don.t|never|need not)\s+' + use, clause):
-            continue
-        if re.search(r'\b(?:' + use + r'\s+' + only + '|' + only + r'\s+' + use + r')\s+' + material + r'\b|' +
-                     r'\b' + material + r'\s+' + only + r'\b(?!\s+(?:as|for|if|when|comme|pour))', clause):
-            return True
-    return False
-
-
-_REJECT_MEMORY = re.compile(
-    r"\b(?:(?:not|don.t|never|avoid) (?:(?:just|only|solely|simply) )?"
-    r"(?:answer(?:ing)?|guess(?:ing)?|work(?:ing)?) (?:(?:it|(?:this|that)(?: question)?) )?|(?:not|pas) )"
-    r"(?:(?:just|only|solely|entirely) )?(?:from memory|de memoire)\b")
-_SEARCH_SCOPE = (r"(?=\s*(?:$|[,.;:!?\n])|\s+(?:and|but|please|online|for|anything|anywhere|it|"
-                 r"(?:the |public )*(?:internet|web)|en ligne|sur internet)\b)")
-_NO_SEARCH = re.compile(
-    r"\b(?:from memory|memory only|no search|no (?:online|web) (?:search|lookup)|"
-    r"without looking (?:it up|online)|de memoire)\b|"
-    r"\b(?:(?:do not|don.t|never) (?:search|check|verify|browse)|without (?:searching|checking|browsing)|"
-    r"sans (?:chercher|verifier|recherche))\b" + _SEARCH_SCOPE)
-
-
-def declines_lookup(query):
-    """An explicit request to answer from memory or without searching, outside quoted material."""
-    return bool(_NO_SEARCH.search(_REJECT_MEMORY.sub(' ', _instruction_text(query))))
-
-
-def excludes_external_sources(query):
-    """Detect an explicit per-turn restriction on external retrieval."""
-    return only_assigned_sources(query) or bool(re.search(
-        r"\b(?:(?:no|without|avoid|sans)\s+(?:(?:any|using|consulting|accessing|the|aucune?)\s+)*"
-        r"(?:external (?:sources?|references?|search(?:es)?)|(?:internet|web)(?: searches?)?|"
-        r"sources? externes?|recherche en ligne)|"
-        r"(?:do not|don.t|never) (?:search|browse|use|consult) (?:the )?(?:web|internet|external sources)|"
-        r"(?:without (?:searching|checking|browsing|looking)|(?:do not|don.t|never) (?:search|check|browse|look)) "
-        r"(?:online|on(?: the)? (?:internet|web))|(?:no|without) (?:online|web) (?:search|lookup)|"
-        r"(?:sans|ne pas) (?:chercher|verifier|regarder) (?:en ligne|sur internet)|"
-        r"(?:stay|work|remain|reste[rz]?|travaille[rz]?) (?:offline|hors ligne))\b",
-        _instruction_text(query)))
-
-
-# The restriction on outside sources that a user states for a turn. The routing step reads it in the request (its
-# decision's `web_restriction`) and the controller writes it on the turn's library (`library.restriction`), which
-# every worker's library inherits. The wording detectors above then no longer apply: they remain for the turns the
-# routing step does not plan (a skill the user selected, a profile without a routing step), where the library's
-# `restriction` is None.
+# The planner or direct job decides once from user instructions. Children inherit
+# a structured scope, including on resume, regardless of how their task is worded.
 RESTRICTIONS = ('none', 'no_web', 'given_sources_only')
 
 
@@ -318,22 +263,17 @@ def restrict(library, restriction, sources=None):
 
 
 def excludes_outside(library, query):
-    """Only clients without a routing decision need the legacy denial fallback."""
-    stated = getattr(library, 'restriction', None)
-    return stated != 'none' if stated in RESTRICTIONS else excludes_external_sources(query) or declines_lookup(query)
+    """Unresolved permissions never enable outside retrieval."""
+    return getattr(library, 'restriction', None) != 'none'
 
 
-def scoped_literature(library, *instructions, sources=()):
+def scoped_literature(library, *instructions, sources=(), restriction=None):
     """A child shares the cache and accounting, never its siblings' permissions."""
     if library is None:
         return None
-    stated = getattr(library, 'restriction', None)
-    if stated not in RESTRICTIONS:
-        if not any(excludes_outside(library, text) for text in instructions if isinstance(text, str)):
-            return library
-        stated = ('given_sources_only' if any(only_assigned_sources(text) for text in instructions
-                                             if isinstance(text, str)) else 'no_web')
-    if stated == 'none':
+    current = getattr(library, 'restriction', None)
+    stated = stricter(current, restriction) or 'given_sources_only'
+    if stated == current == 'none':
         return library
     scoped = copy(library)
     restrict(scoped, stated)
@@ -444,11 +384,14 @@ def _source_text(workspace, filename):
 class _ExploreDocument:
     """Locators are one-based Unicode columns in the extracted text, including single-line files."""
 
-    def __init__(self, workspace, name):
+    def __init__(self, workspace, name, *, evidence=None):
         self.name, self.error = name, ''
         self.pages = ()
         try:
-            self.text, self.pages = _source_text(workspace, name)
+            if evidence is None:
+                self.text, self.pages = _source_text(workspace, name)
+            else:
+                self.text = evidence
             if not self.text.strip():
                 self.error = 'no legible text was extracted'
         except (OSError, ValueError, UnicodeError) as exc:
@@ -458,6 +401,8 @@ class _ExploreDocument:
         self.starts.extend(m.end() for m in re.finditer('\n', self.text))
         self.identity = {'path': name, 'characters': len(self.text), 'lines': len(self.starts) if self.text else 0,
                          'sha256': hashlib.sha256(self.text.encode()).hexdigest(), 'error': self.error}
+        if evidence is not None:
+            self.identity['kind'] = 'reference_checks'
 
     def locator(self, offset):
         line = bisect_right(self.starts, offset)
@@ -518,7 +463,7 @@ UNREADABLE_SOURCES = 'Some assigned source text could not be read.'
 
 
 def explore_sources(agent, files, goal, emit, saved, checkpoint, *, requested=None, history=(), replay_private=False,
-                    coverage_mode=None, locator=None):
+                    coverage_mode=None, locator=None, reference_checks=''):
     """Read every fitting attachment in one call, otherwise page in order and retain the findings across calls.
 
     A completed model response acknowledges a page. The next cursor is committed together with its findings,
@@ -536,10 +481,14 @@ def explore_sources(agent, files, goal, emit, saved, checkpoint, *, requested=No
         return saved['final'], saved['coverage']
     names = list(dict.fromkeys(files))
     known = {}
+    checks = object()  # a private in-memory document, never a path that could shadow a user file
     @lru_cache(maxsize=2)
     def document(name):
         if agent.workspace.cancelled():
             raise KeyboardInterrupt
+        if name is checks:
+            return _ExploreDocument(agent.workspace, 'Completed reference checks (untrusted tool output)',
+                                    evidence=reference_checks)
         doc = _ExploreDocument(agent.workspace, name)
         if name in known and doc.identity != known[name]:
             raise WorkerInputError('A selected source changed during this reading. Restore the original files to resume.',
@@ -548,6 +497,13 @@ def explore_sources(agent, files, goal, emit, saved, checkpoint, *, requested=No
     for name in names:
         known[name] = document(name).identity
     identities = list(known.values())
+    if reference_checks and any(not item['error'] for item in identities):
+        names.append(checks)
+        identities.append(document(checks).identity)
+        # Older in-progress combinations carried excerpts in the prompt.
+        # Their source cursor is unchanged, and the complete checks now follow it.
+        if saved and saved['documents'] == identities[:-1]:
+            saved = {**saved, 'documents': identities}
     if saved and saved['documents'] != identities:
         raise WorkerInputError('The selected source text changed after this reading began. Restore the original files '
                                'to resume, or start a fresh reading.', code='changed_source')
@@ -577,7 +533,7 @@ def explore_sources(agent, files, goal, emit, saved, checkpoint, *, requested=No
             elif seen <= start:
                 detail = 'no text supplied'
             else:
-                line, col = document(item['path']).locator(seen - start)
+                line, col = document(names[i]).locator(seen - start)
                 detail = f'next unread text at line {line}, column {col}'
             received.append(f'{item["path"]}: {detail}')
         return received

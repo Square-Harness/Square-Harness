@@ -29,7 +29,7 @@ from .ledger import MAX_FILE_BYTES, LedgerError, ProofStore
 from .model_limits import is_ds4, HOSTED_DS4, ProviderChanged
 from .numerics.artifacts import EXPERIMENT_ID
 from .proof_tools import ProofDesk
-from .proof_turns import ProofTurns, SUBMIT, review_evidence
+from .proof_turns import EXECUTION_POLICY, EXECUTION_SCHEMA, EXECUTION_SUBMIT, ProofTurns, SUBMIT, review_evidence
 from .tools import result_budget
 from .proof_policy import (
     CONTINUE_POLICY, LEGACY_VERIFIER_SCHEMA, REPAIR_HISTORY_POLICY, REPAIR_POLICY,
@@ -92,16 +92,19 @@ def _validate(value, spec, path='response'):
         if 'enum' in spec and value not in spec['enum']:
             raise ValueError(f'{path}: invalid value')
     elif kind == 'integer':
-        if type(value) is not int or value not in spec['enum']:
+        if (type(value) is not int or ('enum' in spec and value not in spec['enum'])
+                or value < spec.get('minimum', -math.inf)):
             raise ValueError(f'{path}: invalid integer')
 
 
-def validate_review(text, *, schema_version=3, bounded_v3=False):
+def validate_review(text, *, schema_version=3, bounded_v3=False, execution=False):
     """Validate the requested contract; legacy calls retain their original semantics."""
     if type(schema_version) is not int or schema_version not in (1, 2, 3):
         raise ValueError('Unknown review schema version')
     schema = {1: LEGACY_VERIFIER_SCHEMA, 2: VERIFIER_SCHEMA_V2, 3: VERIFIER_SCHEMA}[schema_version]
-    if bounded_v3:
+    if execution:
+        schema = EXECUTION_SCHEMA
+    elif bounded_v3:
         schema = VERIFIER_SCHEMA_V3
     value = loads_single(text)
     def bounded(value, limit):
@@ -220,19 +223,73 @@ _NON_ATTEMPT = re.compile(r"""\b(?:
         be\s+(?:supplied|given|provided|produced|written)
 )""", re.I | re.X)
 _NOT_A_PROOF = re.compile(r'\bnot\s+(?:itself\s+)?a\s+proof\s+of\b|\btarget\s+is\s+(?:open|missing)\b', re.I)
-_CODE_BLOCK = re.compile(r'```[^\n]*\n(.*?)```', re.S)
-_CODE_WORDS = re.compile(r'\b(?:def|import|print|range|while|lambda|return)\b|\bfor\s+\w+\s+in\b|\bpow\s*\(')
-# Only explicit claims about a run's result: "this shows", "it gives" or "returns" are ordinary proof language.
-_OUTPUT_CLAIM = re.compile(r"""\bthe\s+(?:program'?s?\s+|code'?s?\s+|script'?s?\s+)?output\s+(?:is|was|will\s+be|reads)\b
-  | \bthe\s+(?:above\s+)?(?:program|code|script)\s+(?:prints|outputs)\b
-  | \b(?:running|executing)\s+(?:this|the\s+(?:above\s+)?(?:code|program|script))\b""", re.I | re.X)
-_SCALAR_OUTPUT = re.compile(r'\s*[:=]?\s*([`$]?)([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?)\1'
-                            r'(?=\s*(?:[.!?](?:\s|$)|$))')
+_CODE_BLOCK = re.compile(r'^ {0,3}(?P<fence>`{3,}|~{3,})[^\n]*\n(?P<body>.*?)^ {0,3}(?P=fence)[ \t]*\r?$',
+                         re.MULTILINE | re.DOTALL)
 _EXPERIMENT_REFERENCE = re.compile(r'(?<![\w-])(?:' + EXPERIMENT_ID.pattern.strip('^$') + r')(?![\w-])')
 NOT_ATTEMPTED = ('Not accepted as a reviewed proof: the response does not prove or refute the stated target (it says '
                  'the target is missing, open or out of reach), although the model review raised no objection.')
 UNRUN_PROGRAM = ('Not accepted as a reviewed proof: a claimed program output could not be matched to the code '
                  'and a successful recorded experiment checked by the verifier.')
+
+
+def _observed(value, experiment):
+    """Match complete values, never a numeric substring, a truncated prefix or an error message."""
+    def matches(raw):
+        if raw is None:
+            return False
+        actual = str(raw).strip()
+        if actual == value:
+            return True
+        try:
+            return Decimal(actual) == Decimal(value)
+        except InvalidOperation:
+            return False
+
+    result = experiment.get('result')
+    if isinstance(result, (dict, list)):
+        try:
+            if json.dumps(json.loads(value), sort_keys=True) == json.dumps(result, sort_keys=True):
+                return True
+        except (ValueError, RecursionError):
+            pass
+    elif matches(result):
+        return True
+    stdout = experiment.get('stdout')
+    if (isinstance(stdout, str) and not experiment.get('stdout_truncated')
+            and (matches(stdout) or any(map(matches, stdout.splitlines())))):
+        return True
+    # Page edges can cut through a value. Only use complete observations within a page.
+    page = experiment.get('observed_page') or {}
+    text = page.get('text') or ''
+    if page.get('part') == 'result':
+        return not page.get('offset') and not page.get('next_offset') and matches(text)
+    if page.get('part') != 'stdout' or experiment.get('stdout_truncated'):
+        return False
+    if page.get('offset'):
+        text = text.partition('\n')[2]
+    if page.get('next_offset'):
+        text = text.rpartition('\n')[0]
+    return any(map(matches, text.splitlines()))
+
+
+def _execution_supported(text, claim, experiments):
+    quote, value = claim['quote'], claim['value'].strip()
+    if not value or value not in quote or quote not in text:
+        return False
+    blocks, index = list(_CODE_BLOCK.finditer(text)), claim['code_block']
+    if not 0 <= index <= len(blocks) or (blocks and not index and claim['experiment_id'] not in quote):
+        return False
+    # The observed value must be in the actual claim, not a literal in the source program
+    # or the prefix of a longer number cut off by the quoted span.
+    program = blocks[index - 1] if index else None
+    literal = re.compile(r'(?<![\d.+-])(?<!\d[eE])' + re.escape(value) + r'(?!\d|\.\d|[eE][+-]?\d)')
+    offsets = [m.start() for m in re.finditer(re.escape(value), quote)]
+    positions = (q.start() + offset for q in re.finditer(re.escape(quote), text) for offset in offsets)
+    if not any(literal.match(text, pos) and not (program and program.start() <= pos < program.end()) for pos in positions):
+        return False
+    return any(e['experiment_id'] == claim['experiment_id']
+               and (not program or (e.get('code') or '').strip() == program['body'].strip())
+               and _observed(value, e) for e in experiments)
 
 
 def not_a_proof(text, review, experiments=None):
@@ -248,32 +305,15 @@ def not_a_proof(text, review, experiments=None):
             return 'The verifier did not establish a proof or refutation of the requested task.'
     elif _NON_ATTEMPT.search(text) and (_NON_ATTEMPT.search(said) or _NOT_A_PROOF.search(said)):
         return NOT_ATTEMPTED
-    if experiments is not None:
-        recorded = {e['experiment_id'] for e in experiments if e.get('kind') == 'experiment' and e.get('status') == 'ok'}
-        missing = set(_EXPERIMENT_REFERENCE.findall(text)) - recorded
-        if missing:
-            return 'No successful inspected experiment record for the cited ID(s): ' + ', '.join(sorted(missing))
-    if _OUTPUT_CLAIM.search(text):
-        blocks = list(_CODE_BLOCK.finditer(text))
-        for i, block in enumerate(blocks):
-            if not _CODE_WORDS.search(block[1]):
-                continue
-            matched = [e for e in experiments or () if e.get('kind') == 'experiment' and e.get('status') == 'ok'
-                       and e['code'].strip() == block[1].strip() and e['experiment_id'] in said]
-            if not matched:
-                return UNRUN_PROGRAM
-            # For an explicit scalar output, compare the stated observation with stdout. General mathematical
-            # conclusions and structured observations still require the independent check of the recorded result.
-            following = text[block.end():blocks[i+1].start() if i+1 < len(blocks) else len(text)]
-            for claim in _OUTPUT_CLAIM.finditer(following):
-                scalar = _SCALAR_OUTPUT.match(following, claim.end())
-                if scalar:
-                    try:
-                        values = [Decimal(str(e.get('stdout') or '').strip()) for e in matched]
-                    except InvalidOperation:
-                        continue
-                    if Decimal(scalar[2]) not in values:
-                        return UNRUN_PROGRAM
+    recorded = [e for e in experiments or () if e.get('kind') == 'experiment' and e.get('status') == 'ok'
+                and EXPERIMENT_ID.fullmatch(e.get('experiment_id') or '')]
+    missing = set(_EXPERIMENT_REFERENCE.findall(text)) - {e['experiment_id'] for e in recorded}
+    if missing:
+        return 'No successful inspected experiment record for the cited ID(s): ' + ', '.join(sorted(missing))
+    if 'execution_claims' not in review and _CODE_BLOCK.search(text):
+        return UNRUN_PROGRAM  # a legacy approval cannot distinguish an illustration from evidence
+    if any(not _execution_supported(text, claim, recorded) for claim in review.get('execution_claims', [])):
+        return UNRUN_PROGRAM
     return None
 
 
@@ -457,6 +497,7 @@ class ProofRunner:
         settings['fit_remaining_budget'] = not fixed_call_budgets
         settings['full_output_ceiling'] = fixed_call_budgets and is_ds4(self.agent)
         self.turns.desk.scope(goal, statement, reference_context, sources)
+        settings['source_scope'] = self.turns.desk.literature.restriction
         if not fixed_call_budgets:
             settings['evidence_tools'] = [s['function']['name'] for s in self.turns.available()]
         self.turns.configure(settings)
@@ -481,7 +522,7 @@ class ProofRunner:
             required = combined if settings['full_output_ceiling'] else floor + MIN_PROOF_REVIEW_TOKENS
             room = self._fits('The whole-candidate review', review_request(task, sources, ''),
                               reference_context if verifier_reference is None else verifier_reference,
-                              verify_tokens, MIN_PROOF_REVIEW_TOKENS, settings, sources, VERIFIER_SCHEMA, window_floor=required)
+                              verify_tokens, MIN_PROOF_REVIEW_TOKENS, settings, sources, EXECUTION_SCHEMA, window_floor=required)
             if room < combined:
                 settings['reviewable_candidate_tokens'] = min(candidate, room - MIN_PROOF_REVIEW_TOKENS,
                     max(floor, room * candidate // combined))
@@ -704,7 +745,8 @@ class ProofRunner:
             if self.state['status'] in TERMINAL:
                 return self._result()
             settings = self.state['settings']
-            self.turns.desk.scope(self.state['goal'], self._statement(), settings.get('reference_context'), self.state['sources'])
+            self.turns.desk.scope(self.state['goal'], self._statement(), settings.get('reference_context'),
+                                  self.state['sources'], restriction=settings.get('source_scope'))
             self.turns.configure(self.state['settings'])
             private = [self._statement(), *(s['content'] for s in self.state['sources'])]
             private.append(json.dumps(self.state['settings'].get('reference_context'), ensure_ascii=False))
@@ -934,6 +976,8 @@ class ProofRunner:
             messages[0]['content'] += '\n\n' + self.turns.desk.instructions(role)
         elif context or reviewer:
             messages[0]['content'] += '\n\n' + NO_CODE_NOTE
+        if reviewer:
+            messages[0]['content'] += '\n\n' + EXECUTION_POLICY
         if context:
             messages[0]['content'] += (
                 '\n\nThe original user request and earlier user hypotheses are authoritative. '
@@ -1123,26 +1167,33 @@ class ProofRunner:
                 return
             if flexible:
                 cap = min(self._call_cap(cap), self._remaining())
-        result = self._call('verifier', messages, cap, format_schema=VERIFIER_SCHEMA)
+        result = self._call('verifier', messages, cap, format_schema=EXECUTION_SCHEMA)
         if self.turns.process('verifier', result):
             return
         # A pre-upgrade call may have finished before its review was committed.
         # Its immutable request, not the migrated job policy, owns that contract.
-        schema_version, bounded_v3 = 3, False
+        schema_version, bounded_v3, execution = 3, False, True
         if cached:
             saved_request = json.loads(self.store.read_artifact(cached['request']))
+            execution = saved_request.get('format') == EXECUTION_SCHEMA or EXECUTION_SUBMIT in saved_request.get('tools', [])
             if saved_request.get('format') == LEGACY_VERIFIER_SCHEMA:
                 schema_version = 1
             elif saved_request.get('format') == VERIFIER_SCHEMA_V2:
                 schema_version = 2
             elif saved_request.get('format') == VERIFIER_SCHEMA_V3:
                 bounded_v3 = True
-            elif saved_request.get('format') != VERIFIER_SCHEMA and SUBMIT not in saved_request.get('tools', []):
+            elif not execution and saved_request.get('format') != VERIFIER_SCHEMA and SUBMIT not in saved_request.get('tools', []):
                 raise ValueError('Unrecognized saved verifier schema; original artifacts retained')
         try:
             if not result['done'] or result['calls']:
                 raise ValueError('Review generation did not finish a standalone response')
-            response = validate_review(result['text'], schema_version=schema_version, bounded_v3=bounded_v3)
+            response = validate_review(result['text'], schema_version=schema_version, bounded_v3=bounded_v3,
+                                       execution=execution)
+            if (not execution and response['verdict'] == 'no_issue_found'
+                    and (_CODE_BLOCK.search(candidate_text) or _EXPERIMENT_REFERENCE.search(candidate_text)
+                         or any(e.get('kind') == 'experiment' for e in primary))):
+                # A pre-upgrade approval could not distinguish illustrative code from a claimed run.
+                raise ValueError('This earlier approval lacks execution_claims. Review the same candidate.')
         except (ValueError, TypeError, RecursionError) as exc:
             response = None
             error = str(exc)

@@ -19,6 +19,7 @@ import re
 import time
 import uuid
 
+from .jsonutil import loads_single
 from .reporting import usage_footer
 from .agent import AgentError
 from .backends import MeasuredStreamCancellation, RepetitionLoop, TokenBudgetError
@@ -60,14 +61,57 @@ supported, whether exact hypotheses and uncertainty are preserved, and whether
 coverage limitations are honest. Distinguish an actual error, a missing argument
 and something you could not verify. Report required corrections, with precise
 locators, and unchecked parts. Do not introduce sources you have not been shown.
-Output Markdown review notes. This is model review, not certification.
+For each check give the draft paragraph number, your verdict and a reason
+identifying the claim and the evidence or gap. Only the numbered report is
+under review. Treat the other material as context. A claim you found unsupported
+or missing a hypothesis needs revision. Use unchecked only for draft claims you
+left unexamined, with status partial. Use complete when the review is finished,
+including when it finds errors.
 """
 
+REVIEW_SCHEMA = {
+    'type': 'object', 'additionalProperties': False, 'required': ['checks', 'status'],
+    'properties': {
+        'checks': {'type': 'array', 'items': {
+            'type': 'object', 'additionalProperties': False, 'required': ['paragraph', 'verdict', 'reason'],
+            'properties': {'paragraph': {'type': 'integer'}, 'reason': {'type': 'string'},
+                           'verdict': {'type': 'string', 'enum': ['supported', 'revise', 'unchecked']}}}},
+        'status': {'type': 'string', 'enum': ['complete', 'partial']},
+    },
+}
 
-def announces_only(text):
-    """A short answer that only says what it is about to do ("Let me verify the claims…") is not a review."""
-    text = text.strip()
-    return len(text) < 600 and bool(re.search(r"(?i)\b(?:let me|i will|i'll|i am going to|i'm going to)\b[^\n]*$", text))
+
+def _draft_paragraphs(draft):
+    return [p for p in re.split(r'\n(?:[ \t]*\n)+', draft) if p.strip()]
+
+
+def _review_notes(result, draft):
+    """Only the draft supplies checkable paragraph numbers. Preserve valid partial findings."""
+    try:
+        value = loads_single(result['text'])
+    except (ValueError, TypeError):
+        return '', False, True
+    if not isinstance(value, dict) or not isinstance(value.get('checks'), list):
+        return '', False, True
+    count = len(_draft_paragraphs(draft))
+    malformed = value.get('status') not in ('complete', 'partial')
+    complete = result['complete'] and value.get('status') == 'complete'
+    notes = []
+    for item in value['checks']:
+        if not isinstance(item, dict):
+            malformed = True
+            continue
+        paragraph, verdict, reason = item.get('paragraph'), item.get('verdict'), item.get('reason')
+        if (type(paragraph) is not int or not 1 <= paragraph <= count
+                or verdict not in ('supported', 'revise', 'unchecked')
+                or not isinstance(reason, str) or not reason.strip()):
+            malformed = True
+            continue
+        notes.append(f'**{verdict.capitalize()}** — draft paragraph {paragraph}\n\n{reason.strip()}')
+        if verdict == 'unchecked':
+            complete = False
+    malformed = malformed or not notes
+    return '\n\n'.join(notes), complete and not malformed, malformed
 
 
 def _estimate(value):
@@ -242,9 +286,10 @@ class ResearchRunner:
     def literature(self):
         return self._task_library or getattr(self.agent.workspace, 'literature', None)
 
-    def _scope_literature(self, goal, reference, sources):
+    def _scope_literature(self, goal, reference, sources, *, restriction=None):
         user_query = reference.get('query') if isinstance(reference, dict) else None
-        self._task_library = scoped_literature(getattr(self.agent.workspace, 'literature', None), goal, user_query, sources=sources)
+        self._task_library = scoped_literature(getattr(self.agent.workspace, 'literature', None), goal, user_query,
+                                               sources=sources, restriction=restriction)
 
     def start(self, goal, *, kind='literature', source_files=(), max_rounds=6,
               max_tokens=None, max_input_tokens=None, max_seconds=None,
@@ -352,6 +397,7 @@ class ResearchRunner:
                         document_output_cap=getattr(self.agent, 'document_output_cap', None),
                         host=getattr(self.agent.client, 'host', None),
                         backend=getattr(self.agent.client, 'backend', 'ollama'), seed=self.agent.seed,
+                        source_scope=getattr(self.literature, 'restriction', None),
                         online=bool(self.literature and self.literature.online))
         settings['api_profile'] = getattr(self.agent.client, 'profile', 'default')
         settings['model_limits_sha256'] = hashlib.sha256(Path(__file__).with_name('model_limits.py').read_bytes()).hexdigest()
@@ -398,7 +444,8 @@ class ResearchRunner:
         """Continue a saved job. ``additional_*`` is an explicit extra allowance, recorded in the job and its report."""
         self.directory = _job_directory(self.agent.workspace.root, job_id, self.FOLDER)
         self.state = _read_state(self.directory, job_id)
-        self._scope_literature(self.state['goal'], self.state.get('reference_context'), self.state['sources'])
+        self._scope_literature(self.state['goal'], self.state.get('reference_context'), self.state['sources'],
+                               restriction=self.state['settings'].get('source_scope'))
         if self.state['kind'] not in self.KINDS:
             raise ValueError(f'This is a {self.state["kind"]} job; resume it from its own mode')
         self._validate_transport_resume()
@@ -694,12 +741,19 @@ class ResearchRunner:
             self.state['phase'] = 'review'
             self._report()
         elif phase == 'review':
-            result = self._call('review', REVIEW_POLICY + '\nCitation checks: ' + json.dumps(self.state.get('citation_issues', [])), cap=2200,
-                                trailer='No tools are available in this step: write the review notes now, from the material above.')
-            self.state['review'] = result['text']
-            self.state['review_complete'] = result['complete'] and bool(result['text'].strip()) and not announces_only(result['text'])
-            if result['text'].strip() and announces_only(result['text']):
-                self.state['warnings'].append('The independent review only announced what it would check; it does not count as a review.')
+            instruction = REVIEW_POLICY + '\nCitation checks: ' + json.dumps(self.state.get('citation_issues', []))
+            notes = ''
+            for attempt in range(2):
+                result = self._call('review', instruction, cap=2200, format_schema=REVIEW_SCHEMA,
+                                    trailer='Give your completed checks as a JSON object.')
+                checked, complete, malformed = _review_notes(result, self.state['draft'])
+                notes = checked or notes
+                if not malformed or attempt or not self._can_revise():
+                    break
+                instruction += '\nReturn only checks tied to a numbered draft paragraph, each with a verdict and reason.'
+            self.state.update(review=notes, review_complete=complete)
+            if not complete:
+                self.state['warnings'].append('The review was partial, left claims unchecked or lacked valid paragraph references.')
             self.state['phase'] = 'revise' if self._can_revise() else 'done'
         elif phase == 'revise':
             result = self._call('revise', 'Revise the Markdown report in light of the independent review and citation checks. Preserve unresolved concerns explicitly; do not claim review resolved an issue without evidence. Use only encountered source references. Output the whole revised report.', cap=4096)
@@ -991,9 +1045,12 @@ class ResearchRunner:
             {key: None if self.state['settings'][key] is None else max(0, self.state['settings'][key] - self.state[counter])
              for key, counter in [('max_tokens', 'tokens_charged'), ('max_input_tokens', 'input_tokens_charged')]}))
         optional.append('Pinned manuscript lines already read: ' + json.dumps(self.state['manuscript_ranges']))
-        if role in {'review', 'revise'}:
-            fixed += '\nREPORT DRAFT:\n' + self.state['draft']
+        if role == 'review':
+            paragraphs = _draft_paragraphs(self.state['draft'])
+            fixed += '\nREPORT DRAFT:\n' + '\n\n'.join(f'Paragraph {i}\n{p}' for i, p in enumerate(paragraphs, 1))
+            fixed += '\nEND REPORT DRAFT'
         if role == 'revise':
+            fixed += '\nREPORT DRAFT:\n' + self.state['draft']
             fixed += '\nIndependent model review (not a certificate):\n' + self.state['review']
             fixed += '\nCitation checks:\n' + json.dumps(self.state.get('citation_issues', []))
         return fixed, optional

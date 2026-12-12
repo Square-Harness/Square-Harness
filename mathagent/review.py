@@ -38,7 +38,7 @@ from .tools import decode_text
 from .reporting import usage_footer
 from .model_limits import is_ds4, output_limit, substantive_output, HOSTED_DS4, ProviderChanged
 from .deepinfra import DeepInfraGenerationError, retry_generation_call
-from .typocheck import TypoLanes
+from .typocheck import CONTEXT as TYPO_CONTEXT, TypoLanes
 
 # 'review' is the referee report on a whole paper (every proof checked, one depth, no effort to choose); 'typos' is
 # the typo check, the paper read for typos and presentation only.
@@ -208,18 +208,6 @@ def _item(prefix, block, indent):
     for line in block[1:]:
         out += [indent + line, '']
     return out
-
-
-_ARTEFACT = re.compile(r'(?i)extract|artifact|artefact|garbl|rendered|split across|line break|spacing|spaces|hyphen')
-
-
-def _prose_comment(comment):
-    """In a PDF extraction only comments on words survive: the quote is mostly words, the comment does not
-    blame the extraction, and it is not about notation or formulas."""
-    tokens = re.findall(r'\S+', comment['quote'])
-    words = [t for t in tokens if re.fullmatch(r"[A-Za-z][a-z]+(?:[-'][a-z]+)*[,.;:)]?", t)]
-    return (bool(tokens) and len(words) / len(tokens) >= .6 and comment.get('kind') not in ('notation', 'definition')
-            and not _ARTEFACT.search(comment['comment'] + ' ' + comment.get('suggestion', '')))
 
 
 def _span(ranges):
@@ -1082,12 +1070,28 @@ class ReviewBase(ResearchRunner):
         quick_search = not proof_of
         policy = (P.LOCATE_PROOF_POLICY.format(name=proof_of['name'], start=proof_of['statement'][0], end=proof_of['statement'][1])
                   if proof_of else P.LOCATE_QUICK_PROOF_POLICY)
+        if quick_search:
+            mapping = self.state['map']
+            hints = [(section['line'], f'Heading at L{section["line"]}: {section["title"]}')
+                     for section in mapping.get('sections', [])]
+            hints += [(u['proofs'][0][0], f'{u["name"]}: statement {u["statement"]}, proof {u["proofs"]}')
+                      for u in manuscript.checkable(mapping)]
+            if hints:
+                policy += '\n\nSTRUCTURAL MAP (partial):\n' + '\n'.join(h for _, h in sorted(hints))
         prompt = policy + '\n\nREQUEST:\n' + request + '\n\nTEXT:\n' + '\n'.join(numbered)
-        if len(prompt.encode()) > self._room(400, policy):
-            return None
-        result = self._ask('locate', prompt, cap=400, schema=P.LOCATE_QUICK_PROOF_SCHEMA if quick_search else P.LOCATE_SCHEMA,
-                           key='locate-proof' if proof_of else 'locate')
-        value = result['value'] if isinstance(result['value'], dict) else {}
+        try:
+            result = self._ask('locate', prompt, cap=self._analysis_cap(400),
+                               schema=P.LOCATE_QUICK_PROOF_SCHEMA if quick_search else P.LOCATE_SCHEMA,
+                               key='locate-proof' if proof_of else 'locate')
+        except WorkerInputError as exc:
+            if exc.code != 'context_overflow':
+                raise
+            raise WorkerInputError('The complete source does not fit the proof locator. Supply a label or a narrower excerpt.',
+                                   code='target_not_found', details={'checked': False}) from exc
+        if result.get('complete') is False or not isinstance(result.get('value'), dict):
+            raise WorkerInputError('The proof locator did not finish. Give a label or quote the requested proof.',
+                                   code='target_not_found', details={'checked': False})
+        value = result['value']
 
         def span(a, b):
             a, b = _int(a), _int(b)
@@ -1120,43 +1124,38 @@ class ReviewBase(ResearchRunner):
         A quick review asked about a whole document with several proofs does not pick one of them: it says that it
         checks one result and lists them, so a one-proof check never reads as a verdict on the document."""
         mapping, source = self.state['map'], self.state['sources'][0]
-        target = self.state.get('target') or ''
-        goal = self.state['goal']
-        quick = self.VARIANT == 'quick'
-        candidates = manuscript.checkable(mapping) if quick else mapping['units']
-        multiple = quick and len(candidates) > 1
-        if multiple and self.state.get('requested_coverage') == 'full':
+        target = (self.state.get('target') or '').strip()
+        goal = self.state['goal'].strip()
+        candidates = manuscript.checkable(mapping)
+        if len(candidates) > 1 and self.state.get('requested_coverage') == 'full':
             self._one_result_only(candidates, source)
-        unit = manuscript.resolve(mapping, target) if target else None
-        if unit is None and not target and not multiple and not self._is_pasted():
-            unit = manuscript.resolve(mapping, goal)
-        if unit is None and len(candidates) == 1 and not target:
-            unit = candidates[0]
-        if unit is None and candidates and (multiple or not self._is_pasted() or target):
-            unit = self._ask_unit(mapping)
-            if unit is None and multiple:
-                self._one_result_only(candidates, source)
-            if unit is None and target:
-                raise WorkerInputError('The selected result could not be identified.', code='target_not_found',
-                                       details={'target': target})
-        if unit is not None:
-            chosen = {k: unit[k] for k in ('id', 'name', 'statement', 'proofs', 'refs', 'statement_refs', 'equations', 'title')}
-        elif self._is_pasted() or self.state.get('conversation_sources'):
-            chosen = self._split_pasted()
-        elif quick and not candidates:
-            chosen = self._locate_result(target or goal)
-            if chosen is None:
-                self._nothing_to_check(mapping)
+        # Only an unambiguous exact identifier settles a selection without interpreting the request.
+        # Even a single mapped proof may sit beside a different argument written in prose.
+        key = target or goal
+        exact = [u for u in mapping['units'] if key and key in (u['label'], u['name'], u['title'])]
+        request = goal + ('\nRequested focus: ' + target if target else '')
+        if len(exact) == 1:
+            unit = exact[0]
+        elif not candidates and self._is_pasted() and not target:
+            unit = self._split_pasted()
         else:
-            raise WorkerInputError('Say which result to check' +
-                                   f', for example "Lemma 3.2"; {source["path"]} contains: {_contents(mapping)}.',
-                                   code='target_not_found', details={'target': target})
+            unit = self._locate_result(request)
+            if unit is None:
+                if len(candidates) > 1:
+                    self._one_result_only(candidates, source)
+                if candidates or target:
+                    raise WorkerInputError('The requested proof could not be located. Give its label or quote its statement. '
+                                           f'{source["path"]} contains {_contents(mapping)}.',
+                                           code='target_not_found', details={'checked': False})
+                self._nothing_to_check(mapping)
+            # Restore cross-references only for the same proof.
+            unit = next((c for c in candidates if c['proofs'] == unit['proofs']), unit)
+        chosen = {k: unit[k] for k in ('id', 'name', 'statement', 'proofs', 'refs', 'statement_refs', 'equations', 'title')}
         chosen['source'] = source['id']
-        if quick and not chosen['proofs']:
-            if unit is not None and chosen['statement'] and not self._is_pasted():
-                chosen['proofs'] = self._locate_result(target or goal, proof_of=chosen) or []
-            if not chosen['proofs']:
-                self._nothing_to_check(mapping, None if unit is None else chosen['name'])
+        if not chosen['proofs'] and chosen['statement'] and not self._is_pasted():
+            chosen['proofs'] = self._locate_result(request, proof_of=chosen) or []
+        if not chosen['proofs']:
+            self._nothing_to_check(mapping, chosen['name'])
         self.state['unit'] = chosen
         self.emit('notice', 'Checking ' + chosen['name'])
 
@@ -1180,17 +1179,6 @@ class ReviewBase(ResearchRunner):
 
     def _is_pasted(self):
         return self.state['sources'][0]['id'] == 'P1'
-
-    def _ask_unit(self, mapping):
-        schema = {'type': 'object', 'additionalProperties': False, 'required': ['unit'],
-                  'properties': {'unit': {'type': 'string', 'maxLength': 8}}}
-        prompt = ('Which statement of the manuscript does this request concern? Answer with its id (such as U3), '
-                  'or an empty string if it names none, or concerns the whole manuscript or several statements.'
-                  '\n\nREQUEST:\n' + self.state['goal'] + '\nRequested focus: ' + (self.state.get('target') or '') +
-                  '\n\nSTATEMENTS:\n' + manuscript.outline(mapping))
-        result = self._ask('pick', prompt, cap=200, schema=schema, key='pick')
-        uid = str((result['value'] or {}).get('unit') or '').strip()
-        return manuscript.unit(mapping, uid)
 
     def _split_pasted(self):
         sid = self.state['sources'][0]['id']
@@ -2349,7 +2337,7 @@ class PaperReviewRunner(ReviewBase):
         if self.typos_only:
             # The paper is read for typos and presentation, and the list is checked against the paper.
             jobs = [(1, f'L{a}', self._read_job(f'L{a}', sid, a, b, pdf)) for a, b in reads if not self._reading_usable(f'L{a}')]
-            return jobs + (self._typo_jobs(2) if whole else [])
+            return jobs + self._typo_jobs(2)
         chain = self._main_chain()
         scope_done = s.get('scope') is not None
         jobs = []
@@ -3106,7 +3094,18 @@ class PaperReviewRunner(ReviewBase):
             rows = [f'R{n} (lines {c["start_line"]}-{c["end_line"]}, {c["kind"]}): "{c["quote"]}" — {c["comment"]}'
                     + (f' Suggested: {c["suggestion"]}' if c.get('suggestion') else '') for n, (_, c) in enumerate(items, 1)]
             self.emit('notice', f'Checking {len(rows)} typo and presentation remarks against the paper')
-            result = self._judge('typo-check', self._block() + '\n\n' + P.TYPO_CHECK_POLICY + '\n\nREMARKS:\n' + '\n'.join(rows),
+            policy = P.TYPO_CHECK_POLICY
+            if self.state['sources'][0]['path'].lower().endswith('.pdf'):
+                policy += ('\n' + P.PDF_READING + ' Reject a change that could be an extraction artifact '
+                           'unless the text itself establishes the error.')
+            if self.state.get('whole') and any(c.get('lane') != 'proposal' for _, c in items):
+                context = self._block()
+            else:
+                sid = self.state['sources'][0]['id']
+                spans = _ranges(n for _, c in items for line in (c.get('lines') or [c['start_line']])
+                                for n in range(line - TYPO_CONTEXT, max(line, c['end_line']) + TYPO_CONTEXT + 1))
+                context = '\n\n'.join(self._numbered(sid, a, b, mark=False) for a, b in spans)
+            result = self._judge('typo-check', context + '\n\n' + policy + '\n\nREMARKS:\n' + '\n'.join(rows),
                                  cap=self._call_cap(False), schema=P.TYPO_CHECK_SCHEMA, key=f'typo-check:{batch[0]}',
                                  reason=False)
             value = result['value']
@@ -3115,12 +3114,12 @@ class PaperReviewRunner(ReviewBase):
                 for n, (_, comment) in enumerate(items, 1):
                     comment.pop('check_pending', None)
                     verdict = verdicts.get(f'R{n}')
-                    if verdict is None:
-                        comment['check_failed'] = True  # shown unchecked; a resumed review checks it again
+                    if verdict is None or type(verdict.get('keep')) is not bool:
+                        comment['check_failed'] = True  # a resumed review checks it again
                         continue
                     comment['checked'] = True
                     if verdict.get('keep') is False:
-                        comment['rejected'] = str(verdict.get('check') or verdict.get('reason') or '')[:400]
+                        comment['rejected'] = str(verdict.get('check') or verdict.get('reason') or 'Rejected by the checker.')[:400]
                 self._typo_counts()
                 self._save()
         return run
@@ -3242,9 +3241,11 @@ class PaperReviewRunner(ReviewBase):
                     continue  # a non-comment ("no change needed") is not a referee remark
                 if comment['importance'] != 'error' and _SOURCE_REMARK.search(remark):
                     continue  # a remark on the LaTeX source, not on the paper
-                if pdf and not _prose_comment(comment):
-                    dropped += 1
+                if pdf and comment['kind'] in ('notation', 'definition'):
+                    dropped += 1  # PDF extraction is not evidence for a formula change.
                     continue
+                if pdf and self.typos_only:
+                    comment['lane'] = 'proposal'  # extraction errors require a second look
                 found.append(comment)
             with self._mutex:
                 self.state['reading'][key] = {'start_line': a, 'end_line': b,
@@ -3384,7 +3385,8 @@ class PaperReviewRunner(ReviewBase):
     def _hidden_presentation(self):
         """Presentation comments shown elsewhere: merged into a proof comment, a repeat of another one, or rejected
         by the check of the remarks."""
-        hidden = {i for i, c in enumerate(self.state['presentation']) if c.get('rejected')}
+        hidden = {i for i, c in enumerate(self.state['presentation'])
+                  if c.get('rejected') or (c.get('lane') == 'proposal' and not c.get('checked'))}
         for group in self.state.get('merged') or []:
             shown = [key for kind, key in group if kind == 'presentation']
             hidden |= set(shown if any(kind == 'cluster' for kind, _ in group) else shown[1:])
@@ -3588,7 +3590,7 @@ class PaperReviewRunner(ReviewBase):
             return self.state.get('followup_usable', False)
         self._warn_reading_gaps()
         if self.typos_only:
-            return not self._unread_parts() and (not self.state.get('whole') or all(c.get('checked') for c in self.state['presentation']))
+            return not self._unread_parts() and all(c.get('checked') for c in self.state['presentation'])
         missing, no_proof = self._provisional()
         whole = self.state.get('whole')
         return (bool(self.state.get('write')) and not self.state['write'].get('draft') and not self._unread_parts()
@@ -3782,15 +3784,15 @@ class PaperReviewRunner(ReviewBase):
         body += self._presentation_section(presentation, sid, unread, bool(read))
         if self._source(sid)['path'].lower().endswith('.pdf'):
             dropped = sum(r.get('dropped', 0) for r in s.get('reading', {}).values())
-            body += [f'The manuscript text comes from a PDF extraction, whose formulas are garbled: only comments on words and '
-                     f'sentences are kept{f" ({dropped} on symbols or formulas were left out)" if dropped else ""}. '
+            body += [f'Comments refer to extracted PDF text. Confirm suspected extraction errors on the original pages. '
+                     f'{dropped} remark(s) on notation or definitions were set aside. '
                      'Review the TeX source for typos in formulas and notation.', '']
         body += ['## What was checked', '', 'A typo check reads the paper for typos and presentation only: '
                  'its proofs were not checked, and it gives no recommendation. Ask for a review (`@review`) for a '
                  'referee report that checks every proof.']
         total = sum(b - a + 1 for a, b in self._reads())
         appendix = ['## Scope of this review', '', f'Read for presentation: {sum(b - a + 1 for a, b in read)} of {total} lines '
-                    'before the bibliography.' + (' Every remark was then checked against the whole paper.' if typo.get('checked') else '')]
+                    'before the bibliography.' + (f' Model checks of proposed remarks: {typo["checked"]}.' if typo.get('checked') else '')]
         if s.get('packages'):
             appendix += ['', 'Packages read for the theorem numbering and the macros: ' + ', '.join(Path(p['path']).name for p in s['packages']) + '.']
         return body, appendix

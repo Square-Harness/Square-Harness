@@ -336,15 +336,17 @@ LOCATE_SCHEMA = {
 }
 LOCATE_QUICK_PROOF_SCHEMA = {
     'type': 'object', 'additionalProperties': False, 'required': ['matches'],
-    'properties': {'matches': {'type': 'array', 'maxItems': 2, 'items': LOCATE_SCHEMA}},
+    'properties': {'matches': {'type': 'array', 'maxItems': 2, 'items': {
+        **LOCATE_SCHEMA, 'properties': {**LOCATE_SCHEMA['properties'], 'kind': {'type': 'string', 'enum': ['result']}}}}},
 }
 LOCATE_QUICK_PROOF_POLICY = """Identify the attempted proofs in the numbered source that match the user's request.
 For a request naming a particular result, return its match alone. For a general request, read the entire source and
 list up to two independent proved conclusions, in source order, even when one looks more important than the other.
-Steps of one argument belong together. A flawed argument in prose is still an attempted proof.
-Each match has kind "result", a short name, the statement lines and the lines of its argument. Give zero proof lines
-for a requested statement without an argument. A reference to a proof elsewhere supplies no proof lines.
-Return no matches when the requested result is absent."""
+Steps of one argument belong together. Consider arguments in prose, including flawed ones. A single sentence can
+be a complete proof. The structural map is a hint. Check the text under relevant headings even when the map
+shows no proof there. For each match give kind "result",
+a short name, statement_start and statement_end for the statement and start_line and end_line for its argument,
+using the same line twice for a one-line argument. Return no matches if the requested proof is absent."""
 LOCATE_PROOF_POLICY = """The request below asks about {name}, stated at lines {start}-{end} of the numbered text; [page N]
 marks where a page starts. The text proves it elsewhere or in prose, without a "Proof" heading next to the statement.
 Return kind "result", the statement lines as given, and in start_line and end_line the first and last lines of the

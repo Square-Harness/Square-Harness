@@ -13,6 +13,7 @@ import tempfile
 
 from ..ledger import _atomic_write, _directory, _read, _regular
 from ..tools import schema
+from ..office import MAX_CELL_CHARS, MAX_COLUMNS, MAX_ROWS, WORKBOOK_BYTES
 from . import store
 
 MIME = {
@@ -22,7 +23,6 @@ MIME = {
 }
 _ID = re.compile(r'[0-9a-f]{32}\Z')
 RECORD_BYTES = 512 * 1024
-WORKBOOK_BYTES = 4 * 1024 * 1024  # a full workbook: 1000 rows of 32 cells
 
 
 def _base(root, chat, *, create=False):
@@ -244,29 +244,34 @@ class OfficeTurn:
     def schemas(self, unreadable_pdfs=()):
         string = {'type': 'string'}
         int_type = {'type': 'integer'}
+        pdf = {'page': int_type, 'offset': int_type, 'field_offset': int_type, 'ocr': {'type': 'boolean'},
+               'text_offset': int_type}
         if not self.offered:
             if not unreadable_pdfs:
                 return []
             return [schema('inspect_office', 'Read a page of a selected PDF whose text could not be read by '
                            'lines. The page reader can use local OCR. Start at page 1 and follow next_offset '
-                           'or request another page as needed.',
+                           'or request another page. Set ocr=true to inspect image content. Use next_field_offset '
+                           'as field_offset to continue a form on this page. Follow next_text_offset as text_offset.',
                            {'path': {'type': 'string', 'enum': list(unreadable_pdfs)},
-                            'page': int_type, 'offset': int_type}, ['path'])]
+                            **pdf}, ['path'])]
         scalar = {'type': ['string', 'number', 'boolean', 'null']}
         tools = []
         if self.inputs or self.prior:
             tools.append(schema('inspect_office', 'Read an explicitly selected Office input by path, or a saved '
-                                'deliverable by artifact_id. PDF: select page (1-based), including local OCR for scans. '
+                                'deliverable by artifact_id. PDF: select page (1-based), ocr=true for a second reading of '
+                                'image content alongside native text. Follow next_field_offset as field_offset on that page. '
                                 'Word: use offset to page through paragraphs and tables; the first page lists the placeholders '
                                 'of a template, wherever they are. Excel/CSV: use sheet, '
                                 'cell_range (A1 notation), and offset. If next_text_offset is supplied, use it as '
                                 'text_offset with the same selection to continue a large page. Then follow next_offset '
                                 'as offset, clearing text_offset.',
-                                {'path': string, 'artifact_id': string, 'page': int_type, 'sheet': string,
-                                 'cell_range': string, 'offset': int_type, 'text_offset': int_type}))
+                                {'path': string, 'artifact_id': string, 'sheet': string, 'cell_range': string, **pdf}))
         if self.can_create:
             tools.append(schema('create_office', 'Save a new downloadable Office deliverable for this turn. '
                                 'Use .xlsx with headers, rows, optional sum_columns (exact header names) and sheet. '
+                                f'Limits: {MAX_ROWS} rows including header and totals, {MAX_COLUMNS} columns, '
+                                f'{MAX_CELL_CHARS} characters per cell, {WORKBOOK_BYTES} editable JSON bytes. '
                                 'Provide only the original data rows. Strings are literal text, including formula syntax. '
                                 'The writer appends a live SUM row for sum_columns. '
                                 'Use .docx or .pdf with an attached template path and fields (exact names and values). '
@@ -365,7 +370,7 @@ class OfficeTurn:
         result['source'] = display
         # Rows and paragraphs remain intact. Even one can exceed the tool allowance.
         # Page the serialized selection without losing formula, location or sheet metadata.
-        if result['kind'] != 'pdf':
+        if result['kind'] != 'pdf' or result.get('fields') or result.get('ocr_text') or position:
             text = json.dumps(result, ensure_ascii=False)
             if position >= len(text):
                 raise ValueError('The text offset is past the end of this page.')
@@ -375,8 +380,10 @@ class OfficeTurn:
                     part = {'source': display, 'text_offset': position, 'page_json_fragment': text[position:end]}
                     if end < len(text):
                         part['next_text_offset'] = end
-                    elif 'next_offset' in result:
-                        part['next_offset'] = result['next_offset']
+                    else:
+                        for key in ('next_offset', 'next_field_offset'):
+                            if key in result:
+                                part[key] = result[key]
                     return part
 
                 # Escape sequences and the continuation itself have to fit in the

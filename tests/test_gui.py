@@ -160,7 +160,7 @@ class SecurityTests(GuiCase):
 PROOF = ('Let x be an arbitrary real number. Equality is reflexive, so $x=x$. '
          'Since x was arbitrary, the statement holds for every real number.')
 APPROVAL = {'schema_version': 3, 'explanation': 'Reflexivity covers every real x.',
-            'issues': [], 'task_status': 'proved',
+            'issues': [], 'execution_claims': [], 'task_status': 'proved',
             'critical_dependencies': [{'claim': 'Every real x equals itself.', 'provenance': 'standard',
                                        'check': 'Reflexivity of equality applies to each real x.'}],
             'notes': []}
@@ -260,7 +260,8 @@ class DeepInfraWorkflowTests(GuiCase):
         super().setUp()
 
     def test_api_key_gui_proof_preserves_reasoning_usage_and_private_credentials(self):
-        self.fake.replies = [(PROOF, 'Solver reasoning.', 37),
+        self.fake.replies = [(json.dumps({'web_restriction': 'none'}), 'Source scope.', 7),
+                             (PROOF, 'Solver reasoning.', 37),
                              (json.dumps(APPROVAL), 'Reviewer reasoning.', 23)]
         status = self.ok('GET', '/api/status')
         started = self.ok('POST', '/api/proofs', {
@@ -272,7 +273,8 @@ class DeepInfraWorkflowTests(GuiCase):
         self.assertEqual(detail['status'], 'candidate_complete')
         self.assertEqual(detail['answer'], PROOF)
         self.assertEqual(detail['budget']['tokens']['used'], 60)
-        self.assertEqual([call['temperature'] for call in self.fake.completions], [1.0, 1.0])
+        self.assertEqual([call['temperature'] for call in self.fake.completions], [1.0, 1.0, 1.0])
+        self.assertIn('web_restriction', json.dumps(self.fake.completions[0]))
         self.assertTrue(all(auth is None if path == '/v1/openai/models' else auth == 'Bearer ' + self.fake.key
                             for path, auth in self.fake.requests))
         stored = ProofStore.load(self.root, started['id'])

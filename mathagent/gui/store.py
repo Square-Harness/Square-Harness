@@ -1236,7 +1236,6 @@ def update_chat_settings(root, chat_id, *, think=None, samples=None):
 # stat) and stops folding new transcripts after SEARCH_BUDGET characters in one request.
 SEARCH_ROLES = ('user', 'assistant', 'review')
 SEARCH_BUDGET = 40_000_000
-SEARCH_CHAT_CHARS = 4_000_000
 
 
 def search_fold(text):
@@ -1245,7 +1244,7 @@ def search_fold(text):
 
 
 def _search_texts(chat):
-    texts, size = [], 0
+    texts = []
     for item in chat['transcript']:
         if not isinstance(item, dict) or item.get('discarded'):
             continue
@@ -1253,9 +1252,6 @@ def _search_texts(chat):
         text = item.get('content') if role in SEARCH_ROLES else item.get('request') if role == 'route' else None
         if isinstance(text, str) and text.strip():
             texts.append(text)
-            size += len(text)
-            if size > SEARCH_CHAT_CHARS:
-                break
     return texts
 
 
@@ -1282,22 +1278,26 @@ def _chat_match(path, chat, file_version, query, search):
     """'' for a title match, an excerpt for a message match, None for no match."""
     if query in search_fold(chat.get('title') or 'New conversation'):
         return ''
-    def fold():
-        texts = _search_texts(chat)
-        search['folded'] = search.get('folded', 0) + sum(map(len, texts))
-        return [(text, search_fold(text)) for text in texts]
-    within_budget = search.get('folded', 0) <= SEARCH_BUDGET
+    remaining = SEARCH_BUDGET - search.get('folded', 0)
+    within_budget = remaining > 0
     try:
         view = _cache_view(path, 'search', create=within_budget)
     except OSError:
+        search['truncated'] = True
         return None
     # A save between listing and search must not index the old transcript as the new one.
     if view is None or view.file_version != file_version:
         view = _CachedView(file_version, None)
-    if view.value is _UNREAD and not within_budget:
-        search['truncated'] = True
-        return None
-    for text, folded in view.read(fold):
+    if view.value is _UNREAD:
+        # A saved chat fits the global allowance on its own. Never cache an incomplete index.
+        texts = _search_texts(chat)
+        size = sum(map(len, texts))
+        if size > remaining:
+            search['truncated'] = True
+            return None
+        search['folded'] = search.get('folded', 0) + size
+        view.read(lambda: [(text, search_fold(text)) for text in texts])
+    for text, folded in view.value:
         if query in folded:
             return _excerpt(text, folded, query)
     return None
@@ -1911,12 +1911,10 @@ def finish_memory_review(root, chat_id, end, usage=None, *, scope=None):
 
 @_locked_chat
 def fail_memory_review(root, chat_id, cursor, end, usage=None, *, counted=True, scope=None):
-    """Record a review that failed on the stretch [cursor, end), with what it cost, and return whether the stretch is
-    given up: REVIEW_ATTEMPTS counted failures from the same cursor move it past what the last one read, so that a
-    stretch no review can read is not paid for without end. The count belongs to the cursor, not to the stretch's
-    end: a conversation that goes on, or a note the failing review itself saved, lengthens the stretch, and a count
-    kept by its end never reached the limit (one failing review after every turn).
-    `counted`: False for a failure that says nothing about the stretch (the provider did not answer)."""
+    """Retire only the prefix that has actually exhausted its attempts.
+    A longer retry may include new turns. Its suffix has failed once, even
+    though the prefix failed twice. A no-answer failure spends no attempt.
+    """
     chat = load_chat(root, chat_id)
     review = chat.get('memory_review')
     if not isinstance(review, dict) or 'cursor' not in review:
@@ -1925,14 +1923,19 @@ def fail_memory_review(root, chat_id, cursor, end, usage=None, *, counted=True, 
     if progress['cursor'] != cursor:
         return False
     failed = progress.get('failed') if isinstance(progress.get('failed'), dict) else {}
-    count = failed.get('count', 0) + (1 if counted else 0)
-    given_up = count >= REVIEW_ATTEMPTS
+    # Old checkpoints lack an endpoint. Give them one measured stretch before retiring any text.
+    previous = failed.get('end')
+    count = (failed.get('count', 0) if type(previous) is int and previous > cursor else 0)
+    given_up = counted and count + 1 >= REVIEW_ATTEMPTS
     if given_up:
-        progress['cursor'] = max(cursor, end)
+        retired = min(previous, end)
+        progress['cursor'] = retired
+        review['cursor'] = max(review['cursor'], retired)
         progress.pop('failed', None)
-        review['cursor'] = max(review['cursor'], end)
-    elif count:
-        progress['failed'] = {'count': count}
+        if end > retired:
+            progress['failed'] = {'count': 1, 'end': end}
+    elif counted:
+        progress['failed'] = {'count': count + 1, 'end': min(previous, end) if count else end}
     for key, value in (usage or {}).items():
         review.setdefault('usage', {})[key] = review.get('usage', {}).get(key, 0) + value
     _save_chat(root, chat, touch=False)

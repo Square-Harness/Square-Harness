@@ -293,7 +293,7 @@ class OpenRouter(DeepInfra):
         if code in {403, 404}:
             if _mentions(signals, _UNSERVABLE):
                 return 'fatal', _ROUTING_HINT, False
-            if source or _credit_limit(signals):
+            if _credit_limit(value):
                 return 'fatal', 'Check the OpenRouter credit balance and the key\'s credit limit.', False
             return 'fatal', HINTS[code], False
         if code == 402:
@@ -311,7 +311,7 @@ class OpenRouter(DeepInfra):
             if category != 'unknown':
                 return category, hint, False
         if code == 429:
-            if _credit_limit(signals):
+            if _credit_limit(value):
                 return 'rate_limit', 'Check the provider credit balance and spending limit.', False
             if _mentions(signals, _BUSY):
                 return 'rate_limit', 'The model is temporarily at capacity.', True
@@ -326,7 +326,7 @@ class OpenRouter(DeepInfra):
         signals = _provider_signals(detail)
         if _mentions(signals, _UNSERVABLE):
             return 'invalid_request', _ROUTING_HINT
-        if _credit_limit(signals):
+        if _credit_limit(detail):
             return 'quota', 'OpenRouter reported a credit or spending limit during generation.'
         if code is not None and 400 <= code < 500 and code not in _BUSY_CODES:
             return _generation_failure({'code': code}, self.display)

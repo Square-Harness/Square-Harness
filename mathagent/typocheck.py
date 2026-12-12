@@ -5,11 +5,10 @@
 
 One reader that does everything misses half of the slips and "corrects" correct formulas. Measured on a 3,000-line
 paper (Nov 2026), three lanes do better, each with the check that suits it:
-- rules (typolint): no model, right almost always, so their findings need no second opinion;
+- rules (typolint): direct structural checks, plus suggestions that need the sentence checked in context;
 - language: small units with no paper in front, read twice with different unit sizes; the model returns
   corrected lines and the edits come from a word diff, which gives fewer junk remarks than a list of remarks. A quick
-  second look sorts the edits into error / style / wrong; an edit both readings made is never dropped (the second
-  look called one such key edit wrong);
+  second look sorts the edits into error / style / wrong;
 - mathematics: the whole paper in front, one formula-reading call per part and one call on notation, told to report
   every doubt; a quick look at each remark, without hidden reasoning, against the lines around it drops most of them,
   and the rest are shown as places to check, never as corrections. A reasoning check per remark was tried on live
@@ -31,8 +30,6 @@ from . import typolint
 LANGUAGE_UNIT_SIZES = (60, 40)  # lines per unit in each reading
 LANGUAGE_CAP = 3000
 CONTEXT = 4  # lines shown around a unit
-MERGE_GAP = 3  # edits of one line this many words apart are one edit ("aims at proving" → "aims to prove")
-MAX_EDITS = 4  # more edits on one line is a rewrite, not a correction
 VERDICT_BATCH, VERDICT_CAP = 8, 1500
 MASKS = set(typolint.OPEN + typolint.FILL + typolint.CLOSE + typolint.ARG)
 
@@ -158,30 +155,9 @@ def tokens(text):
     return re.findall(r'\s+|\\[a-zA-Z]+|\w+|[^\w\s]', text)
 
 
-def _american(word):
-    w = word.lower()
-    w = dict(typolint.BRITISH_PAIRS).get(w, w)
-    w = re.sub(r'is(e|ed|es|ing|ation|ations|er|ers)$', r'iz\1', w)
-    w = re.sub(r'ys(e|ed|es|ing)$', r'yz\1', w)
-    w = re.sub(r'our(s|ed|ing|able|ite|ites)?$', r'or\1', w)
-    w = re.sub(r'tre(s)?$', r'ter\1', w)
-    return re.sub(r'([aeiou])ll(ed|ing|er|ers)$', r'\1l\2', w)
-
-
-def spelling_swap(old, new):
-    """True when new only swaps British and American spelling of old (colour/color, -ise/-ize, modelling)."""
-    a, b = re.findall(r'[A-Za-z]+', old), re.findall(r'[A-Za-z]+', new)
-    return (len(a) == len(b) and re.sub(r'[A-Za-z]+', '', old) == re.sub(r'[A-Za-z]+', '', new)
-            and any(x.lower() != y.lower() for x, y in zip(a, b))
-            and all(x.lower() == y.lower() or _american(x) == _american(y) for x, y in zip(a, b)))
-
-
 def line_edits(n, old, new, masked):
-    """The edits that turn line n into its correction, or None for a rewrite (many independent edits relative to the length of the line).
-
-    Neighbouring edits are merged first: judged word by word, "aims at proving" → "aims to prove" is two wrong edits.
-    An edit is left out when it touches masked math, a command argument or a comment, when its new text has a line
-    break or LaTeX, or when it only swaps British and American spelling."""
+    """Keep local edits for contextual adjudication, independent of their count or spelling.
+    A span may not edit math, labels, comments or LaTeX commands."""
     a, b = tokens(old), tokens(new)
     offsets, at = [], 0
     for t in a:
@@ -189,16 +165,8 @@ def line_edits(n, old, new, masked):
         at += len(t)
     changes = [(i1, i2, j1, j2) for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes()
                if tag != 'equal' and (''.join(a[i1:i2]).strip() or ''.join(b[j1:j2]).strip())]
-    if len(changes) > max(MAX_EDITS, len(old.split()) // 12):
-        return None
-    spans = []
-    for i1, i2, j1, j2 in changes:
-        if spans and sum(bool(t.strip()) for t in a[spans[-1][1]:i1]) <= MERGE_GAP:
-            spans[-1][1], spans[-1][3] = i2, j2
-        else:
-            spans.append([i1, i2, j1, j2])
     out = []
-    for i1, i2, j1, j2 in spans:
+    for i1, i2, j1, j2 in changes:
         was, now = ''.join(a[i1:i2]), ''.join(b[j1:j2])
         start = offsets[i1] if i1 < len(a) else len(old)
         stop = offsets[i2 - 1] + len(a[i2 - 1]) if i2 > i1 else start
@@ -207,26 +175,22 @@ def line_edits(n, old, new, masked):
             continue  # inside a formula or a label
         if was.strip() and not span.strip():
             continue  # a LaTeX comment, blanked in the masks
-        if '\n' in now or '\r' in now or re.search(r'[$\\{}^_]', was + now) or spelling_swap(was, now):
+        if '\n' in now or '\r' in now or re.search(r'[$\\{}^_]', was + now):
             continue
         lo, hi = max(0, i1 - 3), min(len(a), i2 + 3)
         out.append({'start_line': n, 'end_line': n, 'quote': ''.join(a[lo:hi]).strip(),
-                    'suggestion': (''.join(a[lo:i1]) + now + ''.join(a[i2:hi])).strip(), 'old': was, 'new': now})
+                    'suggestion': (''.join(a[lo:i1]) + now + ''.join(a[i2:hi])).strip(), 'old': was, 'new': now, 'column': start + 1})
     return out
 
 
 def edit_id(edit):
-    """Two readings propose the same edit when line, old words and new words agree (case aside)."""
-    return (edit['start_line'], ' '.join(edit['old'].lower().split()), ' '.join(edit['new'].lower().split()))
+    """Keep repeated occurrences on the same line distinct. Older saved edits have no column."""
+    return edit['start_line'], edit.get('column', 0), edit['old'], edit['new']
 
 
-def importance_of(verdict, unanimous):
-    """The second look decides; an edit both readings made is never dropped (one such key edit was called wrong)."""
-    if verdict == 'error':
-        return 'typo'
-    if verdict in ('style', 'wrong'):
-        return 'suggestion' if verdict == 'style' or unanimous else None
-    return 'typo' if unanimous else 'suggestion'  # no answer
+def importance_of(verdict):
+    """Only an explicit judgement can promote a proposed edit."""
+    return {'error': 'typo', 'style': 'suggestion'}.get(verdict)
 
 
 def squash(text):
@@ -291,14 +255,26 @@ class TypoLanes:
 
     def _rules(self):
         lanes = self._lanes_state()
+        mechanical = {'duplicate-label', 'undefined-reference'}
         if lanes['rules']:
+            # Older partial checks marked every dictionary or grammar hint as confirmed.
+            for c in self.state['presentation']:
+                if c.get('lane') == 'rule' and c.get('rule') not in mechanical:
+                    c['lane'] = 'proposal'
+                    c.pop('checked', None)
             return
         sid, path = self._lane_source()
         tex = (self.state.get('map') or {}).get('format') == 'tex'
         if tex or path.endswith(('.md', '.markdown')):
             preamble = '\n'.join(p.get('content') or '' for p in self.state.get('packages') or [])
             for finding in typolint.lint(self._lines(sid), tex=tex, preamble=preamble):
-                self.state['presentation'].append({**finding, 'lane': 'rule', 'checked': True, 'located': 'yes'})
+                if finding['rule'] in mechanical:
+                    comment = {**finding, 'lane': 'rule', 'checked': True}
+                else:
+                    # Grammar, usage and spelling depend on the passage. Keep these out
+                    # of the published list until the contextual checker accepts them.
+                    comment = {**finding, 'lane': 'proposal'}
+                self.state['presentation'].append({**comment, 'located': 'yes'})
         lanes['rules'] = True
         self._typo_counts()
         self._save()
@@ -341,6 +317,7 @@ class TypoLanes:
             batch = waiting[k:k + VERDICT_BATCH]
             self._lane_pending |= set(batch)
             jobs.append((2, f'V{batch[0]}', self._verdict_job(batch)))
+        jobs += self._typo_jobs(2)
         jobs += [(2, f'T{i}', self._triage_job(i)) for i, r in enumerate(lanes['math']) if 'triage' not in r]
         return jobs
 
@@ -351,17 +328,10 @@ class TypoLanes:
                 and all(e.get('judged') for e in lanes['edits']) and all('triage' in r for r in lanes['math']))
 
     def _settle(self):
-        """After the last call: the list must not depend on every look having had the time or the budget to finish.
-        Edits not yet merged are merged, and one without a second look is kept as a correction when both readings
-        made it, as optional otherwise; a formula remark kept but not yet shown (a job saved by an earlier version)
-        is shown as a place to check."""
+        """Preserve unjudged language edits for a resume. A missing verdict is not a correction."""
         lanes = self._lanes_state()
         if not lanes['aggregated'] and lanes['units']:
             self._aggregate()
-        for e in lanes['edits']:
-            if not e.get('judged'):
-                e['judged'], e['verdict'] = True, None
-                self.state['presentation'].append(self._language_comment(e, importance_of(None, e['votes'] >= len(LANGUAGE_UNIT_SIZES))))
         for r in lanes['math']:
             if r.get('triage') in ('correction', 'look') and not r.get('checked'):
                 self._show_place(r)
@@ -378,6 +348,9 @@ class TypoLanes:
         failed = [key for key, *_ in self._language_keys() if not (lanes['units'].get(key) or {}).get('answered')]
         if failed:
             self._warn(f'{len(failed)} part(s) of the language reading got no usable answer; resume the typo check to read them again.')
+        waiting = sum(not e.get('judged') for e in lanes['edits'])
+        if waiting:
+            self._warn(f'{waiting} proposed edit(s) await a contextual check. Resume to check them.')
         if not lanes['notation']:
             self._warn('The notation of the paper was not checked: that call got no usable answer.')
         return done and self._lanes_done()
@@ -394,20 +367,16 @@ class TypoLanes:
             value = result['value'] if isinstance(result['value'], dict) else {}
             answered = bool(result['complete']) and isinstance(value.get('lines'), list)
             masked = self._masked()
-            found, rewrites = [], 0
+            found = []
             for item in value.get('lines') or [] if answered else []:
                 n = item.get('n') if isinstance(item, dict) else None
                 if not isinstance(n, int) or not a <= n <= b or not isinstance(item.get('corrected'), str):
                     continue
                 new = re.sub(r'^\s*%d\|\s?' % n, '', item['corrected'])
-                got = line_edits(n, lines[n - 1], new if lines[n - 1].endswith(' ') else new.rstrip(), masked[n - 1])
-                if got is None:
-                    rewrites += 1
-                else:
-                    found += got
+                found.extend(line_edits(n, lines[n - 1], new if lines[n - 1].endswith(' ') else new.rstrip(), masked[n - 1]))
             with self._mutex:
                 lanes = self._lanes_state()
-                lanes['units'][key] = {'answered': answered, 'edits': found, 'rewrites': rewrites}
+                lanes['units'][key] = {'answered': answered, 'edits': found}
                 lanes['aggregated'] = False  # a late answer (after a resume) adds its edits and votes
                 self._save()
         return run
@@ -420,9 +389,8 @@ class TypoLanes:
         return self._masked_cache
 
     def _aggregate(self):
-        """The edits of both readings, one entry per edit with its votes; an edit a rule already reports is left out."""
+        """Collect exact edits across readings. A grammar proposal must not suppress a distinct edit."""
         lanes = self._lanes_state()
-        rules = [c for c in self.state['presentation'] if c.get('lane') == 'rule']
         votes = {}
         for key, unit in lanes['units'].items():
             for edit in unit['edits']:
@@ -431,17 +399,21 @@ class TypoLanes:
         for ident, (edit, samples) in sorted(votes.items()):
             if ident in known:
                 known[ident]['votes'] = len(samples)
-            elif not self._ruled(ident, rules):
+            else:
                 lanes['edits'].append({**edit, 'votes': len(samples)})
         lanes['aggregated'] = True
         self._save()
 
-    @staticmethod
-    def _ruled(ident, rules):
-        n, old, new = ident
-        return any(r['start_line'] <= n <= r['end_line'] and ((old and old in r['quote'].lower())
-                                                               or (new and new in (r.get('suggestion') or '').lower()))
-                   for r in rules)
+    def _hidden_presentation(self):
+        """Show the same correction once, preferring the language edit with its context."""
+        hidden = super()._hidden_presentation()
+        edits = {(e['start_line'], e['old'].strip(), e['new'].strip())
+                 for e in (self.state.get('typo_lanes') or {}).get('edits', []) if e.get('judged')}
+        for i, c in enumerate(self.state['presentation']):
+            if (c.get('lane') == 'proposal' and not c.get('lines')
+                    and (c['start_line'], c['quote'], c.get('suggestion')) in edits):
+                hidden.add(i)
+        return hidden
 
     def _verdict_job(self, batch):
         def run():
@@ -451,17 +423,21 @@ class TypoLanes:
                 e = self.state['typo_lanes']['edits'][i]
                 n = e['start_line']
                 context = '\n'.join(f'{m}| {lines[m - 1]}' for m in range(max(1, n - 2), min(len(lines), n + 2) + 1))
-                rows.append(f'PROPOSAL {i} (line {n})\n{context}\noriginal: "{e["quote"]}"\nproposed: "{e["suggestion"]}"')
+                location = f'line {n}' + (f', column {e["column"]}' if 'column' in e else '')
+                rows.append(f'PROPOSAL {i} ({location})\n{context}\noriginal: "{e["quote"]}"\nproposed: "{e["suggestion"]}"')
             self.emit('notice', f'Second look at {len(rows)} language corrections')
             result = self._ask('typo-check', VERDICT + '\n\nPROPOSALS:\n\n' + '\n\n'.join(rows), cap=self._analysis_cap(VERDICT_CAP),
                                schema=VERDICT_SCHEMA, key=f'V{batch[0]}', reference=False)
             value = result['value'] if isinstance(result['value'], dict) else {}
-            verdicts = {v.get('id'): v.get('verdict') for v in value.get('items') or [] if isinstance(v, dict)}
+            verdicts = {v['id']: v.get('verdict') for v in value.get('items') or []
+                        if isinstance(v, dict) and type(v.get('id')) is int}
             with self._mutex:
                 for i in batch:
                     e = self.state['typo_lanes']['edits'][i]
-                    e['judged'], e['verdict'] = True, verdicts.get(i)
-                    importance = importance_of(e['verdict'], e['votes'] >= len(LANGUAGE_UNIT_SIZES))
+                    if verdicts.get(i) not in ('error', 'style', 'wrong'):
+                        continue
+                    e['judged'], e['verdict'] = True, verdicts[i]
+                    importance = importance_of(e['verdict'])
                     if importance:
                         self.state['presentation'].append(self._language_comment(e, importance))
                 self._typo_counts()
@@ -634,14 +610,15 @@ class TypoLanes:
         lanes = self._lanes_state()
         shown = self.state['presentation']
         count = lambda lane, test=lambda c: True: sum(bool(c.get('lane') == lane and test(c)) for c in shown)
-        wrong = sum(bool(e.get('judged')) and not importance_of(e.get('verdict'), e['votes'] >= len(LANGUAGE_UNIT_SIZES))
-                    for e in lanes['edits'])
-        how = (f' Rules (no model): {count("rule")} finding(s). Language: the paper read twice in small units with no '
-               f'paper in front, {len(lanes["edits"])} proposed correction(s) given a second look, {wrong} left out as wrong. '
+        judged = sum(bool(e.get('judged')) for e in lanes['edits'])
+        wrong = sum(e.get('verdict') == 'wrong' for e in lanes['edits'])
+        how = (f' Mechanical checks found {count("rule")} issue(s). The model checked '
+               f'{count("proposal", lambda c: c.get("checked"))} additional proposal(s) in context. '
+               f'Language checks covered {judged} of {len(lanes["edits"])} proposed correction(s) from the two readings '
+               f'and rejected {wrong}. '
                f'Formulas and notation: read with the whole paper in front, {len(lanes["math"])} remark(s), each compared '
                f'with the lines around it: {count("math", lambda c: c.get("look"))} kept as place(s) to check, '
                f'{sum(r.get("triage") == "drop" for r in lanes["math"])} left out.')
-        appendix = [line.replace(' Every remark was then checked against the whole paper.', '') for line in appendix]
         if len(appendix) > 2:
             appendix[2] += how
         return body, appendix

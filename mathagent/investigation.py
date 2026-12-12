@@ -1293,6 +1293,7 @@ class Investigation(Orchestrator):
         self.state['status'] = 'running'
         self._save()
         try:
+            self._direct_source_scope()
             if self.inv['phase'] == 'frame':
                 self._frame()
             if self.inv['phase'] in ('planned', 'approval', 'running'):

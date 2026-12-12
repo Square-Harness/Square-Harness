@@ -323,15 +323,31 @@ def _mentions(signals, phrases):
     return any(phrase in signal for signal in signals for phrase in phrases)
 
 
-def _credit_limit(signals):
-    return any(word in s for s in signals for word in ('credit', 'balance', 'spending', 'billing', 'payment',
-                                                         'insufficient quota', 'quota exhausted'))
+def _credit_limit(value):
+    """Use billing codes. Bare prose about a balance can also describe a load balancer."""
+    fields = set()
+    if isinstance(value, dict):
+        for item in (value, value.get('error'), value.get('detail')):
+            if isinstance(item, dict):
+                meta = item.get('metadata')
+                fields.update(_provider_signals({key: item.get(key) for key in ('code', 'type', 'status', 'status_code')}))
+                if isinstance(meta, dict):
+                    fields.update(_provider_signals({'type': meta.get('error_type'), 'code': meta.get('limit_source')}))
+    if fields & {'402', 'payment required', 'billing error', 'credit limit exceeded', 'insufficient credits',
+                 'insufficient quota', 'quota exhausted', 'insufficient balance', 'spending limit exceeded'}:
+        return True
+    if fields & {'400', '401', '403', '404', '422', 'engine overloaded', 'service unavailable',
+                 'rate limit error', 'too many requests', 'invalid request error'}:
+        return False
+    # Legacy endpoints may send a standalone refusal without a typed reason.
+    return bool(_provider_signals(value) & {'insufficient credits', 'insufficient balance', 'insufficient quota',
+                                           'quota exhausted', 'account credit balance is insufficient', 'payment required'})
 
 
 def _generation_failure(value, display='DeepInfra'):
     """Map known provider signals to public diagnostics. Raw fields may reflect private inputs."""
     signals = _provider_signals(value)
-    if _credit_limit(signals) or '402' in signals:
+    if _credit_limit(value):
         return 'quota', f'{display} reported a credit or spending limit during generation.'
     if signals & {'401', '403', 'authentication', 'authentication error', 'permission denied', 'unauthorized', 'forbidden'}:
         return 'auth', f'{display} reported an authorization error during generation.'
@@ -384,15 +400,13 @@ def _read_error_body(exc, deadline):
 
 
 def _rate_limit(exc, deadline):
-    signals = _provider_signals(_read_error_body(exc, deadline))
-    if _credit_limit(signals):
+    value = _read_error_body(exc, deadline)
+    signals = _provider_signals(value)
+    if _credit_limit(value):
         return 'Check the provider credit balance and spending limit.', False
-    if signals & {'rate limited', 'rate limit exceeded', 'rate limit error', 'too many requests',
-                  'concurrency limit exceeded', 'too many concurrent requests'}:
-        return 'The provider is temporarily limiting requests.', True
     if _mentions(signals, _BUSY):
         return 'The model is temporarily at capacity.', True
-    return 'The provider rate, capacity or spending limit was reached.', False
+    return 'The provider is temporarily limiting requests.', True
 
 
 def _refusal_delay(delay, header, attempt):

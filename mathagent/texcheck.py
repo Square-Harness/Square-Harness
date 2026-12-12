@@ -187,8 +187,6 @@ def check(document, body_line, log='', material='', kind=None, points_total=None
                 around(body, m, 20, 20), m.start())
     for m in re.finditer(r'(?<![<\-=!])(<=|>=|->|=>|!=|<->)(?![>=\-])', body):
         add('MATH', 'ascii-relation', f'ASCII {m.group(1)} instead of a LaTeX symbol', around(body, m, 15, 15), m.start())
-    for m in re.finditer(r'\\mathrm\s*\{\s*([NZQR])\s*\}', body):
-        add('MATH', 'roman-set', f'number set \\mathrm{{{m.group(1)}}} in roman (use \\mathbb{{{m.group(1)}}})', m.group(0), m.start())
     for m in _MATH.finditer(body):
         inner = next(g for g in (m.group(1), m.group(3), m.group(4), m.group(5)) if g is not None)
         clean = _IN_MATH_TEXT.sub(' ', inner)

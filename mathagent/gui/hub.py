@@ -49,9 +49,10 @@ from ..workers import REVIEW_MODES, run_worker
 from ..refcheck import CheckRunner, nested_checker
 from ..review import ReviewBase, runner_class as review_runner, runner_for_state
 from ..style import StyleRunner, load_choice, style_path
-from ..source_tasks import (RESTRICTIONS, apply_source_plan, excludes_outside, explore_sources,
+from ..source_tasks import (RESTRICTIONS, apply_source_plan, explore_sources,
                             named_explore_sources, restrict, source_context, stricter)
 from ..explore_samples import MAX_EXPLORE_SAMPLES, combined_reading
+from ..proof_routing import resolve_source_scope
 from ..mode_calls import ModeOrchestrator
 from ..router import JOB_MODES, reviewed_proof
 from ..orchestrator import (DEFAULT_ACTIONS, MAIN_PREDICT, TALK_DESIGN, WRITEUP_NEEDS, WorkerInterrupted, assistant_transport,
@@ -84,9 +85,9 @@ class _ChatWorkerHost:
 
     def __init__(self, hub, task, root, chat_id, request, run=None, restriction=None):
         self.hub, self.task, self.root, self.chat_id, self.request = hub, task, root, chat_id, request
-        # `restriction`: what the routing step read in the request (source_tasks.RESTRICTIONS); None: read the wording.
+        # `restriction`: what the routing step read in the request (source_tasks.RESTRICTIONS). Missing decisions stay offline.
         self.restriction = restriction if restriction in RESTRICTIONS else None
-        self.online = self.restriction == 'none' if self.restriction else not excludes_outside(None, request)
+        self.online = self.restriction == 'none'
         # With a run (runs.RunHandle) the worker stops on the run's own cancel; the turn stays its owner.
         self.run = run
         self.args, self.base, self.cancel = hub.model_args(task.model), hub.base, (run.cancel if run else task.cancel)
@@ -2521,11 +2522,11 @@ class Hub:
         library = LiteratureTools(self.root,
                                   max_requests=args.research_requests if args.research_requests is not None else UNLIMITED_SOURCE,
                                   max_chars=args.research_chars)
-        # Until the planner decides, only legacy callers need the conservative denial fallback.
+        # Keep retrieval off until the planner or a direct job resolves the source scope.
         library.network_available = library.online
         if restriction in RESTRICTIONS:
             restrict(library, restriction)
-        elif source_request is None or excludes_outside(None, source_request):
+        else:
             library.online = False
         # Proof and Explore can use the configured automatic numerical sandbox.
         numerics = (self.sandbox.automatic_session(self.root, cancel=task.cancel, ctx=context)
@@ -2555,6 +2556,7 @@ class Hub:
         agent = Agent(client, workspace, model, context, predict,
                       (not args.no_think) if think is None else bool(think), mode, args.max_rounds,
                       seed=args.seed, temperature=args.temperature, top_p=args.top_p)
+        agent.source_request = source_request
         agent.document_output_cap = getattr(args, 'specialist_output_tokens', None)
         return agent, library
 
@@ -2595,6 +2597,9 @@ class Hub:
                     if self.args.backend == 'ollama' else
                     'Start the server with this served model name, or restart with --model and an available model ID.')
             raise AgentError(f'Model {agent.model!r} is not served. Available: {", ".join(models) or "none"}. ' + hint)
+
+        if getattr(agent, 'source_request', None):
+            resolve_source_scope(agent, agent.source_request)
 
     def models(self):
         """Served models, cached briefly so status polling never hammers the model server."""
@@ -3026,9 +3031,10 @@ class Hub:
             fresh = store.load_chat(self.root, chat_id)
             store.save_chat_images(self.root, chat_id, image_refs)
             read = []
+            history = store.image_history(fresh)
 
-            def prepare(agent, emit):
-                agent.history = store.image_history(fresh)
+            def prepare(agent, emit, scope):
+                agent.history = list(history)
                 agent.turn_image_refs = attached_images
                 agent.personal_context = personal_context
                 # Read-only here: this path keeps no notes, and reads another project's notebook when asked about it.
@@ -3043,34 +3049,42 @@ class Hub:
                         agent.workspace.excluded_files.add(agent.workspace.path(name, pdf=True))
                     except ValueError:
                         pass
-                agent.workspace.pin_files(text_files, selected_only=selected_documents)
+                agent.workspace.pin_files(text_files, selected_only=selected_documents or scope == 'given_sources_only')
+                restrict(agent.workspace.literature, scope, text_files)
                 self._show_experiments(agent.workspace, self.root, chat_id, task, persist=False)
                 if agent.workspace.literature.online:
                     agent.workspace.checker = nested_checker(agent, emit, request=content)
 
-            agent, _ = self._engine(task, mode='explore', think=fresh['settings'].get('think'),
-                                    source_request=content)
+            agent, _ = self._engine(task, mode='explore', think=fresh['settings'].get('think'))
             capture = ChatCapture(self, task, chat_id, agent)
-            prepare(agent, capture.emit)
             coverage = readings = None
             previous = fresh.get('direct_reading') or {}
             signature = {'request': content, 'attached': list(attached_files), 'project': fresh.get('project_id'),
-                         'history_length': len(agent.history), 'images': [ref['sha256'] for ref in image_refs]}
+                         'history_length': len(history), 'images': [ref['sha256'] for ref in image_refs]}
             previous = previous if (previous.get('signature') == signature
                                     and previous.get('model', self.args.model) == model) else {}
             try:
+                # A scope decision itself sends the request to the model. Check the destination first.
+                transport = assistant_transport(agent.client)
+                if previous:
+                    check_assistant_transport(previous.get('transport'), transport)
+                    if previous.get('reasoning_effort') is not None:
+                        task.reasoning_effort = self._reasoning_effort(previous['reasoning_effort'])
+                        agent.client.reasoning_effort = task.reasoning_effort
                 self._ensure_model(agent)
+                agent.source_history = fresh['transcript']
+                agent.standing_restriction = source_context(agent).get('standing_restriction')
+                if previous:
+                    saved = previous.get('source_scope')
+                    scope = stricter(saved if saved in RESTRICTIONS else 'given_sources_only', agent.standing_restriction)
+                else:
+                    scope = resolve_source_scope(agent, content, text_files)
+                prepare(agent, capture.emit, scope)
                 if not legacy and (text_files or previous):
-                    if previous:
-                        check_assistant_transport(previous['transport'], assistant_transport(agent.client))
-                        if previous.get('reasoning_effort') is not None:
-                            task.reasoning_effort = self._reasoning_effort(previous['reasoning_effort'])
-                            agent.client.reasoning_effort = task.reasoning_effort
-                    transport = assistant_transport(agent.client)
                     def remember(state):
                         store.save_direct_reading(self.root, chat_id, {'signature': signature, 'transport': transport,
-                            'reading': state, 'reasoning_effort': task.reasoning_effort, 'model': model})
-                    history = list(agent.history)
+                            'reading': state, 'reasoning_effort': task.reasoning_effort, 'model': model,
+                            'source_scope': scope})
                     reading = previous.get('reading')
                     paths = [doc['path'] for doc in reading['documents']] if reading else text_files
                     agent.predict = min(substantive_output(agent, agent.predict), agent.document_output_cap or agent.ctx)
@@ -3078,8 +3092,8 @@ class Hub:
                     if samples > 1 and not reading:
                         def reader(index, emit):
                             other, _ = self._engine(task, mode='explore', think=fresh['settings'].get('think'),
-                                                    source_request=content)
-                            prepare(other, emit)
+                                                    restriction=scope)
+                            prepare(other, emit, scope)
                             other.predict = agent.predict
                             if other.seed is not None:
                                 other.seed += index  # Identical seeds would give identical readings.
@@ -3174,28 +3188,50 @@ class Hub:
             history = session['history']
             if not history or history[-1].get('role') != 'assistant':
                 raise ValueError('Ask a question and receive an answer first')
-            return next(m['content'] for m in reversed(history) if m['role'] == 'user'), history[-1]['content']
+            chain = history[-1].get('chain')
+            user = next((m for m in reversed(history) if m['role'] == 'user' and m.get('chain') == chain), None)
+            if user is None:
+                raise ValueError('The preceding answer has no matching user request.')
+            # Bind to this exchange. Discarded turns and other chains cannot supply files for it.
+            item = next((m for m in reversed(session['transcript']) if m.get('role') == 'user'
+                         and not m.get('discarded') and m.get('chain') == chain), {})
+            return user['content'], history[-1]['content'], item, store.chain_state(session, chain) or {}
+
         session = store.load_chat(self.root, chat_id)
-        last_user, _ = last_exchange(session)
+        last_user, _, item, _ = last_exchange(session)
         project_snapshot = projects.snapshot(self.root, session.get('project_id'))
-        image_refs = store.chat_images(session)
+        image_refs = item.get('images', [])
         if image_refs and not self.image_support(model):
             raise ValueError(images.UNSUPPORTED)
 
         def work(task):
             # A fresh review context, as /review does in the terminal.
             fresh = store.load_chat(self.root, chat_id)
-            last_user, last_answer = last_exchange(fresh)
-            agent, _ = self._engine(task, mode='explore', think=fresh['settings'].get('think'),
-                                    source_request=last_user)
+            last_user, last_answer, item, state = last_exchange(fresh)
+            agent, library = self._engine(task, mode='explore', think=fresh['settings'].get('think'))
+            if state.get('transport'):
+                check_assistant_transport(state['transport'], assistant_transport(agent.client))
+            agent.source_history = fresh['transcript']
+            standing = agent.standing_restriction = source_context(agent).get('standing_restriction')
+            decision = state.get('proof_routing') or {}
+            roles = {row['source']: row['role'] for row in decision.get('source_roles', ())}
+            from ..source_tasks import exclude_urls
+            exclude_urls(library, roles)
+            names = state.get('files', item.get('files', ()))
+            files = [name for name in names if roles.get(name) != 'excluded' and not images.is_image(name)
+                     and (self.root / name).is_file()]
+            refs = [ref for ref in item.get('images', []) if roles.get(ref['name']) != 'excluded']
             agent.project_context = projects.context(project_snapshot)
-            images.bind(agent, image_refs)
+            images.bind(agent, refs)
             self._ensure_model(agent)
+            scope = decision.get('web_restriction') or state.get('source_scope') or item.get('web_restriction')
+            if scope in RESTRICTIONS:
+                restrict(library, stricter(standing, scope), files)
+            else:
+                resolve_source_scope(agent, item.get('content') or last_user, files)
             review_limit = output_limit(agent, 'assistant', MAIN_PREDICT)
             agent.predict = min(review_limit, agent.document_output_cap or review_limit)
-            agent.workspace.pin_files([name for item in fresh['transcript'] if item.get('role') == 'user'
-                                       for name in item.get('files', []) if not images.is_image(name) and (self.root / name).is_file()])
-            agent.workspace.readable = set()
+            agent.workspace.pin_files(files, selected_only=True)
             schemas = agent.workspace.schemas
             agent.workspace.schemas = lambda: [schema for schema in schemas() if schema['function']['name'] not in ('list_files', 'write_file', 'run_python')]
             capture = ChatCapture(self, task, chat_id, agent)
@@ -3802,13 +3838,11 @@ class Hub:
                 for key in ('history', 'messages'):
                     previous[key] = store.image_history(fresh, previous[key])
             source_request = previous['query'] if previous else query
-            # Ordinary requests begin offline pending the decision. Only unplanned entry points need the
-            # conservative wording fallback. A resumed decision already carries its own source limits.
+            # The controller resolves unplanned requests inside the turn budget and saves their scope.
             scope = (previous or {}).get('proof_routing') or start_info or {}
-            unplanned = selected_mode or compile_job or local_conversion or previous_experiments or start_info
             main, library = self._engine(task, mode='explore', think=False,
-                                         source_request=source_request if unplanned else None,
-                                         restriction=scope.get('web_restriction'))
+                                         source_request=None,
+                                         restriction=scope.get('web_restriction') or (previous or {}).get('source_scope'))
             earlier = store.turn_material(fresh, store.chain_user_index(fresh, chain_id))
             main.source_history = earlier['transcript']
             standing = source_context(main).get('standing_restriction')

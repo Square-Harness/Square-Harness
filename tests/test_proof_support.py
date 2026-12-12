@@ -98,12 +98,13 @@ class SupportTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
         self.library = LiteratureTools(self.root, online=True)
+        self.library.restriction = 'none'
         self.fixture_fetch = patch.object(LiteratureTools, '_fetch', side_effect=LiteratureError('Fixture source unavailable'))
         self.fixture_fetch.start()
         self.addCleanup(self.fixture_fetch.stop)
         self.question = 'Which source states reflexivity of equality?'
         self.ask = response(calls=[tool('request_evidence', kind='check', question=self.question)])
         self.approve = response(calls=[tool('submit_review', schema_version=3, explanation='Reflexivity applies.',
-            issues=[], notes=[], task_status='proved', critical_dependencies=[
+            issues=[], notes=[], execution_claims=[], task_status='proved', critical_dependencies=[
                 {'claim': 'x equals itself.', 'provenance': 'standard', 'check': 'Reflexivity holds for each x.'}])])
         self.goal = 'Prove that every real x satisfies x = x.'

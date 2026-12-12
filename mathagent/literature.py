@@ -388,7 +388,10 @@ def has_place(text, number):
     """Whether the text names this place. A lettered label counts only after a theorem word:
     'Theorem A', not the article 'A' or 'Appendix A'."""
     label = LABEL_WORDS + r'\.?\s*' if number[:1].isalpha() and ' ' not in number else ''
-    return bool(number) and re.search(label + _num(number), text or '', re.I) is not None
+    # A full stop after a locator abbreviation need not be followed by whitespace.
+    # Preserve the numeric boundary so a suffix of a longer theorem number never matches.
+    text = re.sub('(' + PLACE_WORDS + r'\.)(?=\d)', r'\1 ', text or '', flags=re.I)
+    return bool(number) and re.search(label + _num(number), text, re.I) is not None
 
 
 def _title_identity(text):
@@ -435,7 +438,8 @@ def bibliography_keys(lines, surname, title=''):
     name, words, keys = _fold(surname), title_words(title), []
     for key, text in bibliography_entries(lines):
         folded = _fold(text)
-        if (name in folded and re.search(r'(?:19|20)\d\d', text) and (not words or any(w in folded for w in words))
+        if (name and re.search(r'(?<!\w)' + re.escape(name) + r'(?!\w)', folded)
+                and re.search(r'(?:19|20)\d\d', text) and (not words or any(w in folded for w in words))
                 and key not in keys):
             keys.append(key)
     return keys
@@ -465,20 +469,21 @@ def _named_place(number):
 def cited_keys(text, number, surname, keys=()):
     """The bibliography keys under which the text cites this number."""
     found = [key for key, place in keyed_citations(text, keys) if has_place(place, number)]
-    match = re.search(_named_place(number) + r'\s*(?:of|in)\s*\[([^\]]{1,12})\]', text, re.I)
-    if match and match.group(1).strip() in keys:
-        found.append(match.group(1).strip())
+    for match in re.finditer(_named_place(number) + r'\s*(?:of|in)\s*\[([^\]]+)\]', text, re.I):
+        if match.group(1).strip() in keys:
+            found.append(match.group(1).strip())
     return list(dict.fromkeys(found))
 
 
 def keyed_citations(text, keys):
     """(key, place) for in-text citations such as [5, Theorem 9.26] or [GT, Thm. 8.12; 7]."""
     found = []
-    for bracket in re.findall(r'\[([^\[\]]{1,120})\]', text):
+    for bracket in re.findall(r'\[([^\[\]\n]+)\]', text):
         for part in bracket.split(';'):
             key, comma, place = part.partition(',')
-            if comma and key.strip() in keys and (place_number(place) or re.search(r'\d', place)):
-                found.append((key.strip(), ' '.join(place.split())[:60]))
+            # A bare numeric pair could be an interval, even when its first endpoint is a bibliography key.
+            if comma and key.strip() in keys and re.match(r'\s*(?:[^\W\d_]+(?:\.\s*|\s+)|§\s*)(?:\d|[A-Z]\b)', place):
+                found.append((key.strip(), ' '.join(place.split())))
     return found
 
 
@@ -492,27 +497,8 @@ def _limit_output():
 
 
 def cites_place(text, number, surname, keys=()):
-    """Whether the text cites the author's work at this number (not merely an equation (9.26))."""
-    if not number:
-        return False
-    if any(has_place(place, number) for _, place in keyed_citations(text, keys)):
-        return True
-    for bracket in re.findall(r'\[([^\[\]]{1,120})\]', text):
-        for part in bracket.split(';'):
-            key, comma, place = part.partition(',')
-            if comma and has_place(place, number):
-                return key.strip() in keys
-    if re.search(_named_place(number) + r'\s*(?:of|in)\s*\[([^\]]{1,12})\]', text, re.I):
-        key = re.search(_named_place(number) + r'\s*(?:of|in)\s*\[([^\]]{1,12})\]', text, re.I).group(1).strip()
-        return key in keys
-    if keys or not surname:
-        return False  # the paper's own keys for this work were known and none cites this place
-    # Without keys: the surname as a whole word ("Stein", not "Einstein"), with the place next to it.
-    folded = _fold(text)
-    for match in re.finditer(r'(?<![a-z])' + re.escape(_fold(surname)) + r'(?![a-z])', folded):
-        if re.search(_named_place(_fold(number)), folded[max(0, match.start() - 150):match.end() + 150], re.I):
-            return True
-    return False
+    """Changing attribution requires a bibliography key tied to the requested place."""
+    return bool(number and cited_keys(text, number, surname, keys))
 
 
 def _s2_record(p):

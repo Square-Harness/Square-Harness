@@ -3,10 +3,9 @@
 
 """The figures of a PDF, cut out of its pages as images.
 
-A figure is found by its caption ("Figure 3: ...", "Fig. 2.1." or "Figure A1 - ..." at the start of a line; its
-number is kept as the paper prints it, so "2.1" and "2.2" are two figures): the picture is what the page
-shows between the text above the caption and the caption itself, whatever it is made of (a bitmap, vector graphics, a
-TikZ drawing, several panels). The page is read with poppler's `pdftotext -bbox-layout` (the positions of the text)
+Candidate crops are identified by their position on a page. Text below each crop is supplied as context.
+A printed number may be absent, repeated or unrelated to the picture.
+The page is read with poppler's `pdftotext -bbox-layout` (the positions of the text)
 and cut with `pdftoppm`; without poppler nothing is extracted. Used by the write-up of slides, which shows the
 figures of the paper it presents. The pages of a compiled document are also rendered for Revise's look_document
 (page_image, changed_box).
@@ -16,23 +15,12 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
-# The word a paper's language gives a figure (English and French, German, Spanish, Italian and Portuguese, Dutch),
-# its number as printed (3, 2.1, A1, A.2, 4a), then the mark that ends the label.
-CAPTION = re.compile(r'^(?:Figure|FIGURE|Fig\.?|FIG\.?|Figura|FIGURA|Abbildung|Abb\.|Figuur)\s*'
-                     r'((?:[A-Z]\.?)?\d{1,3}(?:\.\d{1,3}){0,2}[a-z]?)\s*(?:[.:](?!\d)|[\u2013\u2014|]|-\s)')
+# An optional layout hint. Printed numbers never identify a crop or restrict it to a language.
+_PRINTED_NUMBER = re.compile(r'^(?:\S+\s+)?((?:[A-Z]\.?)?\d+(?:\.\d+)*[a-z]?)(?=\s|[.:–—|])')
 
-
-def _number(label):
-    """A figure's number as one spelling: "A.1" and "A1" are the same figure."""
-    return re.sub(r'^([A-Z])\.', r'\1', label)
-
-
-def _order(label):
-    """Figures in the order of their numbers: 2, 2.1, 2.2, 10, then those of the appendices (A1, B2)."""
-    letter = label[0] if label[:1].isalpha() else ''
-    return (bool(letter), letter, [int(part) for part in re.findall(r'\d+', label)], label)
 MAX_FIGURES, MAX_BYTES, MAX_PAGES = 30, 24_000_000, 400
 _PROBE_DPI, _DPI, _PAD = 36, 200, 4.0
 
@@ -50,7 +38,8 @@ def _layout(pdf, folder, timeout):
     points from the top left corner of the page. The listing is read line by line: a PDF's text can hold characters
     that make it invalid XML."""
     target = folder / 'layout.html'
-    if _run([shutil.which('pdftotext'), '-bbox-layout', '-enc', 'UTF-8', str(pdf), str(target)], timeout).returncode:
+    if _run([shutil.which('pdftotext'), '-bbox-layout', '-l', str(MAX_PAGES), '-enc', 'UTF-8',
+             str(pdf), str(target)], timeout).returncode:
         return []
     number = lambda name, text: float(re.search(name + r'="([-\d.]+)"', text).group(1))
     pages, blocks, block = [], None, None
@@ -80,35 +69,34 @@ def _layout(pdf, folder, timeout):
 
 
 def _regions(width, height, blocks):
-    """[(number, caption, x0, y0, x1, y1)]: for each caption of the page, the part of the page that holds its
-    figure: below the last paragraph (or caption, or running head) above it, above the caption."""
+    """Gaps above text blocks, with the text below as context. The caller checks for actual ink."""
     if not blocks:
         return []
     left, right = min(b['x0'] for b in blocks), max(b['x1'] for b in blocks)
     text_width = max(right - left, 1.0)
-    captions = []
-    for block in blocks:
-        for index, (y, text) in enumerate(block['lines']):
-            match = CAPTION.match(text.strip())
-            if match:
-                caption = ' '.join(' '.join(t for _, t in block['lines'][index:]).split())
-                captions.append((_number(match.group(1)), caption[:500], y, block))
-                break
     # A paragraph: wide and long enough not to be a label inside a picture.
     # (a long label under an axis is one centred line; a one-line paragraph starts at the margin).
     paragraph = lambda b: (b['words'] >= 12 and b['x1'] - b['x0'] >= 0.45 * text_width
                            and (len(b['lines']) >= 2 or b['x0'] - left <= 25))
     head = lambda b: b['y1'] < 0.13 * height and b['words'] <= 15  # the running head and the page number
     found = []
-    for number, caption, top, block in captions:
+    for block in blocks:
+        if not block['lines']:
+            continue
+        top, line = block['lines'][0]
+        label = _PRINTED_NUMBER.match(line.strip())
+        number = label.group(1) if label else ''
+        caption = ' '.join(t for _, t in block['lines'])
         x0, x1 = left, right
         beside = [b for b in blocks if b is not block and paragraph(b) and b['y0'] < block['y1'] and b['y1'] > top
                   and (b['x0'] >= block['x1'] or b['x1'] <= block['x0'])]
         if beside and block['x1'] - block['x0'] < 0.6 * text_width:  # a column of a two-column page
             x0, x1 = block['x0'], block['x1']
         overlaps = lambda b: b['x0'] < x1 and b['x1'] > x0
+        # A labelled caption can have axis ticks or panel labels above it. For other blocks take
+        # only the gap up to the nearest text, so paragraphs do not become candidate figures.
         above = [b['y1'] for b in blocks if b is not block and b['y1'] <= top + 1 and overlaps(b)
-                 and (paragraph(b) or any(c[3] is b for c in captions) or head(b))]
+                 and (not label or paragraph(b) or head(b) or (b['lines'] and _PRINTED_NUMBER.match(b['lines'][0][1])))]
         y0 = max(above, default=0.03 * height)
         if top - y0 >= 40:
             found.append((number, caption, max(0.0, x0 - 6), y0 + 1, min(width, x1 + 6), top - 1))
@@ -144,25 +132,26 @@ def _ink(pdf, folder, page, region, timeout):
     return (x0 + begin / scale - _PAD, y0 + first / scale - _PAD, x0 + (end + 1) / scale + _PAD, y0 + (last + 1) / scale + _PAD)
 
 
-def extract(pdf_bytes, stem='paper', timeout=60):
-    """[{number, page, caption, name, data}]: the numbered figures of the PDF as PNG images, in their order, each once
-    (the first caption with that number). `number` is the number as the paper prints it, as text ("3", "2.1",
-    "A1"); `name` is `<stem>-figure-<number>.png`, with a hyphen for each dot of the number (a file name with
-    several dots confuses \\includegraphics). Empty without poppler, on a damaged file, or when no caption is found."""
+def extract(pdf_bytes, stem='paper', timeout=60, *, info=None):
+    """Page and crop box identify a candidate. Optionally report page coverage even when no crop was found."""
     if not available() or b'%PDF-' not in pdf_bytes[:1024]:
         return []
     stem = re.sub(r'[^A-Za-z0-9]+', '-', stem).strip('-')[:40] or 'paper'
-    figures, seen, total = [], set(), 0
+    figures, total = [], 0
+    deadline = time.monotonic() + timeout
     with tempfile.TemporaryDirectory(prefix='mathagent-figures-') as directory:
         folder = Path(directory)
         pdf = folder / 'paper.pdf'
         pdf.write_bytes(pdf_bytes)
         try:
-            for index, (width, height, blocks) in enumerate(_layout(pdf, folder, timeout), 1):
-                for number, caption, *region in _regions(width, height, blocks):
-                    if number in seen or len(figures) >= MAX_FIGURES:
-                        continue
-                    box = _ink(pdf, folder, index, region, timeout)
+            pages = _layout(pdf, folder, timeout)
+            if info is not None:
+                info['pages'] = len(pages)
+            for index, (width, height, blocks) in enumerate(pages, 1):
+                for position, (number, caption, *region) in enumerate(_regions(width, height, blocks), 1):
+                    if len(figures) >= MAX_FIGURES or time.monotonic() >= deadline:
+                        return figures
+                    box = _ink(pdf, folder, index, region, deadline - time.monotonic())
                     if box is None or box[3] - box[1] < 30 or box[2] - box[0] < 30:
                         continue
                     x0, y0, x1, y1 = max(0.0, box[0]), max(0.0, box[1]), min(width, box[2]), min(height, box[3])
@@ -172,18 +161,19 @@ def extract(pdf_bytes, stem='paper', timeout=60):
                                '-singlefile', '-x', str(int(x0 * scale)), '-y', str(int(y0 * scale)),
                                '-W', str(int((x1 - x0) * scale)), '-H', str(int((y1 - y0) * scale)), str(pdf), str(prefix)]
                     target = prefix.with_suffix('.png')
-                    if _run(command, timeout).returncode or not target.is_file():
+                    if time.monotonic() >= deadline:
+                        return figures
+                    if _run(command, deadline - time.monotonic()).returncode or not target.is_file():
                         continue
                     data = target.read_bytes()
                     if total + len(data) > MAX_BYTES:
                         return figures
                     total += len(data)
-                    seen.add(number)
                     figures.append({'number': number, 'page': index, 'caption': caption,
-                                    'name': f'{stem}-figure-{number.replace(".", "-")}.png', 'data': data})
+                                    'box': [x0, y0, x1, y1], 'name': f'{stem}-p{index}-{position}.png', 'data': data})
         except (subprocess.TimeoutExpired, OSError):
             return figures
-    return sorted(figures, key=lambda figure: _order(figure['number']))
+    return figures
 
 
 # -- the pages of a compiled presentation, as images a model can look at ------------------------------------------
