@@ -8,8 +8,6 @@
 
 - Fixed a freeze during literature review when a source excerpt ends partway
   through a TeX formula. The fix also applies to saved reviews on resume.
-- A correction of a code file is no longer refused because the routing step took the file for supporting
-  material: the code to check or correct is primary, the text it follows is supporting.
 - **Reply** to a passage of the Assistant's replies: select it and a Reply button appears. In its bubble, Enter
   adds the passage, with a comment if you wrote one, to the message box (several passages can go with one message);
   Ctrl/⌘+Enter sends your words at once as a reply to it. Formulas are quoted as their TeX. The Assistant, the
@@ -77,42 +75,34 @@
 - The Document worker's card says when it plans and when it writes the file, instead of showing the last file it
   looked at, and it no longer looks through the folder when the request gives it no file. The steps of a Revise
   worker are named (reading the file, changing it, checking it).
-- View changes shows the file before and after side by side, as on GitHub, when the viewer is wide enough; a
-  narrower viewer keeps one column.
-- Text selected in View changes is copied from one version only (the file after the changes, or before when the
-  selection starts on a removed line), without line numbers or signs. Typing in the changes offers to open the
-  file at that line in the viewer, where it is edited; Cmd+click (Ctrl+click) on a line opens it there.
-- C++ files named `.cc`, `.cxx`, `.hh` or `.hxx` and FreeFEM files (`.edp`, `.idp`) can be uploaded, opened
-  in the viewer, and read, written and edited by the model, like the other code files. Nothing is compiled or run.
-- Attach files no longer greys out any file in the file dialog: Julia, Rust, C/C++, TOML, JSON, CSV, Word,
-  Excel files, a Makefile or a Dockerfile can be chosen. A file an upload does not accept is refused with the reason.
-- Code blocks in the conversation are coloured as in the file viewer when they name their language
-  (```` ```julia ````, ```` ```cpp ````, ```` ```py ````…).
-- The file viewer colours C++ apart from C (templates, raw strings `R"(…)"`, digit separators `1'000`, attributes
-  `[[nodiscard]]`) and colours FreeFEM files (`.edp`, `.idp`): keywords, types, finite elements, global variables,
-  macros, `2i` and `1d-6` numbers. A `.h` header is coloured as C++. Code blocks named ```` ```freefem ```` are coloured too.
-- Build files can be uploaded, opened in the viewer, and read, written and edited by the model: `Makefile`,
-  `GNUmakefile`, `Dockerfile` and `Containerfile` by their exact name, and `.mk`, `.cmake` and `.dockerfile` files.
-  A second `Makefile` dropped is kept as `Makefile-2`, like any other file; another name without an extension
-  (`Makefile (1)`, `Makefile-v2`) is still refused.
-- Code files get their own routing rules: a review or a debugging question is answered in the conversation (each
-  error with its file, line, cause and corrected line), never by the proof checkers, whether the routing step or the
-  Assistant would send it there; a correction is one Revise per file that changes only the lines it needs; a new code
-  file is a document in its language. When code must follow a source (an equation, a scheme, an algorithm, a paper),
-  the worker first lists the source's terms and steps, then puts each in front of the code lines that carry it out.
-- A Python or JSON file being revised can no longer be left with a syntax error: such a change is refused and the
-  working copy stays as it was. A new Python or JSON file that does not parse goes back to the worker once; if that
-  call fails, the draft is saved with its warning.
-- A routed Python Lab run needs whole sentences of your current message, quoted word for word, in any language (the
-  English and French wording check is gone). A second model call checks that those sentences ask for this run now:
-  a sentence that declines running code, or a piece cut from one, does not start it. A computation you did not ask to
-  run no longer cancels the rest of the plan: it appears as a card that shows what will run and, in your language, why;
-  only Start runs it, and your next message expires it. A run you ask for in a list (one request per line) runs.
-- Selecting @typo, @proof_check, @review or @detailed_review with only code files attached is refused with the reason:
-  these check mathematical writing; a code file is reviewed or corrected without @.
-- A conversation no longer waits for ever for a planned task that could not start: such a task is cancelled with
-  the reason. A task that waits for a correction that changed nothing now starts, with that outcome as its input.
-- The account of a revision (**Changes to …**) no longer shows a tool call that the model wrote as text.
+- Ask the Assistant to review or debug code in chat. Use Revise for changes to existing files
+  and Document for new files. A supporting file stays read-only even when it contains code.
+  If a planned edit conflicts with that role, the Assistant checks the plan again or asks which file to change.
+- You can still select `@typo`, `@proof_check` or `@review` when the only attachment is code.
+  Give the mathematical argument in your message and use the code as supporting material.
+  The older `@detailed_review` command still selects Review.
+- **Attach files** lets you choose any file and explains a refused upload. The viewer and file workers
+  now handle more C++ files (`.cc`, `.cxx`, `.hh`, `.hxx`), FreeFEM (`.edp`, `.idp`) and build files
+  (`.mk`, `.cmake`, `.dockerfile`, `Makefile`, `GNUmakefile`, `Dockerfile`, `Containerfile`).
+  You can request a new file by one of these names. Numbered copies such as `Makefile-2` remain usable.
+- Revise leaves the original file alone if an edit remains refused. Python and JSON revisions must pass
+  a syntax check before being saved. Document can try one repair of a new draft and keeps the first
+  draft with a warning if the repair fails. These checks do not run the program.
+- For a Python Lab computation planned in chat, a separate check compares the proposed run and its
+  inputs with your current request. If permission is unclear, use the card to approve or dismiss the run.
+  Your next message expires an unapproved proposal. Independent work can continue while the card waits.
+  Approval keeps the original inputs and dependencies. Jobs that require the result still wait for it.
+- A successful revision that needed no changes can satisfy a later job. A missing or unreadable
+  result cannot count as a successful revision. The conversation can report a failed start and
+  continue with independent work.
+- **View changes** compares saved versions side by side in a wide panel and in one column in a narrow one.
+  Copy takes text from one version without line numbers or signs. If a selection crosses unavailable
+  folded lines, a warning appears and nothing is copied.
+  Cmd+click or Ctrl+click follows the current line after a partial revert when the line can be located.
+  Typing in the comparison shows a visible link to the file when it is available.
+- The viewer colours C++ and FreeFEM, including `.h` headers as C++. Code blocks in replies use the
+  same colours for recognised languages. Large or densely marked blocks can stay plain.
+- The account of a revision (**Changes to …**) omits tool calls the model wrote as text.
 
 ## 1.2.0 — 2026-12-08
 

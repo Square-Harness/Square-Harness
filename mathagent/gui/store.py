@@ -43,7 +43,8 @@ from ..research import PINNED_SOURCE_BYTES, _job_directory, _read_state as _read
 from ..review import READINGS_PIPELINE, variant_for_state
 from ..review_position import manuscript_has_title
 from ..review_export import review_bibtex, review_markdown
-from ..tools import FALLBACK, OFFICE_SUFFIXES, READ_GROUPS, SKIP, TEXT, Workspace, decode_text, is_source_archive, source_suffix
+from ..tools import (FALLBACK, OFFICE_SUFFIXES, READ_GROUPS, SKIP, TEXT, Workspace, decode_text, is_source_archive,
+                     numbered_name, source_suffix)
 from ..style import (delete_profile, edit_profile, list_profiles, load_choice, macro_definitions, public_profile, read_template,
                      rename_profile, save_choice, scan, set_template)
 from ..writeup import SOURCE_BUNDLE_BYTES, TEMPLATE_SUFFIXES, download_name, entry_identifiers
@@ -1706,6 +1707,8 @@ def append_items(root, chat_id, items, *, images=None, assistant_state=None, tou
         _check_start_settings(record, settings)
         settings = _start_scope(record, settings)
         proposed = record.get('state') == 'proposed'
+        if proposed and record['skill'] == 'python_lab':
+            raise runs.Refused('dependency', 'Approve this computation on its card.')
         if proposed:
             _apply(chat, rid, 'schedule', {'after': []})
         if chat['runs'][rid].get('reason') != 'due':
@@ -1738,8 +1741,8 @@ def append_items(root, chat_id, items, *, images=None, assistant_state=None, tou
         # A new turn begins: what the conversation's controls allow changes. The earlier turns' records are saved now
         # (lazy migration), so that this turn's children are never mistaken for an older turn's paused work.
         _ensure_runs(chat, live)
-        if expire:
-            expire_proposals(chat, _now(), skills=('python_lab',))
+        if expire and starts is None and expire_proposals(chat, None, skills=('python_lab',)):
+            _settle_chains(chat)
         _bump(chat)
     if review_from:
         chat.setdefault('memory_review', {'cursor': index})
@@ -2382,7 +2385,8 @@ def _settle_scheduled(chat):
             # without waiting for unrelated work or treating a user-overridable proof hold as final.
             if runs.failed_requirements(record, records):
                 _apply(chat, rid, 'hold_after', {'reason': 'prerequisite_failed'})
-            elif any(state not in runs.FINAL for state in states):
+            elif any(state not in runs.FINAL for state in states) or any(
+                    runs.current_work(records.get(other, {})) for other in record.get('wait_only', ())):
                 continue
             elif any(state in ('stopped', 'cancelled') for state in states):
                 _apply(chat, rid, 'hold_after', {})
@@ -2483,16 +2487,26 @@ def _make_planned(chat, records, specs):
     for spec, record in graph:
         lookup = {**(spec.get('plan_runs') or {}), **planned}
         try:
-            after = list(record['after']) + [planned[task] for task in spec.get('after_tasks') or ()]
+            after = list(spec.get('after') or ()) + [planned[task] for task in spec.get('after_tasks') or ()]
             required = [lookup[task] for task in spec.get('requires') or ()]
         except KeyError as exc:
             raise ValueError('Unknown task in the routing plan.') from exc
-        if not after or not set(after) <= records.keys() or not set(required) <= set(after):
+        if ((not after and record['state'] != 'proposed') or not set(after) <= records.keys()
+                or not set(required) <= set(after)):
             raise ValueError('Invalid prerequisite in the routing plan.')
         record['after'] = list(dict.fromkeys(after))
         record['requires'] = list(dict.fromkeys(required))
     if graph:
         TopologicalSorter({record['id']: record['after'] for _, record in graph}).prepare()
+    # A proposal may be saved after a newer message was admitted. Compare turn identities inside the
+    # same write as publication, including after a crash. Starting a saved job is not a new instruction.
+    for record in made:
+        if record['state'] == 'proposed' and record['skill'] == 'python_lab':
+            chain = record['origin'].get('chain')
+            latest = next((i.get('chain') for i in reversed(chat['transcript'])
+                           if i.get('role') == 'user' and not i.get('starts')), None)
+            if chain and latest and chain != latest:
+                _expire_proposal(chat, record['id'])
     return made
 
 
@@ -2538,6 +2552,8 @@ def start_planned(root, chat_id, run_id, fields, card_fields, *, version=None, l
         raise NotFound('Unknown run')
     if record.get('state') not in runs.PLANNED:
         raise runs.Refused('not_planned' if record.get('state') not in runs.FINAL else 'final')
+    if record.get('state') == 'proposed' and record['skill'] == 'python_lab':
+        raise runs.Refused('dependency', 'Approve this computation on its card.')
     # A tool may have seen the proposal before the user clicked Start. Check again in the dispatch write.
     _check_start_settings(record, fields)
     fields = _start_scope(record, fields)
@@ -2666,6 +2682,13 @@ def open_offer(chat, before):
     return copy.deepcopy(max(found, key=lambda r: _rid_number(r.get('id')))) if found else None
 
 
+def _expire_proposal(chat, rid):
+    _apply(chat, rid, 'cancel', {'reason': 'expired'})
+    _, item = _run_card(chat, rid)
+    if item is not None:
+        _update_card(item, {'status': 'cancelled', 'expired': True})
+
+
 def expire_proposals(chat, before, keep=(), skills=None):
     """In the caller's write: every proposal made before `before` and not in `keep` (of one of `skills`, when given) is
     cancelled `expired`; its card says so (P11: only on the user's own acts). Returns the expired ids."""
@@ -2675,10 +2698,7 @@ def expire_proposals(chat, before, keep=(), skills=None):
                 or (skills is not None and record.get('skill') not in skills)
                 or (before is not None and str(record.get('created_at') or '') >= str(before))):
             continue
-        _apply(chat, rid, 'cancel', {'reason': 'expired'})
-        _, item = _run_card(chat, rid)
-        if item is not None:
-            _update_card(item, {'status': 'cancelled', 'expired': True})
+        _expire_proposal(chat, rid)
         expired.append(rid)
     return expired
 
@@ -3497,12 +3517,10 @@ def upload_name(name, data):
 
 def upload_names(base):
     """Offer collision-free alternatives consistently for staged and immediate uploads."""
-    suffix = ''.join(Path(base).suffixes[-2:]) if base.lower().endswith('.tar.gz') else Path(base).suffix
-    stem = base[:-len(suffix)] if suffix else base  # a Makefile has no extension: `base[:-0]` would be empty
     yield base
     number = 2
     while True:
-        yield f'{stem}-{number}{suffix}'
+        yield numbered_name(base, number)
         number += 1
 
 
@@ -3853,12 +3871,8 @@ def copy_into(base, workspace, destination, relative):
     if info.st_size > UPLOAD_BYTES:
         raise ValueError('Files are limited to 20 MB')
     data = source.read_bytes()
-    archive = is_source_archive(source.name)
-    suffix = next((ext for ext in ('.tar.gz', '.tgz', '.tar', '.gz') if source.name.lower().endswith(ext)), '') if archive \
-        else source.suffix.lower()
-    office_name = upload_name(source.name, data) if suffix in OFFICE_SUFFIXES else None
-    stem = source.name[:-len(suffix)] if suffix else source.name
-    for name in [source.name] + [f'{stem}-{number}{suffix}' for number in range(2, 21)]:
+    office_name = upload_name(source.name, data) if source.suffix.lower() in OFFICE_SUFFIXES else None
+    for name in [source.name] + [numbered_name(source.name, number) for number in range(2, 21)]:
         earlier = destination / name
         try:
             if earlier.is_file() and not earlier.is_symlink() and earlier.stat().st_size == len(data) \

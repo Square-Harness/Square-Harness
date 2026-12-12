@@ -21,6 +21,8 @@ const EXTENSIONS: Record<string, Language> = {
 
 /** Longer texts stay plain: colouring them would make typing (or a streamed reply) lag. */
 export const MAX_COLOURED = 400_000
+// A dense array can fit the text limit yet produce tens of thousands of spans. Bound the markup too.
+const MAX_MARKUP = 200_000
 
 // A map's own entries only: a name such as `constructor` must not find Object's.
 const lookup = (map: Record<string, Language>, key: string) => Object.hasOwn(map, key) ? map[key] : null
@@ -55,6 +57,8 @@ type Spec = { rules: Rule[]; compiled?: RegExp }
 const next = (context: Context, sticky: RegExp) => { sticky.lastIndex = context.end; return sticky.test(context.text) }
 
 function run(text: string, spec: Spec): string {
+  // Several languages look back through indentation at each position.
+  if (/[ \t]{512}/.test(text)) return escape(text)
   const re = spec.compiled ??= new RegExp(spec.rules.map((rule, index) => `(?<r${index}>${rule.re})`).join('|'), 'g')
   const context: Context = { text, end: 0, previous: '' }
   let out = ''
@@ -69,6 +73,7 @@ function run(text: string, spec: Spec): string {
     const previous = context.previous
     context.previous = ''
     out += rule.render ? rule.render(match, context, previous) : span(rule.kind!, match[0])
+    if (out.length - context.end > MAX_MARKUP) return escape(text)
     last = context.end
   }
   return out + escape(text.slice(last))

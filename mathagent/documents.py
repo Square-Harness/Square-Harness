@@ -21,7 +21,7 @@ import unicodedata
 from pathlib import Path
 
 from . import texcheck
-from .tools import TEXT, schema
+from .tools import CODE, TEXT, numbered_name, schema, source_suffix
 from .writeup import compile_latex, renewing
 
 # The formats a document can have: the text kinds the workspace reads (style and class files apart).
@@ -29,7 +29,7 @@ FORMATS = tuple(sorted(suffix.lstrip('.') for suffix in TEXT if suffix not in ('
 REPAIR_ROUNDS = 3
 COMPILE_SECONDS = 60
 CONTINUATIONS = 3
-_FORMAT_LINE = re.compile(r'\A\s*FORMAT:\s*\.?([A-Za-z0-9]{1,8})\s*\n')
+_FORMAT_LINE = re.compile(r'\A\s*FORMAT:\s*\.?([A-Za-z0-9]+)\s*\n')
 _FENCE = re.compile(r'\A\s*```[^\n`]*\n(?P<body>.*)\n```\s*\Z', re.S)
 
 FORMAT_RULE = ('Choose the format that best suits what the user asked for: md (Markdown) for notes, drafts and reports, '
@@ -48,6 +48,13 @@ def valid_format(value):
 
 def instructions(fmt):
     """What the Document worker is asked to produce, appended to its goal."""
+    if fmt and '.' + fmt in CODE | {'.py'}:
+        return (f'\n\nWrite the actual source file (format .{fmt}). The entire response will be saved verbatim. '
+                'Output only its raw contents, with the exact whitespace required by the format. '
+                'Omit Markdown fences, titles, walkthroughs and usage notes. Follow the requested scope. '
+                'Read the assigned sources before writing. Implement the requested computation without running it. '
+                'Use only supplied results for any numerical claims, proofs or references. If required information '
+                'is missing, call report_missing_material and mark the gap in a source comment.')
     chosen = (f'Format: {fmt}. ' if fmt else
               FORMAT_RULE + ' Start your answer with one line FORMAT: followed by the chosen extension; the harness '
               'removes that line. ')
@@ -149,8 +156,8 @@ def requested_name(query, candidate=None):
     resolves collisions in the destination folder without overwriting a source.
     """
     if (not isinstance(candidate, str) or not isinstance(query, str)
-            or not re.fullmatch(r'[\w][\w .()-]*\.\w+', candidate)
-            or not valid_format(Path(candidate).suffix) or len(candidate.encode('utf-8')) > 225):
+            or not re.fullmatch(r'\w[\w .()-]*\.\w+|[\w-]+', candidate)
+            or not valid_format(Path(candidate).suffix or source_suffix(candidate)) or len(candidate.encode('utf-8')) > 225):
         return None
     if re.search(r'(?<![\w./\\-])' + re.escape(candidate) + r'(?![\w/\\-]|\.\w)', query):
         return candidate
@@ -162,9 +169,7 @@ def available_path(folder, name, with_pdf):
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     for number in range(1, 1000):
-        candidate = folder / name
-        if number > 1:
-            candidate = candidate.with_name(f'{candidate.stem}-{number}{candidate.suffix}')
+        candidate = folder / (name if number == 1 else numbered_name(name, number))
         paths = (candidate, candidate.with_suffix('.pdf')) if with_pdf else (candidate,)
         if all(not p.exists() and not p.is_symlink() for p in paths):
             return candidate

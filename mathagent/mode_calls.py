@@ -14,8 +14,7 @@ from .deepinfra import DeepInfraGenerationError, busy_patience, provider_busy, r
 from . import memory
 from .orchestrator import (MAIN_PREDICT, REVIEWED_PROOF, TURN_BUTTONS, WORKER_SUCCESS, Orchestrator,
                            UndesignatedFile)
-from .tools import CODE, source_suffix
-from .proof_routing import PROOF_CHECKERS, execution_grant, execution_matches, route_request, TASK_OPTIONS, WRITERS
+from .proof_routing import execution_grant, execution_matches, route_request, TASK_OPTIONS, WRITERS
 from .research import _job_directory, _read_state
 from .review_position import (BRIEF_OUTPUT, BRIEF_POLICY, BRIEF_SCHEMA, POSITION_OUTPUT, POSITION_POLICY, POSITION_SCHEMA,
                               bounded_json, copied_phrases, literature_goal, manuscript_head, missing_position, own_marks,
@@ -43,8 +42,7 @@ NO_POSITION_NOTE = ('CONTROLLER REVIEW AND LITERATURE: no literature review was 
 
 # Sandbox modes stay out of general delegation. A scoped, routed execution can also start Python Lab.
 USER_MODES = ('python_lab', 'sanity_check')
-# The card of a computation that the routing step planned and the user did not ask to run (_propose_held_runs).
-HELD_RUN = 'Not run: your message did not ask to run code. Start it here to run exactly this.'
+HELD_RUN = 'Start this computation when you are ready.'
 # Modes a new message can no longer select. The sanity check is the Python check that Explore, Proof and Review run
 # themselves; a summary is @writeup with nothing after it, or a job the Assistant delegates. Both stay worker modes:
 # the Assistant still delegates summarize, and saved turns that selected either one still open and resume.
@@ -124,7 +122,7 @@ proof cannot replace this selected workflow. Use the supplied effort level.
 """
 
 
-def _handed_back(decision):
+def _handed_back(decision, state):
     """What the Assistant is told about planned workers that could not start: their task is now its own."""
     refused = decision.get('unrunnable')
     missing = decision.get('undelivered')
@@ -133,13 +131,14 @@ def _handed_back(decision):
             'again. Check subsequent results to avoid repeating work. Produce outstanding files with tools or by '
             'delegating, once the results they need exist, and say so if one cannot be done.\n'
             + json.dumps(missing, ensure_ascii=False))
-    held = decision.get('proposed_runs')
+    scheduled = state.get('later_runs') or []
+    started = {c.get('run') or c.get('start') for c in state['children']}
+    held = [t for i, t in enumerate(decision.get('later', ()))
+            if t.get('needs_consent') and (i >= len(scheduled) or scheduled[i] not in started)]
     if held:
-        carded = all(run.get('card') for run in held)
-        left += ('\nThe routing step planned these computations; they were not run, because the current message did not '
-                 'ask for a run. ' + ('A card under your reply proposes each one; the user starts it there. '
-                                      if carded else 'Ask whether to run them with @python_lab. ')
-                 + 'Present no output of them, and say which part of the request waits for them.\n'
+        left += ('\nThese computations require the user to start them. Do not claim results before they finish. '
+                 + ('The schedule retains dependent work. ' if all(t.get('card') for t in held)
+                    else 'Ask whether to run them with @python_lab. ')
                  + json.dumps([{k: run[k] for k in ('request', 'files')} for run in held], ensure_ascii=False))
     if not refused:
         return left
@@ -335,12 +334,6 @@ def validated_mode_call(content, selection, files=()):
         return SUMMARY_REQUEST, 'summarize'
     if not query:
         raise ValueError('Add a request after selecting a mode')
-    if mode in PROOF_CHECKERS and mode != 'prove' and files and all(
-            isinstance(f, str) and source_suffix(f) in CODE | {'.py'} for f in files):
-        # The proof checkers never receive code (proof_routing, CODE_SCOPE), and a selected worker is binding: such a
-        # selection could only end in a refused plan. The files are known by their extension, not by the request.
-        raise ValueError(f'@{call_handle(mode)} checks mathematical writing, not code. To review or correct a code '
-                         'file, send the request without @: the Assistant reviews code itself and corrects it.')
     return query, mode
 
 
@@ -414,8 +407,9 @@ class ModeOrchestrator(Orchestrator):
         if mode in USER_MODES:
             if mode == 'python_lab' and mode != (self.required_mode or self.state.get('required_mode')) and not is_ds4(self.agent):
                 raise ValueError('Select @python_lab to run this computation on this profile.')
+            awaiting = preflight and any(t.get('needs_consent') and matches(t) for t in deferred)
             if (mode != (self.required_mode or (self.state or {}).get('required_mode'))
-                    and not routed_python_task(self.state, args)):
+                    and not awaiting and not routed_python_task(self.state, args)):
                 decision = (self.state or {}).get('proof_routing') or {}
                 if any(t.get('mode') == mode for t in _routed_tasks(decision)):
                     raise ValueError('This computation is bound to the exact arguments of its saved plan.')
@@ -591,9 +585,6 @@ class ModeOrchestrator(Orchestrator):
                 or missing_position('the literature review started beside the report reports no earlier result to compare '
                                     'the main results with; that review is on its own card'))
 
-    def _controller_stream(self):
-        return self._proof_pending()  # _stream gives the Proof preparation or its handoff (Orchestrator._code_to_checker)
-
     def _proof_pending(self):
         state = self.state or {}
         return ((self.required_mode == 'prove' or state.get('required_mode') == 'prove'
@@ -753,7 +744,7 @@ class ModeOrchestrator(Orchestrator):
                                                                   for item in decision['inspected']))
                 if decision.get('chat_recap'):
                     instruction += ' ' + recap
-                instruction += _handed_back(decision)
+                instruction += _handed_back(decision, self.state)
                 if decision.get('question'):
                     instruction += ('\nThis branch is waiting for the user to specify its subject. Ask the '
                                     'following question directly. Do not guess titles or make claims about '
@@ -778,7 +769,7 @@ class ModeOrchestrator(Orchestrator):
                     unsure = [task for task in unsure if task in planned.values()]
                     due = {e.get('run') for e in self.state.get('due') or []}
                     due_runs = [rid for rid in planned if rid in due] if can_start else []
-                    later_wait = [rid for rid in planned if rid not in due]
+                    later_wait = [rid for rid in planned if rid not in due and not planned[rid].get('needs_consent')]
                     startable = []
                     if due_runs:
                         instruction += (
@@ -787,8 +778,8 @@ class ModeOrchestrator(Orchestrator):
                             'If a result it needs failed, say so in its request.\n'
                             + json.dumps([{'run': rid, **planned[rid]} for rid in due_runs], ensure_ascii=False))
                     if later_wait:
-                        instruction += ('\nThese objectives wait for work still running; they start by themselves after '
-                                        'it, as ' + ', '.join(later_wait) + '.\n'
+                        instruction += ('\nThese objectives wait for prerequisites, including any needed user '
+                                        'approval. They are scheduled as ' + ', '.join(later_wait) + '.\n'
                                         + json.dumps([planned[rid] for rid in later_wait], ensure_ascii=False))
                     waiting = []
                 elif any(t.get('id') for t in waiting):
@@ -872,7 +863,7 @@ class ModeOrchestrator(Orchestrator):
                     'another workspace file. A filename by itself is not evidence of its contents.'
                     + (' For the selected PDF, use inspect_office to try local OCR before reporting it unreadable.'
                        if self.state.get('unreadable_pdfs') else '')))
-            return super()._payload(tools, instruction=(NAMING if self.state.get('children') else '') + _handed_back(decision))
+            return super()._payload(tools, instruction=(NAMING if self.state.get('children') else '') + _handed_back(decision, self.state))
         if not tools:
             raise AgentError('Proof needs a prepared delegation, but further actions are unavailable; saved work is unchanged')
         prep = self._preparation()
@@ -1133,39 +1124,19 @@ class ModeOrchestrator(Orchestrator):
         """Give each planned task the earlier results it names (routing's `uses`), once, when the decision is made:
         their saved text follows the task's request, with how each ended. A Proof result goes to a writer as a
         reviewed argument only when its review accepted it; otherwise the writer is told what it is, so that the
-        file says so. A run that cannot be read is left out, and the task says nothing of it."""
+        file says so. Never execute an approved computation after silently losing one of its inputs."""
         for task in _routed_tasks(decision):
             runs = task.pop('uses', [])
-            required = task.get('required_uses', ())
+            required = runs if task['mode'] == 'python_lab' else task.get('required_uses', ())
             inputs = {'mode': 'python_lab', 'request': ''} if task['mode'] == 'python_lab' else task
             used = self._attach_inputs(inputs, runs, required=required, saved_proof=task.get('proof_source') == 'saved')
             if task['mode'] == 'python_lab':
-                task['execution_grant'] = execution_grant(self.state['query'], task)
+                if not task.get('needs_consent'):
+                    task['execution_grant'] = execution_grant(self.state['query'], task)
                 if inputs['request']:
                     task['prior_inputs'] = inputs['request']
             if used:
                 task['used'] = used
-
-    def _propose_held_runs(self, decision):
-        """The computations the routing step planned without a run the current message asks for
-        (proof_routing._without_unauthorized_runs): each becomes a proposal, written with its card at the step's end
-        (store._commit_proposals). The card shows the request and the files; only a click starts it, and the user's
-        next message expires it (store.append_items). Without background runs there is no card: the Assistant asks."""
-        for i, run in enumerate(decision.get('proposed_runs') or ()):
-            if not getattr(self, 'background_runs', False):
-                continue
-            try:
-                # The routing step's own sentence in the user's language; the fixed one when it gave none.
-                action = self._planned_action({'skill': 'python_lab', 'request': run['request'], 'files': run['files'],
-                                               'reason': run.get('reason') or HELD_RUN}, 'propose_run')
-            except ValueError:
-                continue
-            call = f"{self.state['id']}_held_run_{i}"
-            with self._state_lock:
-                proposals = self.state.setdefault('proposals', [])
-                if not any(p.get('call') == call for p in proposals):
-                    proposals.append({'call': call, 'action': action, 'reason': action['reason']})
-            run['card'] = True
 
     @staticmethod
     def _task_action(task, decision):
@@ -1194,6 +1165,9 @@ class ModeOrchestrator(Orchestrator):
         specs = []
         for index, task in enumerate(later):
             spec = {'action': self._task_action(task, decision), 'task': index}
+            if task.get('needs_consent'):
+                spec['event'] = 'propose'
+                spec['action']['reason'] = task.get('card_reason') or HELD_RUN
             if task.get('prior_inputs'):
                 spec['action']['prior_inputs'] = task['prior_inputs']
             if graph:
@@ -1210,6 +1184,9 @@ class ModeOrchestrator(Orchestrator):
             return
         with self._state_lock:
             state['later_runs'] = list(runs)
+            for task in later:
+                if task.get('needs_consent'):
+                    task['card'] = True
             self._save()
 
     def _ready_inputs(self, task):
@@ -1238,7 +1215,7 @@ class ModeOrchestrator(Orchestrator):
             batch = []
             for i, task in enumerate(route['later'], len(route['tasks'])):
                 uid = f"{state['id']}_routed_{i}"
-                if uid in sent:
+                if uid in sent or task.get('needs_consent'):
                     continue
                 inputs = self._ready_inputs(task)
                 if inputs is None:
@@ -1388,7 +1365,7 @@ class ModeOrchestrator(Orchestrator):
             # has none and keeps its own path.
             self._schedule_later(routed, existing_only=True)
         if ((self.required_mode or state.get('required_mode')) and not state.get('selected_plan')
-                or state.get('automatic_source_mode') or state.get('children')):
+                or state.get('automatic_source_mode') or state.get('children') or state.get('later_runs')):
             return
         decision = state.get('proof_routing') or {}
         provisional = (decision.get('fallback') == 'provider_busy' and not state.get('main_calls')
@@ -1462,7 +1439,6 @@ class ModeOrchestrator(Orchestrator):
             if state.get('review_reference') and 'review_followup' in decision:
                 state['review_reference']['followup'] = decision['review_followup']
             self._attach_used(decision)
-            self._propose_held_runs(decision)
             state['proof_routing'] = decision = {'status': 'complete', **decision}
             self._save()
         # The restriction on outside sources that the decision states, on this turn's library: the Assistant's own
@@ -1495,10 +1471,6 @@ class ModeOrchestrator(Orchestrator):
                 actions = [state['suggested_specialist']]
             else:
                 actions = [self._task_action(task, decision) for task in decision['tasks']]
-            if not actions:
-                state['force_final'] = True
-                self._save()
-                return
             if decision['route'] == 'workers':
                 # A planned change to a file the user did not designate starts nothing, and neither does a proof of
                 # a statement taken from such a file: the work would be spent on a guess. The Assistant asks first.
@@ -1565,6 +1537,11 @@ class ModeOrchestrator(Orchestrator):
                 self._save()
                 if not runnable:
                     return
+            if not runnable:
+                self._schedule_later(decision)
+                state['force_final'] = True
+                self._save()
+                return
             actions = runnable
             if decision['route'] == 'suggested':
                 state['automatic_source_mode'] = actions[0]['mode']

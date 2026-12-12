@@ -100,8 +100,8 @@ def saved_codec(text, original, name):
     Then it is saved in the one it declares, UTF-8 when none: the bytes always match the declaration LaTeX reads."""
     codec, prefix = codec_of(original, name)
     if decode_text(original, name)[1] not in (None, 'utf-16'):
-        declared = _declared_encoding(text.encode('utf-8', errors='replace'))
-        if declared != _declared_encoding(original):
+        declared = _declared_encoding(text.encode('utf-8', errors='replace'), name)
+        if declared != _declared_encoding(original, name):
             return declared or 'utf-8', b''
     return codec, prefix
 
@@ -141,7 +141,7 @@ def encode_as(text, original, name):
 _NUMBERED = re.compile(r'^\d+: ', re.M)
 
 
-# Formats whose syntax is checked by parsing alone (never run): an edit that breaks it is refused (Draft.guard).
+# Formats checked without running the code. A change that breaks a passing check is refused.
 PARSED_FORMATS = ('py', 'json')
 
 
@@ -154,10 +154,9 @@ class Draft:
     def __init__(self, name, text, codec='utf-8', check=None, check_note='', look=None, looks=LOOKS, slides=None,
                  guard=None):
         self.name, self.text = name, text
-        # The working copy's text -> (ok, message), parsed at each change (PARSED_FORMATS), or None: a change that
-        # leaves a valid file invalid is refused, as SWE-agent refuses an edit its linter rejects; the working copy
-        # stays as it was and the worker gets the error.
+        # A refused edit is still outstanding if the model stops or edits an unrelated passage.
         self.guard = guard
+        self.refused = {}
         self.codec = codec  # the codec the file is saved in, or a function of the working copy's text giving it
         self.check = check  # the working copy's text -> (ok, message), or None for a format without a check
         self.check_note = check_note
@@ -195,6 +194,9 @@ class Draft:
         return result
 
     def execute(self, name, arguments):
+        modifying = name in ('edit_document', 'write_document')
+        before = self.text
+        passage = None
         try:
             if isinstance(arguments, str):
                 arguments = json.loads(arguments or '{}')
@@ -204,9 +206,27 @@ class Draft:
                 raise ValueError('This format has no check')
             if name == 'look_document' and not self.look:
                 raise ValueError('This file cannot be shown here')
+            if name == 'edit_document' and isinstance(arguments.get('old_text'), str):
+                passage = arguments['old_text'].replace('\r\n', '\n')
             value = str(getattr(self, name)(**arguments))
+            if modifying and self.text != before:
+                if name == 'write_document':
+                    self.refused.clear()
+                else:
+                    for old, replacement in list(self.refused):
+                        if (old and old in passage) or (replacement and replacement == arguments['new_text']):
+                            del self.refused[old, replacement]
             return value if len(value) <= self.result_chars else value[:self.result_chars] + '\n[TRUNCATED]'
         except (ValueError, TypeError) as exc:
+            if modifying:
+                # A mistyped anchor can be corrected while retaining the requested replacement.
+                replacement = None
+                if name == 'edit_document' and (not passage or passage not in before) and isinstance(arguments, dict):
+                    if isinstance(arguments.get('new_text'), str):
+                        replacement = arguments['new_text']
+                self.refused[passage, replacement] = str(exc)
+                return (f'Tool error: {exc} Retry the refused change on the same passage or write the corrected '
+                        'working copy. Nothing will be saved while a change remains refused.')
             return f'Tool error: {exc}'
 
     @staticmethod
@@ -288,13 +308,12 @@ class Draft:
     def _guarded(self, text):
         """Refuse a change that makes a file that parses fail to parse. A file that did not parse before (one being
         repaired) can be changed step by step."""
-        if self.guard is None or self.guard(self.text)[0] is not True:
+        if self.guard is None or self.guard(self.text)[0] is False:
             return
         ok, message = self.guard(text)
-        if ok is False:
-            raise ValueError(f'This change was refused: it leaves {self.name} with a syntax error ({message}). The '
-                             'working copy is unchanged. Make the change so that the file stays valid, in one edit '
-                             'if it needs several lines.')
+        if ok is not True:
+            raise ValueError(f'This change was refused. The syntax check for {self.name} did not pass ({message}). '
+                             'The working copy is unchanged. Include all the affected lines in one edit.')
 
     def edit_document(self, old_text, new_text, replace_all=False):
         if not isinstance(old_text, str) or not old_text or not isinstance(new_text, str):
@@ -674,9 +693,13 @@ def _compile_errors(result):
     return '\n'.join(lines) or 'LaTeX produced no PDF'
 
 
+def _invalid_constant(token):
+    raise ValueError(f'{token} is not a JSON number')
+
+
 class Checker:
     """The check of a file's format, run on a version of its text: a LaTeX document is compiled with the files
-    beside it, Python and JSON are parsed; other formats have none. Its last successful compile keeps the PDF and
+    beside it, Python is compiled without execution and JSON is parsed. Its last successful TeX compile keeps the PDF and
     the citations and references that PDF leaves undefined."""
 
     def __init__(self, path, fmt, encoding=None, cancel=None):
@@ -685,14 +708,29 @@ class Checker:
         self._assets, self._built = None, None
 
     def applies(self, text):
-        return self.fmt in ('py', 'json') or (self.fmt == 'tex' and '\\documentclass' in text)
+        return self.fmt in PARSED_FORMATS or (self.fmt == 'tex' and '\\documentclass' in text)
+
+    def accepts_repair(self, text):
+        """A syntactically valid but empty Python module cannot replace a script being repaired."""
+        if not text.strip() or self(text)[0] is not True:
+            return False
+        if self.fmt == 'py':
+            # Comments, a docstring and placeholders such as pass or ... alone do no work.
+            try:
+                body = ast.parse(text).body
+            except (SyntaxError, RecursionError, MemoryError):
+                return False
+            return any(not isinstance(node, ast.Pass) and not (
+                isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant))
+                for node in body)
+        return True
 
     @property
     def note(self):
         if self.fmt == 'tex':
             return ('Compile your working copy with LaTeX, with the files beside it (inputs, packages, bibliography, '
                     'figures), and see its errors.')
-        return f'Check that your working copy is valid {"Python" if self.fmt == "py" else "JSON"} (it is parsed, never run).'
+        return f'Check the syntax of your {"Python" if self.fmt == "py" else "JSON"} working copy without running it.'
 
     def __call__(self, text):
         """(ok, message): ok is None when the check could not run (no LaTeX here, a fragment of a document, or a
@@ -700,19 +738,21 @@ class Checker:
         nested = f'{self.path.name} is too deeply nested for its syntax check here: it was not checked.'
         if self.fmt == 'py':
             try:
-                ast.parse(text)
+                compile(text, self.path.name, 'exec', dont_inherit=True)
             except SyntaxError as exc:
                 return False, f'line {exc.lineno}: {exc.msg}'
-            except ValueError as exc:
+            except (ValueError, OverflowError) as exc:
                 return False, str(exc)
             except (RecursionError, MemoryError):
                 return None, nested
             return True, ''
         if self.fmt == 'json':
             try:
-                json.loads(text)
+                json.loads(text, parse_constant=_invalid_constant)
+            except json.JSONDecodeError as exc:
+                return False, f'line {exc.lineno}: {exc.msg}'
             except ValueError as exc:
-                return False, f'line {getattr(exc, "lineno", "?")}: {getattr(exc, "msg", exc)}'
+                return False, str(exc)
             except (RecursionError, MemoryError):
                 return None, nested
             return True, ''
@@ -1116,11 +1156,13 @@ def new_id():
     return str(uuid.uuid4())
 
 
-def save_version(root, chat_id, record, *, after, before=None, before_pdf=None, after_pdf=None):
+def save_version(root, chat_id, record, *, after, before=None, before_pdf=None, after_pdf=None, draft=None):
     """Keep one version of a file the conversation wrote: `record` (its metadata, with its id) and the file's bytes
-    after the change, and before it for a revision (and the PDF beside a LaTeX file before it)."""
+    after the change, and before it for a revision (with any associated PDFs). When a syntax repair replaced
+    a newly generated draft, keep the first draft alongside the final version for recovery."""
     folder = _folder(root, chat_id, record['id'], create=True)
-    for name, data in (('after', after), ('before', before), ('before.pdf', before_pdf), ('after.pdf', after_pdf)):
+    for name, data in (('after', after), ('before', before), ('before.pdf', before_pdf), ('after.pdf', after_pdf),
+                       ('draft', draft)):
         if data is not None:
             _atomic_write(folder / name, data)
     _atomic_write(folder / 'meta.json', json.dumps(record, ensure_ascii=False, indent=1).encode('utf-8'))
@@ -1144,8 +1186,7 @@ def update(root, chat_id, rev_id, **fields):
 
 
 def blob(root, chat_id, rev_id, name):
-    """A kept version's bytes ('before', 'after', 'before.pdf', or 'partial': the file after some blocks were put
-    back), or None."""
+    """A kept version's bytes (before, after, associated PDFs, first draft or partial revert), or None."""
     path = _folder(root, chat_id, rev_id) / name
     _regular(path, optional=True)
     if not path.exists():
@@ -1291,8 +1332,9 @@ def view(root, chat_id, rev_id):
         current = sha256(path.read_bytes())
     except FileNotFoundError:
         current = None
+    expected = record.get('partial_sha') if record.get('reverted_blocks') else record['after_sha']
     state = ('missing' if current is None else 'before' if current == record['before_sha'] else
-             'after' if current in (record['after_sha'], record.get('partial_sha')) else 'changed')
+             'after' if current == expected else 'changed')
     result = {key: record.get(key) for key in ('id', 'path', 'format', 'created', 'request', 'summary', 'added',
                                                  'removed', 'reverted', 'pdf')}
     result.update(diff=shows_diff(record['path']), current=state, reverted_blocks=record.get('reverted_blocks') or [])
@@ -1317,7 +1359,8 @@ def revert(root, chat_id, rev_id, *, force=False):
     if not path.is_file():
         raise ValueError(f'{path.name} no longer exists in the folder: nothing was reverted')
     current = sha256(path.read_bytes())
-    if current not in (record['after_sha'], record['before_sha'], record.get('partial_sha')) and not force:
+    expected = record.get('partial_sha') if record.get('reverted_blocks') else record['after_sha']
+    if current not in (expected, record['before_sha']) and not force:
         raise FileExistsError(f'{path.name} {CHANGED_SINCE}: reverting would also discard those later changes')
     before = blob(root, chat_id, rev_id, 'before')
     if before is None or sha256(before) != record['before_sha']:

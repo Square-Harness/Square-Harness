@@ -34,7 +34,7 @@ from .router import (CODE_SCOPE, DELIVERABLE_SCOPE, EFFORTS, LEGACY_EFFORTS, JOB
 from .prompts import PROJECT_SCOPE, with_notebook_evidence
 from .review_position import bounded_json
 from . import charts, memory, self_knowledge, texcheck
-from .tools import CODE, OFFICE_SUFFIXES, is_project_notebook, schema, source_suffix
+from .tools import OFFICE_SUFFIXES, is_project_notebook, schema, source_suffix
 from .model_limits import output_limit, input_limit, is_ds4, HOSTED_DS4, ProviderChanged
 
 
@@ -1299,7 +1299,10 @@ class Orchestrator:
         check = {'mode': 'explore' if skill == 'python_lab' else skill, 'request': request.strip(), 'files': list(files),
                  'effort': effort, 'reason': reason}
         Orchestrator._validate_delegate(self, check)
-        return {'mode': skill, 'request': request.strip(), 'files': check['files'], 'effort': effort, 'reason': reason}
+        action = {'mode': skill, 'request': request.strip(), 'files': check['files'], 'effort': effort, 'reason': reason}
+        if skill == 'python_lab' and (scope := self.web_restriction()):
+            action['web_restriction'] = scope
+        return action
 
     def _batch_runs(self):
         """The runs started by the delegations of the batch being completed (schedule_run's default `after`)."""
@@ -1901,9 +1904,7 @@ class Orchestrator:
             return {'role': 'assistant', 'content': '', 'tool_calls': [retry]}, ''
         return assistant, ''
 
-    def _prepare_calls(self, assistant, *, by_model=False):
-        # by_model: the calls were written by the Assistant's model, not built by the controller (a routed task, the
-        # Proof handoff): only those pass _code_to_checker.
+    def _prepare_calls(self, assistant):
         calls = assistant['tool_calls']
         previous_ids = {call.get('id') for message in self.state['messages']
                         for call in message.get('tool_calls', [])}
@@ -1936,8 +1937,7 @@ class Orchestrator:
                 batch_id = None
             elif batch_id is None:
                 batch_id = f"{self.state['id']}-b{self.state['main_calls']}-{len(previous_ids)}"
-            pending.append({'call': copy.deepcopy(call), 'status': 'pending', 'child_id': None, 'batch_id': batch_id,
-                            **({'by_model': True} if by_model else {})})
+            pending.append({'call': copy.deepcopy(call), 'status': 'pending', 'child_id': None, 'batch_id': batch_id})
         self.state['messages'].append(assistant)
         self.state['pending_calls'] = pending
         self._save()
@@ -1971,29 +1971,6 @@ class Orchestrator:
     def _writer_proof_text(child):
         from .router import reviewed_proof
         return reviewed_proof(child.get('result')) if child and child.get('status') == 'complete' else ''
-
-    def _controller_stream(self):
-        """True while _stream answers for the controller rather than for the Assistant's model: in ModeOrchestrator,
-        the Proof preparation and its handoff, which start the Proof the routing step or the user chose."""
-        return False
-
-    def _code_to_checker(self, args):
-        """Refuse the Assistant's own delegation of a code file to a proof checker (CODE_SCOPE).
-
-        The routing step's plan is checked the same way (proof_routing), and a user's @ selection in mode_calls: this
-        is the third way in. Only calls the Assistant's model wrote come here (by_model), never one the controller
-        built (a routed task, the Proof handoff with every attached file). The files of the call are known by their
-        extension; a file attached to the turn but not named in the call does not count. A checker the user
-        selected with @ is binding and is not refused here."""
-        from .proof_routing import PROOF_CHECKERS
-        mode = args.get('mode') if isinstance(args, dict) else None
-        files = args.get('files') if isinstance(args, dict) else None
-        if (mode in PROOF_CHECKERS and mode != self.state.get('required_mode') and isinstance(files, list)
-                and any(isinstance(f, str) and source_suffix(f).lower() in CODE | {'.py'} for f in files)):
-            raise ValueError('A code file (by its extension) never goes to ' + ', '.join(PROOF_CHECKERS) + '. Review '
-                             'the code yourself in your answer: each error with its file, line, cause and corrected '
-                             'line, or say that none was found. To correct it, delegate one revise per file. A '
-                             'mathematical claim the code depends on is its own task, without the code file.')
 
     def _validate_delegate(self, args, *, planned=False):
         from .proof_routing import TASK_OPTIONS
@@ -2046,6 +2023,11 @@ class Orchestrator:
                 raise ValueError(f'{key} must be nonempty text')
         if not isinstance(args['files'], list):
             raise ValueError('files must be a list of workspace references')
+        from .proof_routing import check_review_sources
+        if all(isinstance(name, str) for name in args['files']):
+            check_review_sources(args['mode'], args['files'] if planned else self._worker_files(args),
+                                 (self.state.get('proof_routing') or {}).get('source_roles', ()),
+                                 self.state.get('required_mode'))
         self._slides_answer(args)
         files = args['files']
         workspace = getattr(self.agent, 'workspace', None)
@@ -2154,11 +2136,8 @@ class Orchestrator:
             raise ValueError('Choose the actual file to edit, rather than a symbolic link.')
         known = [*self.state.get('workspace_paths', []), *attached, relative]
         named, excluded = named_explore_sources(workspace, query, known)
-        # 'supporting' is the routing step's reading of the sources, not the user's word: a code file the Assistant
-        # chose to correct is not refused for it (the code is what changes; the text it follows supports it, bug 40).
-        code = source_suffix(relative).lower() in CODE | {'.py'}
         supporting = {item['source'] for item in route.get('source_roles', ())
-                      if item.get('role') == 'excluded' or (item.get('role') == 'supporting' and not code)}
+                      if item.get('role') in ('supporting', 'excluded')}
         if relative in excluded or path in workspace.excluded_files or relative in supporting:
             raise ValueError(f'{relative} is excluded or is supporting material for this request.')
         # A writer can hand back a fresh, possibly numbered output. Its exact saved version is a
@@ -2491,8 +2470,6 @@ class Orchestrator:
                                   leads=same_turn_leads(self.state) if call_id not in runs else None)
         if name == 'delegate':
             try:
-                if pending.get('by_model'):
-                    self._code_to_checker(args)
                 self._validate_delegate(args)
                 blocker = self._delegate_blocker(pending)
                 if blocker:
@@ -3499,18 +3476,26 @@ class Orchestrator:
                 continue  # a delegation of this step holds it (its start is under way)
             try:
                 self._start_planned_child(entry['run'])
-            except (ValueError, TypeError, OSError) as exc:
-                with self._state_lock:
-                    self.state['due'] = [e for e in self.state.get('due') or [] if e.get('run') != entry['run']]
-                    self._save()
-                self._warning(f'Scheduled work {entry["run"]} could not start: {exc}')
-                # Nothing else starts it now: its record is closed, or the conversation waits for it for ever (bug 45).
-                close = (getattr(self, 'run_tools', None) or {}).get('unstartable')
-                if callable(close):
-                    try:
-                        close(entry['run'], f'Could not start: {exc}')
-                    except (ValueError, OSError) as error:
-                        self._warning(f'Scheduled work {entry["run"]} could not be closed: {error}')
+            except OSError as exc:
+                # The saved due entry and any in-flight child are still owned by this step.
+                raise AgentError(f'Could not start scheduled work {entry["run"]}. Resume to retry.') from exc
+            except (ValueError, TypeError) as exc:
+                self._reject_due(entry['run'], str(exc))
+
+    def _reject_due(self, rid, reason):
+        """Close a permanent refusal before removing the step's only reminder to start the run."""
+        if not any(e.get('run') == rid for e in self.state.get('due') or []):
+            return
+        close = (getattr(self, 'run_tools', None) or {}).get('unstartable')
+        if callable(close):
+            try:
+                close(rid, f'Could not start: {reason}')
+            except (ValueError, OSError) as exc:
+                raise AgentError(f'Could not close scheduled work {rid}. Resume to retry.') from exc
+        with self._state_lock:
+            self.state['due'] = [e for e in self.state['due'] if e.get('run') != rid]
+            self._save()
+        self._warning(f'Scheduled work {rid} could not start: {reason}')
 
     def _attach_inputs(self, task, runs, required=(), *, saved_proof=False):
         """Use saved outputs for both earlier turns and predecessors of this plan."""
@@ -3554,7 +3539,7 @@ class Orchestrator:
             from .proof_routing import execution_matches
             if entry.get('state') == 'proposed' and self.state.get('starts') != rid:
                 raise ValueError('Start a proposed computation from its card.')
-            if 'execution_grant' in action and not execution_matches(action, entry.get('plan_id')):
+            if (entry.get('plan_id') or 'execution_grant' in action) and not execution_matches(action, entry.get('plan_id')):
                 raise ValueError('The saved computation no longer matches the approved action.')
             request = None  # Starting a card never authorizes a different computation.
         prior_inputs = action.pop('prior_inputs', '')
@@ -3611,8 +3596,9 @@ class Orchestrator:
             target = None
         blocker = None if reattach else self._blocked(args.get('mode'), target)
         if blocker:
-            drop()
-            return self._blocked_result(blocker)
+            result = self._blocked_result(blocker)
+            self._reject_due(rid, result['message'])
+            return result
         if entry.get('plan_id'):
             holder['plan_id'] = entry['plan_id']
         child = self._child(holder, args, fresh=True)
@@ -3628,15 +3614,20 @@ class Orchestrator:
             self._save()
         try:
             value = self.delegate(copy.deepcopy(child['action']), child, self._save)
-        except (ValueError, OSError) as exc:
+        except OSError as exc:
+            raise AgentError(f'Could not start scheduled work {rid}. Resume to retry.') from exc
+        except (ValueError, TypeError) as exc:
             if child.get('job_id'):
                 raise
+            value = {'status': 'invalid_action', 'error': str(exc)}
+        if isinstance(value, dict) and value.get('status') == 'invalid_action':
+            self._reject_due(rid, value.get('error') or 'The start was refused.')
             with self._state_lock:
                 child['status'] = 'complete'
-                child['result'] = {'status': 'invalid_action', 'error': str(exc)}
-                drop()
+                child['result'] = copy.deepcopy(value)
+                child.pop('start', None)
                 self._save()
-            return copy.deepcopy(child['result'])
+            return value
         if isinstance(value, dict) and value.get('status') == 'started' and value.get('run'):
             with self._state_lock:
                 child['status'] = 'running'
@@ -3741,7 +3732,6 @@ class Orchestrator:
                 tools = self._tools() if self._action_room() else []
                 payload = self._payload(tools)
                 tools_enabled = bool(payload.get('tools'))
-                by_model = not self._controller_stream()
                 try:
                     assistant, warning = self._stream(payload)
                 except ToolCallError:
@@ -3760,7 +3750,7 @@ class Orchestrator:
                     self.state['last_call']['status'] = 'incomplete'
                     return self._finish('incomplete', assistant['content'], warning)
                 if assistant.get('tool_calls'):
-                    self._prepare_calls(assistant, by_model=by_model)
+                    self._prepare_calls(assistant)
                     self._complete_pending(allow_tools=tools_enabled)
                     if self._started_runs and not self.state.get('due'):
                         return self._finish('waiting')

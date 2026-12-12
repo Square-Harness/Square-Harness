@@ -129,7 +129,8 @@ function SkillPage({ page }: { page: NotebookPage }) {
 
 export function WorkPanel({ chat }: { chat: Chat }) {
   const route = useRoute()
-  const selection = route.panel
+  // During a conversation switch the new address can arrive before its chat. Do not fetch or remember its tabs here.
+  const selection = route.id === chat.id ? route.panel : undefined
   const investigation = chat.investigation?.phase === 'clarification' ? null : chat.investigation
   // The fixed tabs: Contents (which also shows one worker or one result), Findings, and an investigation's Plan.
   const tabs: FixedTab[] = investigation ? ['contents', 'record', 'plan'] : ['contents', 'record']
@@ -137,7 +138,7 @@ export function WorkPanel({ chat }: { chat: Chat }) {
   const tab: FixedTab = requested && (tabs as string[]).includes(requested) ? requested as FixedTab : 'contents'
   // Skill pages and files open as closable tabs after the fixed ones, like a browser's. A file's tab is in front
   // when the address names the file (file=, document=, result=), as the viewer's links always have.
-  const fileKey = fileTabKey(route)
+  const fileKey = route.id === chat.id ? fileTabKey(route) : null
   const open = !!selection || !!fileKey
   // Open from its first drawing (it came with the conversation): no arrival movement. Closed once, it arrives as usual.
   const steady = useRef(open)

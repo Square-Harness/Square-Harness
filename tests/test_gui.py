@@ -309,9 +309,6 @@ class TitleAndHandleTests(unittest.TestCase):
 
 
 class SavedFileEncodingTests(unittest.TestCase):
-    # Known bug, not fixed yet: a TeX inputenc declaration inside any file decides how it is saved
-    # (tools._declared_encoding). Remove expectedFailure when a non-TeX file keeps UTF-8.
-    @unittest.expectedFailure
     def test_code_quoting_a_tex_encoding_declaration_stays_utf8(self):
         from mathagent.tools import Workspace
         with tempfile.TemporaryDirectory() as root:

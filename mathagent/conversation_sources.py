@@ -19,16 +19,21 @@ def without_web_links(text):
     return _WEB_LINK.sub(' ', text)
 
 
-def instruction_prose(query, *, keep_quoted_urls=False):
+def instruction_prose(query, *, keep_quoted_urls=False, keep_inline=False):
     # Quoted documents and examples cannot select a workflow. Keep contractions,
     # but omit quoted prose, fenced examples, inline code and Markdown quotes.
     value = re.sub(r'```[\s\S]*?```|~~~[\s\S]*?~~~', ' ', query)
     value = re.sub(r'(?m)^\s*>.*$', ' ', value)
     def quoted(match):
+        if keep_inline and match.group().startswith('`'):
+            return match.group()
         content = match.group()[1:-1].strip()
         return content if keep_quoted_urls and re.fullmatch(r'https?://[^\s<>]+', content, re.I) else ' '
     value = re.sub(r'"[^"\n]*"|“[^”\n]*”|«[^»]*»|`[^`\n]*`', quoted, value)
-    value = re.sub(r"(?<!\w)'[^'\n]*\s[^'\n]*'(?!\w)", ' ', value)
+    singles = r"(?<!\w)'[^'\n]*\s[^'\n]*'(?!\w)"
+    if keep_inline:
+        return re.sub(r'`[^`\n]*`|' + singles, quoted, value)
+    value = re.sub(singles, ' ', value)
     return value
 
 

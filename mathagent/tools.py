@@ -76,6 +76,18 @@ def source_suffix(path):
     return path.suffix.lower() or NAMED_FILES.get(_COPY_NUMBER.sub('', path.name).lower(), '')
 
 
+def numbered_name(name, number):
+    """Keep the original extension, including a compound archive extension, when a file name is taken."""
+    path = Path(name)
+    if not path.suffix and source_suffix(path):
+        # A re-upload of Makefile-2 must still be a recognized build file.
+        stem, _, previous = path.name.partition('-')
+        return f'{stem}-{number + max(0, int(previous or 1) - 1)}'
+    suffix = ''.join(path.suffixes[-2:]) if name.lower().endswith('.tar.gz') else path.suffix
+    stem = name[:-len(suffix)] if suffix else name
+    return f'{stem}-{number}{suffix}'
+
+
 def is_project_notebook(path):
     """Recognize the managed notebook path, including in a nested workspace."""
     parts = Path(path).parts
@@ -122,8 +134,10 @@ def _codec(name):
         return None
 
 
-def _declared_encoding(data):
+def _declared_encoding(data, filename):
     """The encoding a TeX source declares, including explicit UTF-8; None if undeclared."""
+    if Path(filename).suffix.lower() not in READ_GROUPS['tex']:
+        return None  # Quoted LaTeX in a script, note or data file does not declare its encoding.
     for line in data.splitlines():
         magic = _MAGIC.match(line)
         if magic:
@@ -151,7 +165,7 @@ def decode_text(data, name):
             text, encoding = data.decode('utf-8-sig'), None
         except UnicodeDecodeError:
             try:
-                encoding = _declared_encoding(data) or FALLBACK
+                encoding = _declared_encoding(data, name) or FALLBACK
             except ValueError as exc:
                 raise ValueError(f'{name}: {exc}') from None
             if encoding in ('utf-8', 'utf-8-sig'):
@@ -541,7 +555,7 @@ class Workspace:
             content = content.replace('\r\n', '\n').replace('\n', '\r\n')
         # The replacement may explicitly change/remove its declaration, or be a new file.
         try:
-            kept = _declared_encoding(content.encode('utf-8')) or 'utf-8'
+            kept = _declared_encoding(content.encode('utf-8'), p) or 'utf-8'
         except ValueError as exc:
             raise ValueError(f'{path}: {exc}; no file changed') from None
         try:

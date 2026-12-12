@@ -25,11 +25,11 @@ def run(authorization=None, **extra):
 class PythonGrantTests(unittest.TestCase):
     def assertProposed(self, outcome, query):
         self.assertEqual([t['mode'] for t in outcome['tasks']], ['explore'])
-        self.assertEqual([p['mode'] for p in outcome['proposed_runs']], ['python_lab'])
-        self.assertEqual(outcome['proposed_runs'][0]['request'], 'Estimate pi by Monte Carlo with 10^6 samples.')
-        self.assertNotIn('python_lab', [t['mode'] for t in outcome.get('later', [])])
+        held = [t for t in outcome['later'] if t.get('needs_consent')]
+        self.assertEqual([p['mode'] for p in held], ['python_lab'])
+        self.assertEqual(held[0]['request'], 'Estimate pi by Monte Carlo with 10^6 samples.')
         with self.assertRaises(InvalidPlan):
-            execution_grant(query, {**run('x'), 'authorization': outcome['proposed_runs'][0]['request']})
+            execution_grant(query, held[0])
 
     def test_valid_quote(self):
         # Typographic apostrophe in the message, straight one in the quote; extra spaces; other words around it.
@@ -39,10 +39,10 @@ class PythonGrantTests(unittest.TestCase):
         self.assertTrue(quoted_authorization(query, quote + '.'))
         self.assertTrue(quoted_authorization(query, 'Explique l’estimateur. ' + quote))
         self.assertFalse(quoted_authorization(query, "lance l'estimation de pi avec 10^6 tirages"))
-        outcome = _validated_tasks(plan(EXPLAIN, run(quote)), query)
+        outcome = _validated_tasks(plan(EXPLAIN, run(quote)), query, check=lambda *_: True)
         python = [t for t in outcome['tasks'] if t['mode'] == 'python_lab']
         self.assertEqual(len(python), 1)
-        self.assertNotIn('proposed_runs', outcome)
+        self.assertNotIn('later', outcome)
         grant = execution_grant(query, {**python[0], 'id': 'b'})
         self.assertEqual(grant['task'], 'b')
 
@@ -82,6 +82,8 @@ class PythonGrantTests(unittest.TestCase):
                 # The work that needs the run waits for it with the card; the rest of the plan goes ahead.
                 self.assertProposed(outcome, query)
                 self.assertEqual([t['id'] for t in outcome['tasks']], ['a'])
+                self.assertEqual([t['id'] for t in outcome['later']], ['b', 'c'])
+                self.assertEqual(outcome['later'][1]['requires'], ['b'])
 
 
 if __name__ == '__main__':

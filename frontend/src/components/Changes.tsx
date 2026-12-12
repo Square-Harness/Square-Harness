@@ -10,7 +10,7 @@ import { colouredLines, languageOf, MAX_COLOURED, withMarks } from '../highlight
 import { closeFile, openFile, openResult, openViewer } from '../router'
 import { canRevert } from '../revisions'
 import { useApp, useTick } from '../store'
-import { ViewerHead, ViewerPanel } from '../views/FileView'
+import { hasDraft, ViewerHead, ViewerPanel } from '../views/FileView'
 import { ErrorNote, Loading, Modal } from './common'
 import { ChevronIcon, UndoIcon } from './Icons'
 import { DocumentActions } from './JobDownloads'
@@ -48,6 +48,25 @@ function stateNote(revision: Revision): ReactNode {
 }
 
 const NONE: number[] = []
+
+/** Translate a line of the saved result into the live file. Each reverted block restores its removed lines and
+ * drops its additions. If the line is gone or the file has changed independently, do not select anything. */
+function liveLine(line: number | null, revision: Revision | null, reverted: number[] | 'all') {
+  if (!line || revision?.current !== 'after' || reverted === 'all') return null
+  if (!reverted.length) return line
+  const restored = new Set(reverted)
+  let shift = 0
+  for (const row of revision.rows || []) {
+    if (row.type === 'skip') {
+      if (line >= row.new && line < row.new + row.count) return line + shift
+      continue
+    }
+    const back = row.block !== undefined && restored.has(row.block)
+    if (row.new === line) return back ? null : line + shift
+    if (back) shift += row.type === 'del' ? 1 : -1
+  }
+  return null
+}
 
 /**
  * The changes a Revise worker made to a file, in the viewer beside the conversation: the account of the changes, then
@@ -101,11 +120,11 @@ export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: s
     return () => observer.disconnect()
   }, [])
   // The changes are read here, not edited: typing in them says where the file is edited, at the line last clicked.
-  const [readOnly, setReadOnly] = useState(false)
-  const clicked = useRef<number | null>(null)
+  const [notice, setNotice] = useState<'read' | 'copy' | null>(null)
+  const [clicked, setClicked] = useState<number | null>(null)
   const typed = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.target !== event.currentTarget || event.ctrlKey || event.metaKey || event.altKey) return
-    if ((event.key.length === 1 && event.key !== ' ') || event.key === 'Backspace' || event.key === 'Delete' || event.key === 'Enter') setReadOnly(true)
+    if ((event.key.length === 1 && event.key !== ' ') || event.key === 'Backspace' || event.key === 'Delete' || event.key === 'Enter') setNotice('read')
   }
   const path = data?.path || item?.outputs?.document || ''
   const name = path.split('/').pop() || 'the file'
@@ -145,6 +164,16 @@ export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: s
   }, [busy])
   const back = useMemo(() => data?.reverted ? 'all' as const
     : done.length ? [...new Set([...(data?.reverted_blocks || NONE), ...done])] : data?.reverted_blocks || NONE, [data, done])
+  // An editor tab may have its own unsaved lines. Never select disk coordinates in a draft.
+  const currentLine = useCallback((saved: number | null) =>
+    busy || error || failure || conflict || hasDraft(folder + path) ? null : liveLine(saved, data, back),
+  [busy, error, failure, conflict, folder, path, data, back])
+  const editLine = notice === 'read' ? currentLine(clicked) : null
+  const jump = useCallback((saved: number | null) => {
+    if (!data || data.current === 'missing' || busy) return
+    const line = currentLine(saved)
+    openViewer({ kind: 'file', path: folder + data.path, ...(line ? { lines: { start: line, end: line } } : {}) })
+  }, [data, currentLine, folder, busy])
   // The changed blocks, in the document's order, and the one the header's arrows last went to.
   const blocks = useMemo(() => [...new Set((data?.diff && data.rows || []).flatMap((row) => row.type !== 'skip' && row.block !== undefined ? [row.block] : []))], [data])
   const [at, setAt] = useState(-1)
@@ -172,16 +201,18 @@ export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: s
         onClick={() => { setFailure(''); setConflict(false); setAsking(true) }}
         title="Put the file back as it was before all these changes">Revert all</button>}
     </>} />
+    {notice === 'copy' && <p className="changes-state changes-notice" role="alert">
+      Nothing copied. Some folded lines are unavailable here. Select a smaller range or copy from the file.</p>}
+    {notice === 'read' && data && <p className="changes-state changes-notice" role="status">
+      The changes cannot be edited here. {data.current !== 'missing' && <>
+        <button type="button" className="link-btn" disabled={busy} onClick={() => jump(clicked)}>
+          {editLine ? `Edit at line ${editLine}` : 'Edit the file'}</button>
+        {editLine && ` or ${MAC ? 'Cmd' : 'Ctrl'}+click a line.`}</>}</p>}
     <div className="changes-body">
       <div ref={scroller} className="file-view changes-view" tabIndex={0} role="region" aria-label="The document with its changes"
-        onKeyDown={typed} onPaste={() => setReadOnly(true)}>
+        onKeyDown={typed} onPaste={() => setNotice('read')}>
         <ErrorNote>{error || (!asking && failure)}</ErrorNote>
         {note && <p className="changes-state">{note}</p>}
-        {readOnly && data && data.current !== 'missing' && <p className="changes-state" role="status">
-          The changes cannot be edited here. To change the file, open it (or {MAC ? 'Cmd' : 'Ctrl'}+click a line):{' '}
-          <button type="button" className="link-btn" onClick={() => openViewer({ kind: 'file', path: folder + data.path,
-            ...(clicked.current ? { lines: { start: clicked.current, end: clicked.current } } : {}) })}>
-            {clicked.current ? `Edit at line ${clicked.current}` : 'Edit the file'}</button></p>}
         {!data && !error && <Loading />}
         {data && <>
           {stateNote(data)}
@@ -191,8 +222,7 @@ export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: s
             : <section className="changes-summary" aria-label="What changed"><Markdown>{data.summary}</Markdown></section>)}
           {data.diff && data.rows && <DiffTable rows={data.rows} path={data.path} reverted={back} current={blocks[at]}
             onRevert={revertable && data.current === 'after' ? revertBlock : undefined} busy={busy} split={split}
-            onLine={(line) => { clicked.current = line }}
-            onJump={(line) => openViewer({ kind: 'file', path: folder + data.path, ...(line ? { lines: { start: line, end: line } } : {}) })} />}
+            onLine={setClicked} onJump={jump} onCopyNotice={setNotice} />}
           {data.truncated && <p className="muted small">The document stops here: it is too long to show in full.</p>}
         </>}
       </div>
@@ -235,8 +265,8 @@ const OverviewRuler = memo(function OverviewRuler({ scroller, rows, reverted }: 
         const mark = found.get(block) || { top: rect.top - origin, bottom: rect.bottom - origin, add: false, del: false }
         mark.top = Math.min(mark.top, rect.top - origin)
         mark.bottom = Math.max(mark.bottom, rect.bottom - origin)
-        if (row.classList.contains('diff-add')) mark.add = true
-        else mark.del = true
+        if (row.classList.contains('diff-add') || row.classList.contains('diff-has-add')) mark.add = true
+        if (row.classList.contains('diff-del') || row.classList.contains('diff-has-del')) mark.del = true
         found.set(block, mark)
       })
       setMarks([...found].map(([block, mark]) => ({ block, top: Math.min(1, Math.max(0, mark.top / total)), height: (mark.bottom - mark.top) / total,
@@ -287,12 +317,10 @@ const FOLD_STEP = 250
  */
 function rowColours(rows: DiffRow[], path: string) {
   const before: string[] = [], after: string[] = []
-  const at: number[] = []  // for each row, its line in `before` (a removed line) or in `after` (the others)
   for (const row of rows) {
-    if (row.type === 'del') { at.push(before.length); before.push(row.text) }
-    else if (row.type === 'add') { at.push(after.length); after.push(row.text) }
+    if (row.type === 'del') before.push(row.text)
+    else if (row.type === 'add') after.push(row.text)
     else {
-      at.push(after.length)
       const lines = row.type === 'skip' ? row.lines ?? [''] : [row.text]
       for (const line of lines) { before.push(line); after.push(line) }
     }
@@ -300,10 +328,16 @@ function rowColours(rows: DiffRow[], path: string) {
   const earlier = before.join('\n'), later = after.join('\n')
   const language = Math.max(earlier.length, later.length) > MAX_COLOURED ? null : languageOf(path)
   const old = colouredLines(earlier, language), now = colouredLines(later, language)
-  return rows.map((row, i) => {
-    if (row.type === 'skip') return row.lines ? now.slice(at[i], at[i] + row.lines.length) : []
-    const html = (row.type === 'del' ? old : now)[at[i]] ?? ''
-    return [row.spans?.length ? withMarks(html, row.spans, 'diff-word') : html]
+  // Even identical lines can be inside a multiline comment in only one version.
+  let left = 0, right = 0
+  return rows.map((row) => {
+    const i = left, j = right
+    const count = row.type === 'skip' ? row.lines?.length ?? 1 : 1
+    if (row.type !== 'add') left += count
+    if (row.type !== 'del') right += count
+    if (row.type === 'skip' || row.type === 'context') return { before: old.slice(i, left), html: now.slice(j, right) }
+    const html = row.type === 'del' ? old[i] : now[j]
+    return { html: [row.spans?.length ? withMarks(html, row.spans, 'diff-word') : html] }
   })
 }
 
@@ -344,7 +378,7 @@ const SplitLine = memo(function SplitLine({ left, right, block, action }: { left
 })
 
 /** A line of the diff as drawn, and a run of folded unchanged lines (row `row`, `top` and `bottom` lines shown). */
-type Drawn = { key: string; type: 'context' | 'del' | 'add'; old: number | null; now: number | null; html: string; block?: number }
+type Drawn = { key: string; type: 'context' | 'del' | 'add'; old: number | null; now: number | null; html: string; before?: string; block?: number }
 type Fold = { key: string; type: 'fold'; row: number; remaining: number; top: number; bottom: number; text: boolean }
 
 /** Where a drag that selects text starts says which version is selected: the other one is left out of the selection
@@ -363,7 +397,7 @@ const lineSpan = (numbers: number[]) => numbers.length > 1 ? `lines ${numbers[0]
 /** The document with its changes: unchanged lines, then each changed block (its removed and added lines) as one group,
  * whose Revert appears on hover or focus while the changes can be reverted; a block already put back is faded. A run
  * of unchanged lines the server folded opens from either end, FOLD_STEP lines at a time, while its text was sent. */
-const DiffTable = memo(function DiffTable({ rows, path, reverted, current, onRevert, busy, split, onLine, onJump }: {
+const DiffTable = memo(function DiffTable({ rows, path, reverted, current, onRevert, busy, split, onLine, onJump, onCopyNotice }: {
   rows: DiffRow[]; path: string; reverted: number[] | 'all'; current?: number; onRevert?: (block: number) => void; busy: boolean
   /** Side by side: the version before on the left, the version after on the right. */
   split: boolean
@@ -371,6 +405,7 @@ const DiffTable = memo(function DiffTable({ rows, path, reverted, current, onRev
   onLine: (line: number | null) => void
   /** Cmd+click (Ctrl+click) on a line: the file opened in the viewer at that line (a removed line: the file). */
   onJump: (line: number | null) => void
+  onCopyNotice: (notice: 'copy' | null) => void
 }) {
   // For each folded row (by its index), the lines shown from its start and from its end.
   const [expanded, setExpanded] = useState<Record<number, { top: number; bottom: number }>>({})
@@ -386,10 +421,11 @@ const DiffTable = memo(function DiffTable({ rows, path, reverted, current, onRev
     return groups
   }, [rows])
   const drawn = (row: DiffRow, i: number): (Drawn | Fold)[] => {
-    if (row.type !== 'skip') return [{ key: String(i), type: row.type, old: row.old, now: row.new, html: colours[i][0], block: row.block }]
+    const { html, before } = colours[i]
+    if (row.type !== 'skip') return [{ key: String(i), type: row.type, old: row.old, now: row.new, html: html[0], before: before?.[0], block: row.block }]
     const total = row.lines?.length ?? 0
     const top = Math.min(expanded[i]?.top ?? 0, total), bottom = Math.min(expanded[i]?.bottom ?? 0, total - top)
-    const line = (k: number): Drawn => ({ key: i + ':' + k, type: 'context', old: row.old + k, now: row.new + k, html: colours[i][k] ?? '' })
+    const line = (k: number): Drawn => ({ key: i + ':' + k, type: 'context', old: row.old + k, now: row.new + k, html: html[k], before: before?.[k] })
     const result: (Drawn | Fold)[] = Array.from({ length: top }, (_, k) => line(k))
     const remaining = row.count - top - bottom
     if (remaining > 0) result.push({ key: String(i), type: 'fold', row: i, remaining, top, bottom, text: !!row.lines })
@@ -405,22 +441,28 @@ const DiffTable = memo(function DiffTable({ rows, path, reverted, current, onRev
     const parts = [...event.currentTarget.querySelectorAll<HTMLElement>(
       `[data-version="${version}"] .diff-code, [data-version="both"] .diff-code, tr[data-fold]`)].filter((part) => range.intersectsNode(part))
     if (!parts.length) return
-    const lines = parts.flatMap((part) => {
+    event.preventDefault()
+    const lines: string[] = []
+    for (const part of parts) {
       if (part.dataset.fold !== undefined) {
         const row = rows[Number(part.dataset.fold)]
-        if (row?.type !== 'skip' || !row.lines) return []
+        if (row?.type !== 'skip' || row.lines?.length !== row.count) {
+          onCopyNotice('copy')
+          return
+        }
         const top = Math.min(expanded[Number(part.dataset.fold)]?.top ?? 0, row.lines.length)
         const bottom = Math.min(expanded[Number(part.dataset.fold)]?.bottom ?? 0, row.lines.length - top)
-        return row.lines.slice(top, row.lines.length - bottom)
+        for (let k = top; k < row.lines.length - bottom; k++) lines.push(row.lines[k])
+        continue
       }
       const piece = document.createRange()
       piece.selectNodeContents(part)
       if (range.compareBoundaryPoints(Range.START_TO_START, piece) > 0) piece.setStart(range.startContainer, range.startOffset)
       if (range.compareBoundaryPoints(Range.END_TO_END, piece) < 0) piece.setEnd(range.endContainer, range.endOffset)
-      return [piece.toString()]
-    })
+      lines.push(piece.toString())
+    }
+    onCopyNotice(null)
     event.clipboardData.setData('text/plain', lines.join('\n'))
-    event.preventDefault()
   }
   const foldRow = (fold: Fold) => {
     const open = (first: number, last: number) => setExpanded((all) => ({ ...all, [fold.row]: { top: fold.top + first, bottom: fold.bottom + last } }))
@@ -452,24 +494,28 @@ const DiffTable = memo(function DiffTable({ rows, path, reverted, current, onRev
       else if (item.type === 'add') added.push(item)
       else {
         flush()
-        out.push(<SplitLine key={item.key} left={{ type: 'context', number: item.old, html: item.html }} right={side(item)}
+        out.push(<SplitLine key={item.key} left={{ type: 'context', number: item.old, html: item.before ?? item.html }} right={side(item)}
           action={out.length === 0 ? action : undefined} />)
       }
     }
     flush()
     return out
   }
+  const clickedLine = (target: EventTarget) => {
+    const cell = target as Element
+    if (cell.closest('.diff-del, .diff-empty')) return null
+    const line = cell.closest<HTMLElement>('tr[data-line]')?.dataset.line
+    return line ? Number(line) : null
+  }
   return <div className="diff-scroll">
     <table className={'diff-table' + (split ? ' diff-table-split' : '')} onCopy={copy}
       onMouseDown={(event) => {
         pickVersion(event)
-        const line = (event.target as Element).closest<HTMLElement>('tr[data-line]')?.dataset.line
-        onLine(line ? Number(line) : null)
+        onLine(clickedLine(event.target))
       }}
       onClick={(event) => {
         if (!(event.metaKey || event.ctrlKey) || (event.target as Element).closest('button')) return
-        const line = (event.target as Element).closest<HTMLElement>('tr[data-line]')?.dataset.line
-        onJump(line ? Number(line) : null)
+        onJump(clickedLine(event.target))
       }}>
       {split ? <>
         <colgroup><col className="diff-col-number" /><col /><col className="diff-col-number" /><col /></colgroup>

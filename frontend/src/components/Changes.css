@@ -5,6 +5,7 @@
    each line before and after, removed lines struck in red, added lines in green, changed words marked. */
 .changes-view { display: flex; flex-direction: column; gap: 14px; }
 .changes-state { margin: 0; padding: 8px 12px; border-radius: 6px; background: var(--ochre-soft); color: var(--text); font-size: 14px; }
+.changes-notice { flex: none; margin: 10px 16px 0; }
 .changes-summary { padding: 4px 16px; border: 1px solid var(--line); border-radius: 6px; background: var(--sheet); }
 .changes-summary ul { padding-inline-start: 20px; }
 .changes-added { color: var(--green-text); font-weight: 600; }

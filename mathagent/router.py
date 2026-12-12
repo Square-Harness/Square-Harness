@@ -159,11 +159,12 @@ is in that language unless the user asks for another: say the language in the re
 
 # How code is checked when it must follow a source: read by the routing step and the Assistant (CODE_SCOPE), and given
 # to the revise and document workers when the file is code (workers.run_worker).
-CODE_CHECKS = """When code must follow a source (an equation, a numerical scheme, pseudo-code, an algorithm or a passage of
-a paper), first write from the source alone the list of its terms and steps, each with its indices, signs, boundary
-and initial conditions and constants; then write or read the code; then put each term or step in front of the code
-lines that carry it out. A term with no line, or a line with no term, is an error or a choice to state. This is not
-needed to fix a bug that does not depend on such a source."""
+CODE_CHECKS = """Check an implementation against the actual requirements and supplied sources. Trace how the
+relevant terms, assumptions and operations map to the code, including signs, indices and boundary conditions
+where applicable. For each suspected defect, establish which requirement it violates and verify the discrepancy.
+Do not invent a missing requirement or flag a different valid problem as a bug. If the code is correct for
+the question asked, say so. Keep this reasoning out of generated files unless the user requests it."""
+
 
 _CODE_RUNS = """- Code runs only in python_lab, only for Python, only when the current message asks for a run (quote
   its words in authorization) or the user accepted a proposed run; otherwise propose it. Output of code not
@@ -171,16 +172,17 @@ _CODE_RUNS = """- Code runs only in python_lab, only for Python, only when the c
 
 # Code files: which worker checks, corrects, writes or runs them. Read by the routing step and the Assistant right
 # after WRITING_SCOPE, which it replaces for code. Principles only: no wording to look for, no example request.
-CODE_SCOPE = """Code files (by extension; a mathematical text containing code stays a mathematical text) follow these
-rules, which replace the rules above on writing files for them.
-- Review or debug in the conversation: route=direct. Give each error tied to a line (file, line, cause,
-  corrected line), or say none was found. typo_check, quick_review, referee, detailed_review and prove
-  never receive code; a mathematical claim the code depends on is its own task.
+CODE_SCOPE = """Choose the worker by the user's objective and the role of each input.
+- Review or debug code directly in chat. For each confirmed fault give the file, line, cause and minimal fix.
+  Distinguish errors from choices, missing information and untested assumptions.
+- Mathematical review and proof concern arguments, which may use code as supporting evidence. For mixed
+  requests handle the implementation yourself and connect the findings to the mathematical result.
 - Correct a file in place: one revise per file, which reads it, finds and corrects the errors, changes
   only the lines they require, and ends with the list of its corrections. A proof or computation it
   needs is its own task before it.
 - If it is unclear whether the user wants a review or a correction: review.
-- In source_roles, a code file to check or correct is primary; the text it must follow is supporting.
+- Identify the intended write targets explicitly. A supporting file is read-only, even if it is code.
+  Every revision target must be primary. If a target is ambiguous, ask before writing.
 - A new code file to keep: a document task (route=workers), in its extension's format. Code to copy:
   route=direct.
 """ + _CODE_RUNS + "\n" + CODE_CHECKS
