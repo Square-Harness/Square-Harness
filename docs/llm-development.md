@@ -1313,8 +1313,9 @@ The source of truth for the machine-readable version is
     The model sees the current message, prior dialogue for reference, the
     proposed computation, its inputs, other computations and the source limits.
     Require a complete response with two booleans. `in_scope` must be true.
-    When `needs_web_input` is true, require a direct web research input
-    because the sandbox is offline and receives only its own inputs.
+    When `calculation_reads_fresh_web_data` is true, require a direct web
+    research input because the sandbox is offline. Separate work in the
+    same turn has its own data needs.
     Treat optional work, duplicates, withdrawn instructions, quoted examples
     and requests only to write or discuss code as outside scope.
     A negative or missing verdict withholds the computation and all its
