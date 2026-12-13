@@ -89,11 +89,16 @@ def source_context(agent, state=None):
     return context
 
 
+def source_identities(query, files, known_files):
+    """Use the same eligible identities for draft exclusions and final source roles."""
+    return set(files) | set(known_files) | set(review_paper_urls(query))
+
+
 def source_flags(decision, source_context, query, files, known_files=()):
     """Validate identities against supplied evidence. A role is never a grant to open an arbitrary path."""
     context = source_context or {}
     prior = {name for group in context.get('prior_attachments', ()) for name in group}
-    listed = set(files) | prior | set(known_files) | set(review_paper_urls(query))
+    listed = source_identities(query, files, known_files) | prior
     roles = decision.get('source_roles', [])
     if not isinstance(roles, list):
         raise ValueError('source_roles must be a list')

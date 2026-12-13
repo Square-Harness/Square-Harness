@@ -3707,7 +3707,8 @@ statement each time and the code discarded it.
 A selected writing, review, Explore or Check skill constrains the plan. The
 planner sees the available resources before an inspection. The controller applies
 `source_roles` and the current selection on each inspection, on admission and on
-restore. An instruction to expand a selection or release a standing restriction
+restore. Keep exclusions of eligible files and literal URLs across inspections,
+corrections and reuse of an earlier plan. An instruction to expand a selection or release a standing restriction
 must be attributable to a complete clause of this user message. The model
 interprets that clause. Keep model-free entry points and older checkpoints
 conservative when a decision is missing. A provider failure gives no new access.

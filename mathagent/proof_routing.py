@@ -23,7 +23,7 @@ from .documents import FORMATS, valid_format
 from .router import CODE_SCOPE, DELIVERABLE_SCOPE, JOB_MODES, PUBLIC_WEB_SCOPE, WRITING_SCOPE, previous_web_objective
 from .tools import source_suffix
 from .source_tasks import (RESTRICTIONS, SOURCE_POLICY, SOURCE_SCHEMA,
-                           named_attachments, plan_inspection, restrict, source_flags, stricter)
+                           named_attachments, plan_inspection, restrict, source_flags, source_identities, stricter)
 
 
 # Only used if the full policy itself crowds out routing. Keep the same schema,
@@ -1355,6 +1355,7 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
     inspected, seen, told = [], set(), False
     restrictions = []
     exclusions = set()
+    eligible_sources = source_identities(query, files, known_files)
 
     def retain_limits(draft):
         level = draft.get('web_restriction')
@@ -1363,7 +1364,7 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
         if isinstance(roles, list):
             exclusions.update(row['source'] for row in roles if isinstance(row, dict)
                               and row.get('role') == 'excluded' and isinstance(row.get('source'), str)
-                              and row['source'] in (*files, *known_files))
+                              and row['source'] in eligible_sources)
             if exclusions:
                 draft['source_roles'] = [row for row in roles if not isinstance(row, dict)
                                          or not isinstance(row.get('source'), str) or row['source'] not in exclusions]
@@ -1491,6 +1492,7 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
             # Repair only the inconsistent flag. Replacing a valid graph during this correction can
             # silently discard a prerequisite, a saved result or a separate deliverable.
             decision = {**flag_only, 'file_needs_proof': False}
+            retain_limits(decision)
         if attempt:
             # A correction cannot erase a promised file by leaving it out of the list. Producer IDs are local
             # to each draft. Match unnamed outputs by kind and multiplicity, named edits by path.
