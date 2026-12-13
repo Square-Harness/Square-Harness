@@ -1197,6 +1197,9 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
     if draws_charts:
         material['inline_charts'] = ('The reply can render supplied or retrieved values as line, bar or scatter charts. '
                                      'For presentation alone, leave the chart to the reply without proposing Python. '
+                                     'For a chart or analysis of observations, use assess_available_evidence '
+                                     'and label gaps. A requested range is a retrieval target. Require full '
+                                     'coverage only if the user makes it a condition or gaps invalidate the result. '
                                      'Set return_web_text_verbatim=false. For a computed chart from public data, '
                                      'assign web_research first. Give it as input to offline python_lab, which '
                                      'computes and saves the plot (.chart.json for interactive charts). '
