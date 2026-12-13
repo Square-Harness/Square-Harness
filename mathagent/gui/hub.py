@@ -302,6 +302,12 @@ class Interruptible:
             if state is not None:
                 state['received_output'] = True
 
+    def _watch_idle(self, output):
+        with self._response_lock:
+            state = self._active_responses.get(threading.get_ident())
+            if state is not None:
+                state['output'] = output
+
     def _sse(self, response, deadline=None):
         # Tool argument fragments may not yield a native model event. Observe
         # pauses here too, before the backend assembles a complete tool call.
@@ -356,7 +362,10 @@ class Interruptible:
             try:
                 while not finished.wait(0.05):
                     now = time.monotonic()
-                    if self.cancel.is_set() or now >= deadline:
+                    # Bytes dripping into an unfinished SSE line can keep socket reads alive.
+                    # Interrupt the read, leaving the stream owner to settle and recover it.
+                    output = state.get('output')
+                    if self.cancel.is_set() or now >= deadline or (output and now >= output['idle_deadline']):
                         with self._response_lock:
                             state['expired'] = now >= deadline
                             response = state['response']
@@ -1817,7 +1826,7 @@ class Hub:
                 fields.update(self._scheduled_settings(model, reasoning_effort))
             if action == 'start_after':
                 # Additional timing constraints must not create cycles or become inputs of this computation.
-                fields['wait_only'] = [other for other in runs.independent_work(rid, open_records) if other not in after]
+                fields['wait_only'] = runs.independent_work(rid, open_records)
             store.run_change(self.root, chat_id, rid, 'schedule', version=version, kwargs={'after': after},
                              fields=fields, card={'status': 'scheduled'}, live=live)
             return None
@@ -1831,7 +1840,7 @@ class Hub:
                                        reasoning_effort=reasoning_effort, starts=rid, button='start_run')
             return posted['task']
         if action == 'start_after':
-            after = [r['id'] for r in open_records if r.get('id') != rid and runs.current_work(r)]
+            after = runs.independent_work(rid, open_records)
             store.run_change(self.root, chat_id, rid, 'schedule', version=version, kwargs={'after': after},
                              card={'status': 'scheduled'}, expire=(rid,), live=live,
                              fields={'for': None, **self._scheduled_settings(model, reasoning_effort),
@@ -3960,17 +3969,29 @@ class Hub:
                 """What a task planned on an earlier run of this conversation receives (routing's `uses`): its skill,
                 how it ended and its saved text; for a Proof, whether its review accepted it and what it ended with."""
                 try:
-                    record = self._model_runs(store.load_chat(root, chat_id)).get(run)
+                    latest = store.load_chat(root, chat_id)
+                    record = self._model_runs(latest).get(run)
                     if not isinstance(record, dict) or record.get('state') not in ('finished', 'failed'):
                         return None
                     saved = record.get('value') or {}
-                    if record['state'] == 'finished' and not saved.get('answer') and not saved.get('report'):
+                    web = record.get('skill') == 'web_research'
+                    if web and not saved:
+                        # The turn may already have consumed the run's value. Recover only the
+                        # selected worker's receipts, without exposing them to read_result.
+                        _, card = store._run_card(latest, run)
+                        if (card and card.get('mode') == 'web_research' and card.get('status') in ('done', 'failed')
+                                and card.get('answer_id') and card['answer_id'] == (record.get('result') or {}).get('answer_id')):
+                            saved = store._card_answer(root, latest, card, include_web_sources=True)
+                    if (not saved.get('answer') and not saved.get('report') and not saved.get('web_sources')
+                            and (record['state'] == 'finished' or runs.partial_answer(record))):
                         saved = earlier_result(None, run=run) or {}
                 except (FileNotFoundError, ValueError, store.NotFound):
                     return None
                 except OSError as exc:
                     raise AgentError(f'Could not read result {run}. Resume to retry.') from exc
-                if record['state'] == 'failed':
+                if record['state'] == 'failed' and not (runs.partial_answer(record)
+                        and saved.get('status') in ('incomplete', 'partial')
+                        and (saved.get('answer') or saved.get('web_sources'))):
                     # An ordering edge may need a report of failure. A strict dependency never reaches this path.
                     error = runs.summary(record)['error'] or {}
                     failure = error.get('message') or (record.get('result') or {}).get('outcome')
@@ -3988,8 +4009,9 @@ class Hub:
                 found = {'run': run, 'skill': store.ROUTE_NAMES.get(record.get('skill'), record.get('skill') or 'Work'),
                          'mode': record.get('skill'), 'text': text, 'evidence_ready': runs.evidence_ready(record),
                          'outcome': (record.get('result') or {}).get('outcome') or saved.get('status') or 'finished'}
-                if record.get('skill') == 'web_research' and saved.get('web_sources'):
-                    found.update(status=saved.get('status'), web_sources=saved['web_sources'])
+                if web and saved.get('web_sources'):
+                    found.update(status=saved.get('status'), web_sources=saved['web_sources'],
+                                 text=text or 'The web worker returned source records without a written summary.')
                 if record.get('skill') == 'prove':
                     proof = record.get('value') or self._saved_proof(record) or {}
                     accepted = reviewed_proof(proof)
@@ -4252,6 +4274,11 @@ class Hub:
                     stated = parent.web_restriction() or standing
                     if stated in RESTRICTIONS:
                         settings['frozen']['web_restriction'] = stated
+                    plan = parent.state.get('proof_routing') or {}
+                    excluded = [row['source'] for row in plan.get('source_roles', ())
+                                if row['role'] == 'excluded' and '://' in row['source']]
+                    if excluded:
+                        settings['frozen']['excluded_urls'] = excluded
                     return settings
 
                 parent.run_tools = {'step_kind': step_kind,
@@ -4622,11 +4649,12 @@ class Hub:
         return found or None
 
     def _routing_results(self, chat):
-        """The conversation's finished work, for the routing step (proof_routing.EARLIER_RESULTS): run id, skill,
+        """Finished work and saved partial answers for routing (proof_routing.EARLIER_RESULTS): run id, skill,
         request and how it ended, oldest first; an investigation's plan tasks belong to its run and are left out."""
         found = []
         for record in self._model_runs(chat).values():
-            if record.get('state') != 'finished' or (record.get('origin') or {}).get('by') == 'investigation':
+            if ((record.get('state') != 'finished' and not runs.partial_answer(record))
+                    or (record.get('origin') or {}).get('by') == 'investigation'):
                 continue
             result = record.get('result') if isinstance(record.get('result'), dict) else {}
             found.append({'run': record.get('id'), 'mode': record.get('skill'),
@@ -4914,6 +4942,7 @@ class Hub:
             agent.workspace.literature.deadline = time.monotonic() + budget.remaining_seconds
         host = _ChatWorkerHost(self, handle, self.root, chat_id, frozen.get('source_request') or '', run=handle,
                                restriction=frozen.get('web_restriction'))
+        host.excluded_urls = frozen.get('excluded_urls', ())
         host.bind_child(child)
         try:
             return run_worker(host, context, budget, copy.deepcopy(child['action']), child, context.save)

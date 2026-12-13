@@ -1305,43 +1305,37 @@ The source of truth for the machine-readable version is
     two runs at once in the process (`referee.PYTHON_SLOTS`); it is off with
     `--no-numerical-checks`;
   - tool arguments can only lower limits;
-  - The user can select `@python_lab` or approve a proposed computation
-    on its card. DS4 can also route a run with separate authorization for
-    each computation. After graph validation, `proof_routing._authorize_computations`
-    matches `authorization` to complete sentences of the current user's
-    instruction prose (`_authorization_span`). Normalization is for matching
-    only. Take the unique original slice, including inline arguments, with
-    no change to punctuation or whitespace. Quoted material alone cannot
-    authorize a run. Instructions cannot overlap. Assigned files must include
-    every named input except excluded sources, which must stay out.
-    A separate model call (`asks_run`) checks the quoted sentences in the
-    full message against the planned request, files, upstream task descriptions,
-    source restrictions and other computations. This is a model judgment.
-    `_routing_completion` checks the stream and final usage. Only one bare JSON
-    object containing just `"asks_run": true` admits the run. Cache by quote
-    and proposed computation, including its inputs and other planned runs.
-    The quote becomes the admitted request. `execution_grant` binds it to
-    the current message, task ID, files, web restriction and effort.
-  - A missing quote, negative judgment or failed check leaves the task in
-    `later` with `needs_consent`. Its inputs, dependents and deliverables
-    stay in the graph. Independent tasks can proceed. In the GUI,
-    `ModeOrchestrator._schedule_later` saves the proposal together with
-    the deferred tasks. The card gives the request, files and a reason
-    (`card_reason` or `HELD_RUN`). Without background runs no card is
-    created and the Assistant can ask the user to select `@python_lab`.
-  - For both routed and ordinary Python proposals, Start and Start after
-    approve the saved action. `Hub._run_action` issues a `card_grant` and
-    schedules that record with its original prerequisites. Approval can
-    precede readiness. Start after adds independent current work to
-    `wait_only`. These waits supply no inputs and impose no success test.
-    `runs.independent_work` excludes direct and indirect dependents, even
-    through other pending proposals. Neither `start_run` nor `schedule_run`
-    can grant approval.
-    `execution_matches` checks the task ID and action digest again at
-    dispatch. Bind the input runs and saved result contents to the approval.
-    Earlier results travel as data outside the approved request. Workers see
-    only the assigned files and results. A timing constraint adds no input.
-    Withheld computations leave permitted source inspection available.
+  - The user can select `@python_lab`. In a routed plan the Assistant can also
+    start Python Lab as a means of delivering a requested result. The user
+    need not specify the implementation or quote a command. After validating
+    the graph, `proof_routing._authorize_computations` checks named files and
+    exclusions and submits each assignment for an independent scope decision.
+    The model sees the current message, prior dialogue for reference, the
+    proposed computation, its inputs, other computations and the source limits.
+    Require a complete response with two booleans. `in_scope` must be true.
+    When `needs_web_input` is true, require a direct web research input
+    because the sandbox is offline and receives only its own inputs.
+    Treat optional work, duplicates, withdrawn instructions, quoted examples
+    and requests only to write or discuss code as outside scope.
+    A negative or missing verdict withholds the computation and all its
+    descendants. Give the planner one correction within the usual allowance.
+    Keep independent work and report unresolved parts without asking the user
+    to approve a route. Never turn a refused calculation into a proposal.
+    `execution_withheld` also removes the parent's Python execution tools.
+  - `_execution_grant` binds the checked request to the current turn, task ID,
+    files, web restriction, effort and inputs. Never accept a grant from a model.
+    `execution_matches` checks the task ID and digest at dispatch. Bind the input
+    runs and saved result contents before dispatch. Earlier results travel as
+    data outside the assigned request. Workers see only assigned files and results.
+  - Only saved proposals from earlier policies can still offer Python Lab
+    approval. Keep `needs_consent` on those checkpoints. Starting one in
+    `Hub._run_action` issues a `card_grant` and schedules that exact action.
+    Neither `start_run` nor `schedule_run` can authorize it.
+    Show Approve while inputs are pending and only Dismiss when blocked.
+    An extra timing choice adds only independent work to `wait_only`.
+    These waits provide no inputs and impose no success test.
+    `runs.independent_work` excludes ancestors and descendants, including
+    through other pending proposals.
   - After a worker settles, expose ordinary tools within the turn's remaining
     permissions. Identify a failed action by its inputs and objective.
     Web workers follow the configured action allowance.
@@ -1578,7 +1572,8 @@ computation, `_reject_due` calls `Hub.close_unstartable` before dropping
 the entry. It cancels only the owning chain's still-due record at its
 current version. Transient I/O errors interrupt the step for Resume.
 
-The Assistant has `propose_run` in every step and `schedule_run` and
+The Assistant can offer optional work with `propose_run`. Required steps run
+from the plan. Python Lab is unavailable to proposal tools. Use `schedule_run` and
 `cancel_run` in first steps. `start_run` applies to due work and, in first
 steps, eligible planned records. These tools run after the batch's other
 calls. Starting or scheduling work in a message's first step expires older
@@ -2058,8 +2053,8 @@ limits and charges the provider's measured usage.
 
 Ordinary hosted turns use the native delegation adapters. For a plan with
 several tasks, see [Routing and dependencies](#routing-and-dependencies).
-Python Lab requires explicit selection, approval on its card or, on DS4,
-a confirmed run request from the current user message.
+Python Lab runs on explicit selection or an independently checked assignment
+within the requested work. Earlier proposals retain their saved permissions.
 
 The shared routing instructions assign the construction of an argument for a
 specific nontrivial claim to Proof, including when the user asks for an outline.
@@ -3419,19 +3414,28 @@ An accepted stream can carry heartbeats for minutes. The GUI shows a waiting
 message after twelve seconds without model output. A terminal transient
 provider error before any reasoning, text or tool output permits one new
 attempt within the original deadline. Each new attempt goes through budget
-admission again. Keep unknown usage reserved. A heartbeat alone never starts
-another request, with one exception: Literature Review. There
+admission again. Keep unknown usage reserved. Heartbeats do not count as progress.
+For accepted hosted routing streams, allow the normal prefill and startup
+window. After the first model delta, reset the idle deadline on each delta,
+including reasoning. The idle window is `deepinfra.START_SECONDS` (30 s).
+The GUI socket monitor covers unfinished event lines. A private planner
+decision can restart within its original deadline and remaining budget.
+The decisions, inspections and corrections share `REPLAYS` (two replacements).
+Discard the interrupted draft, retain executed reads and check budget admission
+again. Permission checks still need a complete response and do not replay.
+Connection and HTTP header waits retain the existing transport timeout.
+In Literature Review
 a stream that carries no model output `START_SECONDS` (25 s) after it was
 accepted is closed and submitted again, at most `RESUBMISSIONS` times per
 attempt; each submission passes budget admission and a closed stream keeps its
 reservation (under the tester ledger it is charged an estimate). Literature Review can defer an independent unit to another
 wave. That unit still uses its saved phase and job allowances.
-A stream that has started to answer and then carries no model output for
+An ordinary hosted worker stream that has started to answer and then carries no model output for
 `DeepInfra.stall_seconds` (180 s; keep-alive comments do not count) is ended by
 the transport (`backends._unstalled`, `StalledStream`, a socket read timeout
 for a fully silent connection) as an `interrupted` failure with
-`output_started`, so it is never resent: the job or turn pauses with that notice
-and its unknown usage stays reserved. Local servers leave `stall_seconds` unset,
+`output_started`. Only callers that can discard a private response may replay it.
+Unknown usage stays reserved. Local servers leave `stall_seconds` unset,
 since their scheduler may hold a started request for a long time.
 
 Credentials are read from `DEEPINFRA_API_KEY_FILE` (owned private regular file)
@@ -3560,16 +3564,21 @@ supporting files available when checking a pasted proof. Older plans without
 roles retain the existing selection rules. `CODE_CHECKS` asks for a term-by-term
 comparison against the source when the implementation must follow it.
 
-A `workers` decision gives each task a unique `id`. Its `after` list names
-the tasks that must finish first. Its `requires` list is the subset whose
-results must succeed. A report can describe a failed check, while a proof
+A `workers` decision gives each task a unique `id`. Each entry in `inputs`
+names one preceding `task` and chooses an `if_partial` policy.
+`assess_available_evidence` lets the worker use a supported subset and
+report gaps. `require_full_success` blocks it unless the input succeeds.
+The controller saves both kinds in `after` and strict inputs in `requires`.
+A report can describe a failed check, while a proof
 that relies on a verified source needs the check to succeed. The separate
 `uses` list refers to saved runs of earlier turns. A task may need both.
 The model chooses these relationships. The controller checks the graph the
 model supplied and cannot infer a dependency the model omitted.
 
-`proof_routing._dependencies` rejects duplicate or unknown IDs, cycles and
-requirements outside `after`. The router can correct a decision once. Each file has a
+`proof_routing._dependencies` adds any implied waits from legacy `requires`,
+then rejects duplicate task IDs, unknown IDs and cycles before permission checks.
+A saved run named as a strict input retains its success condition across inspection.
+The router can correct a decision once. Each file has a
 `producer` and a `proof_source` of `none`, `supplied`, `saved` or `new`. At admission
 `_bind_proofs` associates each output with its writer by ID. A mandatory path through
 another task also delivers the proof itself to that writer. Optional paths stay optional.
@@ -3662,6 +3671,8 @@ the routing input changes. Distinct oversized inputs still take the
 restricted context fallback. `ModeOrchestrator._attach_used` reads the
 runs named in `uses` when the decision is made. Python Lab requires every
 such result and receives its text separately from the approved objective.
+An incomplete web result with source records can supply a selected input.
+An explicit success requirement still blocks it.
 A writer may select the relevant part of a reviewed proof without changing
 the mathematics. A previous argument that did not pass review travels with
 an explicit warning (`USED_UNREVIEWED`).
@@ -3750,7 +3761,9 @@ For Proof, `ModeOrchestrator` retains the original request and the prepared
 statement separately. The preparation tool `missing_statement` can ask the
 user for missing hypotheses without starting a worker. The planner can also
 return a clarification. A routed Proof that the router flags
-`open_problem` is not started: the reply explains, and `Hub._open_problem_card`
+`open_problem` starts directly when `requests_attempt` or acceptance of a
+previous offer establishes that the user wants the attempt. Otherwise the
+reply explains the status and `Hub._open_problem_card`
 adds a proposed Proof card with its cost that the user can start. A malformed routing decision is an operational failure;
 it must never fall back to an unreviewed direct proof. A routing call the provider refused or could not serve
 (`deepinfra.provider_busy`, after `ROUTING_PATIENCE`) is the one exception: the turn answers directly (the Assistant
@@ -3792,8 +3805,8 @@ incomplete task's retry is spent unidentified, and the mode's waiting tasks are
 listed to the parent as possibly delegated already, to start only if no call
 carried them out (or, in the final answer, to say which were not carried out).
 A reworded call that does something else instead, such as another lookup, is
-read the same way. The planner can mark a single public objective as `whole_request`
-even when rephrased. Only a completed whole-request answer can go straight
+read the same way. The planner can set `return_web_text_verbatim` for a single
+public objective. Only a completed whole-request answer can go straight
 to chat, without an additional model call.
 
 The reader keeps JSON, CSV and TSV as untrusted text with their original
@@ -3836,8 +3849,17 @@ bound input results. Do not copy the full conversation, project notes,
 unrelated experiments or web receipts into this worker. Recheck the
 selection at resume. Limit the parent tool menu at dispatch too when a
 run is withheld. Independent source inspection remains available.
-The worker can read complete, cited data from its approved inputs in
-`PARAMS["web_data"]`. Assign keys before cache reads, with structured data before HTML. Verify
+With `draws_charts`, the planner can leave a chart of supplied values to the
+reply. A web worker supplying those values leaves `return_web_text_verbatim`
+false so the Assistant still produces the chart. A calculation and its plot
+belong to one Python Lab task with the usual scope check.
+The worker can read complete cached extractions from its approved inputs in
+`PARAMS["web_data"]` even when the report is incomplete. Restore consumed
+receipts from the matching saved answer and keep them private to the assigned run.
+Preserve the old keys for cited sources of complete reports, then append other
+opened pages. Assign keys before cache reads, with structured data before HTML
+within each group. Retain exclusions at scheduling and approval and check
+both requested and resolved URLs. Verify
 the URL, kind and text hash locally and use at most half the sandbox protocol
 allowance. Report unavailable inputs and never substitute a partial response
 or refetch from the sandbox. The worker's instruction shows, for each input,
@@ -3845,7 +3867,7 @@ the expression that reads it, its type, length, URL and opening and, for HTML, t
 count and first row of its largest data tables, as the extraction recorded them, then the lines
 of the others as space allows and a bound on the rows of any left out. The experiment record keeps each
 input's URL, page, kind, text hash and size, never the data itself, and an
-empty mapping when no cited source was available. These references are outside
+empty mapping when no eligible source was available. These references are outside
 the evidence digest, which older versions compute without them; the retained
 copy keeps them. `python -m mathagent.numerics rerun` reloads the text from the
 workspace cache after the same checks, and refuses when it is gone or changed.

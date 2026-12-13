@@ -132,8 +132,8 @@ document holds the detailed answer: your reply is a short recap of it, never its
 tikz draws one figure the user asks for (a diagram, a geometric picture, a commutative diagram, the graph of
 a function as a paper would show it, a picture or sketch to redraw) as a standalone TikZ file, compiled to PDF:
 give it in the request every object, label and arrow the user names, and in files the picture to redraw if
-there is one. A figure to draw is a tikz, never a document. A plot of data or of a simulation to compute and
-run is a python_lab run. To change a figure already saved, delegate revise on its file.
+there is one. Use the reply's chart format for presentation where available. Computations and simulations
+run in python_lab. To change a figure already saved, delegate revise on its file.
 revise modifies an existing file of the folder when the user asks for a change to it (complete, fix,
 edit, shorten, rename, reorganise, translate or reformat it or a part of it), in any format: set target to
 that one file, by its path in the folder, and give in the request every change to make, in full. When the user
@@ -145,7 +145,7 @@ compute. Plan what they are to write as you would if the user asked for it in th
 delegate first the worker you would use for it, even when the routing step chose direct: a proof (a
 missing proof, or how to prove a result that is not proved: the path, outline or tools of its proof)
 from prove, written in only if its review found no issue; a reference from check; earlier work from literature; a
-computation from the python_lab run the user asked for (else ask them to run one); the typos of a file from
+computation from the python_lab run needed for the result; the typos of a file from
 typo_check, unless an earlier result of this conversation already lists them, of which revise applies only the
 confirmed corrections the user keeps; where the error is in a proof to
 correct, when the user does not say, from quick_review. Then delegate the writing with that result in its
@@ -298,8 +298,8 @@ def background_policy(names):
         parts.append('\n\nWork can also be proposed or scheduled.'
                      + (' Delegate what the user asks for.' if 'delegate' in names else ''))
     if 'propose_run' in names:
-        parts.append(' Use propose_run for work you suggest yourself or that is costly; the user starts it with its '
-                     'button or in words.')
+        parts.append(' Use propose_run only for optional work beyond the request. Never ask the user to select '
+                     'a tool or schedule a step needed for the requested result.')
     if 'schedule_run' in names:
         parts.append(' When the user asks for work to follow other work ("then write it up"), '
                      + ('delegate the first part and schedule the rest with schedule_run in the same reply.'
@@ -418,8 +418,8 @@ WRITEUP_NEEDS = 'The write-up needs more material before it can be written.'
 # guarded writers of a turn planned for it, on the user's word.
 DOCUMENT_HAND_BACK = ('The file was written, with a TODO note where the objective asked for content that no result '
                       'gave; "needs" lists them. For a reference, a public fact or a value, obtain it if a worker '
-                      'can (check or web_research for a reference or a public fact, python_lab only for a '
-                      'computation the user asked to run) and then have the file completed with one revise that '
+                      'can (check or web_research for a reference or a public fact, python_lab for a '
+                      'necessary computation) and then have the file completed with one revise that '
                       'carries what was found. For a proof, start nothing: say in your reply that the file lacks '
                       'it and offer to have it proved and added. Ask the user for what only they can decide or '
                       'supply. Never write the missing content yourself. In your reply, say what is still '
@@ -1239,9 +1239,9 @@ class Orchestrator:
         return list(dict.fromkeys(found))
 
     def _proposable(self):
-        """The skills a proposal or a scheduled run may name: those the user could call in this interface (4.1)."""
+        """Optional follow-ups only. Python Lab starts from the checked plan or an explicit selection."""
         from .router import OFFERED_MODES
-        return [*OFFERED_MODES, *(['python_lab'] if self._numerics() is not None else [])]
+        return list(OFFERED_MODES)
 
     def _planned_tools(self):
         """The run-state tools offered in this step (6.2); none with a skill the user selected. propose_run in every
@@ -1255,8 +1255,8 @@ class Orchestrator:
         files = {'type': 'array', 'items': {'type': 'string'}}
         effort = {'type': 'string', 'enum': ['low', 'medium', 'high']}
         run = {'type': 'string', 'description': 'Its id from the work status line, such as r7.'}
-        tools = [schema('propose_run', 'Propose work the user did not ask for, or costly work: a card with Start '
-                        'buttons appears under your reply. The user starts it.', {
+        tools = [schema('propose_run', 'Offer an optional follow-up beyond the requested result. '
+                        'The user decides whether to start it.', {
                             'skill': {'type': 'string', 'enum': skills}, 'request': {'type': 'string'}, 'files': files,
                             'effort': effort,
                             'reason': {'type': 'string', 'description': 'One sentence for the card: why this work.'}},
@@ -1271,7 +1271,7 @@ class Orchestrator:
             tools.append(schema('schedule_run', 'Schedule work to start by itself after runs of this conversation have '
                                 'ended, when the user asks for that ("then write it up"). Name a proposal by run, or '
                                 'give skill and request.', {
-                                    'run': copy.deepcopy(run), 'skill': {'type': 'string', 'enum': [s for s in skills if s != 'python_lab']},
+                                    'run': copy.deepcopy(run), 'skill': {'type': 'string', 'enum': skills},
                                     'request': {'type': 'string'}, 'files': copy.deepcopy(files),
                                     'effort': copy.deepcopy(effort),
                                     'after': {'type': 'array', 'items': {'type': 'string'}, 'description':
@@ -1286,8 +1286,6 @@ class Orchestrator:
         """A proposal's or a new scheduled run's action from propose_run / schedule_run arguments, checked as a
         delegation is (skill among those the user could call, files readable); raises ValueError."""
         skill = args.get('skill')
-        if skill == 'python_lab' and name == 'schedule_run':
-            raise ValueError('A computation needs its approved graph task or a user-started Python Lab card.')
         if skill not in self._proposable():
             raise ValueError(f'{name} requires a skill among: ' + ', '.join(self._proposable()))
         request = args.get('request')
@@ -1301,13 +1299,10 @@ class Orchestrator:
             raise ValueError('files must be a list of workspace references')
         reason = args.get('reason') if isinstance(args.get('reason'), str) and args['reason'].strip() else \
             'Proposed by the assistant.' if name == 'propose_run' else 'Scheduled at the user\'s request.'
-        check = {'mode': 'explore' if skill == 'python_lab' else skill, 'request': request.strip(), 'files': list(files),
+        check = {'mode': skill, 'request': request.strip(), 'files': list(files),
                  'effort': effort, 'reason': reason}
         Orchestrator._validate_delegate(self, check)
-        action = {'mode': skill, 'request': request.strip(), 'files': check['files'], 'effort': effort, 'reason': reason}
-        if skill == 'python_lab' and (scope := self.web_restriction()):
-            action['web_restriction'] = scope
-        return action
+        return check
 
     def _batch_runs(self):
         """The runs started by the delegations of the batch being completed (schedule_run's default `after`)."""
@@ -3529,18 +3524,23 @@ class Orchestrator:
             self._save()
         self._warning(f'Scheduled work {rid} could not start: {reason}')
 
-    def _attach_inputs(self, task, runs, required=(), *, saved_proof=False):
+    def _attach_inputs(self, task, runs, required=(), *, saved_proof=False, prior=False):
         """Use saved outputs for both earlier turns and predecessors of this plan."""
         read = getattr(self.agent, 'used_result', None)
         used = []
         has_proof = False
+        selected = prior and task['mode'] == 'python_lab'
         for run in runs:
             found = read(run) if callable(read) else None
+            # A selected input must still exist. Usable partial data can be read without
+            # certifying that the earlier task satisfied an explicit success condition.
             if not found or not (found.get('text') or '').strip():
-                if run in required:
+                if run in required or selected:
                     raise ValueError(f'Required result {run} could not be read.')
                 continue
-            if run in required and found.get('evidence_ready') is False:
+            partial = (found.get('mode') == 'web_research' and found.get('status') in ('partial', 'incomplete')
+                       and found.get('web_sources'))
+            if (run in required or selected and not partial) and found.get('evidence_ready') is False:
                 raise ValueError(f'Required result {run} did not succeed.')
             if task['mode'] == 'python_lab':
                 result = {'status': found.get('status') or found.get('outcome'), 'answer': found['text']}

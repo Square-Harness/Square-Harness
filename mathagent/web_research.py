@@ -180,13 +180,39 @@ def _identity(url):
             parts.path or '/', parts.query, parts.fragment)
 
 
-def cited_data_sources(result):
-    """Match data to the exact citations accepted by the public reader, including redirects."""
-    cited = {_identity(url) for url in _urls(result.get('answer', ''))}
-    for source in result.get('web_sources', ()):
-        if (source.get('source_kind') in INPUT_KINDS
-                and any(_identity(url) in cited for url in (source['source_url'], source.get('requested_url')) if url)):
-            yield source
+def data_sources(receipts):
+    """Opened pages and their input record numbers. Citations set priority, never eligibility."""
+    cited, opened = {}, {}
+    for number, receipt in enumerate(receipts, 1):
+        result = receipt.get('result')
+        if (receipt.get('mode') != 'web_research' or not isinstance(result, dict)
+                or result.get('status') not in ('complete', 'incomplete', 'partial')):
+            continue
+        # A previous version assigned numbers to the latest cited response per URL from
+        # completed workers. Preserve those keys on resume, then append other extractions.
+        links = set()
+        if result['status'] == 'complete':
+            try:
+                links = {_identity(url) for url in _urls(result.get('answer') or '')}
+            except ValueError:
+                pass  # A malformed link in the prose does not invalidate the page receipts.
+        for source in result.get('web_sources') or ():
+            if not isinstance(source, dict) or source.get('source_kind') not in INPUT_KINDS:
+                continue
+            url, page = source.get('source_url'), source.get('page_id')
+            if not isinstance(url, str) or not isinstance(page, str):
+                continue
+            opened[url, page] = (number, source)
+            if links and any(_identity(u) in links for u in (url, source.get('requested_url')) if u):
+                cited[url] = (number, source)
+    preferred = {(url, source['page_id']) for url, (_, source) in cited.items()}
+
+    # Prefer structured data to HTML within each group. Assign every key before cache reads.
+    def by_kind(item):
+        return item[1]['source_kind'] == 'html'
+
+    return [*sorted(cited.values(), key=by_kind),
+            *sorted((item for key, item in opened.items() if key not in preferred), key=by_kind)]
 
 
 def _resource_link(item):

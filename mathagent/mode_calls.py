@@ -78,8 +78,8 @@ WRITE_PREPARE = ('CONTROLLER: the user selected @{mode}. {file}The {worker} only
                  'needs a worker (a proof, or the path or outline of the proof of a result that is not proved, from '
                  'prove, written in only if its review found no issue; a reference from '
                  'check; earlier work from literature; the typos of a file from typo_check; where the error is in a '
-                 'proof, when the message does not say, from quick_review; a computation from the python_lab run the '
-                 'user asked for, else ask them to run one), delegate it first, then {mode} with its result in the '
+                 'proof, when the message does not say, from quick_review; a necessary computation from python_lab), '
+                 'delegate it first, then {mode} with its result in the '
                  'request. Otherwise delegate {mode} now, with every requested point in the request.')
 
 PROOF_PREPARATION = """
@@ -136,7 +136,14 @@ def _handed_back(decision, state):
                  + ('The schedule retains dependent work. ' if all(t.get('card') for t in held)
                     else 'Ask whether to run them with @python_lab. ')
                  + json.dumps([{k: run[k] for k in ('request', 'files')} for run in held], ensure_ascii=False))
-    if decision.get('execution_withheld'):
+        web = {t['id'] for t in _routed_tasks(decision) if t.get('mode') == 'web_research' and t.get('id')}
+        if any(web.intersection(t.get('after', ())) for t in held):
+            left += ('\nOnce approved, Python Lab can inspect eligible cached pages from its assigned research. '
+                     'Distinguish values omitted from the report from values missing in the data.')
+    if decision.get('execution_withheld') and not held:
+        left += ('\nA planned calculation could not be verified against the request. Do not start it or offer it '
+                 'as a proposal. Answer what you can, and explain any outstanding work or missing information.')
+    elif decision.get('execution_withheld'):
         left += ('\nUse permitted source inspection to answer independent parts of the request. '
                  'Do not execute code or delegate a withheld computation.')
     if not refused:
@@ -399,7 +406,8 @@ class ModeOrchestrator(Orchestrator):
                 raise ValueError('This task is controlled by its saved prerequisites. Do not start a second copy.')
             planned = True
         if mode in USER_MODES:
-            if mode == 'python_lab' and mode != (self.required_mode or self.state.get('required_mode')) and not is_ds4(self.agent):
+            if (mode == 'python_lab' and mode != (self.required_mode or self.state.get('required_mode'))
+                    and route.get('policy_version', 0) < 32 and not is_ds4(self.agent)):
                 raise ValueError('Select @python_lab to run this computation on this profile.')
             awaiting = preflight and any(t.get('needs_consent') and matches(t) for t in deferred)
             if (mode != (self.required_mode or (self.state or {}).get('required_mode'))
@@ -741,7 +749,7 @@ class ModeOrchestrator(Orchestrator):
                                'Do not use another file as a substitute or infer pagination from extracted lines.')
                 if any(t['mode'] == 'web_research' for t in _routed_tasks(decision)):
                     instruction += (' For the web branch, answer directly with its verified links, dates and limitations. '
-                                    'Use only sourced developments. Keep a failed or incomplete lookup qualified. '
+                                    'Use the supported subset when useful. State coverage and gaps explicitly. '
                                     'Distinguish reported announcements from checked mathematical claims.')
                 instruction += ' ' + NAMING
                 if decision.get('inspected'):
@@ -786,8 +794,8 @@ class ModeOrchestrator(Orchestrator):
                             'If a result it needs failed, say so in its request.\n'
                             + json.dumps([{'run': rid, **planned[rid]} for rid in due_runs], ensure_ascii=False))
                     if later_wait:
-                        instruction += ('\nThese objectives wait for prerequisites, including any needed user '
-                                        'approval. They are scheduled as ' + ', '.join(later_wait) + '.\n'
+                        instruction += ('\nThese objectives wait for their inputs. They are scheduled as '
+                                        + ', '.join(later_wait) + '.\n'
                                         + json.dumps([planned[rid] for rid in later_wait], ensure_ascii=False))
                     waiting = []
                 elif any(t.get('id') for t in waiting):
@@ -1144,9 +1152,9 @@ class ModeOrchestrator(Orchestrator):
                         or grant.get('after', []) != task.get('after', [])):
                     raise ValueError('The approved calculation inputs have changed.')
             runs = task.pop('uses', [])
-            required = runs if task['mode'] == 'python_lab' else task.get('required_uses', ())
             inputs = {'mode': 'python_lab', 'execution_results': []} if task['mode'] == 'python_lab' else task
-            used = self._attach_inputs(inputs, runs, required=required, saved_proof=task.get('proof_source') == 'saved')
+            used = self._attach_inputs(inputs, runs, required=task.get('required_uses', ()),
+                                       saved_proof=task.get('proof_source') == 'saved', prior=True)
             if task['mode'] == 'python_lab' and inputs['execution_results']:
                 task['prior_inputs'] = inputs['execution_results']
                 if not task.get('needs_consent'):
@@ -1409,9 +1417,10 @@ class ModeOrchestrator(Orchestrator):
                 # Routing has a fallback (the answer call, which can still delegate), so it waits only briefly
                 # for a busy provider; the answer call then waits the full patience, visibly.
                 with busy_patience(ROUTING_PATIENCE):
-                    decision = route_request(self.agent.client, self.agent.model, state['query'],
+                    decision = route_request(self.agent.client, self.agent.model, state['query'], emit=self.emit,
                                              history=state['history'], files=state['files'], ctx=self.agent.ctx,
                                              current_images=current.get('images'), temperature=self.agent.temperature,
+                                             draws_charts=getattr(self.agent, 'draws_charts', False),
                                              source_context=source_context(self.agent, state),
                                              prior_review=bool(state.get('review_reference')),
                                              selected_mode=state.get('selected_plan'),
@@ -1591,7 +1600,8 @@ class ModeOrchestrator(Orchestrator):
             return
         # A Proof offered by the previous reply starts when routing says this request accepts it (accepts_offer),
         # and then proves the statement offered (_accepted_offer); any other famous open problem is offered in turn.
-        if decision.get('open_problem') and decision['effort'] in ('medium', 'high') and not self._accepted_offer():
+        if (decision.get('open_problem') and not decision.get('requests_attempt')
+                and decision['effort'] in ('medium', 'high') and not self._accepted_offer()):
             # A long Proof of a famous open problem starts only when the user asks for it: an offer under the reply.
             state['open_problem_suggestion'] = {'mode': 'prove', 'request': state['query'], 'files': list(state['files']),
                                                 'effort': decision['effort'], 'reason': decision['reason']}

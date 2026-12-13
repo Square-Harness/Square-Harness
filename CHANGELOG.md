@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Start sandboxed calculations needed for a requested result automatically.
+  Keep proposals for optional follow-ups. A clear request to attempt an
+  open problem can start Proof directly.
+- Let workers use available evidence and report gaps while keeping strict
+  prerequisites for work that needs successful verification. Preserve
+  retrieved data through scheduling, approval and saved results.
+- Render supplied values in chat, show only meaningful start choices and
+  retry interrupted private routing decisions within the original budget.
 - Fit routing instructions to smaller contexts, preserve literal examples
   in answers and carry source permissions into direct and resumed work.
 - Let readers reopen long evidence and drafts. Check the requested proof,

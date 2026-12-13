@@ -2528,15 +2528,15 @@ def reserved_starts(chat):
 
 def _start_scope(record, fields):
     """Starting a saved task from another turn cannot relax either turn's source restriction."""
-    from ..source_tasks import RESTRICTIONS
-    pinned = (record.get('frozen') or {}).get('web_restriction')
-    if pinned not in RESTRICTIONS:
-        return fields
-    frozen = fields.get('frozen') or {}
-    offered = frozen.get('web_restriction')
-    if offered in RESTRICTIONS and RESTRICTIONS.index(offered) > RESTRICTIONS.index(pinned):
-        return fields
-    return {**fields, 'frozen': {**frozen, 'web_restriction': pinned}}
+    from ..source_tasks import stricter
+    pinned = record.get('frozen') or {}
+    frozen = dict(fields.get('frozen') or {})
+    scope = stricter(pinned.get('web_restriction'), frozen.get('web_restriction'))
+    if scope:
+        frozen['web_restriction'] = scope
+    if pinned.get('excluded_urls'):
+        frozen['excluded_urls'] = list(dict.fromkeys([*pinned['excluded_urls'], *frozen.get('excluded_urls', ())]))
+    return {**fields, 'frozen': frozen} if frozen else fields
 
 
 def _check_start_settings(record, fields):
@@ -2613,6 +2613,8 @@ def run_change(root, chat_id, run_id, event, *, version=None, kwargs=None, card=
             raise runs.Refused('impossible')
     else:
         record, actions = before, ()
+    if fields and 'frozen' in fields:
+        fields = _start_scope(before, fields)
     for key, value in (fields or {}).items():
         if key in runs.FIELDS and key not in ('id', 'state', 'reason', 'version'):
             record[key] = copy.deepcopy(value)
@@ -2662,12 +2664,17 @@ def run_states(chat, live=None):
         states[rid] = {key: seen[key] for key in ('state', 'reason', 'error', 'stop_requested', 'version', 'offer',
                                                   'exact')}
         states[rid]['actions'] = runs.actions(effective, seen_all, starting=rid in starting)
-        # The runs a scheduled record waits for, for the card's "Starts after r5 Proof (running)" line.
-        missing = runs.failed_requirements(record, records) if seen['reason'] == 'prerequisite_failed' else ()
+        # Show dependencies before the user approves, and keep extra timing waits separate from inputs.
+        blocked = seen['state'] == 'proposed' or seen['reason'] == 'prerequisite_failed'
+        missing = runs.failed_requirements(effective, seen_all) if blocked else ()
         states[rid]['after'] = [{'id': other, 'skill': (records.get(other) or {}).get('skill'),
                                  **({'missing': True} if other in missing else {}),
                                  'state': (seen_all.get(other) or {}).get('state', 'finished')}
                                 for other in seen['after']]
+        if seen['state'] == 'scheduled' and seen['reason'] == 'after' and record.get('wait_only'):
+            states[rid]['wait_only'] = [{'id': other, 'skill': seen_all[other].get('skill'),
+                                         'state': seen_all[other]['state']} for other in record['wait_only']
+                                        if runs.current_work(seen_all.get(other, {}))]
         target = seen.get('target')
         if target and seen.get('state') == 'waiting':
             # A run waiting for a file another run writes: the file and that run, for the card's line.
@@ -4227,7 +4234,7 @@ def conversation_references(root, chat, before=None):
     return references
 
 
-def _card_answer(root, chat, card, *, include_measurements=False):
+def _card_answer(root, chat, card, *, include_measurements=False, include_web_sources=False):
     from ..workers import ANSWER_MODES, _answer_path
     if card.get('mode') not in ANSWER_MODES:
         raise NotFound('No small worker answer for this card')
@@ -4251,6 +4258,11 @@ def _card_answer(root, chat, card, *, include_measurements=False):
     fields = record.get('result_fields')
     if include_measurements and isinstance(fields, dict) and isinstance(fields.get('recorded_measurements'), str):
         found['recorded_measurements'] = fields['recorded_measurements']
+    if (include_web_sources and record['mode'] == 'web_research' and isinstance(fields, dict)
+            and isinstance(fields.get('web_sources'), list)):
+        if card.get('child_id') and record.get('child_id') != card['child_id']:
+            raise ValueError('Saved source records differ from the selected worker')
+        found['web_sources'] = fields['web_sources']
     return found
 
 

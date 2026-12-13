@@ -912,6 +912,9 @@ class WebTools:
 
         With `tables`, also return where its data tables are: [first line, last line, rows] of each.
         """
+        from .source_tasks import excluded_url
+        if any(excluded_url(self.literature, source.get(key)) for key in ('source_url', 'requested_url')):
+            raise WebError('The user excluded this source from the current request.', code='source_access_denied')
         metadata, text = self._page_text(source['page_id'])
         if (metadata.get('source_kind') not in INPUT_KINDS
                 or metadata['source_kind'] != source['source_kind']

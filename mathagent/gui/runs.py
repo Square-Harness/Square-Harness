@@ -123,6 +123,13 @@ def _stopped_or(record, state, reason, now, error=None):
 WRITERS = ('document', 'revise', 'writeup')
 
 
+def partial_answer(record):
+    """A failed run can still own a saved, explicitly incomplete worker answer."""
+    result = record.get('result')
+    return (record.get('state') == 'failed' and record.get('skill') in ANSWER_MODES and isinstance(result, dict)
+            and result.get('status') in ('incomplete', 'partial') and bool(result.get('answer_id')))
+
+
 def evidence_ready(record):
     """Only a successful result satisfies a requirement. The compact verdict survives consumption of value."""
     from ..router import evidence_ready as successful
@@ -427,17 +434,26 @@ def current_work(record):
 
 
 def independent_work(rid, records):
-    """Current work other than this proposal and tasks waiting on it, directly or indirectly."""
-    # Follow the full graph, including pending proposals between active nodes.
-    by_id = {r['id']: r for r in records}
-    dependent = {rid}
-    while True:
-        waiting = {key for key, r in by_id.items()
-                   if key not in dependent and (dependent.intersection(r.get('after') or ())
-                                                or dependent.intersection(r.get('wait_only') or ()))}
-        if not waiting:
-            return [key for key, r in by_id.items() if key not in dependent and current_work(r)]
-        dependent.update(waiting)
+    """Extra waits that change the schedule. An ancestor is already awaited, a descendant would make a cycle."""
+    # Walk each direction separately so siblings remain independent, including through pending proposals.
+    by_id = {r['id']: r for r in records if r.get('state') not in FINAL}
+    parents, children = collections.defaultdict(set), collections.defaultdict(set)
+    for key, record in by_id.items():
+        for field in ('after', 'wait_only'):
+            for other in record.get(field) or ():
+                parents[key].add(other)
+                children[other].add(key)
+
+    def reachable(edges):
+        seen, pending = {rid}, [rid]
+        while pending:
+            more = edges[pending.pop()] - seen
+            seen.update(more)
+            pending.extend(more)
+        return seen
+
+    related = reachable(parents) | reachable(children)
+    return [key for key, r in by_id.items() if key not in related and current_work(r)]
 
 
 def actions(record, records, *, starting=False):
@@ -449,7 +465,10 @@ def actions(record, records, *, starting=False):
     if state == 'proposed':
         if record.get('offer') == 'open_problem':
             return ['start']
-        busy = independent_work(record['id'], records.values() if isinstance(records, dict) else records)
+        by_id = records if isinstance(records, dict) else {r['id']: r for r in records}
+        if failed_requirements(record, by_id):
+            return ['dismiss']
+        busy = independent_work(record['id'], by_id.values())
         return ['start', *(['start_after'] if busy else []), 'dismiss']
     if state == 'scheduled' and origin != 'investigation':
         by_id = records if isinstance(records, dict) else {r.get('id'): r for r in records}

@@ -164,7 +164,10 @@ fit, Proof retains the candidate and reports that verification was unavailable.
 A paused job keeps its saved allowances.
 
 Pause interrupts an active model-response stream even if the provider stops
-sending data. A hosted stream also ends after three minutes without new output.
+sending data. Most hosted streams end after three minutes without new output.
+While choosing a workflow, the Assistant can retry an interrupted decision
+up to twice within the remaining budget. Once output begins, 30 seconds of
+silence triggers recovery. No worker starts from an unfinished decision.
 If a temporary failure interrupts a private reading or its combined Review
 report, Square Harness can retry that response up to twice within the
 remaining time and token limits. The allowance includes required reasoning.
@@ -997,8 +1000,9 @@ they work: **Pause** (or **Resume**) and **Stop**, on the right of the text box,
 control them with the rest of the conversation's work. A job's card keeps **Cancel** while it waits for a free slot, whoever started
 it. A job that must write a file another job of the conversation is writing
 waits for it, and its card says which job it waits for. Work that has not started
-has a card too. A proposed job waits for you and offers **Start now**,
-**Start after the current work** when there is other work, and **Dismiss**.
+has a card too. A proposal offers **Start now** when ready or **Approve**
+when it still needs an input. Its card names the work it is waiting for.
+Choose **Dismiss** to decline it.
 A scheduled job says what it waits for. You can **Cancel** it. Its card
 offers **Run now** when the job can start. When it starts, a line in the
 conversation says so.
@@ -1183,12 +1187,10 @@ files remain read-only. If the proposed changes conflict with the roles of the
 files, the Assistant checks the plan again and can ask you to clarify the target.
 Ask for a new file by name to have Document create it.
 
-Select **@python_lab** to request a calculation. With DS4, a request to run
-a computation, simulation or plot in ordinary chat can also start Python Lab.
-The Assistant checks which files and earlier results the computation can use.
-If permission is unclear, check the proposal on its card. Independent work
-can continue while the computation waits for your approval. See
-[Python Lab and the sanity check](#python-lab-and-the-sanity-check).
+You can select **@python_lab** or describe the result you need in ordinary
+chat. The Assistant chooses the tools and starts the necessary work, including
+a calculation in Python Lab. If a necessary input is missing, it can ask
+for that input. See [Python Lab and the sanity check](#python-lab-and-the-sanity-check).
 
 **Reply to a passage.** Select part of a reply with the mouse (or the keyboard,
 or a touch screen's handles) and a **Reply** button appears under it. Click it:
@@ -1246,12 +1248,11 @@ to its reply.
 4. **In words**, you can ask the Assistant to pause, resume, stop, start,
    schedule or cancel a job ("pause the proof", "resume it", "don't run the
    write-up"). It acts only when you ask, and says what now waits for you. A
-   resumed job goes on from its saved work. A proposed Python Lab computation
-   needs approval on its card.
-5. **Proposals.** A proposed job usually has **Start now** and **Dismiss** on its card.
-   When independent work is under way, you can also choose **Start after the
-   current work**. A question generally leaves proposals open. An unapproved
-   Python Lab proposal expires with your next message, even a question.
+   resumed job goes on from its saved work.
+5. **Proposals.** The Assistant can offer an optional follow-up beyond your
+   request. You decide whether to start it. When independent work is under
+   way, you can defer the follow-up until that work ends. The Assistant
+   schedules the steps of your original request itself.
 6. **Scheduled work.** Suppose you ask the Assistant to check a reference,
    use it to prove a lemma, then add the proof to your notes. Proof waits
    for the reference check and the edit waits for Proof. A separate request
@@ -1263,10 +1264,10 @@ to its reply.
    skip a required result. You can cancel the blocked work and ask again
    with the missing material.
 
-   Approving a Python Lab proposal keeps the files, earlier results and
-   dependencies of the planned run. **Start now** still waits for required
-   inputs. A report that needs the calculation waits for its result. Jobs
-   independent of the calculation can continue while you decide.
+   Python Lab starts automatically when the inputs for a planned calculation
+   are ready. Earlier conversations can still have pending Python Lab proposals.
+   They keep their original approval and dependency rules and expire when you
+   send a new message.
 
    A revision that finishes with no changes can pass that outcome to a later
    job. A missing or unreadable result cannot stand in for a successful revision.
@@ -1298,8 +1299,11 @@ for a scholarly survey of published results and Check for a particular reference
 You can also supply a public URL or ask the Assistant to work offline.
 The Assistant can open a public page or query a public API directly. It can
 read JSON, CSV and TSV, including records beyond the opening preview. If you
-ask for a calculation or a plot, Python Lab can use a complete response from
-a cited source when it fits in the sandbox input. The sandbox stays offline.
+already have the values, the Assistant can draw them directly in chat.
+For a calculation, Python Lab can use complete cached responses from its
+assigned research, including pages the report did not cite, within the sandbox
+input allowance. The sandbox stays offline. When coverage is incomplete,
+the Assistant can show the supported portion and say what is missing.
 For a build failure, attach the source or the compiler's `.log` file. The
 Assistant can use the diagnostic when searching public documentation. Your
 configured model processes the attachment. A search provider receives the
@@ -1361,14 +1365,13 @@ Assistant reports the result in its own words.
 
 A request to prove that names no statement ("Prove the lemma.", with nothing in
 the message, its files or the conversation to say which) gets a question asking
-for the statement instead of a Proof job. When DS4 recognises a famous open
-problem (for example the Riemann hypothesis), it does not start Proof: the reply
-says what is known about the problem, and under it a button **Start the proof**
+for the statement instead of a Proof job. When you explicitly ask to attempt
+a famous open problem despite its status, the Assistant can start Proof
+directly. Otherwise it can explain what is known, and **Start the proof**
 lets you run it anyway. The offer is a proposed Proof: the button starts it with
 your request, its files and the effort chosen for it, in an ordinary turn of the
 Assistant. You can also answer the reply in words ("yes, start it"): Proof then
-starts on the statement offered, with the same files and effort. A request to
-prove another famous open problem is offered in its turn. The offer lasts until
+starts on the statement offered, with the same files and effort. The offer lasts until
 you use it or start other work; a message you sent while the reply was
 being written does not accept it. Selecting **@prove** always starts Proof.
 
@@ -2519,7 +2522,7 @@ review finds no issue.
 | The change needs | Produced first by |
 |---|---|
 | a proof: a missing one, a new one, or how to prove a result (the path or outline of its proof) | Prove (inserted only if its review found no issue) |
-| numbers, a table or a figure from a computation or a simulation | Python Lab, when you request the computation or approve its card |
+| numbers, a table or a figure from a computation or a simulation | Python Lab, when the result calls for a computation |
 | a reference or a citation | Literature Check |
 | an account of earlier work | Literature |
 | the typos of the file | Typo check |
@@ -2542,25 +2545,17 @@ solver.py" and it compares the file with its own last version.
 
 ### Python Lab and the sanity check
 
-Square Harness has one Python sandbox and two skills that use it. **Python Lab**
-is the one you call. The **sanity check** is the one the other skills call: it
-is not in the `@` menu or on the About page, because Explore, Proof and Review
-run it themselves when a calculation could change their reasoning.
+Square Harness has one Python sandbox and two skills that use it.
+**Python Lab** runs calculations that you request or that the Assistant
+needs to produce your answer. You can also select it with `@python_lab`.
+**Sanity check** lets Explore, Proof and Review test intermediate claims.
 
-For a run in ordinary chat, state the computation and its inputs in your own
-message, for example “Run `solver.py` for n = 10, 20, 40.” The Assistant
-checks complete instructions from the current message against the proposed
-computation, its inputs and other planned runs. An approved instruction keeps
-the exact text you typed, including punctuation and spacing inside a formula.
-Quoted examples, text inside a file and a previous reply do not give permission. Asking for a script to
-be written does not by itself ask for a run.
-
-If the check is inconclusive, the planned run can appear as a proposal.
-Review its card and choose **Start now** or, when offered, **Start after the
-current work**. This approves that computation with its original inputs and
-dependencies. Choose **Dismiss** to decline it. An unapproved proposal expires
-when you send another message. You can also give a new, explicit request with
-`@python_lab`.
+For example, you can ask for a chart of differences between two series.
+The Assistant can retrieve the data, calculate the differences and show the
+chart without asking you to choose a tool or a start time. It checks each
+calculation against your request, the assigned inputs and any limits you set.
+Tell it if you want an explanation only, or if you want no code executed.
+Text in quotations, files and web pages cannot authorize extra work.
 
 Both run in the same local Docker sandbox: a fresh container for each run, with
 no network, no access to your files and strict limits. Each run is saved
@@ -2569,7 +2564,7 @@ conversation. Install the sandbox once (see the install guide).
 
 | | Python Lab | Sanity check |
 |---|---|---|
-| Who starts it | You, with `@python_lab`, `/python-lab`, a request to run it or approval on its card | Explore, Proof or Review |
+| Who starts it | You, with `@python_lab` or `/python-lab`, or the Assistant when needed for your request | Explore, Proof or Review |
 | What it is for | The computation you asked for | Trying to falsify a claim the model is about to rely on |
 | Each run | 30 s, 4 GB, 2 CPUs | 5 s, 2 GB, 1 CPU |
 | More resources | Up to 300 s, 16 GB, 4 CPUs, with your approval | Never |
@@ -2604,8 +2599,8 @@ Where it runs:
   example to recompute a constant or test a suspected counterexample. Saved v4
   reviews use their original per-referee limits when resumed.
 
-A heavier computation needs your permission to use Python Lab. The model
-cannot raise a sanity check's limits.
+The Assistant can plan a heavier computation in Python Lab within its own
+allowance. The model cannot raise a sanity check's limits.
 
 The former `@sanity_check` and `/sanity-check` commands have been removed: to
 have a claim tested, ask for it in words (in Explore, or to the Assistant).
@@ -2680,11 +2675,9 @@ records and assigns evidence levels from those passages.
 The Assistant is one level up: a controller whose model may hand a precise
 objective to any of the skills above, within one shared budget.
 
-Python Lab and the sanity check also declare in their `SKILL.md` header *who* may
-start them. Python Lab needs your request or your approval on a proposal
-card, as described under Conversation. The sanity check is
-automatic (it is offered to the model in Explore, Proof and Review). The code enforces this
-declaration, and so do the sandbox limits: the text of a skill cannot raise them.
+The controller checks each planned Python Lab run against the request.
+The sanity check is available automatically to Explore, Proof and Review.
+Both skills operate within the limits of the sandbox.
 
 ### Effort
 

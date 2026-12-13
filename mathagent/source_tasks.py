@@ -97,6 +97,9 @@ def source_flags(decision, source_context, query, files, known_files=()):
     roles = decision.get('source_roles', [])
     if not isinstance(roles, list):
         raise ValueError('source_roles must be a list')
+    if roles and not listed:
+        raise ValueError('No file or literal URL is eligible for source_roles. Return [] and keep public search '
+                         'targets in the task request. Preserve all restrictions and clarify any unresolved exclusion.')
     seen = set()
     for item in roles:
         if not isinstance(item, dict) or item.get('role') not in ('primary', 'supporting', 'excluded'):

@@ -33,7 +33,7 @@ from urllib.request import Request
 from . import images
 from .agent import AgentError, ModelNotDispatched
 from .backends import (MeasuredStreamCancellation, OpenAICompatible, ProviderStreamError, SilentStreamStart,
-                       StalledStream)
+                       StalledStream, StreamDeadline)
 from .model_limits import HOSTED_DS4, MODEL_OUTPUT_TOKENS
 
 
@@ -832,11 +832,13 @@ class DeepInfra(OpenAICompatible):
     def _stream_failure(self, exc, category, progress, final_usage, output_started):
         if str(exc) in {'Proof preparation exceeded its short text allowance', 'Proof preparation exceeded its short tool-argument allowance'}:
             return exc
-        if isinstance(exc, SilentStreamStart):
+        if isinstance(exc, SilentStreamStart) and not final_usage:
             window = _generation_window.get()
             return DeepInfraSilentStart(progress, retry_spent=bool(window and window.retry_spent), display=self.display)
         if isinstance(exc, ProviderStreamError):
             category, message = self._stream_error(exc.detail)
+        elif isinstance(exc, StreamDeadline):
+            category, message = 'deadline', str(exc)
         elif isinstance(exc, StalledStream):
             message = str(exc)
         elif category == 'interrupted':
@@ -970,14 +972,16 @@ class DeepInfra(OpenAICompatible):
             return accounting_warning
 
         try:
-            if quota is None:
-                yield from super().stream(payload)
-            else:
-                request = self._payload(payload)
+            request = self._payload(payload)
+            if quota is not None:
                 fallback_prices = request.get('provider', {}).get('max_price')
-                yield from self._stream(request, output_char_limit=payload.get('_output_char_limit'),
-                                        start_seconds=payload.get('_start_seconds'), before_send=quota.admit,
-                                        on_usage=record_usage)
+            # Private routing can be restarted in full. Allow prefill before the first delta,
+            # then give each new one the same grace as starting a fresh generation.
+            idle = min(self.stall_seconds, START_SECONDS) if payload.get('_sh_bounded_routing') else None
+            yield from self._stream(request, output_char_limit=payload.get('_output_char_limit'),
+                                    start_seconds=payload.get('_start_seconds'), idle_seconds=idle,
+                                    before_send=quota.admit if quota is not None else None,
+                                    on_usage=record_usage if quota is not None else None)
         except (AgentError, MeasuredStreamCancellation, _RejectedRetryCancelled) as exc:
             if accounting_warning:
                 exc.args = (str(exc) + ' ' + accounting_warning,)
