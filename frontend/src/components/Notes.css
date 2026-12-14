@@ -41,6 +41,13 @@
 /* Code in notes is there to be used: its Copy button is always shown. */
 .notes .md-code > .code-actions { opacity: 1; }
 
+/* Reply in the rendered notes (FileQuote.tsx): the comments of quoted passages in a margin on the right, as in the
+   editor (CodeEditor.css); the notes keep clear of it. */
+.notes-host { position: relative; }
+.notes-margin-wide { --quote-margin: 232px; }
+.notes-margin-narrow { --quote-margin: 30px; }
+.notes-host:is(.notes-margin-wide, .notes-margin-narrow) > .notes { margin-right: var(--quote-margin); }
+
 /* A narrow window keeps Ask in a narrower margin, never over the text. */
 @media (max-width: 560px) {
   .notes { padding-left: 42px; }

@@ -6,7 +6,7 @@ import { api, ApiError, fileDownloadUrl, fileRawUrl, isFileQuote, REFRESH_CITATI
 import { PdfView, type PdfHandle, type PdfPoint } from '../components/PdfView'
 import { CodeEditor, CodeView } from '../components/CodeEditor'
 import { newPassageId } from '../components/DocumentAsk'
-import { fileSource, QuoteMargin } from '../components/FileQuote'
+import { fileSource, notesMeasure, notesSource, QuoteMargin } from '../components/FileQuote'
 import { QUOTE_SEND, ReplySelection, type QuoteSend } from '../components/ReplyQuote'
 import { FilePlacementDialog } from '../components/FileProject'
 import { CopyButton, ErrorNote, Loading, Modal, modalOpen } from '../components/common'
@@ -530,21 +530,26 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
 
   // Reply in a text file: a passage selected in the editor is quoted, with a comment, in the next message of the
   // Assistant conversation open beside the file (FileQuote.tsx, as a passage of a reply is); the passages quoted
-  // from this file are marked in it, their comments in its margin.
+  // from this file are marked in it, their comments in its margin. Markdown notes are quoted from the editor or from
+  // the rendered notes, whose selection is mapped back to the lines of the source.
   const quoteChat = useRouteValue(assistantChat)
   const { quotes: chatQuotes, editing: chatEditing, setQuotes, setEditing: setQuoteEditing } = useDraftQuotes(quoteChat ?? null)
-  const quotable = quoteChat != null && !snapshot && (file?.kind === 'text' || file?.kind === 'markdown' && editing)
+  const quotable = quoteChat != null && !snapshot && (file?.kind === 'text' || file?.kind === 'markdown')
+  const rendered = file?.kind === 'markdown' && !editing
+  const draftNow = useRef(draft)
+  draftNow.current = draft
   const fileQuotes = useMemo(() => chatQuotes.filter((quote): quote is FileQuote => isFileQuote(quote) && quote.file === path), [chatQuotes, path])
   const editingHere = quotable && chatEditing && fileQuotes.includes(chatEditing as FileQuote) ? chatEditing : null
-  const quoteSource = useMemo(() => fileSource(path), [path])
-  const editorBox = useMemo(() => ({ get current() { return view.current?.querySelector<HTMLElement>('.code-editor') ?? null } }), [])
+  const quoteSource = useMemo(() => rendered ? notesSource(path, () => draftNow.current) : fileSource(path), [path, rendered])
+  const editorBox = useMemo(() => ({ get current() { return view.current?.querySelector<HTMLElement>('.code-editor, .notes-host') ?? null } }), [])
   const draftLines = useMemo(() => fileLines(draft), [draft])
   const quoting = quotable && <ReplySelection root={editorBox} enabled source={quoteSource} sendable={!!quoteChat} editing={editingHere}
     onQuote={(quote) => setQuotes((now) => [...now, quote])}
     onEdit={(quote, changed) => setQuotes((now) => changed ? now.map((item) => item === quote ? changed : item) : now.filter((item) => item !== quote))}
     onEditEnd={() => setQuoteEditing(null)}
     onSend={(quote, text) => window.dispatchEvent(new CustomEvent<QuoteSend>(QUOTE_SEND, { detail: { chat: quoteChat!, quote, text } }))} />
-  const quoteMargin = quotable ? <QuoteMargin lines={draftLines} quotes={fileQuotes} editing={editingHere} onOpen={setQuoteEditing} /> : undefined
+  const quoteMargin = quotable ? <QuoteMargin lines={draftLines} quotes={fileQuotes} editing={editingHere} onOpen={setQuoteEditing}
+    measure={rendered ? notesMeasure : undefined} /> : undefined
   // A new viewer of notes just asked about shows the block asked about where it was (not the top of the notes).
   useLayoutEffect(() => {
     const place = notesPlaces.get(path)
@@ -736,8 +741,9 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
           : <NotesDocument text={draft} onEdit={(line) => { setCaret({ line }); setEditing(true) }} onToggle={tick}
               cell={cell} onCell={file.editable ? (block, line) => setCell({ start: block.start, end: block.end, caret: line }) : undefined}
               onCellText={editCell} onCellClose={leaveCell}
-              onAsk={notesPath ? ask : undefined} asked={asked}
-              onDismiss={(id) => updateAsked(path, (list) => list.filter((item) => item.id !== id))} />)}
+              onAsk={notesPath && !quotable ? ask : undefined} asked={asked}
+              onDismiss={(id) => updateAsked(path, (list) => list.filter((item) => item.id !== id))}
+              overlay={quoteMargin} margin={!!quoteMargin} />)}
         {file?.kind === 'text' && <CodeEditor name={file.name} value={draft} onChange={setDraft} lines={lines} errorLines={errorLines}
           onSyncClick={file.pair ? (line) => void toPdf(line) : undefined} overlay={quoteMargin} margin={!!quoteMargin} />}
         {quoting}

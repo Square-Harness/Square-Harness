@@ -20,7 +20,7 @@ export const EditorMargin = createContext<MarginMode>(null)
 const WIDE_FROM = 760
 
 /** The margin an editor box of this width has, measured as it is resized. */
-function useMarginMode(box: RefObject<HTMLDivElement | null>, enabled: boolean): MarginMode {
+export function useMarginMode(box: RefObject<HTMLDivElement | null>, enabled: boolean): MarginMode {
   const [wide, setWide] = useState(false)
   useLayoutEffect(() => {
     const element = box.current
