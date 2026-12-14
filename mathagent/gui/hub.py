@@ -136,6 +136,43 @@ class _ChatWorkerHost:
         project_id = store.load_chat(self.root, self.chat_id).get('project_id')
         return projects.read_project(self.root, project_id)['folder'] if project_id else ''
 
+    def drawings(self, children):
+        """The drawings that tikz runs made beside a write-up (Orchestrator._plan_drawings), by the id of the child that
+        drew each: {child: {'text': the drawing's file}}, or {child: {'error': why it was not made}} for a run that
+        ended without its file and for a child that has no run. Waits while any of them is open (queued, running or
+        paused), on its run's end, until this worker is paused or stopped (KeyboardInterrupt)."""
+        children = set(children)
+        while True:
+            chat = store.load_chat(self.root, self.chat_id)
+            found = {}
+            for record in sorted(store.run_records(chat).values(), key=lambda r: store._rid_number(r.get('id'))):
+                if (record.get('origin') or {}).get('child') in children:
+                    found[record['origin']['child']] = record  # the latest run of each child
+            waiting = [r for r in found.values() if r.get('state') not in runs.FINAL]
+            if not waiting:
+                break
+            carrier = self.hub.runs.carriers(self.chat_id).get(waiting[0]['id'])
+            done = getattr(carrier, 'done', None)
+            if done is not None:
+                while not done.wait(0.25):
+                    if self.cancel.is_set() or self.hub._closing:
+                        raise KeyboardInterrupt
+            elif self.cancel.wait(2) or self.hub._closing:
+                raise KeyboardInterrupt  # a paused run has no carrier: its record is read again
+        received = {}
+        for child in children:
+            record = found.get(child)
+            value = (record or {}).get('value') or {}
+            if record is None:
+                received[child] = {'error': 'The drawing was not started.'}
+            elif record.get('state') == 'finished' and value.get('document'):
+                data = revisions.blob(self.root, self.chat_id, str(uuid.UUID(child.removeprefix('child_'))), 'after')
+                received[child] = ({'text': data.decode('utf-8')} if data is not None
+                                   else {'error': 'The saved drawing could not be read.'})
+            else:
+                received[child] = {'error': (record.get('result') or {}).get('outcome') or f'Its run {record["state"]}.'}
+        return received
+
     def writeup_inputs(self, state, previous, material_files):
         root, chat = self.root, self.chat_id
         saved = store.load_chat(root, chat)

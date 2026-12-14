@@ -9,6 +9,8 @@ import math
 import re
 import zlib
 
+from . import tikz
+
 # Width and height in millimetres, portrait.
 PAPERS = {'a0': (841, 1189), 'a1': (594, 841), 'a2': (420, 594), 'a3': (297, 420),
           '36x48in': (914, 1219), '24x36in': (610, 914), '42x56in': (1067, 1422)}
@@ -151,8 +153,7 @@ PREAMBLE = r"""\documentclass{article}
 \usepackage{url}
 \IfFileExists{ragged2e.sty}{\usepackage{ragged2e}}{\newcommand{\RaggedRight}{\raggedright}}
 \usepackage{tikz}
-\usetikzlibrary{arrows.meta,calc}
-\usepackage[most]{tcolorbox}
+""" + tikz.DRAWING_PACKAGES + r"""\usepackage[most]{tcolorbox}
 \pagestyle{empty}
 %% The look (%(palette)s, %(template)s). Two colours: change them on the next two lines.
 \definecolor{accent}{RGB}{%(accent)s}
@@ -565,7 +566,7 @@ WRITING = (
     'setting, the shape of a function, a comparison that surprises, the plot of the computations); none is drawn to '
     'fill a block. Use the figures of the material where they show the point (attached images, and the figures of a '
     'PDF listed in pdf-figures.md, by file name), each once, with \\includegraphics[width=\\linewidth]{file} (or '
-    'width=0.8\\linewidth for a tall one), and draw the others with TikZ, following the DRAWING RULES at the end. A '
+    'width=0.8\\linewidth for a tall one), and make the others as the DRAWINGS paragraph at the end says. A '
     'picture has a caption of one line that says what to see in it (\\begin{figure} ... \\caption{...} '
     '\\end{figure}, which does not float here; no \\label), never "Figure of ...".\n'
     'COLOUR. Colour carries meaning, the same over the whole poster, and never covers a whole formula or more than '
@@ -582,18 +583,13 @@ WRITING = (
     'bibliography, no \\newpage, no multicols, no columns of your own around the blocks, no \\vspace or \\vfill to '
     'fill a block. Number no formula and refer to nothing by a number: a block that needs an earlier formula shows '
     'it again. ')
-DRAWING = ('\nDRAWING RULES. A drawing on the poster is drawn as the TikZ skill draws a figure for a paper, by its rules '
-           'below, with these differences: it is a tikzpicture inside its block (no standalone file, no '
-           '\\documentclass, no \\usepackage); it is drawn at the size of a figure in a paper (about 6 to 9 cm wide in '
-           'TikZ\'s own units) and scaled to its place by \\posterdrawing{...} around the tikzpicture '
-           '(\\posterdrawing[0.6]{...} for one that should take 0.6 of the width), so that its lines and its labels '
-           'grow with it: inside \\posterdrawing the type has the sizes of a paper (\\normalsize is 10pt), so a '
-           'label is written at the size it would have in the paper (\\small or \\normalsize, never \\Large) and '
-           'lines have the thickness `thick` or `very thick`; a drawing much narrower than 6 cm is not enlarged to '
-           'the whole width, since its labels would outgrow the text; one colour besides black and gray, the accent colour (`accent`), '
-           'may mark the object the block is about, and `alertcolour` the one thing to notice; its labels are placed '
-           'where they touch nothing else. TikZ is loaded with arrows.meta and calc: any other library is loaded by a '
-           '\\usetikzlibrary{...} line just before the picture that needs it.\n')
+DRAWING = ('\nDRAWINGS. Draw each picture with TikZ, as a tikzpicture inside its block (no standalone file, no '
+           '\\documentclass, no \\usepackage, no \\usetikzlibrary), by the TikZ skill\'s rules below for a drawing on '
+           'a poster, scaled to its place by \\posterdrawing{...} around the tikzpicture (\\posterdrawing[0.6]{...} for '
+           'one that should take 0.6 of the width): inside \\posterdrawing the type has the sizes of a paper '
+           '(\\normalsize is 10pt), and a drawing much narrower than 6 cm is not enlarged to the whole width, since its '
+           'labels would outgrow the text. TikZ is loaded with tikz-cd, pgfplots and the libraries '
+           + ', '.join(tikz.DRAWING_LIBRARIES) + '.\n')
 CITATIONS = ('Do not use \\cite and write no bibliography. Cite a work by a mark [n] in the text, and list the works '
              'cited in the last block (headed References, or its word in the document\'s language) in \\small, each a '
              'paragraph of its own (a blank line between two): [n] Authors, short title, journal or identifier, year, as the material gives them. Number them in '
@@ -623,7 +619,7 @@ BALANCE = ('This research poster is compiled, and its blocks do not fill its pag
            'A poster is looked at before it is read. To take room away, cut text before pictures: a visitor reads '
            'few words. To fill room, a picture first: a drawing already there made larger '
            '(\\posterdrawing[0.95]{...}), a figure of the material that the poster does not show yet, or a drawing '
-           'of what a statement says (the DRAWING RULES of the poster hold: TikZ inside \\posterdrawing, each thing '
+           'of what a statement says (the DRAWINGS paragraph of the poster holds: TikZ inside \\posterdrawing, each thing '
            'labelled once, no label over a line); a statement only for what a picture cannot give and the material '
            'says (the hypothesis that a statement shortened, the special case or the example of the paper, a '
            'consequence it draws; the material follows the poster when a column is to be completed). Nothing that '

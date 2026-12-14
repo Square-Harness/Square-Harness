@@ -13,6 +13,15 @@
   attached paper (a PDF or a `.tex` file), the Assistant has the paper read first, shows the plan of the poster
   (title, main block, blocks and pictures) and writes it once you agree: **Yes, write the poster**, or an answer
   in your own words.
+- **Drawings of slides and posters by the TikZ worker.** Once you accept the design of a talk or the plan of a
+  poster, each drawing it specifies is made by a TikZ worker of its own (its own card and file), all at the same
+  time as the write-up, which pastes each one where the design puts it. The figures of the document stay the
+  document's own, placed by the writer, never redrawn. The plan says what each drawn thing is (a sample path of
+  the process, the graph of a function of the paper), and each worker gets the text of its frame or block, so that
+  a Brownian path is not drawn as a billiard. Before, the writer drew every picture
+  itself in the same call as the text. A drawing that could not be made shows as a framed box with its name. The
+  slides and the poster load the TikZ libraries their drawings may use (a library loaded inside one frame was lost
+  to the next frame).
 - **Reply** to a passage of the Assistant's replies: select it and a Reply button appears. In its bubble, Enter
   adds the passage, with a comment if you wrote one, to the message box (several passages can go with one message);
   Ctrl/⌘+Enter sends your words at once as a reply to it. Formulas are quoted as their TeX. The Assistant, the

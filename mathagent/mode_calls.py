@@ -441,6 +441,7 @@ class ModeOrchestrator(Orchestrator):
         question is written from the manuscript's title, abstract and introduction, in public words. Without
         online search, or when the request excludes it, the review starts alone and the reply says why no
         position follows. Decided once per turn, before the review starts: an interruption decides again."""
+        super()._plan_pending()
         state = self.state
         delegates = [p for p in state['pending_calls'] if p['call']['function']['name'] == 'delegate'
                      and isinstance(p['call']['function']['arguments'], dict)]
@@ -517,7 +518,7 @@ class ModeOrchestrator(Orchestrator):
         review = next((c for c in reversed(state['children']) if c['action']['mode'] in REVIEW_MODES), None)
         if review is None or review['status'] != 'complete':
             return None
-        companion = next((c for c in state['children'] if c.get('companion')), None)
+        companion = next((c for c in state['children'] if c.get('companion') == 'review'), None)
         decision = state.get('proof_routing') or {}
         whole_turn = (state.get('required_mode') in REVIEW_MODES or state.get('automatic_source_mode') in REVIEW_MODES
                       or (decision.get('route') == 'workers' and len(decision.get('tasks') or []) == 1

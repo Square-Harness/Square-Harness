@@ -2808,6 +2808,51 @@ that the plan in the material describes. The card of the reading carries
 poster**. From the terminal, or with a selected `@writeup`, there is no plan
 step: the request goes to Write-up directly.
 
+The drawings of an accepted design are made by tikz workers beside the
+write-up, not by the writer. Before the batch of the write-up runs,
+`Orchestrator._plan_drawings` (called by `_plan_pending`, which
+`ModeOrchestrator._plan_pending` extends) asks the model once to list every
+picture of the design (`_list_drawings`, `DRAWINGS_LISTED`: its `source`,
+where it goes, what it shows and its `context`, the point and text of its frame
+or block and what the design says of the objects drawn; its output allowance is
+the design's own length). The worker's request joins what it shows, its
+context and its place: the worker draws from these words, so the plan's brief
+(`SLIDES_BRIEF`, `POSTER_BRIEF`) asks for each drawing what each drawn thing
+is, as the document's object, and the property the picture must show, before
+its shapes and labels (a path described only as "reflecting at the wall" was
+drawn as a billiard path, not a Brownian one). A figure of the material, and a plot of measured or simulated data,
+has `source` "material": the writer places it, since a worker that reads the
+document as text would invent it. For each "drawing" the hook puts a
+delegate with mode `tikz` before the write-up in the same batch
+and the same assistant message. Their mark is `{'step': 'draw', 'id': 'd1',
+'request': the user's words}` (`TALK_DRAW`); `_child` gives each drawing the
+write-up's request as its query and `companion: 'drawing'`, so that the batch
+wakes the chain once (`conversation._batch_open`), and adds to the
+write-up's mark the list of drawings with the child that draws each. The list
+is kept in the chain's `drawings` under the write-up's call id: it is decided
+once. A drawing's worker gets the skill's sections for a presentation
+(`tikz.instructions(place)`: the rules of a figure, `On a slide or a poster`
+and `A drawing for slides or a poster`, then `tikz.DRAWING_PACKAGES`), answers
+with the picture alone, and `tikz.take_drawing` puts it in
+`tikz.DRAWING_PREAMBLE`, which the Document worker compiles and saves as
+usual (its result tells the Assistant not to describe it). The writer is told
+the drawings (`writeup.planned_drawings`) and writes `\drawing{d1}` where one
+goes (`\posterdrawing{\drawing{d1}}` on a poster). The first assembly waits
+for them (`WriteupRunner._paste_drawings`, through `receive_drawings`, which
+the worker sets to `_ChatWorkerHost.drawings`: the drawings' runs, found by
+their child, until each has ended; pause or stop interrupts the wait), then
+pastes the body of each drawing's saved file (`tikz.picture`, from its
+revision record) in place of its `\drawing{id}`, once, in the state's body.
+A drawing that was not made keeps `\drawing{id}`, which `MISSING_DRAWING`
+draws as a framed box with its id, and fails gate G4; a drawing made and not
+placed is reported (`_drawing_notes`). Both presentations load
+`tikz.DRAWING_PACKAGES` in their preamble and their drawings load nothing: a
+frame is a group, and a library loaded inside one frame is lost to the next.
+In a frame, a `tikzcd` needs `ampersand replacement=\&` and a drawing cannot
+contain `#`. With no design (an explicit `@writeup`), or when the list cannot
+be made, the writer draws the pictures itself (`SLIDES_DRAWING`,
+`poster.DRAWING`, then `tikz.drawing_rules()`).
+
 Literature review screens candidates in batches and keeps half of its screening
 allowance, in equal parts, for the papers each citation round discovers. A
 candidate that cites a paper on the topic itself, or that such a paper cites,

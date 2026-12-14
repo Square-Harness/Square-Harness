@@ -27,7 +27,7 @@ from .prompts import MODES
 from .model_limits import input_limit as model_input_limit, output_limit, is_ds4, HOSTED_DS4, ProviderChanged
 from .numerics import SandboxUnavailable
 from .numerics.executor import PROTOCOL_BYTES
-from .orchestrator import CUT_MARK, FINAL_PREDICT, POSTER, PROOF_OUTCOMES, TALK_WRITE, talk_kind, talk_step
+from .orchestrator import CUT_MARK, FINAL_PREDICT, POSTER, PROOF_OUTCOMES, TALK_DRAW, TALK_WRITE, talk_kind, talk_step
 from .proof import ProofRunner
 from .proof_support import complete_proof_evidence
 from .refcheck import EFFORTS as REFCHECK_EFFORTS, CheckRunner, nested_checker
@@ -462,7 +462,8 @@ def run_worker(host, parent, budget, action, child, save):
         name = documents.requested_name(context['query'], action.get('output_name'))
         goal += documents.instructions(documents.valid_format(Path(name).suffix if name else action.get('format')))
     elif mode == 'tikz':
-        goal += tikz.instructions()
+        # A drawing of the slides or the poster written beside it, or a figure the user asked for.
+        goal += tikz.instructions(talk_kind(action) if talk_step(action) == TALK_DRAW else None)
     with state_lock:
         pending = [c for c in parent.state['children'] if c.get('status') != 'complete' and 'allocation' not in c]
         if pending:
@@ -946,6 +947,8 @@ def run_worker(host, parent, budget, action, child, save):
                           if issubclass(review_type, ReviewBase) else review_type(agent, emit))
             runner.cancel = host.cancel
             runner.sandbox = getattr(host, 'sandbox', None)  # the Review's referees compute in it (policy "review")
+            if mode == 'writeup':
+                runner.receive_drawings = host.drawings
             extra = 0
             operation, previous_markdown, binding = None, None, {}
             if mode == 'writeup':
@@ -997,6 +1000,10 @@ def run_worker(host, parent, budget, action, child, save):
                         kwargs['slides_requested'] = slides
                         kwargs['poster_requested'] = poster
                         kwargs['writeup_operation'] = operation
+                        # The drawings that tikz workers make beside it (Orchestrator._plan_drawings), and how it gets
+                        # them when it assembles (the run's host).
+                        talk = action.get('talk')
+                        kwargs['drawings'] = (talk.get('drawings') or []) if presented and isinstance(talk, dict) else []
                     kwargs['template_files'] = templates
                     kwargs['source_files'] = [f for f in selected_files if f not in templates]
                     kwargs['explain_templates'] = any(f.lower().endswith('.tex') for f in templates)
@@ -1245,7 +1252,8 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
         truncated = agent.last_stats.get('done_reason') == 'length'
         if agent.last_stop_reason and not truncated:
             raise ValueError(agent.last_stop_reason)
-        text, fmt = (tikz.take_figure(answer), 'tex') if figure else documents.take_document(answer, fmt)
+        text, fmt = (((tikz.take_drawing if talk_step(action) == TALK_DRAW else tikz.take_figure)(answer), 'tex')
+                     if figure else documents.take_document(answer, fmt))
         if not text.strip():
             raise ValueError('The worker returned no figure' if figure else 'The worker returned no document')
         if fmt == 'csv':
@@ -1362,7 +1370,12 @@ def _publish_document(root, host, child, record, state_lock, save):
     lines = text.count('\n')
     saved = outputs['document'] + (' and ' + outputs['pdf'] if 'pdf' in outputs else '')
     outcome = 'Saved ' + saved + '.' + (' ' + warnings[-1] if warnings else '')
-    if (child.get('action') or {}).get('mode') == 'tikz':
+    if talk_step(child.get('action')) == TALK_DRAW:
+        answer = (f'The drawing {child["action"]["talk"]["id"]} is saved as {saved} ({lines} lines of TikZ), and the '
+                  f'write-up started with it pastes it into the {talk_kind(child["action"])}. The user sees it on its '
+                  'card. ' + ' '.join(warnings) + ' The reply is about the write-up: do not describe this drawing. What '
+                  'it contains:\n' + tikz.outline(text))
+    elif (child.get('action') or {}).get('mode') == 'tikz':
         answer = (f'The figure is saved as {saved} ({lines} lines of TikZ). The user sees it with this result and can '
                   'open it. ' + ' '.join(warnings) + ' Reply in one or two sentences: what the figure shows and where '
                   'it is saved; never repeat its code. What it contains:\n' + tikz.outline(text))

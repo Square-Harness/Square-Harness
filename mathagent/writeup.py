@@ -43,6 +43,7 @@ from .format_request import can_recover_previous_markdown, conversion_source, pa
 from .ledger import _atomic_write, _bytes, _directory, _now, _regular
 from . import texcheck
 from . import poster
+from . import tikz
 from .texcheck import POSITIONAL as _POSITIONAL
 from .research import PINNED_SOURCE_BYTES, ResearchBudget, ResearchRunner, _job_directory, _read_state, remaining_limit
 from .style import (_group, annotated, definition_body, departure_line, environment_definitions, grouped,
@@ -1336,8 +1337,8 @@ SLIDES_WRITING = (
     'colour where the text or a formula names it.\n'
     'PICTURES. A picture shows what words cannot (the geometry of the setting, the shape of a function, a comparison '
     'that surprises); none is drawn to fill a frame, and a frame for which the storyboard plans no picture gets none. '
-    'Draw exactly the picture the storyboard specifies, with TikZ: the shapes, the shading, the labels and the arrows '
-    'it names, following the DRAWING RULES at the end, large: it fills its column or the width of the frame. Its '
+    'Make exactly the picture the storyboard specifies (the shapes, the shading, the labels and the arrows it names) '
+    'as the DRAWINGS paragraph at the end says, large: it fills its column or the width of the frame. Its '
     'labels touch neither each other nor the lines, each thing is labelled once, and the labels are the words and '
     'symbols of the frame\'s text. A plot is the graph of the function it is labelled with, drawn from its formula, '
     'or it is not drawn. The picture of the setting may come back on a later frame, the same drawing with what that '
@@ -1353,27 +1354,54 @@ SLIDES_WRITING = (
     'Write no bibliography frame and no outline frame. Overlays (\\pause, <1->) only where the request asks for them. '
     'Number no formula and refer to no frame, result or formula by a number: a frame that needs an earlier one shows '
     'it again. ')
-# How the drawings of a presentation are made: the @tikz skill's own rules (one place for them), with what differs on a
-# slide. The preamble of the slides loads TikZ with the two libraries the skill's figures use.
-SLIDES_DRAWING = ('\nDRAWING RULES. A drawing on a slide is drawn as the TikZ skill draws a figure for a paper, by its rules '
-                  'below, with these differences: it is a tikzpicture inside its frame (no standalone file, no '
-                  '\\documentclass, no \\usepackage); it fills its place on the slide (beside the text, about 6.5 cm wide '
-                  'and 4 to 5 cm high; alone on the frame, up to 12 cm wide); one colour besides black and '
-                  'gray, the accent colour (`accent`), may mark the object the frame is about; its labels are at the '
-                  'text size of the slide and placed where they touch nothing else. TikZ is loaded with arrows.meta and calc: any other library is loaded by a '
-                  '\\usetikzlibrary{...} line just before the picture that needs it.\n')
+# How the writer of a presentation draws its pictures when no drawing was planned for other workers (a talk or a
+# poster written without a design): the @tikz skill's own rules (one place for them, with what differs on a slide or a
+# poster). The preamble loads TikZ with everything the rules allow: a library loaded inside a frame is lost to the next.
+SLIDES_DRAWING = ('\nDRAWINGS. Draw each picture with TikZ, as a tikzpicture inside its frame (no standalone file, no '
+                  '\\documentclass, no \\usepackage, no \\usetikzlibrary), by the TikZ skill\'s rules below for a drawing '
+                  'on a slide. TikZ is loaded with tikz-cd, pgfplots and the libraries ' + ', '.join(tikz.DRAWING_LIBRARIES)
+                  + '. A frame is read as an argument: a tikzcd takes the option ampersand replacement=\\& and separates '
+                  'its cells with \\&, and a drawing contains no # (no style with a parameter).\n')
+# The drawings planned by the design of a talk or the plan of a poster are drawn by @tikz workers that the controller
+# starts beside this write-up (Orchestrator._plan_drawings): the writer places each one, and the assembly pastes it.
+PLANNED_DRAWINGS = ('\nDRAWINGS. The drawings listed below, which the %(plan)s specifies, are drawn at the same time by '
+                    'other workers, one each, and each is pasted where you place it before the %(document)s is '
+                    'compiled. Draw no picture yourself. Where the %(plan)s puts one of these drawings, %(place)s; lay '
+                    'out what is around it as the %(plan)s says. A picture of the %(plan)s that is not in this list '
+                    'is a figure of the material, or there is none.\nThe drawings:\n')
+PLACE_DRAWING = {
+    'slides': 'write \\drawing{its identifier} on a line of its own, in a place of the size given with it (a column '
+              'beside the text, or the width of the frame)',
+    'poster': 'write \\posterdrawing{\\drawing{its identifier}}, or \\posterdrawing[0.6]{\\drawing{its identifier}} '
+              'for one that should take 0.6 of the width (each drawing is made at the size of a figure in a paper, '
+              'and \\posterdrawing scales it to its place)'}
+# A drawing that its worker did not make keeps its place: a framed box with its identifier, so that the gap shows.
+MISSING_DRAWING = ('% A drawing that was not made: a framed box with its identifier.\n'
+                   '\\providecommand{\\drawing}[1]{\\fbox{\\parbox[c][3em][c]{.4\\linewidth}{\\centering\\ttfamily #1}}}')
 
 
-def poster_drawing():
-    """What the writer of a poster is told about its drawings: poster.DRAWING, then the @tikz skill's rules."""
-    from . import tikz
+def planned_drawings(drawings, kind):
+    """What the writer of a presentation is told about the drawings other workers make for it, for `kind`: 'slides'
+    or 'poster'."""
+    plan, document = ('storyboard', 'presentation') if kind == 'slides' else ('plan', 'poster')
+    return (PLANNED_DRAWINGS % {'plan': plan, 'document': document, 'place': PLACE_DRAWING[kind]}
+            + ''.join(f'- {d["id"]} ({d["where"]}): {d["draw"]}\n' for d in drawings))
+
+
+def poster_drawing(drawings=()):
+    """What the writer of a poster is told about its drawings: where to place those other workers draw
+    (planned_drawings), or, when none was planned, poster.DRAWING, then the @tikz skill's rules."""
+    if drawings:
+        return planned_drawings(drawings, 'poster')
     rules = tikz.drawing_rules()
     return poster.DRAWING + rules + '\n' if rules else ''
 
 
-def slides_drawing():
-    """What the writer of a presentation is told about its drawings: SLIDES_DRAWING, then the @tikz skill's rules."""
-    from . import tikz
+def slides_drawing(drawings=()):
+    """What the writer of a presentation is told about its drawings: where to place those other workers draw
+    (planned_drawings), or, when none was planned, SLIDES_DRAWING, then the @tikz skill's rules."""
+    if drawings:
+        return planned_drawings(drawings, 'slides')
     rules = tikz.drawing_rules()
     return SLIDES_DRAWING + rules + '\n' if rules else ''
 
@@ -1488,10 +1516,9 @@ BEAMER_COMMANDS = r"""% \key{...}: a key term, in the accent colour. \logoplaceh
 \providecommand{\logoplaceholder}[1][logo]{\fbox{\parbox[c][0.9cm][c]{2.3cm}{\centering\scriptsize #1}}}
 % pointbox: a statement or a formula set apart in a tinted box, without a title bar.
 \ifdefined\pointbox\else\newenvironment{pointbox}{\begin{beamercolorbox}[wd=\dimexpr\linewidth-2.4ex\relax,sep=1.2ex]{block body}}{\end{beamercolorbox}}\fi
-% Drawings: TikZ with the libraries the drawing rules use.
+% Drawings: TikZ with the packages and libraries the drawing rules allow (loaded here: a frame is a group).
 \usepackage{tikz}
-\usetikzlibrary{arrows.meta,calc}
-% \fitpicture{...}: a drawing kept within the width of its column and half the height of the slide.
+""" + tikz.DRAWING_PACKAGES + r"""% \fitpicture{...}: a drawing kept within the width of its column and half the height of the slide.
 \newsavebox{\fitbox}
 \providecommand{\fitpicture}[1]{\sbox{\fitbox}{#1}\ifdim\wd\fitbox>\linewidth\sbox{\fitbox}{\resizebox{\linewidth}{!}{\usebox{\fitbox}}}\fi\ifdim\dimexpr\ht\fitbox+\dp\fitbox\relax>0.5\textheight\sbox{\fitbox}{\resizebox{!}{0.5\textheight}{\usebox{\fitbox}}}\fi\usebox{\fitbox}}"""
 
@@ -3369,6 +3396,9 @@ class WriteupRunner(ResearchRunner):
         super().__init__(agent, emit)
         self.styles_root = Path(styles_root or agent.workspace.root)
         self._repairing = False
+        # receive_drawings(children): the drawings that @tikz workers made beside this write-up, by the id of the child
+        # that drew each ({child: {'text': its file}} or {child: {'error': why it was not made}}); set by the worker.
+        self.receive_drawings = None
 
     def _check_time(self):
         """A written document is always assembled, compiled, checked and offered, even when time ran out while
@@ -3398,8 +3428,14 @@ class WriteupRunner(ResearchRunner):
     def start(self, goal, *, template_files=(), template_texts=(), notes='', output='', source_files=(),
               conversation='', variant=None, scoped=False, deliver='folder', style_choice=None, attached_files=None,
               explain_templates=False, experiment_ids=(), reference_records=(), previous_markdown=None, waive_needs=False, ask_review=False,
-              append_requested=None, slides_requested=None, poster_requested=None, writeup_operation=None, **budgets):
+              append_requested=None, slides_requested=None, poster_requested=None, writeup_operation=None, drawings=(),
+              **budgets):
         self._writeup_operation = writeup_operation
+        # drawings: those the design of a talk or the plan of a poster specifies, which @tikz workers started beside
+        # this write-up draw ({'id', 'where', 'draw', 'call', 'child'}: the call that started its worker and the child
+        # that draws it, None when that call was refused); the writer places them, the assembly pastes them
+        # (_paste_drawings).
+        self._drawings = [dict(d) for d in drawings]
         if writeup_operation is not None:
             append_requested = writeup_operation == 'append'
         # A standalone writer has no routing call. Its existing outline can choose
@@ -3688,6 +3724,7 @@ class WriteupRunner(ResearchRunner):
                 'attached_files': self._attached_files, 'append_requested': self._append_requested,
                 'writeup_operation': self._writeup_operation,
                 'slides_requested': self._slides_requested, 'poster_requested': self._poster_requested,
+                'drawings': self._drawings,
                 'inline_material': bool(self._inline_material),
                 'deliver': self._deliver, 'request_macros': self._request_macros,
                 'request_environments': self._request_environments, 'style_choice': self._style_choice,
@@ -5090,8 +5127,11 @@ class WriteupRunner(ResearchRunner):
                     'is unclear or incomplete, keep what it says and add a comment % TODO: ... describing the gap.')
         language = self.state['outline']['language'].capitalize()
         source = "the skeleton's connections" if self.state.get('skeleton') else "the outline's storyline and thread lines"
-        linking = ('' if self.state['outline']['kind'] in ('exam', 'exercise_sheet') else SLIDES_WRITING + slides_drawing() if self._slides() else
-                   poster.WRITING + poster_drawing() if self._poster() else
+        # The drawings made beside this write-up are placed while they are drawn; once pasted, they are text that a
+        # later rewrite (look, balance) edits by the drawing rules.
+        placing = [d for d in self.state.get('drawings') or [] if 'code' not in d and 'missing' not in d]
+        linking = ('' if self.state['outline']['kind'] in ('exam', 'exercise_sheet') else SLIDES_WRITING + slides_drawing(placing) if self._slides() else
+                   poster.WRITING + poster_drawing(placing) if self._poster() else
                    f'The sentences that link, motivate and comment are yours to write; they state no new mathematical fact. '
                    f'Linking sentences come from {source}. Where a result uses an earlier one, cite it at the place of use; '
                    'where it is used later, say so once. Where no connection is given, write none: no sentence exists '
@@ -5806,6 +5846,7 @@ class WriteupRunner(ResearchRunner):
             for key in ('repair_done', 'repair_whole', 'repair_rounds', 'repair_signature', 'accents_asked'):
                 self.state.pop(key, None)
         self.state['body'] = self._portable_material(self.state['body'])
+        self._paste_drawings()
         if source := self._append_source():
             self._assemble_append(source)
             return
@@ -5890,6 +5931,30 @@ class WriteupRunner(ResearchRunner):
         document = before + preamble + addition + '\n\n' + head + self.state['block'] + '\n'
         self.state['body_line'] = document.count('\n') + 1
         self.state['document'] = self.state['draft'] = document + body + '\n' + closing + '\n\\end{document}\n'
+
+    def _paste_drawings(self):
+        """The drawings that @tikz workers made beside this write-up (start's `drawings`), each pasted in place of the
+        \\drawing{id} the writer wrote for it. The first assembly waits for them; a drawing that was not made keeps
+        its \\drawing{id}, which MISSING_DRAWING frames, and both it and a drawing the writer did not place are
+        reported (_points_to_check)."""
+        drawings = self.state.get('drawings') or []
+        waiting = [d for d in drawings if 'code' not in d and 'missing' not in d]
+        if waiting:
+            self.emit('notice', 'Waiting for the drawings')
+            started = [d['child'] for d in waiting if d.get('child')]
+            received = self.receive_drawings(started) if self.receive_drawings and started else {}
+            for drawing in waiting:
+                got = received.get(drawing.get('child')) or {}
+                if got.get('text'):
+                    drawing['code'] = tikz.picture(got['text'])
+                else:
+                    drawing['missing'] = got.get('error') or 'The drawing was not made.'
+            self._save()
+        for drawing in drawings:
+            placeholder = '\\drawing{' + drawing['id'] + '}'
+            if 'code' in drawing and placeholder in self.state['body']:
+                self.state['body'] = self.state['body'].replace(placeholder, drawing['code'])
+                drawing['placed'] = True
 
     def _assemble_append(self, source):
         """Insert the editable addition before the pinned manuscript's closing command on every build."""
@@ -6324,6 +6389,8 @@ class WriteupRunner(ResearchRunner):
             self.state['missing_figures'] = missing
             if missing:
                 lines.append(MISSING_FIGURES)
+        if '\\drawing{' in text:
+            lines.append(MISSING_DRAWING)
         return ('\n' + '\n'.join(lines)) if lines else ''
 
     def _points_to_check(self, body):
@@ -6366,7 +6433,24 @@ class WriteupRunner(ResearchRunner):
             points.append(note)
             if note not in self.state['warnings']:
                 self.state['warnings'].append(note)
+        for note in self._drawing_notes(body):
+            points.append(note)
+            if note not in self.state['warnings']:
+                self.state['warnings'].append(note)
         return todo_comments(body), points + self._finding_points()
+
+    def _drawing_notes(self, body):
+        """What the author must know of the drawings made beside this write-up: those not made (a framed placeholder
+        in the PDF), and those made but not placed by the writer (saved as their own files only)."""
+        text, notes = _uncommented(body), []
+        for drawing in self.state.get('drawings') or []:
+            if 'missing' in drawing and '\\drawing{' + drawing['id'] + '}' in text:
+                notes.append(f'Drawing {drawing["id"]} ({drawing["draw"]}) was not made, and a placeholder holds its place: '
+                             + drawing['missing'])
+            elif 'code' in drawing and not drawing.get('placed'):
+                notes.append(f'Drawing {drawing["id"]} ({drawing["draw"]}) was made, saved as its own file, and not '
+                             'placed in the text.')
+        return notes
 
     def _checks_block(self, body):
         """The notice at the top of a draft: comments alone are invisible in the PDF. It only counts, in the document's
@@ -7291,6 +7375,8 @@ class WriteupRunner(ResearchRunner):
             fail('G4', 'time ran out; the text is incomplete')
         if s.get('missing_figures'):
             fail('G4', 'figures are missing (placeholders in the PDF)')
+        if '\\drawing{' in _uncommented(s.get('body') or ''):
+            fail('G4', 'drawings are missing (placeholders in the PDF)')
         if missing := self._missing_pieces():
             fail('G4', 'the material lacks what the document needs: ' + '; '.join(missing))
         model = review['issues'] if review else []
