@@ -38,7 +38,7 @@ from .model_limits import is_ds4
 from .numerics.artifacts import ExperimentStore
 from .research import ResearchBudget, usable_completion
 from .review import PIPELINES, PaperReviewRunner, _clip, _fold, _int, _lines_text, degenerate
-from .review_position import COPIED_WORDS, _words as _public_words
+from .review_position import COPIED_WORDS, _privacy_words as _public_words
 
 PIPELINE = 'review-v4'
 LEAD_ROUNDS, CO_ROUNDS, JUDGE_ROUNDS = 40, 15, 3
@@ -344,7 +344,8 @@ TOOL_SCHEMAS = {
     'list_results': _schema('list_results', 'The results of the paper with their lines, the direction that checks '
                             'each proof and its status, or your assigned internal citations. Follow the returned cursor.',
                             {'part': {'type': 'string', 'enum': ['results', 'uses']}, 'start_line': I, 'start_column': I}),
-    'python': _schema('python', 'Run a Python 3.12 script in an isolated sandbox (NumPy, SciPy, SymPy, mpmath; no '
+    'python': _schema('python', 'Run a Python 3.12 script in an isolated sandbox (NumPy, SciPy, SymPy, mpmath, pandas, '
+                      'scikit-learn, NetworkX, scikit-fem; no '
                       'network, no files). Print what you need. Returns stdout, errors and an experiment_id to cite '
                       'in report_issue.', {'code': S, 'purpose': S, 'seed': I}, ['code', 'purpose']),
     'read_experiment': _schema('read_experiment', 'Read more of a saved sandbox run.',

@@ -110,6 +110,62 @@
   structured notes: one block per idea, task lists for things to check off, fenced code. A worker that changes a file
   (a revision too) now makes an open viewer load it again. New frontend dependencies declared: `unified` 11.0.5 and
   `remark-parse` 11.0.0, already bundled through react-markdown.
+- Start sandboxed calculations needed for a requested result automatically.
+  Keep proposals for optional follow-ups. A clear request to attempt an
+  open problem can start Proof directly.
+- Let workers use available evidence and report gaps while keeping strict
+  prerequisites for work that needs successful verification. Preserve
+  retrieved data through scheduling, approval and saved results.
+- Render supplied values in chat, show only meaningful start choices and
+  retry interrupted private routing decisions within the original budget.
+- Fit routing instructions to smaller contexts, preserve literal examples
+  in answers and carry source permissions into direct and resumed work.
+- Let readers reopen long evidence and drafts. Check the requested proof,
+  distinguish program illustrations from claims about runs, and review
+  individual language corrections in context.
+- Preserve distinct publications, cited passages, checked tables and later
+  corrections. Flag incomplete reviews and synthesis explicitly.
+- Keep required inputs attached to their sections and make more figures
+  from selected PDFs available to the writer. Continue long documents
+  and TikZ output within the existing file and job allowances.
+- Allow larger editable workbooks, inspect mixed native and scanned PDF
+  pages, page through form fields and prioritize explicit sandbox outputs.
+- Keep new messages eligible after memory-review failures and search
+  long conversations through the last message. Distinguish temporary
+  provider errors from explicit billing refusals.
+
+- Preserve line breaks, literal reasoning tags and escaped mathematics in
+  structured replies. Require exact text for file edits, including any
+  numbers at the start of a line.
+- Use the full request to distinguish jobs. Let investigations use complete
+  findings when they fit and flag decisions made with incomplete evidence.
+  Count mandatory reasoning against the provider and job allowances.
+- Keep distinct objections on the same proof line separate. An unrelated
+  edit can no longer clear a missing proof warning in a write-up.
+
+- Ask for a conversation title after the message excerpt so the model
+  is less likely to answer the original question in the sidebar.
+
+- Check permission for a Python run and its inputs separately. Keep independent
+  work available after a refusal or a completed worker. Open investigations
+  can follow up on new findings within the agreed scope and budget. The
+  conversation shows results separately even after the eighth task.
+- Preserve mathematical intervals in review comparisons. Check the passages
+  behind literature claims and reconsider dependent claims after a correction.
+  Reference checks can follow more leads and read longer passages.
+- Preserve uncertainty in Proof Check. Use the proof assessment and its
+  dependencies when evaluating new proofs. Keep short sections, requested
+  grading rules and backup slides. Continue visual checks through long decks.
+- Read long Word paragraphs and spreadsheet cells in full. Preserve literal
+  spreadsheet labels. Let long text use the available model context while
+  keeping the input reservation and explicit spending limits.
+
+- Kimi uses low reasoning for the first text routing decision and simple proof
+  target checks. It keeps your selected reasoning level when resolving dependencies
+  that need closer inspection, correcting a plan, or doing the requested work.
+
+- Fixed a freeze during literature review when a source excerpt ends partway
+  through a TeX formula. The fix also applies to saved reviews on resume.
 - **Reply** to a passage of the Assistant's replies: select it and a Reply button appears. In its bubble, Enter
   adds the passage, with a comment if you wrote one, to the message box (several passages can go with one message);
   Ctrl/⌘+Enter sends your words at once as a reply to it. Formulas are quoted as their TeX. The Assistant, the
@@ -121,6 +177,8 @@
   conversation.
 - Squares that work at the same time turn together: a skill started later joins the others at the same point
   of their cycle.
+- The Python sandbox (Python Lab and the numerical checks) also has pandas, scikit-learn, NetworkX and scikit-fem.
+  It needs the version 4 image: run `python -m mathagent.numerics build` once.
 - Each requested file carries its own source of proof material and its own
   dependencies. A selected writer can prepare the same plan as ordinary chat.
 - Source selection and web restrictions follow the plan through worker starts
@@ -175,6 +233,36 @@
 - The Document worker's card says when it plans and when it writes the file, instead of showing the last file it
   looked at, and it no longer looks through the folder when the request gives it no file. The steps of a Revise
   worker are named (reading the file, changing it, checking it).
+- Ask the Assistant to review or debug code in chat. Use Revise for changes to existing files
+  and Document for new files. A supporting file stays read-only even when it contains code.
+  If a planned edit conflicts with that role, the Assistant checks the plan again or asks which file to change.
+- A mathematical review can check a proof in a program's documentation or in your
+  message. Supporting attachments stay available without displacing the main text.
+  The older `@detailed_review` command still selects Review.
+- **Attach files** lets you choose any file and explains a refused upload. The viewer and file workers
+  now handle more C++ files (`.cc`, `.cxx`, `.hh`, `.hxx`), FreeFEM (`.edp`, `.idp`) and build files
+  (`.mk`, `.cmake`, `.dockerfile`, `Makefile`, `GNUmakefile`, `Dockerfile`, `Containerfile`).
+  You can request a new file by one of these names. Numbered copies such as `Makefile-2` remain usable.
+- Revise tracks each refused edit separately. Correcting a different passage or stopping
+  midway leaves the original in place. Python and JSON revisions must pass
+  a syntax check before being saved. Document can try one repair of a new draft and keeps the first
+  draft with a warning if the repair fails. These checks do not run the program.
+- For a Python Lab computation planned in chat, a separate check compares the proposed run and its
+  inputs with your current request. The run keeps the exact wording of the approved
+  instruction. If permission is unclear, use the card to approve or dismiss the run.
+  Your next message expires an unapproved proposal. Independent work can continue while the card waits.
+  Approval keeps the original inputs and dependencies. Jobs that require the result still wait for it.
+- A successful revision that needed no changes can satisfy a later job. A missing or unreadable
+  result cannot count as a successful revision. The conversation can report a failed start and
+  continue with independent work.
+- **View changes** compares saved versions side by side in a wide panel and in one column in a narrow one.
+  Copy takes text from one version without line numbers or signs. If a selection crosses unavailable
+  folded lines, a warning appears and nothing is copied.
+  Cmd+click or Ctrl+click follows the current line after a partial revert when the line can be located.
+  Typing in the comparison shows a visible link to the file when it is available.
+- The viewer colours C++ and FreeFEM, including `.h` headers as C++. Code blocks in replies use the
+  same colours for recognised languages. Large or densely marked blocks can stay plain.
+- The account of a revision (**Changes to …**) omits tool calls the model wrote as text.
 
 ## 1.2.0 — 2026-12-08
 

@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react'
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent,
+  type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactElement,
+  type ReactNode, type RefObject } from 'react'
 import { api, ApiError, REVISION_CHANGED, type Chat, type DiffRow, type Revision, type TranscriptItem } from '../api'
 import { ago, plural } from '../format'
-import { colouredLines, languageOf, withMarks } from '../highlight'
-import { closeFile, openFile, openResult } from '../router'
+import { colouredLines, languageOf, MAX_COLOURED, withMarks } from '../highlight'
+import { closeFile, openFile, openResult, openViewer } from '../router'
 import { canRevert } from '../revisions'
 import { useApp, useTick } from '../store'
-import { ViewerHead, ViewerPanel } from '../views/FileView'
-import { MAX_COLOURED } from './CodeEditor'
+import { hasDraft, ViewerHead, ViewerPanel } from '../views/FileView'
 import { ErrorNote, Loading, Modal } from './common'
 import { ChevronIcon, UndoIcon } from './Icons'
 import { diffSource } from './FileQuote'
@@ -19,6 +20,9 @@ import { DocumentActions } from './JobDownloads'
 import { Markdown } from './Markdown'
 import './CodeEditor.css'
 import './Changes.css'
+
+// The key that opens a line from the changes: Cmd on a Mac, Ctrl elsewhere (both work everywhere).
+const MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)
 
 /** The id of a revision's changes among the conversation's results (outputs.ts). */
 export const changesId = (revision: string) => 'changes:' + revision
@@ -54,6 +58,12 @@ const NONE: number[] = []
 /** The width of the panel's document from which the diff is shown side by side: VS Code's diff editor switches at
  * this width too (its renderSideBySideInlineBreakpoint), where each side still holds a line of about 50 characters. */
 const SPLIT_FROM = 900
+
+/** A line of the changes in the file: its number after the changes, when the diff compares with the file as it is now
+ * (`compared` 'now'); none when it shows the versions the revision saved (the file is back before them, or gone). */
+function liveLine(line: number | null, revision: Revision | null) {
+  return line && revision?.compared === 'now' ? line : null
+}
 
 /**
  * The changes a Revise worker made to a file, in the viewer beside the conversation: the account of the changes, then
@@ -104,6 +114,13 @@ export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: s
     observer.observe(box)
     return () => observer.disconnect()
   }, [])
+  // The changes are read here, not edited: typing in them says where the file is edited, at the line last clicked.
+  const [notice, setNotice] = useState<'read' | 'copy' | null>(null)
+  const [clicked, setClicked] = useState<number | null>(null)
+  const typed = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.target !== event.currentTarget || event.ctrlKey || event.metaKey || event.altKey) return
+    if ((event.key.length === 1 && event.key !== ' ') || event.key === 'Backspace' || event.key === 'Delete' || event.key === 'Enter') setNotice('read')
+  }
   const path = data?.path || item?.outputs?.document || ''
   const name = path.split('/').pop() || 'the file'
   // Reply: a passage of the file as it is now (unchanged or added lines), selected in the diff, is quoted with a
@@ -152,6 +169,16 @@ export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: s
   }, [busy])
   // Changes put back as a whole are shown faded, as the revision saved them.
   const back = data?.compared === 'saved' && data.current === 'before' ? 'all' as const : NONE
+  // An editor tab may have its own unsaved lines. Never select disk coordinates in a draft.
+  const currentLine = useCallback((saved: number | null) =>
+    busy || error || failure || conflict || hasDraft(folder + path) ? null : liveLine(saved, data),
+  [busy, error, failure, conflict, folder, path, data])
+  const editLine = notice === 'read' ? currentLine(clicked) : null
+  const jump = useCallback((saved: number | null) => {
+    if (!data || data.current === 'missing' || busy) return
+    const line = currentLine(saved)
+    openViewer({ kind: 'file', path: folder + data.path, ...(line ? { lines: { start: line, end: line } } : {}) })
+  }, [data, currentLine, folder, busy])
   // The changed blocks, in the document's order, and the one the header's arrows last went to.
   const blocks = useMemo(() => [...new Set((data?.diff && data.rows || []).flatMap((row) => row.type !== 'skip' && row.block !== undefined ? [row.block] : []))], [data])
   const [at, setAt] = useState(-1)
@@ -174,13 +201,21 @@ export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: s
   return <ViewerPanel label={'Changes to ' + name}>
     <ViewerHead name={'Changes to ' + name} title={path} meta={meta} onClose={closeFile} tools={<>
       {data && data.current !== 'missing' && <button type="button" className="btn btn-quiet btn-small"
-        onClick={() => openFile(folder + data.path)}>View file</button>}
+        title="Open the file as it is now, to read or edit it" onClick={() => openFile(folder + data.path)}>View file</button>}
       {revertable && <button type="button" className="btn btn-small" disabled={busy}
         onClick={() => { setFailure(''); setConflict(false); setAsking(true) }}
         title="Put the file back as it was before all these changes">Revert all</button>}
     </>} />
+    {notice === 'copy' && <p className="changes-state changes-notice" role="alert">
+      Nothing copied. Some folded lines are unavailable here. Select a smaller range or copy from the file.</p>}
+    {notice === 'read' && data && <p className="changes-state changes-notice" role="status">
+      The changes cannot be edited here. {data.current !== 'missing' && <>
+        <button type="button" className="link-btn" disabled={busy} onClick={() => jump(clicked)}>
+          {editLine ? `Edit at line ${editLine}` : 'Edit the file'}</button>
+        {editLine && ` or ${MAC ? 'Cmd' : 'Ctrl'}+click a line.`}</>}</p>}
     <div className="changes-body">
-      <div ref={scroller} className="file-view changes-view" tabIndex={0} role="region" aria-label="The document with its changes">
+      <div ref={scroller} className="file-view changes-view" tabIndex={0} role="region" aria-label="The document with its changes"
+        onKeyDown={typed} onPaste={() => setNotice('read')}>
         <ErrorNote>{error || (!asking && failure)}</ErrorNote>
         {note && <p className="changes-state">{note}</p>}
         {!data && !error && <Loading />}
@@ -191,7 +226,9 @@ export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: s
             ? <details className="work-fold changes-summary"><summary>What changed, in words</summary><Markdown>{data.summary}</Markdown></details>
             : <section className="changes-summary" aria-label="What changed"><Markdown>{data.summary}</Markdown></section>)}
           {data.diff && data.rows && <DiffTable rows={data.rows} path={data.path} reverted={back} current={blocks[at]}
-            onRevert={revertable && data.compared === 'now' && data.digest ? revertBlock : undefined} busy={busy} split={split} />}
+            onRevert={revertable && data.compared === 'now' && data.digest ? revertBlock : undefined} busy={busy} split={split}
+
+            onLine={setClicked} onJump={jump} onCopyNotice={setNotice} />}
           {data.truncated && <p className="muted small">The document stops here: it is too long to show in full.</p>}
         </>}
       </div>
@@ -237,9 +274,8 @@ const OverviewRuler = memo(function OverviewRuler({ scroller, rows, reverted }: 
         const mark = found.get(block) || { top: rect.top - origin, bottom: rect.bottom - origin, add: false, del: false }
         mark.top = Math.min(mark.top, rect.top - origin)
         mark.bottom = Math.max(mark.bottom, rect.bottom - origin)
-        // A line side by side holds a removed line, an added one, or both (data-del, data-add).
-        if (row.classList.contains('diff-add') || row.dataset.add !== undefined) mark.add = true
-        if (row.classList.contains('diff-del') || row.dataset.del !== undefined) mark.del = true
+        if (row.classList.contains('diff-add') || row.classList.contains('diff-has-add')) mark.add = true
+        if (row.classList.contains('diff-del') || row.classList.contains('diff-has-del')) mark.del = true
         found.set(block, mark)
       })
       setMarks([...found].map(([block, mark]) => ({ block, top: Math.min(1, Math.max(0, mark.top / total)), height: (mark.bottom - mark.top) / total,
@@ -290,12 +326,10 @@ const FOLD_STEP = 250
  */
 function rowColours(rows: DiffRow[], path: string) {
   const before: string[] = [], after: string[] = []
-  const at: number[] = []  // for each row, its line in `before` (a removed line) or in `after` (the others)
   for (const row of rows) {
-    if (row.type === 'del') { at.push(before.length); before.push(row.text) }
-    else if (row.type === 'add') { at.push(after.length); after.push(row.text) }
+    if (row.type === 'del') before.push(row.text)
+    else if (row.type === 'add') after.push(row.text)
     else {
-      at.push(after.length)
       const lines = row.type === 'skip' ? row.lines ?? [''] : [row.text]
       for (const line of lines) { before.push(line); after.push(line) }
     }
@@ -303,12 +337,22 @@ function rowColours(rows: DiffRow[], path: string) {
   const earlier = before.join('\n'), later = after.join('\n')
   const language = Math.max(earlier.length, later.length) > MAX_COLOURED ? null : languageOf(path)
   const old = colouredLines(earlier, language), now = colouredLines(later, language)
-  return rows.map((row, i) => {
-    if (row.type === 'skip') return row.lines ? now.slice(at[i], at[i] + row.lines.length) : []
-    const html = (row.type === 'del' ? old : now)[at[i]] ?? ''
-    return [row.spans?.length ? withMarks(html, row.spans, 'diff-word') : html]
+  // Even identical lines can be inside a multiline comment in only one version.
+  let left = 0, right = 0
+  return rows.map((row) => {
+    const i = left, j = right
+    const count = row.type === 'skip' ? row.lines?.length ?? 1 : 1
+    if (row.type !== 'add') left += count
+    if (row.type !== 'del') right += count
+    if (row.type === 'skip' || row.type === 'context') return { before: old.slice(i, left), html: now.slice(j, right) }
+    const html = row.type === 'del' ? old[i] : now[j]
+    return { html: [row.spans?.length ? withMarks(html, row.spans, 'diff-word') : html] }
   })
 }
+
+/** Which version a line's text belongs to, for copying: the version before (removed lines), after (added lines), or
+ * both (unchanged lines in one column). */
+type Version = 'old' | 'new' | 'both'
 
 const Line = memo(function Line({ type, old, now, block, html, action }: {
   type: 'context' | 'del' | 'add'; old: number | null; now: number | null; block?: number; html: string; action?: ReactNode
@@ -317,46 +361,66 @@ const Line = memo(function Line({ type, old, now, block, html, action }: {
   return <tr className={'diff-line diff-' + type} data-block={block} data-now={type === 'del' ? undefined : now ?? undefined}>
     <td className="diff-number">{old ?? ''}</td>
     <td className="diff-number">{now ?? ''}</td>
-    <td className="diff-text"><span className="diff-sign" aria-hidden="true">{SIGN[type]}</span>
+    <td className="diff-text" data-version={type === 'del' ? 'old' : type === 'add' ? 'new' : 'both'}>
+      <span className="diff-sign" aria-hidden="true">{SIGN[type]}</span>
       {SAID[type] && <span className="sr-only">{SAID[type]}</span>}
       <span className="diff-code" dangerouslySetInnerHTML={{ __html: html }} />{action}</td>
   </tr>
 })
 
-/** One side of a line of the diff side by side: its number in its version, its coloured HTML and its kind; null, the
- * place of a line the other side has alone (hatched). */
-type Side = { number: number | null; html: string; type: 'context' | 'del' | 'add' } | null
+/** One side of a row in the side-by-side view: a line of the version before (left) or after (right). */
+type Side = { type: 'context' | 'del' | 'add'; number: number | null; html: string }
 
-/** A line of the diff side by side: the version before on the left, the file as it is now on the right (which alone
- * says its line in the file, `data-now`, for Reply); a block's action goes on the right. */
-const SplitLine = memo(function SplitLine({ left, right, block, action }: { left: Side; right: Side; block?: number; action?: ReactNode }) {
-  const half = (side: Side, now: boolean) => side
-    ? <><td className={'diff-number diff-' + side.type}>{side.number ?? ''}</td>
-      <td className={'diff-text diff-' + side.type}>{SAID[side.type] && <span className="sr-only">{SAID[side.type]}</span>}
-        <span className={now ? 'diff-code' : 'diff-code-before'} dangerouslySetInnerHTML={{ __html: side.html }} />{now && action}</td></>
-    : <><td className="diff-number diff-filler" /><td className="diff-text diff-filler">{now && action}</td></>
-  return <tr className="diff-line diff-split" data-block={block} data-now={right?.number ?? undefined}
-    data-add={right?.type === 'add' ? '' : undefined} data-del={left?.type === 'del' ? '' : undefined}>
-    {half(left, false)}{half(right, true)}
+const sideCells = (side: Side | undefined, version: Version, action?: ReactNode) => side ? <>
+  <td className={'diff-number diff-' + side.type}>{side.number ?? ''}</td>
+  <td className={'diff-text diff-' + side.type} data-version={version}><span className="diff-sign" aria-hidden="true">{SIGN[side.type]}</span>
+    {SAID[side.type] && <span className="sr-only">{SAID[side.type]}</span>}
+    <span className="diff-code" dangerouslySetInnerHTML={{ __html: side.html }} />{action}</td>
+</> : <><td className="diff-number diff-filler" /><td className="diff-text diff-filler">{action}</td></>
+
+/** A row of the side-by-side view: the line before on the left, the line after on the right; a side with no line (an
+ * added line has none before, a removed one none after) is hatched. A block's Revert sits on its right side. */
+const SplitLine = memo(function SplitLine({ left, right, block, action }: { left?: Side; right?: Side; block?: number; action?: ReactNode }) {
+  return <tr className={'diff-line diff-split' + (left?.type === 'del' ? ' diff-has-del' : '') + (right?.type === 'add' ? ' diff-has-add' : '')}
+    data-block={block} data-now={right?.number ?? undefined}>
+    {sideCells(left, 'old')}{sideCells(right, 'new', action)}
   </tr>
 })
+
+/** A line of the diff as drawn, and a run of folded unchanged lines (row `row`, `top` and `bottom` lines shown). */
+type Drawn = { key: string; type: 'context' | 'del' | 'add'; old: number | null; now: number | null; html: string; before?: string; block?: number
+  /** On the first line shown of a folded run: the row, to fold it again (Hide). */
+  hide?: number }
+type Fold = { key: string; type: 'fold'; row: number; remaining: number; top: number; bottom: number; text: boolean }
+
+/** Where a drag that selects text starts says which version is selected: the other one is left out of the selection
+ * and of what is copied, so that a copy gives lines of one file, without line numbers or signs. */
+function pickVersion(event: ReactMouseEvent<HTMLTableElement>) {
+  const cell = (event.target as Element).closest<HTMLElement>('[data-version]')
+  const version = cell?.dataset.version === 'old' ? 'old' : 'new'
+  // A press on a line the selection spans but does not show (the other version) starts a new selection, not a drag.
+  if (cell && event.currentTarget.dataset.copy && event.currentTarget.dataset.copy !== version && cell.dataset.version !== 'both') window.getSelection()?.removeAllRanges()
+  event.currentTarget.dataset.copy = version
+}
 
 /** "lines 12–14" or "line 12", for the name of a block's Revert. */
 const lineSpan = (numbers: number[]) => numbers.length > 1 ? `lines ${numbers[0]}–${numbers[numbers.length - 1]}` : `line ${numbers[0]}`
 
 /** The document with its changes: unchanged lines, then each changed block (its removed and added lines) as one group,
  * whose Revert appears on hover or focus while the changes can be reverted; a block already put back is faded. A run
- * of unchanged lines the server folded opens from either end, FOLD_STEP lines at a time, while its text was sent.
- * `split`: side by side, the version before left and the file now right, a block's removed and added lines face to
- * face (the place of a line one side has alone is hatched on the other). */
-const DiffTable = memo(function DiffTable({ rows, path, reverted, current, onRevert, busy, split = false }: {
+ * of unchanged lines the server folded opens from either end, FOLD_STEP lines at a time, while its text was sent, and
+ * its Hide folds it again. `split`: side by side, the version before left and the file now right, a block's removed
+ * and added lines face to face (the place of a line one side has alone is hatched on the other). */
+const DiffTable = memo(function DiffTable({ rows, path, reverted, current, onRevert, busy, split, onLine, onJump, onCopyNotice }: {
   rows: DiffRow[]; path: string; reverted: number[] | 'all'; current?: number; onRevert?: (block: number) => void; busy: boolean
-  split?: boolean
+  /** Side by side: the version before on the left, the version after on the right. */
+  split: boolean
+  /** A click on a line: its number after the changes (none for a removed line). */
+  onLine: (line: number | null) => void
+  /** Cmd+click (Ctrl+click) on a line: the file opened in the viewer at that line (a removed line: the file). */
+  onJump: (line: number | null) => void
+  onCopyNotice: (notice: 'copy' | null) => void
 }) {
-  /** An unchanged line, in either layout. */
-  const same = (key: string | number, old: number, now: number, html: string, action?: ReactNode) => split
-    ? <SplitLine key={key} left={{ number: old, html, type: 'context' }} right={{ number: now, html, type: 'context' }} action={action} />
-    : <Line key={key} type="context" old={old} now={now} html={html} action={action} />
   // For each run of unchanged lines the server folded (it keeps CONTEXT lines around each change), by its first line in
   // the version before the revision, the lines shown from its start and from its end.
   const [expanded, setExpanded] = useState<Record<number, { top: number; bottom: number }>>({})
@@ -371,48 +435,118 @@ const DiffTable = memo(function DiffTable({ rows, path, reverted, current, onRev
     })
     return groups
   }, [rows])
-  /** Unchanged rows, in tbody elements: a run of folded lines partly or wholly shown is its own, with Hide (in the
-   * design of a change's Revert) on its first line, to fold it again. */
-  const plain = (group: { start: number; rows: DiffRow[] }) => {
-    const out: ReactNode[] = []
-    let pending: ReactNode[] = []
-    const flush = () => { if (pending.length) out.push(<tbody key={group.start + ':' + out.length}>{pending}</tbody>); pending = [] }
-    group.rows.forEach((row, k) => {
-      const i = group.start + k
-      if (row.type !== 'skip') { pending.push(same(i, row.old!, row.new!, colours[i][0])); return }
-      const total = row.lines?.length ?? 0
-      const shown = expanded[row.old]
-      const top = Math.min(shown?.top ?? 0, total), bottom = Math.min(shown?.bottom ?? 0, total - top)
-      const remaining = row.count - top - bottom
-      const open = (first: number, last: number) => setExpanded((all) => ({ ...all, [row.old]: { top: top + first, bottom: bottom + last } }))
-      const fold = remaining > 0 && <tr key={i} className="diff-fold"><td colSpan={split ? 4 : 3}>{!row.lines ? <span className="muted">{plural(remaining, 'unchanged line')}</span>
-        : remaining <= FOLD_STEP ? <button type="button" className="link-btn" onClick={() => open(remaining, 0)}>Show {plural(remaining, 'unchanged line')}</button>
-        : <><span className="muted">{plural(remaining, 'unchanged line')}</span>{' · '}
-          <button type="button" className="link-btn" onClick={() => open(FOLD_STEP, 0)}>Show the first {FOLD_STEP}</button>{' · '}
-          <button type="button" className="link-btn" onClick={() => open(0, FOLD_STEP)}>Show the last {FOLD_STEP}</button></>}</td></tr>
-      if (!top && !bottom) { pending.push(fold); return }
-      flush()
-      const hide = <button type="button" className="btn btn-small diff-block-action" title="Fold these unchanged lines again"
-        aria-label={'Hide the ' + plural(top + bottom, 'unchanged line') + ' shown here'}
-        onClick={() => setExpanded((all) => { const next = { ...all }; delete next[row.old]; return next })}>
-        <span className="diff-hide-mark" aria-hidden="true"><ChevronIcon size={13} /></span><span className="diff-block-action-text">Hide unchanged lines</span></button>
-      const line = (n: number, first: boolean) => same(i + ':' + n, row.old + n, row.new + n, colours[i][n] ?? '', first ? hide : undefined)
-      out.push(<tbody key={'shown:' + row.old} className="diff-revealed">
-        {Array.from({ length: top }, (_, n) => line(n, n === 0))}
-        {fold}
-        {Array.from({ length: bottom }, (_, n) => line(total - bottom + n, !top && n === 0))}
-      </tbody>)
-    })
+  const drawn = (row: DiffRow, i: number): (Drawn | Fold)[] => {
+    const { html, before } = colours[i]
+    if (row.type !== 'skip') return [{ key: String(i), type: row.type, old: row.old, now: row.new, html: html[0], before: before?.[0], block: row.block }]
+    const total = row.lines?.length ?? 0
+    const top = Math.min(expanded[i]?.top ?? 0, total), bottom = Math.min(expanded[i]?.bottom ?? 0, total - top)
+    const line = (k: number): Drawn => ({ key: i + ':' + k, type: 'context', old: row.old + k, now: row.new + k, html: html[k], before: before?.[k] })
+    const result: (Drawn | Fold)[] = Array.from({ length: top }, (_, k) => line(k))
+    if (top) result[0] = { ...(result[0] as Drawn), hide: i }
+    const remaining = row.count - top - bottom
+    if (remaining > 0) result.push({ key: String(i), type: 'fold', row: i, remaining, top, bottom, text: !!row.lines })
+    for (let k = total - bottom; k < total; k++) result.push(k === total - bottom && !top ? { ...line(k), hide: i } : line(k))
+    return result
+  }
+  // A copy gives the lines of one version in order, the folded lines it spans included (when their text was sent).
+  const copy = (event: ReactClipboardEvent<HTMLTableElement>) => {
+    const selection = window.getSelection()
+    if (!selection || selection.isCollapsed || !selection.rangeCount) return
+    const range = selection.getRangeAt(0)
+    const version = event.currentTarget.dataset.copy === 'old' ? 'old' : 'new'
+    const parts = [...event.currentTarget.querySelectorAll<HTMLElement>(
+      `[data-version="${version}"] .diff-code, [data-version="both"] .diff-code, tr[data-fold]`)].filter((part) => range.intersectsNode(part))
+    if (!parts.length) return
+    event.preventDefault()
+    const lines: string[] = []
+    for (const part of parts) {
+      if (part.dataset.fold !== undefined) {
+        const row = rows[Number(part.dataset.fold)]
+        if (row?.type !== 'skip' || row.lines?.length !== row.count) {
+          onCopyNotice('copy')
+          return
+        }
+        const top = Math.min(expanded[Number(part.dataset.fold)]?.top ?? 0, row.lines.length)
+        const bottom = Math.min(expanded[Number(part.dataset.fold)]?.bottom ?? 0, row.lines.length - top)
+        for (let k = top; k < row.lines.length - bottom; k++) lines.push(row.lines[k])
+        continue
+      }
+      const piece = document.createRange()
+      piece.selectNodeContents(part)
+      if (range.compareBoundaryPoints(Range.START_TO_START, piece) > 0) piece.setStart(range.startContainer, range.startOffset)
+      if (range.compareBoundaryPoints(Range.END_TO_END, piece) < 0) piece.setEnd(range.endContainer, range.endOffset)
+      lines.push(piece.toString())
+    }
+    onCopyNotice(null)
+    event.clipboardData.setData('text/plain', lines.join('\n'))
+  }
+  const foldRow = (fold: Fold) => {
+    const open = (first: number, last: number) => setExpanded((all) => ({ ...all, [fold.row]: { top: fold.top + first, bottom: fold.bottom + last } }))
+    const remaining = fold.remaining
+    return <tr key={fold.key} className="diff-fold" data-fold={fold.row}><td colSpan={split ? 4 : 3}>{!fold.text ? <span className="muted">{plural(remaining, 'unchanged line')}</span>
+      : remaining <= FOLD_STEP ? <button type="button" className="link-btn" onClick={() => open(remaining, 0)}>Show {plural(remaining, 'unchanged line')}</button>
+      : <><span className="muted">{plural(remaining, 'unchanged line')}</span>{' · '}
+        <button type="button" className="link-btn" onClick={() => open(FOLD_STEP, 0)}>Show the first {FOLD_STEP}</button>{' · '}
+        <button type="button" className="link-btn" onClick={() => open(0, FOLD_STEP)}>Show the last {FOLD_STEP}</button></>}</td></tr>
+  }
+  const hide = (row: number, count: number) => <button type="button" className="btn btn-small diff-block-action" title="Fold these unchanged lines again"
+    aria-label={'Hide the ' + plural(count, 'unchanged line') + ' shown here'}
+    onClick={() => setExpanded((all) => { const next = { ...all }; delete next[row]; return next })}>
+    <span className="diff-hide-mark" aria-hidden="true"><ChevronIcon size={13} /></span><span className="diff-block-action-text">Hide unchanged lines</span></button>
+  /** A line's action: its block's Revert on the block's first line, Hide on the first line shown of a folded run. */
+  const actionOf = (item: Drawn, first: boolean, action?: ReactNode) => first && action ? action
+    : item.hide !== undefined ? hide(item.hide, (expanded[item.hide]?.top ?? 0) + (expanded[item.hide]?.bottom ?? 0)) : undefined
+  const unified = (items: (Drawn | Fold)[], action?: ReactNode) => items.map((item, k) => item.type === 'fold' ? foldRow(item)
+    : <Line key={item.key} type={item.type} old={item.old} now={item.now} block={item.block} html={item.html} action={actionOf(item, k === 0, action)} />)
+  const side = (item: Drawn): Side => ({ type: item.type, number: item.type === 'del' ? item.old : item.now, html: item.html })
+  // Side by side, the removed lines of a change face the lines added in their place, in order.
+  const sideBySide = (items: (Drawn | Fold)[], action?: ReactNode) => {
+    const out: ReactElement[] = []
+    let removed: Drawn[] = [], added: Drawn[] = []
+    const flush = () => {
+      for (let k = 0; k < Math.max(removed.length, added.length); k++) {
+        const left = removed[k], right = added[k]
+        out.push(<SplitLine key={(right ?? left).key} block={(left ?? right).block} left={left && side(left)} right={right && side(right)}
+          action={out.length === 0 ? action : undefined} />)
+      }
+      removed = []; added = []
+    }
+    for (const item of items) {
+      if (item.type === 'fold') { flush(); out.push(foldRow(item)) }
+      else if (item.type === 'del') { if (added.length) flush(); removed.push(item) }
+      else if (item.type === 'add') added.push(item)
+      else {
+        flush()
+        out.push(<SplitLine key={item.key} left={{ type: 'context', number: item.old, html: item.before ?? item.html }} right={side(item)}
+          action={actionOf(item, out.length === 0, action)} />)
+      }
+    }
     flush()
     return out
   }
+  const clickedLine = (target: EventTarget) => {
+    const cell = target as Element
+    if (cell.closest('.diff-del, .diff-filler')) return null
+    const line = cell.closest<HTMLElement>('tr[data-now]')?.dataset.now
+    return line ? Number(line) : null
+  }
   return <div className="diff-scroll">
-    <table className="diff-table">
-      <thead className="sr-only">{split
-        ? <tr><th>Line before</th><th>Text before</th><th>Line now</th><th>Text now</th></tr>
-        : <tr><th>Line before</th><th>Line after</th><th>Text</th></tr>}</thead>
+    <table className={'diff-table' + (split ? ' diff-table-split' : '')} onCopy={copy}
+      onMouseDown={(event) => {
+        pickVersion(event)
+        onLine(clickedLine(event.target))
+      }}
+      onClick={(event) => {
+        if (!(event.metaKey || event.ctrlKey) || (event.target as Element).closest('button')) return
+        onJump(clickedLine(event.target))
+      }}>
+      {split ? <>
+        <colgroup><col className="diff-col-number" /><col /><col className="diff-col-number" /><col /></colgroup>
+        <thead className="sr-only"><tr><th>Line before</th><th>Text before</th><th>Line after</th><th>Text after</th></tr></thead>
+      </> : <thead className="sr-only"><tr><th>Line before</th><th>Line after</th><th>Text</th></tr></thead>}
       {groups.map((group) => {
-        if (group.block === undefined) return plain(group)
+        const items = group.rows.flatMap((row, k) => drawn(row, group.start + k))
+        if (group.block === undefined) return <tbody key={group.start} className={items.some((item) => item.type !== 'fold' && item.hide !== undefined) ? 'diff-revealed' : undefined}>{split ? sideBySide(items) : unified(items)}</tbody>
         const back = reverted === 'all' || reverted.includes(group.block)
         const block = group.block
         const added = group.rows.flatMap((row) => row.type === 'add' && row.new !== null ? [row.new] : [])
@@ -422,20 +556,8 @@ const DiffTable = memo(function DiffTable({ rows, path, reverted, current, onRev
               aria-label={added.length ? 'Revert the change at ' + lineSpan(added) : 'Put back the removed ' + lineSpan(removed)}
               title="Put this change back as it was before, and keep the others" onClick={() => onRevert(block)}>
               <UndoIcon size={13} /><span className="diff-block-action-text">Revert this change</span></button>
-        const className = 'diff-block' + (back ? ' diff-block-reverted' : '') + (block === current ? ' diff-block-current' : '')
-        if (split) {
-          // The removed lines face the added ones, in order; the longer side's extra lines face hatched places.
-          const side = (type: 'del' | 'add') => group.rows.flatMap((row, k) => row.type === type
-            ? [{ number: type === 'del' ? row.old : row.new, html: colours[group.start + k][0], type }] : [])
-          const gone = side('del'), come = side('add')
-          return <tbody key={group.start} className={className}>
-            {Array.from({ length: Math.max(gone.length, come.length) }, (_, k) =>
-              <SplitLine key={k} left={gone[k] ?? null} right={come[k] ?? null} block={block} action={k === 0 ? action : undefined} />)}
-          </tbody>
-        }
-        return <tbody key={group.start} className={className}>
-          {group.rows.map((row, k) => row.type === 'skip' ? null
-            : <Line key={k} type={row.type} old={row.old} now={row.new} block={row.block} html={colours[group.start + k][0]} action={k === 0 ? action : undefined} />)}
+        return <tbody key={group.start} className={'diff-block' + (back ? ' diff-block-reverted' : '') + (block === current ? ' diff-block-current' : '')}>
+          {split ? sideBySide(items, action) : unified(items, action)}
         </tbody>
       })}
     </table>

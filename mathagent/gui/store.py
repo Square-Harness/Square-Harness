@@ -44,7 +44,7 @@ from ..review import READINGS_PIPELINE, variant_for_state
 from ..review_position import manuscript_has_title
 from ..review_export import review_bibtex, review_markdown
 from ..tools import (FALLBACK, OFFICE_SUFFIXES, READ_GROUPS, SKIP, TEXT, Workspace, decode_text, is_project_notebook,
-                     is_source_archive, source_suffix)
+                     is_source_archive, numbered_name, source_suffix)
 from ..style import (delete_profile, edit_profile, list_profiles, load_choice, macro_definitions, public_profile, read_template,
                      rename_profile, save_choice, scan, set_template)
 from ..writeup import SOURCE_BUNDLE_BYTES, TEMPLATE_SUFFIXES, download_name, entry_identifiers
@@ -1442,7 +1442,6 @@ def update_chat_settings(root, chat_id, *, think=None, samples=None):
 # stat) and stops folding new transcripts after SEARCH_BUDGET characters in one request.
 SEARCH_ROLES = ('user', 'assistant', 'review')
 SEARCH_BUDGET = 40_000_000
-SEARCH_CHAT_CHARS = 4_000_000
 
 
 def search_fold(text):
@@ -1451,7 +1450,7 @@ def search_fold(text):
 
 
 def _search_texts(chat):
-    texts, size = [], 0
+    texts = []
     for item in chat['transcript']:
         if not isinstance(item, dict) or item.get('discarded'):
             continue
@@ -1459,9 +1458,6 @@ def _search_texts(chat):
         text = item.get('content') if role in SEARCH_ROLES else item.get('request') if role == 'route' else None
         if isinstance(text, str) and text.strip():
             texts.append(text)
-            size += len(text)
-            if size > SEARCH_CHAT_CHARS:
-                break
     return texts
 
 
@@ -1488,22 +1484,26 @@ def _chat_match(path, chat, file_version, query, search):
     """'' for a title match, an excerpt for a message match, None for no match."""
     if query in search_fold(chat.get('title') or 'New conversation'):
         return ''
-    def fold():
-        texts = _search_texts(chat)
-        search['folded'] = search.get('folded', 0) + sum(map(len, texts))
-        return [(text, search_fold(text)) for text in texts]
-    within_budget = search.get('folded', 0) <= SEARCH_BUDGET
+    remaining = SEARCH_BUDGET - search.get('folded', 0)
+    within_budget = remaining > 0
     try:
         view = _cache_view(path, 'search', create=within_budget)
     except OSError:
+        search['truncated'] = True
         return None
     # A save between listing and search must not index the old transcript as the new one.
     if view is None or view.file_version != file_version:
         view = _CachedView(file_version, None)
-    if view.value is _UNREAD and not within_budget:
-        search['truncated'] = True
-        return None
-    for text, folded in view.read(fold):
+    if view.value is _UNREAD:
+        # A saved chat fits the global allowance on its own. Never cache an incomplete index.
+        texts = _search_texts(chat)
+        size = sum(map(len, texts))
+        if size > remaining:
+            search['truncated'] = True
+            return None
+        search['folded'] = search.get('folded', 0) + size
+        view.read(lambda: [(text, search_fold(text)) for text in texts])
+    for text, folded in view.value:
         if query in folded:
             return _excerpt(text, folded, query)
     return None
@@ -1893,7 +1893,9 @@ def append_items(root, chat_id, items, *, images=None, assistant_state=None, tou
                  live=None, events=(), user_fields=None, starts=None, take=()):
     """Append display items (Default mode messages and route cards); returns the first index. `review_from`: a
     conversation the memory review has never followed is followed from these items on (memory_review). `expire`:
-    kept for callers; a Proof offered under a reply no longer expires at the next message (stage 3, 4.4).
+    with a user message, the Python computations still proposed expire (a card is a permission for the message it
+    answers, docs/llm-development.md, Security posture); a Proof offered under a reply no longer expires at the next
+    message (stage 3, 4.4).
     `events`: (kind, chain, fields) added to the inbox in the same write (W1). `user_fields`:
     (chain id, fields) set on that chain's user item. `starts`: (run id, chain id, settings) of the record the user item
     starts (a start message, W11): the record becomes due for that chain (a proposal is scheduled first, and the
@@ -1912,6 +1914,8 @@ def append_items(root, chat_id, items, *, images=None, assistant_state=None, tou
         _check_start_settings(record, settings)
         settings = _start_scope(record, settings)
         proposed = record.get('state') == 'proposed'
+        if proposed and record['skill'] == 'python_lab':
+            raise runs.Refused('dependency', 'Approve this computation on its card.')
         if proposed:
             _apply(chat, rid, 'schedule', {'after': []})
         if chat['runs'][rid].get('reason') != 'due':
@@ -1944,6 +1948,8 @@ def append_items(root, chat_id, items, *, images=None, assistant_state=None, tou
         # A new turn begins: what the conversation's controls allow changes. The earlier turns' records are saved now
         # (lazy migration), so that this turn's children are never mistaken for an older turn's paused work.
         _ensure_runs(chat, live)
+        if expire and starts is None and expire_proposals(chat, None, skills=('python_lab',)):
+            _settle_chains(chat)
         _bump(chat)
     if review_from:
         chat.setdefault('memory_review', {'cursor': index})
@@ -2112,12 +2118,10 @@ def finish_memory_review(root, chat_id, end, usage=None, *, scope=None):
 
 @_locked_chat
 def fail_memory_review(root, chat_id, cursor, end, usage=None, *, counted=True, scope=None):
-    """Record a review that failed on the stretch [cursor, end), with what it cost, and return whether the stretch is
-    given up: REVIEW_ATTEMPTS counted failures from the same cursor move it past what the last one read, so that a
-    stretch no review can read is not paid for without end. The count belongs to the cursor, not to the stretch's
-    end: a conversation that goes on, or a note the failing review itself saved, lengthens the stretch, and a count
-    kept by its end never reached the limit (one failing review after every turn).
-    `counted`: False for a failure that says nothing about the stretch (the provider did not answer)."""
+    """Retire only the prefix that has actually exhausted its attempts.
+    A longer retry may include new turns. Its suffix has failed once, even
+    though the prefix failed twice. A no-answer failure spends no attempt.
+    """
     chat = load_chat(root, chat_id)
     review = chat.get('memory_review')
     if not isinstance(review, dict) or 'cursor' not in review:
@@ -2126,14 +2130,19 @@ def fail_memory_review(root, chat_id, cursor, end, usage=None, *, counted=True, 
     if progress['cursor'] != cursor:
         return False
     failed = progress.get('failed') if isinstance(progress.get('failed'), dict) else {}
-    count = failed.get('count', 0) + (1 if counted else 0)
-    given_up = count >= REVIEW_ATTEMPTS
+    # Old checkpoints lack an endpoint. Give them one measured stretch before retiring any text.
+    previous = failed.get('end')
+    count = (failed.get('count', 0) if type(previous) is int and previous > cursor else 0)
+    given_up = counted and count + 1 >= REVIEW_ATTEMPTS
     if given_up:
-        progress['cursor'] = max(cursor, end)
+        retired = min(previous, end)
+        progress['cursor'] = retired
+        review['cursor'] = max(review['cursor'], retired)
         progress.pop('failed', None)
-        review['cursor'] = max(review['cursor'], end)
-    elif count:
-        progress['failed'] = {'count': count}
+        if end > retired:
+            progress['failed'] = {'count': 1, 'end': end}
+    elif counted:
+        progress['failed'] = {'count': count + 1, 'end': min(previous, end) if count else end}
     for key, value in (usage or {}).items():
         review.setdefault('usage', {})[key] = review.get('usage', {}).get(key, 0) + value
     _save_chat(root, chat, touch=False)
@@ -2586,7 +2595,8 @@ def _settle_scheduled(chat):
             # without waiting for unrelated work or treating a user-overridable proof hold as final.
             if runs.failed_requirements(record, records):
                 _apply(chat, rid, 'hold_after', {'reason': 'prerequisite_failed'})
-            elif any(state not in runs.FINAL for state in states):
+            elif any(state not in runs.FINAL for state in states) or any(
+                    runs.current_work(records.get(other, {})) for other in record.get('wait_only', ())):
                 continue
             elif any(state in ('stopped', 'cancelled') for state in states):
                 _apply(chat, rid, 'hold_after', {})
@@ -2687,16 +2697,31 @@ def _make_planned(chat, records, specs):
     for spec, record in graph:
         lookup = {**(spec.get('plan_runs') or {}), **planned}
         try:
-            after = list(record['after']) + [planned[task] for task in spec.get('after_tasks') or ()]
+            after = list(spec.get('after') or ()) + [planned[task] for task in spec.get('after_tasks') or ()]
             required = [lookup[task] for task in spec.get('requires') or ()]
         except KeyError as exc:
             raise ValueError('Unknown task in the routing plan.') from exc
-        if not after or not set(after) <= records.keys() or not set(required) <= set(after):
+        if ((not after and record['state'] != 'proposed') or not set(after) <= records.keys()
+                or not set(required) <= set(after)):
             raise ValueError('Invalid prerequisite in the routing plan.')
         record['after'] = list(dict.fromkeys(after))
         record['requires'] = list(dict.fromkeys(required))
+        grant = record['action'].get('execution_grant')
+        if grant and 'after' in grant:
+            if set(record['after']) != {lookup.get(key) for key in grant['after']}:
+                raise ValueError('The scheduled calculation prerequisites disagree with its plan.')
+            grant['input_runs'] = list(record['after'])
     if graph:
         TopologicalSorter({record['id']: record['after'] for _, record in graph}).prepare()
+    # A proposal may be saved after a newer message was admitted. Compare turn identities inside the
+    # same write as publication, including after a crash. Starting a saved job is not a new instruction.
+    for record in made:
+        if record['state'] == 'proposed' and record['skill'] == 'python_lab':
+            chain = record['origin'].get('chain')
+            latest = next((i.get('chain') for i in reversed(chat['transcript'])
+                           if i.get('role') == 'user' and not i.get('starts')), None)
+            if chain and latest and chain != latest:
+                _expire_proposal(chat, record['id'])
     return made
 
 
@@ -2710,15 +2735,15 @@ def reserved_starts(chat):
 
 def _start_scope(record, fields):
     """Starting a saved task from another turn cannot relax either turn's source restriction."""
-    from ..source_tasks import RESTRICTIONS
-    pinned = (record.get('frozen') or {}).get('web_restriction')
-    if pinned not in RESTRICTIONS:
-        return fields
-    frozen = fields.get('frozen') or {}
-    offered = frozen.get('web_restriction')
-    if offered in RESTRICTIONS and RESTRICTIONS.index(offered) > RESTRICTIONS.index(pinned):
-        return fields
-    return {**fields, 'frozen': {**frozen, 'web_restriction': pinned}}
+    from ..source_tasks import stricter
+    pinned = record.get('frozen') or {}
+    frozen = dict(fields.get('frozen') or {})
+    scope = stricter(pinned.get('web_restriction'), frozen.get('web_restriction'))
+    if scope:
+        frozen['web_restriction'] = scope
+    if pinned.get('excluded_urls'):
+        frozen['excluded_urls'] = list(dict.fromkeys([*pinned['excluded_urls'], *frozen.get('excluded_urls', ())]))
+    return {**fields, 'frozen': frozen} if frozen else fields
 
 
 def _check_start_settings(record, fields):
@@ -2742,6 +2767,8 @@ def start_planned(root, chat_id, run_id, fields, card_fields, *, version=None, l
         raise NotFound('Unknown run')
     if record.get('state') not in runs.PLANNED:
         raise runs.Refused('not_planned' if record.get('state') not in runs.FINAL else 'final')
+    if record.get('state') == 'proposed' and record['skill'] == 'python_lab':
+        raise runs.Refused('dependency', 'Approve this computation on its card.')
     # A tool may have seen the proposal before the user clicked Start. Check again in the dispatch write.
     _check_start_settings(record, fields)
     fields = _start_scope(record, fields)
@@ -2793,6 +2820,8 @@ def run_change(root, chat_id, run_id, event, *, version=None, kwargs=None, card=
             raise runs.Refused('impossible')
     else:
         record, actions = before, ()
+    if fields and 'frozen' in fields:
+        fields = _start_scope(before, fields)
     for key, value in (fields or {}).items():
         if key in runs.FIELDS and key not in ('id', 'state', 'reason', 'version'):
             record[key] = copy.deepcopy(value)
@@ -2842,12 +2871,17 @@ def run_states(chat, live=None):
         states[rid] = {key: seen[key] for key in ('state', 'reason', 'error', 'stop_requested', 'version', 'offer',
                                                   'exact')}
         states[rid]['actions'] = runs.actions(effective, seen_all, starting=rid in starting)
-        # The runs a scheduled record waits for, for the card's "Starts after r5 Proof (running)" line.
-        missing = runs.failed_requirements(record, records) if seen['reason'] == 'prerequisite_failed' else ()
+        # Show dependencies before the user approves, and keep extra timing waits separate from inputs.
+        blocked = seen['state'] == 'proposed' or seen['reason'] == 'prerequisite_failed'
+        missing = runs.failed_requirements(effective, seen_all) if blocked else ()
         states[rid]['after'] = [{'id': other, 'skill': (records.get(other) or {}).get('skill'),
                                  **({'missing': True} if other in missing else {}),
                                  'state': (seen_all.get(other) or {}).get('state', 'finished')}
                                 for other in seen['after']]
+        if seen['state'] == 'scheduled' and seen['reason'] == 'after' and record.get('wait_only'):
+            states[rid]['wait_only'] = [{'id': other, 'skill': seen_all[other].get('skill'),
+                                         'state': seen_all[other]['state']} for other in record['wait_only']
+                                        if runs.current_work(seen_all.get(other, {}))]
         target = seen.get('target')
         if target and seen.get('state') == 'waiting':
             # A run waiting for a file another run writes: the file and that run, for the card's line.
@@ -2870,18 +2904,23 @@ def open_offer(chat, before):
     return copy.deepcopy(max(found, key=lambda r: _rid_number(r.get('id')))) if found else None
 
 
-def expire_proposals(chat, before, keep=()):
-    """In the caller's write: every proposal made before `before` and not in `keep` is cancelled `expired`; its card
-    says so (P11: only on the user's own acts). Returns the expired ids."""
+def _expire_proposal(chat, rid):
+    _apply(chat, rid, 'cancel', {'reason': 'expired'})
+    _, item = _run_card(chat, rid)
+    if item is not None:
+        _update_card(item, {'status': 'cancelled', 'expired': True})
+
+
+def expire_proposals(chat, before, keep=(), skills=None):
+    """In the caller's write: every proposal made before `before` and not in `keep` (of one of `skills`, when given) is
+    cancelled `expired`; its card says so (P11: only on the user's own acts). Returns the expired ids."""
     expired = []
     for rid, record in list(run_records(chat).items()):
         if (record.get('state') != 'proposed' or rid in set(keep or ())
+                or (skills is not None and record.get('skill') not in skills)
                 or (before is not None and str(record.get('created_at') or '') >= str(before))):
             continue
-        _apply(chat, rid, 'cancel', {'reason': 'expired'})
-        _, item = _run_card(chat, rid)
-        if item is not None:
-            _update_card(item, {'status': 'cancelled', 'expired': True})
+        _expire_proposal(chat, rid)
         expired.append(rid)
     return expired
 
@@ -3667,7 +3706,7 @@ def upload_name(name, data):
     """Validate the upload and return its workspace-safe filename."""
     base = re.sub(r'[^\w.\- ()+]', '_', str(name).replace('\\', '/').split('/')[-1]).strip()
     archive = is_source_archive(base)
-    suffix = next((ext for ext in ('.tar.gz', '.tgz', '.tar', '.gz') if base.lower().endswith(ext)), '') if archive else Path(base).suffix.lower()
+    suffix = next((ext for ext in ('.tar.gz', '.tgz', '.tar', '.gz') if base.lower().endswith(ext)), '') if archive else source_suffix(base)
     if not base or base.startswith('.') or not archive and suffix not in UPLOAD_SUFFIXES:
         raise ValueError('Drop text, LaTeX, Markdown or code files, a TeX source archive (.tar.gz/.tgz/.tar/.gz), '
                          'PDF, DOCX or XLSX documents, or PNG/JPEG/WebP images')
@@ -3692,19 +3731,18 @@ def upload_name(name, data):
             raise ValueError('That file is not text: it starts as UTF-16 but does not decode. Save it as UTF-8 '
                              'text and drop it again') from None
     if len(base.encode()) > 200:  # File systems limit a name to 255 bytes; keep room for a "-N" suffix.
-        stem = base[:-len(suffix)].encode()[:200 - len(suffix.encode())].decode('utf-8', 'ignore').rstrip() or 'upload'
-        base = stem + suffix
+        kept = suffix if archive else Path(base).suffix  # the name's own extension (none for a Makefile)
+        stem = (base[:-len(kept)] if kept else base).encode()[:200 - len(kept.encode())].decode('utf-8', 'ignore').rstrip() or 'upload'
+        base = stem + kept
     return base
 
 
 def upload_names(base):
     """Offer collision-free alternatives consistently for staged and immediate uploads."""
-    suffix = ''.join(Path(base).suffixes[-2:]) if base.lower().endswith('.tar.gz') else Path(base).suffix
-    stem = base[:-len(suffix)]
     yield base
     number = 2
     while True:
-        yield f'{stem}-{number}{suffix}'
+        yield numbered_name(base, number)
         number += 1
 
 
@@ -4050,17 +4088,13 @@ def copy_into(base, workspace, destination, relative):
         raise ValueError('Only text, PDF, DOCX, XLSX and image files can be attached')
     if source.is_relative_to(workspace):
         return source.relative_to(workspace).as_posix(), False
-    if not is_source_archive(source.name) and source.suffix.lower() not in UPLOAD_SUFFIXES:
+    if not is_source_archive(source.name) and source_suffix(source) not in UPLOAD_SUFFIXES:
         raise ValueError('Only supported upload formats can be copied into the open folder')
     if info.st_size > UPLOAD_BYTES:
         raise ValueError('Files are limited to 20 MB')
     data = source.read_bytes()
-    archive = is_source_archive(source.name)
-    suffix = next((ext for ext in ('.tar.gz', '.tgz', '.tar', '.gz') if source.name.lower().endswith(ext)), '') if archive \
-        else source.suffix.lower()
-    office_name = upload_name(source.name, data) if suffix in OFFICE_SUFFIXES else None
-    stem = source.name[:-len(suffix)] if suffix else source.name
-    for name in [source.name] + [f'{stem}-{number}{suffix}' for number in range(2, 21)]:
+    office_name = upload_name(source.name, data) if source.suffix.lower() in OFFICE_SUFFIXES else None
+    for name in [source.name] + [numbered_name(source.name, number) for number in range(2, 21)]:
         earlier = destination / name
         try:
             if earlier.is_file() and not earlier.is_symlink() and earlier.stat().st_size == len(data) \
@@ -4407,7 +4441,7 @@ def conversation_references(root, chat, before=None):
     return references
 
 
-def _card_answer(root, chat, card, *, include_measurements=False):
+def _card_answer(root, chat, card, *, include_measurements=False, include_web_sources=False):
     from ..workers import ANSWER_MODES, _answer_path
     if card.get('mode') not in ANSWER_MODES:
         raise NotFound('No small worker answer for this card')
@@ -4431,6 +4465,11 @@ def _card_answer(root, chat, card, *, include_measurements=False):
     fields = record.get('result_fields')
     if include_measurements and isinstance(fields, dict) and isinstance(fields.get('recorded_measurements'), str):
         found['recorded_measurements'] = fields['recorded_measurements']
+    if (include_web_sources and record['mode'] == 'web_research' and isinstance(fields, dict)
+            and isinstance(fields.get('web_sources'), list)):
+        if card.get('child_id') and record.get('child_id') != card['child_id']:
+            raise ValueError('Saved source records differ from the selected worker')
+        found['web_sources'] = fields['web_sources']
     return found
 
 

@@ -45,6 +45,8 @@ class ModelChoice:
     # Some first-party models control their own sampling.
     provider_sampling: bool = False
     automatic_routing: bool = False
+    # A model that must reason can opt into a lighter first classification.
+    quick_route_effort: str | None = None
     # Shown beside the model in the interface's menu: who makes it and where, and a short comment on how it
     # does in Square Harness at present. `caution` marks a comment the user should read before choosing it.
     origin: str = ''
@@ -80,7 +82,7 @@ MODEL_CHOICES = {
                         'wafer/mxfp4', 'primalabs/mxfp4', 'pareto-inference/mxfp4', 'modal/mxfp4',
                         'baseten/fp8', 'doubleword/mxfp4'),
                        ('fp8', 'bf16', 'mxfp4', 'unknown'), '2', '10', automatic_routing=True,
-                       reasoning_efforts=('low', 'high', 'max'),
+                       reasoning_efforts=('low', 'high', 'max'), quick_route_effort='low',
                        origin='Moonshot AI, China', note='The most capable, and the most expensive.'),
 }
 
@@ -183,6 +185,10 @@ class OpenRouter(DeepInfra):
         choice = MODEL_CHOICES.get(model)
         return choice is not None and 'none' not in choice.reasoning_efforts
 
+    def quick_route_effort(self, model):
+        choice = MODEL_CHOICES.get(model)
+        return choice.quick_route_effort if choice else None
+
     def wire_output_cap(self, payload, cap):
         """The cap _payload sends for this call (call_policy.wire_output_cap)."""
         return self._payload({**payload, 'options': {**payload['options'], 'num_predict': cap}}, include_images=False)['max_tokens']
@@ -242,6 +248,8 @@ class OpenRouter(DeepInfra):
             # 65,536, and cut the answer in half of the calls at 1,024. The guards of every reasoning call
             # apply: repetition, stalls, time and the job's allowance.
             room = choice.context_tokens - self._byte_bound(payload, data) - CONTEXT_MARGIN
+            if room < choice.output_tokens and not getattr(self, 'image_refs', None):
+                room = choice.context_tokens - self._estimated_prompt(payload, data) - CONTEXT_MARGIN
             data['max_tokens'] = max(data['max_tokens'], min(choice.output_tokens, room))
         if '_sh_output_limit' in payload:
             data['max_tokens'] = min(data['max_tokens'], payload['_sh_output_limit'])
@@ -285,7 +293,7 @@ class OpenRouter(DeepInfra):
         if code in {403, 404}:
             if _mentions(signals, _UNSERVABLE):
                 return 'fatal', _ROUTING_HINT, False
-            if source or _credit_limit(signals):
+            if _credit_limit(value):
                 return 'fatal', 'Check the OpenRouter credit balance and the key\'s credit limit.', False
             return 'fatal', HINTS[code], False
         if code == 402:
@@ -303,7 +311,7 @@ class OpenRouter(DeepInfra):
             if category != 'unknown':
                 return category, hint, False
         if code == 429:
-            if _credit_limit(signals):
+            if _credit_limit(value):
                 return 'rate_limit', 'Check the provider credit balance and spending limit.', False
             if _mentions(signals, _BUSY):
                 return 'rate_limit', 'The model is temporarily at capacity.', True
@@ -318,7 +326,7 @@ class OpenRouter(DeepInfra):
         signals = _provider_signals(detail)
         if _mentions(signals, _UNSERVABLE):
             return 'invalid_request', _ROUTING_HINT
-        if _credit_limit(signals):
+        if _credit_limit(detail):
             return 'quota', 'OpenRouter reported a credit or spending limit during generation.'
         if code is not None and 400 <= code < 500 and code not in _BUSY_CODES:
             return _generation_failure({'code': code}, self.display)

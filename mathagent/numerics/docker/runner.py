@@ -35,7 +35,6 @@ MPL_TEMPLATE = '/opt/sandbox/mplconfig'
 KINDS = {'.png': 'figure', '.svg': 'figure', '.pdf': 'document', '.html': 'page',
          '.csv': 'data', '.txt': 'data', '.json': 'data'}
 MAX_FIGURES = 8
-MAX_FILES = 16
 MAX_PIXELS = 4_000_000
 NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
 SOURCE = '<experiment>'
@@ -218,25 +217,12 @@ def collect(limits, warnings):
     ignored = [name for name, _ in candidates if os.path.splitext(name)[1].lower() not in KINDS]
     if ignored:
         warnings.append('Ignored files of unsupported types: ' + ', '.join(ignored[:5])[:200])
-    saved_paths = {os.path.abspath(entry.path) for _, entry in files}
-    plt = sys.modules.get('matplotlib.pyplot')
-    if plt is not None:
-        # Figures already saved to a collected file are not captured again.
-        numbers = [n for n in plt.get_fignums() if not set(getattr(plt.figure(n), '_sqh_paths', ())) & saved_paths]
-        if len(numbers) > MAX_FIGURES:
-            warnings.append(f'Only the first {MAX_FIGURES} of {len(numbers)} open figures were saved')
-        for index, number in enumerate(numbers[:MAX_FIGURES], 1):
-            try:
-                figure = plt.figure(number)
-                width, height = figure.get_size_inches()
-                area = max(float(width) * float(height), 1e-6)
-                dpi = max(10.0, min(100.0, math.sqrt(MAX_PIXELS / area)))
-                buffer = io.BytesIO()
-                figure.savefig(buffer, format='png', dpi=dpi)
-                add(f'figure-{index}.png', 'figure', buffer.getvalue(), describe(figure))
-            except Exception as exc:  # A broken figure must not hide the experiment's result.
-                warnings.append(f'Figure {number} could not be saved: {type(exc).__name__}: {exc}'[:300])
-    for name, entry in files[:MAX_FILES]:
+    # Explicit outputs take precedence over implicit captures under both budgets.
+    maximum = limits.get('max_artifacts', len(files) + MAX_FIGURES)
+    for position, (name, entry) in enumerate(files):
+        if len(artifacts) >= maximum:
+            warnings.append(f'File count limit reached. Omitted {len(files) - position} files starting with {name[:80]}')
+            break
         if not NAME.match(name):
             warnings.append(f'Ignored {name[:80]}: use simple file names (letters, digits, . _ -)')
             continue
@@ -248,8 +234,27 @@ def collect(limits, warnings):
             warnings.append(f'Could not read {name}: {exc}'[:300])
             continue
         add(name, KINDS[os.path.splitext(name)[1].lower()], data)
-    if len(files) > MAX_FILES:
-        warnings.append(f'Only the first {MAX_FILES} output files were collected')
+    saved_paths = {os.path.abspath(entry.path) for _, entry in files}
+    plt = sys.modules.get('matplotlib.pyplot')
+    if plt is not None:
+        # Figures already saved to a collected file are not captured again.
+        numbers = [n for n in plt.get_fignums() if not set(getattr(plt.figure(n), '_sqh_paths', ())) & saved_paths]
+        room = min(MAX_FIGURES, maximum - len(artifacts))
+        if len(numbers) > room:
+            warnings.append(f'Only the first {room} of {len(numbers)} open figures were saved')
+        for index, number in enumerate(numbers[:room], 1):
+            try:
+                figure = plt.figure(number)
+                width, height = figure.get_size_inches()
+                area = max(float(width) * float(height), 1e-6)
+                dpi = max(10.0, min(100.0, math.sqrt(MAX_PIXELS / area)))
+                buffer = io.BytesIO()
+                figure.savefig(buffer, format='png', dpi=dpi)
+                while f'figure-{index}.png' in names:
+                    index += 1
+                add(f'figure-{index}.png', 'figure', buffer.getvalue(), describe(figure))
+            except Exception as exc:  # A broken figure must not hide the experiment's result.
+                warnings.append(f'Figure {number} could not be saved: {type(exc).__name__}: {exc}'[:300])
     return artifacts
 
 

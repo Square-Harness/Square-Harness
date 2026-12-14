@@ -90,7 +90,8 @@ function covered(code: Element, range: Range): [number, number] {
 
 /** Passages of the text file `file` (its path as the viewer opens it) selected in the diff of a revision of it under
  * ReplySelection's root (Changes.tsx): the lines of the file as it is now, unchanged or added (each row says its
- * number in `data-now`); removed lines are not in the file and are left out. A passage across lines the diff folds,
+ * number in `data-now`, its text in the cell of version 'new' or 'both'); removed lines, and a selection made in the
+ * version before, are not in the file and are left out. A passage across lines the diff folds,
  * or of removed lines only, is not quoted. Its quotes are edited in the file itself (`locate` finds none here). */
 export function diffSource(file: string): QuoteSource {
   return {
@@ -100,10 +101,13 @@ export function diffSource(file: string): QuoteSource {
       const selection = window.getSelection()
       if (!selection || !selection.rangeCount || selection.isCollapsed) return null
       const range = selection.getRangeAt(0)
-      const table = root.querySelector('.diff-table')
+      const table = root.querySelector<HTMLElement>('.diff-table')
       if (!table || !table.contains(range.commonAncestorContainer)) return null
+      // A selection started in the version before (Changes.tsx pickVersion) is of lines that are not in the file.
+      if (table.dataset.copy === 'old') return null
       const parts = Array.from(table.querySelectorAll<HTMLElement>('tr.diff-line[data-now]')).flatMap((row) => {
-        const code = row.querySelector('.diff-code')
+        // Side by side, a row holds both versions: the file as it is now is the right one.
+        const code = row.querySelector('[data-version="new"] .diff-code, [data-version="both"] .diff-code')
         if (!code || !range.intersectsNode(row)) return []
         const [from, to] = covered(code, range)
         const text = (code.textContent ?? '').replace(/​/g, '')

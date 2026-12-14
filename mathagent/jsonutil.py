@@ -10,6 +10,39 @@ import json
 import re
 
 
+def _answer(text, *, allow_missing_open=False):
+    """Remove reasoning outside quoted strings. A provider may omit the opening marker."""
+    if '</think>' not in text and '<think>' not in text:
+        return text
+    parts, start, quoted = [], 0, False
+    for token in re.finditer(r'\\.|"|</?think>', text, re.S):
+        if token.start() < start:
+            continue
+        if token[0] == '"':
+            quoted = not quoted
+        elif not quoted and token[0] == '<think>':
+            end = text.find('</think>', token.end())
+            if end < 0:
+                return ''.join(parts) + text[start:token.start()]
+            parts.append(text[start:token.start()])
+            start = end + len('</think>')
+        elif not quoted and token[0] == '</think>' and allow_missing_open:
+            parts.clear()
+            start = token.end()
+    return ''.join(parts) + text[start:]
+
+
+def _decode(decoder, text):
+    """Only an invalid escape needs recovery. JSON escapes can be intentional in any field."""
+    try:
+        return decoder.decode(text)
+    except json.JSONDecodeError:
+        repaired = _repair_latex(text)
+        if repaired == text:
+            raise
+        return decoder.decode(repaired)
+
+
 def loads_single(text):
     """One complete answer, allowing a preamble and a surrounding code fence.
 
@@ -18,7 +51,7 @@ def loads_single(text):
     """
     if not isinstance(text, str):
         raise TypeError('Expected JSON text')
-    text = re.sub(r'<think>.*?</think>', '', text, flags=re.S)
+    text = _answer(text)
     candidates = list(_objects(text))
     if len(candidates) != 1:
         raise ValueError('Expected exactly one complete JSON answer')
@@ -39,30 +72,27 @@ def loads_strict(text):
             value[key] = item
         return value
     decoder = json.JSONDecoder(strict=False, object_pairs_hook=unique_fields)
-    return _repair_values(decoder.decode(_repair_latex(text)))
+    return _decode(decoder, text)
 
 
 def loads(text):
     if not isinstance(text, str):
         raise TypeError('Expected JSON text')
-    text = re.sub(r'<think>.*?</think>', '', text, flags=re.S)
-    text = re.sub(r'^.*?</think>', '', text, flags=re.S).strip()  # a reasoning block whose opening tag was not sent
+    text = _answer(text, allow_missing_open=True)
     decoder = json.JSONDecoder(strict=False)
     error, first_list = None, None
     for candidate in _objects(text):
-        for value in (candidate, _repair_latex(candidate)):
-            try:
-                result = decoder.decode(value)
-            except ValueError as exc:
-                error = exc
-                continue
-            if isinstance(result, dict):
-                return _repair_values(result)  # an object is the answer; "[0, 1]" in the prose before it is not
-            if isinstance(result, list) and first_list is None:
-                first_list = result
-            break
+        try:
+            result = _decode(decoder, candidate)
+        except ValueError as exc:
+            error = exc
+            continue
+        if isinstance(result, dict):
+            return result  # an object is the answer; "[0, 1]" in the prose before it is not
+        if isinstance(result, list) and first_list is None:
+            first_list = result
     if first_list is not None:
-        return _repair_values(first_list)
+        return first_list
     raise ValueError('No complete JSON value in model response') from error
 
 
@@ -72,7 +102,7 @@ def complete_fields(text):
     other unfinished value is left out: nothing is completed or invented."""
     if not isinstance(text, str):
         return {}
-    text = re.sub(r'<think>.*?</think>', '', text, flags=re.S)
+    text = _answer(text)
     start = text.find('{')
     if start == -1:
         return {}
@@ -82,7 +112,7 @@ def complete_fields(text):
         while True:
             index = skip.match(text, index).end()
             if index >= len(text) or text[index] == '}':
-                return _repair_values(out)
+                return out
             key, index = decoder.raw_decode(text, index)
             index = re.compile(r'\s*:\s*').match(text, index).end()
             try:
@@ -103,7 +133,7 @@ def complete_fields(text):
             if isinstance(key, str):
                 out[key] = value
     except (ValueError, AttributeError):
-        return _repair_values(out)
+        return out
 
 
 def _objects(text):
@@ -144,38 +174,19 @@ def _objects(text):
 
 
 def _repair_latex(text):
-    # Leave JSON escapes intact, including escaped quotes and backslashes.
-    return re.sub(r'\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})|\\',
-                  lambda m: m.group() if len(m.group()) > 1 else '\\\\', text)
-
-
-def repair_latex(text):
-    # Restore recognised TeX commands, not arbitrary escaped tabs/newlines in
-    # valid code or prose. A tab before ``print`` must remain an indentation.
-    commands = {
-        '\f': ('frac', 'forall', 'fbox', 'fcolorbox', 'footnote', 'footnotesize'),
-        '\b': ('begin', 'beta', 'bar', 'binom', 'big', 'bigl', 'bigr', 'bigg', 'biggl',
-               'biggr', 'bigcap', 'bigcup', 'bmod', 'boldsymbol', 'boxed', 'bullet'),
-        '\t': ('tau', 'theta', 'to', 'times', 'tilde', 'top', 'tanh', 'tan', 'tag',
-               'text', 'textbf', 'textit', 'textnormal', 'textrm', 'textsf', 'texttt',
-               'textwidth', 'tiny', 'today'),
-        '\r': ('rho', 'right', 'rangle', 'ref', 'renewcommand', 'rule', 'rightarrow'),
-        '\n': ('nabla', 'ne', 'neq', 'neg', 'ni', 'nu', 'notin', 'not', 'nmid', 'ngeq',
-               'nleq', 'newline', 'newcommand', 'newenvironment', 'noindent', 'nsubseteq',
-               'notag', 'nonumber', 'nolimits', 'natural', 'nexists'),
-    }
-    for control, names in commands.items():
-        suffixes = '|'.join(re.escape(name[1:]) for name in names)
-        text = re.sub(re.escape(control) + '(?=(?:' + suffixes + r')(?![A-Za-z]))',
-                      lambda m, first=names[0][0]: '\\' + first, text)
-    return text
-
-
-def _repair_values(value):
-    if isinstance(value, str):
-        return repair_latex(value)
-    if isinstance(value, list):
-        return [_repair_values(item) for item in value]
-    if isinstance(value, dict):
-        return {key: _repair_values(item) for key, item in value.items()}
-    return value
+    """Escape invalid backslashes only. Mixed control escapes in a damaged field
+    could be either TeX or formatting. Leave that answer invalid for the caller."""
+    chunks, start = [], 0
+    invalid = control = False
+    for token in re.finditer(r'"|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})?', text):
+        if token[0] == '"':
+            invalid = control = False
+        elif token[0] == '\\':
+            invalid = True
+            chunks.append(text[start:token.start()] + '\\')
+            start = token.start()
+        elif token[0][1] in 'bfnrt':
+            control = True
+        if invalid and control:
+            return text
+    return ''.join(chunks) + text[start:]

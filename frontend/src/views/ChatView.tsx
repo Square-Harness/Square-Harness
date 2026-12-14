@@ -137,6 +137,11 @@ const RUN_BUTTONS: Record<RunAction, { label: string; title: string }> = {
   run_now: { label: 'Run now', title: 'Start it now, without waiting any longer' },
   cancel: { label: 'Cancel', title: 'Do not start it' },
 }
+const APPROVAL_BUTTONS = {
+  ...RUN_BUTTONS,
+  start: { label: 'Approve', title: 'Allow this work once its prerequisites are ready' },
+  start_after: { label: 'Approve and wait for other work', title: 'Also wait for independent work to finish' },
+}
 
 export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: string | null; actions?: ReactNode; onMenu?: () => void }) {
   const app = useApp()
@@ -1427,18 +1432,27 @@ function RouteCard({ chatId, chatMode, index, item, run }: { chatId: string; cha
   } else if (research) {
     ({ variant, label: status } = researchLook(research.status, research.running && (!item.orchestrated || running), research.kind))
   }
+  const inputs = run?.after || []
+  const waiting = inputs.filter(other => !['finished', 'failed', 'stopped', 'cancelled'].includes(other.state))
+  const stopped = inputs.filter(other => other.state === 'stopped' || other.state === 'cancelled')
+    .map(other => `${other.id} ${skillLabel(other.skill)}`)
+  const missing = inputs.filter(other => other.missing).map(other => `${other.id} ${skillLabel(other.skill)}`)
+  const names = [...waiting, ...(run?.wait_only || [])].map(other => `${other.id} ${skillLabel(other.skill)} (${other.state})`)
+  const buttons = run?.state === 'proposed' && (waiting.length || stopped.length) ? APPROVAL_BUTTONS : RUN_BUTTONS
   let headline: string
-  if (run?.state === 'proposed') { headline = `${info.label} suggested`; status = 'Not started'; variant = 'ready' }
+  if (run?.state === 'proposed') {
+    headline = `${info.label} suggested`
+    variant = missing.length ? 'paused' : 'ready'
+    if (missing.length) status = `Blocked. ${missing.join(' and ')} did not provide the required evidence.`
+    else if (stopped.length) status = `${stopped.join(' and ')} stopped. Approval keeps this work on hold.`
+    else status = names.length ? `Needs approval. Waits for ${names.join(' and ')}` : 'Not started'
+  }
   else if (run?.state === 'scheduled') {
     headline = `${info.label} scheduled`; variant = 'waiting'
-    const names = (run.after || []).map(other => `${other.id} ${skillLabel(other.skill)} (${other.state})`)
-    const stopped = (run.after || []).filter(other => other.state === 'stopped' || other.state === 'cancelled')
-      .map(other => `${other.id} ${skillLabel(other.skill)}`)
     if (run.reason === 'predecessor_stopped') {
       status = `Waiting for you: ${stopped.join(' and ') || 'the work it waited for'}, which it waited for, was stopped.`
       variant = 'paused'
     } else if (run.reason === 'prerequisite_failed') {
-      const missing = (run.after || []).filter(other => other.missing).map(other => `${other.id} ${skillLabel(other.skill)}`)
       status = `Blocked. ${missing.join(' and ') || 'Earlier work'} did not provide the required evidence.`
       variant = 'paused'
     } else if (run.reason === 'proof_not_accepted') {
@@ -1485,8 +1499,8 @@ function RouteCard({ chatId, chatMode, index, item, run }: { chatId: string; cha
         <div className="route-actions">
           {run ? (run.actions || []).map(action => (
             <button key={action} type="button" className={'btn btn-small' + (action === 'dismiss' ? ' btn-quiet' : '')}
-              disabled={acting} title={RUN_BUTTONS[action].title} onClick={() => runButton(action)}>
-              {action === 'cancel' && <CloseIcon size={14} />} {RUN_BUTTONS[action].label}</button>
+              disabled={acting} title={buttons[action].title} onClick={() => runButton(action)}>
+              {action === 'cancel' && <CloseIcon size={14} />} {buttons[action].label}</button>
           )) : (queued || running) && (
             <button type="button" className="btn btn-small" disabled={acting || task?.state === 'pausing'}
               title={queued ? 'Take it out of the queue' : item.orchestrated ? 'Pause the assistant and its current task; their work is saved' : 'Stop at the next checkpoint; the job is kept and can be resumed from its page'}

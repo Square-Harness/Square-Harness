@@ -2,14 +2,11 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 import { createContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
-import { colour, languageOf, numberedLines, type Language } from '../highlight'
+import { colour, languageOf, MAX_COLOURED, numberedLines, type Language } from '../highlight'
 import { REVEAL_LINES, type LineRange } from '../router'
 import { ErrorNote } from './common'
 import { useInFront } from '../keptTabs'
 import './CodeEditor.css'
-
-/** Large uncited files fall back to plain text so that typing stays immediate. */
-export const MAX_COLOURED = 400_000
 
 /** The editor's right margin (CodeEditor's `margin`), for comments on passages (FileQuote.tsx): `wide` holds them
  * written out, `narrow` only a marker each; null, no margin. */

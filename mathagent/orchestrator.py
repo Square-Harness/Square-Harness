@@ -27,9 +27,10 @@ from .agent import ActivityOnly, AgentError
 from .api_profiles import HOSTED_PROFILES
 from .assistant_budget import AssistantBudget
 from .backends import MeasuredStreamCancellation, RepetitionLoop, ToolCallError
-from .call_policy import CallContextError, REPETITION_RECOVERY, allocate_call, fit_replay, prefer_different_upstream
+from .call_policy import (CallContextError, REPETITION_RECOVERY, allocate_call, fit_replay, prefer_different_upstream,
+                          wire_output_cap)
 from .deepinfra import DeepInfraGenerationError, generation_attempts, rejected_before_inference
-from .router import (DELIVERABLE_SCOPE, EFFORTS, LEGACY_EFFORTS, JOB_MODES, PUBLIC_WEB_SCOPE, TASK_SCHEMA, WRITING_SCOPE,
+from .router import (CODE_SCOPE, DELIVERABLE_SCOPE, EFFORTS, LEGACY_EFFORTS, JOB_MODES, PUBLIC_WEB_SCOPE, TASK_SCHEMA, WRITING_SCOPE,
                      WORKER_SUCCESS, effort_for, previous_web_context, previous_web_objective)
 from .prompts import PROJECT_SCOPE, with_notebook_evidence
 from .review_position import bounded_json
@@ -116,7 +117,7 @@ or after it. Delegate a document only when the user asks for a document or a fil
 "a report", "as a file", "save it"), or when the content is too long for a reply (pages of text, many
 separate points, a program of hundreds of lines, data). New text the user asks to save or create under a
 file name ("write a script that…; save it as stats.py") is always a document, however short.
-""" + WRITING_SCOPE + """
+""" + WRITING_SCOPE + "\n" + CODE_SCOPE + """
 summarize, like writeup, writes up the results of the conversation. Use the Assistant Office tools for Word,
 Excel and PDF forms. To ask the user, end the turn with the question and delegate nothing for that deliverable.
 Delegate
@@ -131,8 +132,8 @@ document holds the detailed answer: your reply is a short recap of it, never its
 tikz draws one figure the user asks for (a diagram, a geometric picture, a commutative diagram, the graph of
 a function as a paper would show it, a picture or sketch to redraw) as a standalone TikZ file, compiled to PDF:
 give it in the request every object, label and arrow the user names, and in files the picture to redraw if
-there is one. A figure to draw is a tikz, never a document. A plot of data or of a simulation to compute and
-run is a python_lab run. To change a figure already saved, delegate revise on its file.
+there is one. Use the reply's chart format for presentation where available. Computations and simulations
+run in python_lab. To change a figure already saved, delegate revise on its file.
 revise modifies an existing file of the folder when the user asks for a change to it (complete, fix,
 edit, shorten, rename, reorganise, translate or reformat it or a part of it), in any format: set target to
 that one file, by its path in the folder, and give in the request every change to make, in full. When the user
@@ -144,7 +145,7 @@ compute. Plan what they are to write as you would if the user asked for it in th
 delegate first the worker you would use for it, even when the routing step chose direct: a proof (a
 missing proof, or how to prove a result that is not proved: the path, outline or tools of its proof)
 from prove, written in only if its review found no issue; a reference from check; earlier work from literature; a
-computation from the python_lab run the user asked for (else ask them to run one); the typos of a file from
+computation from the python_lab run needed for the result; the typos of a file from
 typo_check, unless an earlier result of this conversation already lists them, of which revise applies only the
 confirmed corrections the user keeps; where the error is in a proof to
 correct, when the user does not say, from quick_review. Then delegate the writing with that result in its
@@ -297,8 +298,8 @@ def background_policy(names):
         parts.append('\n\nWork can also be proposed or scheduled.'
                      + (' Delegate what the user asks for.' if 'delegate' in names else ''))
     if 'propose_run' in names:
-        parts.append(' Use propose_run for work you suggest yourself or that is costly; the user starts it with its '
-                     'button or in words.')
+        parts.append(' Use propose_run only for optional work beyond the request. Never ask the user to select '
+                     'a tool or schedule a step needed for the requested result.')
     if 'schedule_run' in names:
         parts.append(' When the user asks for work to follow other work ("then write it up"), '
                      + ('delegate the first part and schedule the rest with schedule_run in the same reply.'
@@ -417,8 +418,8 @@ WRITEUP_NEEDS = 'The write-up needs more material before it can be written.'
 # guarded writers of a turn planned for it, on the user's word.
 DOCUMENT_HAND_BACK = ('The file was written, with a TODO note where the objective asked for content that no result '
                       'gave; "needs" lists them. For a reference, a public fact or a value, obtain it if a worker '
-                      'can (check or web_research for a reference or a public fact, python_lab only for a '
-                      'computation the user asked to run) and then have the file completed with one revise that '
+                      'can (check or web_research for a reference or a public fact, python_lab for a '
+                      'necessary computation) and then have the file completed with one revise that '
                       'carries what was found. For a proof, start nothing: say in your reply that the file lacks '
                       'it and offer to have it proved and added. Ask the user for what only they can decide or '
                       'supply. Never write the missing content yourself. In your reply, say what is still '
@@ -450,7 +451,7 @@ A talk is not the paper read aloud, and it does not tell the paper's whole story
 - its picture, planned here so that the writer only has to draw it. A picture shows what words cannot (the geometry of the setting, the shape of a function, a comparison that surprises); most main frames have one, but none is drawn to fill a frame. It is a figure of the document where one shows what the frame says (named by its number), otherwise a drawing specified exactly as in (3) (the shapes, what is shaded, the labels, the arrows; each thing labelled once, with the words and symbols of the frame's text), simple enough to be drawn in TikZ in twenty lines; a plot is the graph of a function the document gives, named with its formula. The picture of the setting may come back on a later frame with what that frame adds marked on it; any other figure appears once. Write "none" for the theorem frame, the conclusion and a frame whose point is a formula, a statement or a few numbers, and say then how the frame is laid out (the formula large in the middle with what it means under it, a small table, two cases side by side);
 - at most one displayed formula besides the theorem block, one that the document displays, as it writes it, or its special case;
 - its text as it will be written on the slide: besides the point, at most three short lines that support it, in the written style of a slide: fragments and short statements, not a paragraph and not the sentences of a speaker ("we ask", "let us", "now" are said, not written). Their form follows what they say and changes from frame to frame: a lead-in such as "Setting:" or "Goal:", a consequence after "so", a question asked as a question, a list for truly parallel items (on few frames). No line repeats what the picture, the formula or another line shows, and none only says that something depends on, governs or measures something without saying how. Plain words: no em dash or semicolon between phrases, no slogan, no empty label, no "not X but Y".
-Most links between frames are said by the speaker, not written on the slides. On the two to four frames where the story turns, the frame ends on the question the next one answers or on the consequence the next one uses, in one short line; no other frame ends on a line that leads to the next. No word is used on a frame before the frame that defines it. The last frame, headed "Conclusion", gives the one message of (2) and the reference of the presented document (its authors, title, identifier and year, each as the document prints it: one it does not print is a placeholder in square brackets, never supplied from memory), which the opening frames do not cite; with them, two or three short lines that recall what the talk showed (each result by its name, no new word or notation), the main picture of the talk shown again, and, in one line, the question the document itself leaves open, if it names one. No other headline is a word about the talk itself (such as "The message" or "Keep this one sentence"), and there is no frame on what the result does not cover. The conclusion needs none of the frames before it, so that the speaker can jump to it. The full statements, with all their hypotheses and constants, are listed after the storyboard as backup frames: at most four, one statement each.
+Most links between frames are said by the speaker, not written on the slides. On the two to four frames where the story turns, the frame ends on the question the next one answers or on the consequence the next one uses, in one short line; no other frame ends on a line that leads to the next. No word is used on a frame before the frame that defines it. The last frame, headed "Conclusion", gives the one message of (2) and the reference of the presented document (its authors, title, identifier and year, each as the document prints it: one it does not print is a placeholder in square brackets, never supplied from memory), which the opening frames do not cite; with them, two or three short lines that recall what the talk showed (each result by its name, no new word or notation), the main picture of the talk shown again, and, in one line, the question the document itself leaves open, if it names one. No other headline is a word about the talk itself (such as "The message" or "Keep this one sentence"), and there is no frame on what the result does not cover. The conclusion needs none of the frames before it, so that the speaker can jump to it. The full statements, with all their hypotheses and constants, are listed after the storyboard as backup frames, one statement each.
 
 (8) For the title frame: the authors and their institutions as the document gives them, and whatever the request says of the speaker, the event, the place and the date.
 
@@ -560,43 +561,6 @@ def _talk_words(args):
         return str(talk.get('request') or ''), [f for f in talk.get('files') or [] if isinstance(f, str)]
     return (args['request'].partition(_OLD_BRIEF_CLOSING)[2],  # a call saved before the mark
             [f for f in args.get('slides_files') or [] if isinstance(f, str)])
-
-
-_PROMISE = re.compile(r"(?:(?:now|next|then|first|so)\s*,?\s+)?(?:let me|let's|i will|i'll|i am going to|i'm going to|"
-                      r"i need to|i must|we will|we'll|je vais|laissez-moi|nous allons)\s+"
-                      r"(?:(?:now|next|first)\s+)?(?:re-?)?(?:check|verify|search|look|read|ask|delegate|run|test|"
-                      r"investigate|examine|analyse|analyze|compute|calculate|prove|review|prepare|write|"
-                      r"summarize|do|v[ée]rifier|chercher|lire|examiner|calculer|prouver|demander)\b", re.I)
-_POLITE = re.compile(r"\b(?:let me know|feel free|happy to|glad to|if you (?:want|wish|like|need|prefer)|"
-                     r"hope (?:this|that)|n'h[ée]sitez)", re.I)
-
-
-# A tool call the provider did not parse arrives as text ("<｜DSML｜ calls> <｜DSML｜ invoke name=...", <tool_call>,
-# <function_calls>): markup for the harness, never an answer for the user.
-_RAW_TOOL_CALL = re.compile(r'<\s*[|｜]\s*DSML\s*[|｜][^>]*>.*?(?:</\s*[|｜]\s*DSML\s*[|｜]\s*(?:function_)?calls\s*>|\Z)'
-                            r'|<(tool_call|function_calls)>.*?(?:</\1>|\Z)', re.S)
-
-
-def _without_raw_tool_calls(content):
-    """The reply without tool-call markup written as text; unchanged when it has none."""
-    return _RAW_TOOL_CALL.sub('', content).strip() if _RAW_TOOL_CALL.search(content) else content
-
-
-def _ends_with_work_plan(text):
-    """Catch an explicit unexecuted follow-up, not judge mathematical validity.
-
-    Only the last sentence counts, so an opening 'Let me check ...' followed by an
-    answer is unaffected. "Let me do targeted checks for these works." is a promise;
-    "Let me know if you want more." and "I'll summarize: the bound holds." are not.
-    """
-    paragraph = text.strip().split('\n\n')[-1].strip()
-    sentences = [s for s in re.split(r'(?<=[.!?])\s+', paragraph) if s.strip()]
-    last = sentences[-1].strip().replace('’', "'") if sentences else ''
-    if not last or len(last) > 400 or _POLITE.search(last):
-        return False
-    if ':' in last and len(last.split(':', 1)[1].split()) > 3:
-        return False  # a colon followed by the content itself
-    return _PROMISE.match(last) is not None
 
 
 def _needs_input(value):
@@ -765,6 +729,20 @@ PROOF_HELD = ('{run} waits for the user: the proof it waited for was not validat
               'they ask for that.')
 
 
+def calculation_context(action, context):
+    """The approved instruction and selected inputs are the entire routed worker packet, also on resume."""
+    files = action.get('files', [])
+    results = context.get('execution_results', [])
+    # A worker saved under policy 23 has an explicit text packet instead of
+    # individual input records. Never fall back to the surrounding conversation.
+    legacy = context.get('prerequisites')
+    if not results and 'uses' not in (action.get('execution_grant') or {}) and isinstance(legacy, str) and legacy:
+        results = [{'result': {'answer': legacy}}]
+    return {'query': action['request'], 'history': [], 'messages': [], 'files': list(files),
+            'images': [ref for ref in context.get('images', ()) if ref.get('name') in files],
+            'execution_results': results}
+
+
 class Orchestrator:
     """Drive a short main agent and a finite number of nonrecursive workers.
 
@@ -878,7 +856,7 @@ class Orchestrator:
             'children': [], 'pending_calls': [], 'actions': 0, 'main_calls': 0,
             'answer': '', 'warnings': [], 'last_call': None, 'blockers': [], 'force_final': False,
             'empty_final_retried': False,
-            'continuation_final_retried': False, 'continuation_recovery_pending': False, 'tool_call_retried': False,
+            'tool_call_retried': False,
             'tool_call_recovery_pending': False, 'rejected_tool_calls': [],
             'tool_cache': {}, 'observed_actions': [], 'stagnant_rounds': 0, 'memory_projects': {},
             'limits': {'actions': self.max_actions, 'children': self.max_children,
@@ -934,6 +912,35 @@ class Orchestrator:
     @staticmethod
     def _cut(text):
         return CUT_MARK in text or LEGACY_CUT_MARK in text
+
+    def _archive_page(self, record, text, lines, args):
+        start, end = args['start_line'], args['end_line']
+        first, last = args.get('start_column', 1), args.get('end_column', len(lines[end - 1]))
+        if (not 1 <= first <= max(1, len(lines[start - 1])) or not 0 <= last <= len(lines[end - 1])
+                or 'end_column' in args and (last < 1 or start == end and last < first)):
+            raise ValueError('Choose an existing 1-based column range.')
+        page = {'index': args['index'], 'role': record['role'], 'start_line': start, 'start_column': first,
+                'source_sha256': hashlib.sha256(text.encode()).hexdigest()}
+        room = getattr(self.agent.workspace, 'result_chars', None) or 6000
+        parts = []
+        for n in range(start, end + 1):
+            line = lines[n - 1]
+            left = first - 1 if n == start else 0
+            right = last if n == end else len(line)
+            label = f'{n}: '
+            if parts and room <= len(label) + 1:
+                page.update(next_start_line=n, next_start_column=1)
+                break
+            room -= len(label) + bool(parts)
+            stop = min(right, left + max(1, room))
+            parts.append(label + line[left:stop])
+            page.update(end_line=n, end_column=stop)
+            if stop < right:
+                page.update(next_start_line=n, next_start_column=stop + 1)
+                break
+            room -= stop - left
+        page['source_excerpt'] = '\n'.join(parts)
+        return page
 
     def _working_history(self, history):
         """Keep human premises and written answers; archive prior tool payloads.
@@ -1005,8 +1012,7 @@ class Orchestrator:
         self.state.setdefault('blockers', [])
         self.state.setdefault('force_final', False)
         self.state.setdefault('empty_final_retried', False)
-        self.state.setdefault('continuation_final_retried', False)
-        self.state.setdefault('continuation_recovery_pending', False)
+        # Honor a pending recovery on an older saved turn only.
         self.state.setdefault('tool_call_retried', False)
         self.state.setdefault('tool_call_recovery_pending', False)
         self.state.setdefault('rejected_tool_calls', [])
@@ -1142,23 +1148,17 @@ class Orchestrator:
             inherited = [name for name in inherited if not name.lower().endswith('.pdf')]
         return list(dict.fromkeys([*inherited, *explicit]))
 
+    @staticmethod
+    def _action_identity(action):
+        # The explanation for starting a worker is incidental. Its complete
+        # objective, inputs, destination and permissions are not.
+        return {k: v for k, v in action.items() if k != 'reason'}
+
     def _delegate_target(self, args):
-        from .source_tasks import _instruction_text
         files = self._worker_files(args)
-        text = _instruction_text(args.get('request', ''))
-        target = re.search(r'\b(theorem|theoreme|thm|lemma|lemme|lem|proposition|corollary|corollaire)\s*[:.]?\s*(\d+(?:\.\d+)*|[a-z])\b', text)
-        label = re.search(r'\\(?:ref|eqref)\{([^}]+)\}', args.get('request', ''))
-        if not files and target is None and label is None:
-            return None
-        canonical = None
-        if target:
-            kind = {'theoreme': 'theorem', 'thm': 'theorem', 'lemme': 'lemma', 'lem': 'lemma',
-                    'corollaire': 'corollary'}.get(target[1], target[1])
-            canonical = kind + ':' + target[2]
-        elif label:
-            canonical = 'label:' + label[1]
-        return hashlib.sha256(json.dumps([self._source_key(files), canonical],
-                                          ensure_ascii=False).encode()).hexdigest()
+        identity = self._action_identity({**args, 'files': files})
+        return hashlib.sha256(json.dumps([self._source_key(files), identity],
+                                         ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
     @staticmethod
     def _guide_schema():
@@ -1177,8 +1177,9 @@ class Orchestrator:
             'of this conversation returns what that job saved; job_id may also be a run id such as r5.',
             {'job_id': {'type': 'string', 'description': 'A job_id or a run id such as r5.'}}, ['job_id']),
             schema('read_conversation',
-            'Read complete lines from an exact archived previous conversation message. Preserve hypotheses and verify source evidence before relying on it.',
-            {'index': {'type': 'integer'}, 'start_line': {'type': 'integer'}, 'end_line': {'type': 'integer'}},
+            'Read exact archived text. Lines and optional columns are 1-based inclusive. For long lines use '
+            'next_start_line and next_start_column with the same end. Check source_sha256 before joining pages.',
+            {key: {'type': 'integer'} for key in ('index', 'start_line', 'end_line', 'start_column', 'end_column')},
             ['index', 'start_line', 'end_line'])]
         if getattr(self.agent, 'memory', None) is not None:
             tools.append(memory.Memory.schema(read_only=not self.agent.memory.writable))
@@ -1211,7 +1212,6 @@ class Orchestrator:
         workspace = getattr(self.agent, 'workspace', None)
         if workspace is not None:
             from .web_research import allowed
-            from .source_tasks import declines_lookup, only_assigned_sources
             if allowed(workspace, self.state['query']) and not self.state.get('required_mode'):
                 tools[0]['function']['parameters']['properties']['mode']['enum'].append('web_research')
                 lookup = {'request': {'type': 'string'}}
@@ -1226,8 +1226,7 @@ class Orchestrator:
             writable = {'write_file'} if self._direct_saves() else set()
             reads = READ_ONLY_TOOLS
             stated = self.web_restriction()
-            if (stated != 'none' if stated is not None else
-                    declines_lookup(self.state['query']) or only_assigned_sources(self.state['query'])):
+            if stated != 'none':
                 reads = reads - WEB_TOOLS
             tools.extend(copy.deepcopy(item) for item in workspace.schemas()
                          if item.get('function', {}).get('name') in reads | APPROVED_TOOLS | writable)
@@ -1249,6 +1248,12 @@ class Orchestrator:
                 modes[:] = [mode for mode in modes if mode not in notes.DOCUMENT_WRITERS]
                 tools[0]['function']['parameters']['properties']['target']['description'] = (
                     'revise only: set by the controller to the file of this conversation.')
+        decision = self.state.get('proof_routing') or {}
+        # Earlier checkpoints only marked the individual proposal, including on a failed preflight.
+        if decision.get('execution_withheld') or any(
+                task.get('needs_consent') for key in ('later', 'unrunnable') for task in decision.get(key) or ()):
+            # Dispatch validates against this list, even for calls the model was never shown.
+            tools = [t for t in tools if t['function']['name'] not in {'execute_python', 'run_python'}]
         return tools
 
     def _startable_runs(self):
@@ -1261,9 +1266,9 @@ class Orchestrator:
         return list(dict.fromkeys(found))
 
     def _proposable(self):
-        """The skills a proposal or a scheduled run may name: those the user could call in this interface (4.1)."""
+        """Optional follow-ups only. Python Lab starts from the checked plan or an explicit selection."""
         from .router import OFFERED_MODES
-        return [*OFFERED_MODES, *(['python_lab'] if self._numerics() is not None else [])]
+        return list(OFFERED_MODES)
 
     def _planned_tools(self):
         """The run-state tools offered in this step (6.2); none with a skill the user selected. propose_run in every
@@ -1277,8 +1282,8 @@ class Orchestrator:
         files = {'type': 'array', 'items': {'type': 'string'}}
         effort = {'type': 'string', 'enum': ['low', 'medium', 'high']}
         run = {'type': 'string', 'description': 'Its id from the work status line, such as r7.'}
-        tools = [schema('propose_run', 'Propose work the user did not ask for, or costly work: a card with Start '
-                        'buttons appears under your reply. The user starts it.', {
+        tools = [schema('propose_run', 'Offer an optional follow-up beyond the requested result. '
+                        'The user decides whether to start it.', {
                             'skill': {'type': 'string', 'enum': skills}, 'request': {'type': 'string'}, 'files': files,
                             'effort': effort,
                             'reason': {'type': 'string', 'description': 'One sentence for the card: why this work.'}},
@@ -1293,7 +1298,7 @@ class Orchestrator:
             tools.append(schema('schedule_run', 'Schedule work to start by itself after runs of this conversation have '
                                 'ended, when the user asks for that ("then write it up"). Name a proposal by run, or '
                                 'give skill and request.', {
-                                    'run': copy.deepcopy(run), 'skill': {'type': 'string', 'enum': [s for s in skills if s != 'python_lab']},
+                                    'run': copy.deepcopy(run), 'skill': {'type': 'string', 'enum': skills},
                                     'request': {'type': 'string'}, 'files': copy.deepcopy(files),
                                     'effort': copy.deepcopy(effort),
                                     'after': {'type': 'array', 'items': {'type': 'string'}, 'description':
@@ -1308,8 +1313,6 @@ class Orchestrator:
         """A proposal's or a new scheduled run's action from propose_run / schedule_run arguments, checked as a
         delegation is (skill among those the user could call, files readable); raises ValueError."""
         skill = args.get('skill')
-        if skill == 'python_lab' and name == 'schedule_run':
-            raise ValueError('A computation needs its approved graph task or a user-started Python Lab card.')
         if skill not in self._proposable():
             raise ValueError(f'{name} requires a skill among: ' + ', '.join(self._proposable()))
         request = args.get('request')
@@ -1323,10 +1326,10 @@ class Orchestrator:
             raise ValueError('files must be a list of workspace references')
         reason = args.get('reason') if isinstance(args.get('reason'), str) and args['reason'].strip() else \
             'Proposed by the assistant.' if name == 'propose_run' else 'Scheduled at the user\'s request.'
-        check = {'mode': 'explore' if skill == 'python_lab' else skill, 'request': request.strip(), 'files': list(files),
+        check = {'mode': skill, 'request': request.strip(), 'files': list(files),
                  'effort': effort, 'reason': reason}
         Orchestrator._validate_delegate(self, check)
-        return {'mode': skill, 'request': request.strip(), 'files': check['files'], 'effort': effort, 'reason': reason}
+        return check
 
     def _batch_runs(self):
         """The runs started by the delegations of the batch being completed (schedule_run's default `after`)."""
@@ -1887,7 +1890,7 @@ class Orchestrator:
                 warning = 'The model stream ended without a completion event; displayed text is unfinished.'
             elif any(type(stats.get(key)) is not int or stats[key] < 0 for key in ('eval_count', 'prompt_eval_count')):
                 warning = 'The model did not supply valid token usage; this response is unfinished.'
-            elif stats['eval_count'] > payload['options']['num_predict']:
+            elif stats['eval_count'] > wire_output_cap(self.agent.client, payload):
                 warning = 'The model exceeded its output allowance; this response is unfinished.'
             elif stats.get('done_reason') == 'length':
                 warning = 'Generation hit its output limit; displayed text is unfinished.'
@@ -1979,12 +1982,24 @@ class Orchestrator:
         self._save()
 
     def web_restriction(self):
-        """The restriction on outside sources the routing step read in the request ('none', 'no_web' or
-        'given_sources_only'), or None when it planned nothing for this turn: the wording detectors of source_tasks
-        then decide."""
+        """Reuse only an explicit, saved source decision."""
         from .source_tasks import RESTRICTIONS
-        stated = (self.state.get('proof_routing') or {}).get('web_restriction')
+        stated = (self.state.get('proof_routing') or {}).get('web_restriction') or self.state.get('source_scope')
         return stated if stated in RESTRICTIONS else None
+
+    def _direct_source_scope(self):
+        from .proof_routing import resolve_source_scope
+        from .source_tasks import apply_source_plan, restrict
+        scope = self.web_restriction()
+        files = self.state.get('files') or ()
+        if scope is None:
+            scope = resolve_source_scope(self.agent, self.state['query'], files)
+            self.state['source_scope'] = scope
+            self._save()
+        else:
+            restrict(getattr(self.agent.workspace, 'literature', None), scope, files)
+        if scope == 'given_sources_only':
+            apply_source_plan(self.agent, self.state, {'web_restriction': scope})
 
     def _writer_proof_child(self):
         route = self.state.get('proof_routing') or {}
@@ -2418,15 +2433,13 @@ class Orchestrator:
         if args['mode'] == 'prove':
             files, left_out = self._readable_proof_files(files)
         source_key = self._source_key(files)
-        # A repeated objective can have different destinations, input permissions or reading requirements.
-        # Compare the complete action. Only the explanation for starting it is incidental.
-        def identity(action):
-            return {k: v for k, v in action.items() if k != 'reason'}
-        key = identity({**args, 'files': files})
+        key = self._action_identity({**args, 'files': files})
         # `fresh`: a planned record must start, never be answered by an earlier identical child (3.4).
         duplicate = None if fresh else next((item for item in self.state['children'] if item['status'] == 'complete'
                           and not _needs_input(item.get('result'))  # a write-up waiting for material is asked again
-                          and identity(item['action']) == key
+                          and not (args['mode'] == self.state.get('required_mode')
+                                   and self._may_retry_selected(item.get('result') or {}))
+                          and self._action_identity(item['action']) == key
                           and item.get('source_key', [] if not item['action']['files'] else None) == source_key), None)
         if duplicate is not None:
             pending['child_id'] = duplicate['id']
@@ -2456,7 +2469,9 @@ class Orchestrator:
             # The slides written on the user's answer to a design: the write-up starts from the user's words on this
             # talk (their first request, then their answers), not from the answer alone.
             child['context']['query'] = args['request']
-        if args['mode'] == 'web_research':
+        if args['mode'] == 'python_lab' and args.get('execution_grant'):
+            child['context'] = calculation_context(args, child['context'])
+        elif args['mode'] == 'web_research':
             from .web_research import same_turn_leads
             child['context'] = {'query': args['request'], 'messages': [], 'history': [], 'files': [], 'images': [],
                                 'web_leads': same_turn_leads(self.state)}
@@ -2466,7 +2481,7 @@ class Orchestrator:
             child['context'].update(project_snapshot=copy.deepcopy(self.state['project_snapshot']),
                 project_note_status='User-maintained context; not a proof certificate. Current request takes precedence. '
                                     'Preserve assumptions and conjectures; verify mathematical claims when needed.')
-        if args['mode'] != 'web_research' and self.state.get('notebook_source'):
+        if not args.get('execution_grant') and args['mode'] != 'web_research' and self.state.get('notebook_source'):
             child['context']['notebook_source'] = self.state['notebook_source']
         if args['mode'] == notes.MODE or (args['mode'] == 'revise' and self.state.get('notes')):
             # The file asked from and the place asked about: a block of notes, or the passages selected in a document.
@@ -2587,7 +2602,8 @@ class Orchestrator:
                 except LookupError as exc:
                     raise ValueError('The selected Office deliverable is unavailable in this conversation') from exc
             if name == 'read_conversation':
-                if set(args) != {'index', 'start_line', 'end_line'} or any(type(v) is not int for v in args.values()):
+                if (set(args) - {'start_column', 'end_column'} != {'index', 'start_line', 'end_line'}
+                        or any(type(v) is not int for v in args.values())):
                     raise ValueError('read_conversation requires integer index, start_line and end_line')
                 index, start, end = args['index'], args['start_line'], args['end_line']
                 if not 0 <= index < len(self.state['history']) or not 1 <= start <= end:
@@ -2603,8 +2619,7 @@ class Orchestrator:
                 if key in self.state['tool_cache']:
                     pending['cached'] = True
                     return copy.deepcopy(self.state['tool_cache'][key])
-                value = {'index': index, 'role': record['role'], 'start_line': start, 'end_line': end,
-                         'source_excerpt': '\n'.join(f'{n}: {lines[n-1]}' for n in range(start, end+1))}
+                value = self._archive_page(record, text, lines, args)
                 if self._cut(text):
                     value['excerpt'] = EXCERPT_NOTE
                 self.state['tool_cache'][key] = value
@@ -3025,7 +3040,7 @@ class Orchestrator:
             c['action']['mode'] == 'document' and (c.get('status') in ('running', 'pending')
                                                     or (c.get('result') or {}).get('needs'))
             for c in self.state['children'])
-        if required is not None and not handed_back and finish:
+        if required is not None and not handed_back and finish and not self._may_retry_selected(required):
             # An explicit document request has one durable reading/checking plan.
             # Synthesize its saved result, including pending coverage, instead
             # of starting another whole-manuscript scan in the parent.
@@ -3074,6 +3089,26 @@ class Orchestrator:
             # Optional precision is not an unfinished obligation. Finish this
             # simple lookup even if the model would prefer another citation hunt.
             self.state['force_final'] = True
+
+    def _may_retry_selected(self, result):
+        """Keep the original read-only skill available for an explicitly recoverable failure.
+
+        A live or interrupted transaction already has its own resume path.
+        Never replay execution, publishing, or an operation requiring a new provider.
+        """
+        mode = self.state.get('required_mode')
+        if mode not in ('explain', 'quick_review', 'referee', 'detailed_review', 'typo_check', 'literature'):
+            return False
+        error = result.get('error')
+        if (result.get('status') not in ('error', 'failed', 'incomplete') or not isinstance(error, dict)
+                or error.get('retryable') is not True or error.get('scope') not in (None, 'operation', 'provider')
+                or result.get('document') or self.state.get('force_final') or self.state.get('proof_unreviewed')):
+            return False
+        client = self.agent.client
+        return (self._action_room() and self._call_room()
+                and (self.max_children is None or len(self.state['children']) < self.max_children)
+                and all(getattr(client, key, math.inf) > 0
+                        for key in ('remaining_tokens', 'remaining_input_tokens', 'remaining_seconds')))
 
     def _required_worker(self, pending):
         """The result of the worker the user selected, once every call of its batch has returned; None before.
@@ -3536,25 +3571,52 @@ class Orchestrator:
                 continue  # a delegation of this step holds it (its start is under way)
             try:
                 self._start_planned_child(entry['run'])
-            except (ValueError, TypeError, OSError) as exc:
-                with self._state_lock:
-                    self.state['due'] = [e for e in self.state.get('due') or [] if e.get('run') != entry['run']]
-                    self._save()
-                self._warning(f'Scheduled work {entry["run"]} could not start: {exc}')
+            except OSError as exc:
+                # The saved due entry and any in-flight child are still owned by this step.
+                raise AgentError(f'Could not start scheduled work {entry["run"]}. Resume to retry.') from exc
+            except (ValueError, TypeError) as exc:
+                self._reject_due(entry['run'], str(exc))
 
-    def _attach_inputs(self, task, runs, required=(), *, saved_proof=False):
+    def _reject_due(self, rid, reason):
+        """Close a permanent refusal before removing the step's only reminder to start the run."""
+        if not any(e.get('run') == rid for e in self.state.get('due') or []):
+            return
+        close = (getattr(self, 'run_tools', None) or {}).get('unstartable')
+        if callable(close):
+            try:
+                close(rid, f'Could not start: {reason}')
+            except (ValueError, OSError) as exc:
+                raise AgentError(f'Could not close scheduled work {rid}. Resume to retry.') from exc
+        with self._state_lock:
+            self.state['due'] = [e for e in self.state['due'] if e.get('run') != rid]
+            self._save()
+        self._warning(f'Scheduled work {rid} could not start: {reason}')
+
+    def _attach_inputs(self, task, runs, required=(), *, saved_proof=False, prior=False):
         """Use saved outputs for both earlier turns and predecessors of this plan."""
         read = getattr(self.agent, 'used_result', None)
         used = []
         has_proof = False
+        selected = prior and task['mode'] == 'python_lab'
         for run in runs:
             found = read(run) if callable(read) else None
+            # A selected input must still exist. Usable partial data can be read without
+            # certifying that the earlier task satisfied an explicit success condition.
             if not found or not (found.get('text') or '').strip():
-                if run in required:
+                if run in required or selected:
                     raise ValueError(f'Required result {run} could not be read.')
                 continue
-            if run in required and found.get('evidence_ready') is False:
+            partial = (found.get('mode') == 'web_research' and found.get('status') in ('partial', 'incomplete')
+                       and found.get('web_sources'))
+            if (run in required or selected and not partial) and found.get('evidence_ready') is False:
                 raise ValueError(f'Required result {run} did not succeed.')
+            if task['mode'] == 'python_lab':
+                result = {'status': found.get('status') or found.get('outcome'), 'answer': found['text']}
+                if found.get('web_sources'):
+                    result['web_sources'] = found['web_sources']
+                task['execution_results'].append({'run': run, 'mode': found.get('mode'), 'result': result})
+                used.append(run)
+                continue
             has_proof |= found.get('mode') == 'prove'
             if found.get('mode') == 'prove' and found.get('accepted') and task['mode'] in ('revise', 'document', 'writeup'):
                 prefix = REVIEWED_PROOF
@@ -3584,10 +3646,16 @@ class Orchestrator:
             from .proof_routing import execution_matches
             if entry.get('state') == 'proposed' and self.state.get('starts') != rid:
                 raise ValueError('Start a proposed computation from its card.')
-            if 'execution_grant' in action and not execution_matches(action, entry.get('plan_id')):
+            if (entry.get('plan_id') or 'execution_grant' in action) and not execution_matches(
+                    action, entry.get('plan_id'), saved=True):
                 raise ValueError('The saved computation no longer matches the approved action.')
             request = None  # Starting a card never authorizes a different computation.
-        prior_inputs = action.pop('prior_inputs', '')
+            grant = action.get('execution_grant') or {}
+            if 'input_runs' in grant and grant['input_runs'] != (entry.get('inputs') or []):
+                raise ValueError('The scheduled calculation prerequisites have changed.')
+        prior_inputs = action.pop('prior_inputs', [])
+        if isinstance(prior_inputs, str):
+            prior_inputs = [{'result': {'answer': prior_inputs}}]
         args = {**action, 'request': request or action.get('request') or ''}
         args.setdefault('files', [])
         args.setdefault('reason', 'Scheduled or proposed work, started.')
@@ -3611,7 +3679,7 @@ class Orchestrator:
                 args['request'] = (saved + UNREVIEWED_PROOF.format(status=bound.get('status') or 'unknown')
                                    + (bound.get('text') or '(the Proof returned no text)'))
 
-        inputs = {'mode': args['mode'], 'request': prior_inputs}
+        inputs = {'mode': args['mode'], 'request': '', 'execution_results': prior_inputs}
         if entry.get('inputs'):
             self._attach_inputs(inputs, entry['inputs'], entry.get('requires') or ())
             if args['mode'] != 'python_lab':
@@ -3641,8 +3709,9 @@ class Orchestrator:
             target = None
         blocker = None if reattach else self._blocked(args.get('mode'), target)
         if blocker:
-            drop()
-            return self._blocked_result(blocker)
+            result = self._blocked_result(blocker)
+            self._reject_due(rid, result['message'])
+            return result
         if entry.get('plan_id'):
             holder['plan_id'] = entry['plan_id']
         child = self._child(holder, args, fresh=True)
@@ -3650,23 +3719,27 @@ class Orchestrator:
             child['start'] = rid
             if args['mode'] == 'python_lab' and action.get('execution_grant'):
                 child['execution_task'] = entry['plan_id']
-            if args['mode'] == 'python_lab' and inputs['request']:
-                # Keep the authorized objective byte-for-byte identical. The inputs are data, not a new task.
-                child['context']['prerequisites'] = inputs['request']
+            if args['mode'] == 'python_lab':
+                child['context']['execution_results'] = inputs['execution_results']
             child['status'] = 'running'
             child.setdefault('call_id', call_id)
             self._save()
         try:
             value = self.delegate(copy.deepcopy(child['action']), child, self._save)
-        except (ValueError, OSError) as exc:
+        except OSError as exc:
+            raise AgentError(f'Could not start scheduled work {rid}. Resume to retry.') from exc
+        except (ValueError, TypeError) as exc:
             if child.get('job_id'):
                 raise
+            value = {'status': 'invalid_action', 'error': str(exc)}
+        if isinstance(value, dict) and value.get('status') == 'invalid_action':
+            self._reject_due(rid, value.get('error') or 'The start was refused.')
             with self._state_lock:
                 child['status'] = 'complete'
-                child['result'] = {'status': 'invalid_action', 'error': str(exc)}
-                drop()
+                child['result'] = copy.deepcopy(value)
+                child.pop('start', None)
                 self._save()
-            return copy.deepcopy(child['result'])
+            return value
         if isinstance(value, dict) and value.get('status') == 'started' and value.get('run'):
             with self._state_lock:
                 child['status'] = 'running'
@@ -3759,7 +3832,7 @@ class Orchestrator:
                 self._warning('Recovering one final answer from the saved source readings; no source work is repeated.')
                 self._save()
             # Each tool round consumes >=1 action. Final synthesis and bounded
-            # empty/continuation recovery may follow; bad peers remain bounded.
+            # empty-answer recovery may follow. Bad peers remain bounded.
             while self._call_room() or final_rescue:
                 final_rescue = False
                 # While work is due, a predecessor's result is not answered verbatim: the due work starts first (3.4).
@@ -3784,7 +3857,7 @@ class Orchestrator:
                     self._save()
                     continue
                 self.state['tool_call_recovery_pending'] = False
-                self.state['continuation_recovery_pending'] = False
+                self.state.pop('continuation_recovery_pending', None)
                 if warning:
                     self.state['last_call']['status'] = 'incomplete'
                     return self._finish('incomplete', assistant['content'], warning)
@@ -3797,12 +3870,8 @@ class Orchestrator:
                         return self._finish('incomplete', assistant['content'],
                             'The main agent requested an action while further tools were disabled.')
                     continue
-                cleaned = _without_raw_tool_calls(assistant['content'])
-                if cleaned != assistant['content']:
-                    # The model wrote a tool call as text (no tool was offered, or the provider did not parse it):
-                    # the markup is dropped, and what is left is judged as the reply (nothing left: one retry).
-                    assistant['content'] = cleaned
-                    self._warning('The model wrote a tool call as text; it was not run and is not shown.')
+                # Only native tool_calls carry actions. Literal markup and quoted
+                # intentions in a completed reply are ordinary answer content.
                 assistant['content'] = self._offer_reply(assistant['content'])
                 self.state['messages'].append(assistant)
                 if not assistant['content'].strip():
@@ -3815,18 +3884,6 @@ class Orchestrator:
                         continue
                     return self._finish('failed', warning='The model returned no final answer after one recovery attempt. '
                                         'The sources and work are saved; start a new request rather than repeating Resume.')
-                if _ends_with_work_plan(assistant['content']):
-                    self.state['last_call']['status'] = 'incomplete'
-                    if not self.state['continuation_final_retried']:
-                        self.state['continuation_final_retried'] = True
-                        self.state['continuation_recovery_pending'] = True
-                        self._warning('The reply announced further work without performing it; continuing once from the saved results.')
-                        self._save()
-                        continue
-                    # A second promise is kept as the answer: resuming would only repeat it and lock the turn.
-                    self._show_reviews(assistant['content'])
-                    return self._finish('complete', assistant['content'],
-                        'The reply announces further work it did not do. Ask for that work explicitly in a new message.')
                 self._show_reviews(assistant['content'])
                 self.agent.history = self.conversation_history()
                 for item in self.agent.history:

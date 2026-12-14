@@ -1,8 +1,8 @@
 # Style guidelines: exam
 
 - X1 [required] Header. Course, date, duration and the instructions (documents, calculators) are at the top, once.
-- X2 [required] Points. Every question carries its points; the points of an exercise add up to its total, and the totals to
-  the total of the exam.
+- X2 [required] Points. Every question carries its points. Calculate the score according to the requested marking
+  scheme, accounting for optional questions and any alternatives.
 - X3 [style] Independence. The text says which exercises are independent; a question that needs an earlier one says
   which, and gives the earlier result so that it can be admitted.
 - X4 [style] Questions. Each question asks for one thing, with an unambiguous verb (prove, compute, determine, deduce,

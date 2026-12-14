@@ -38,7 +38,7 @@ from .tools import decode_text
 from .reporting import usage_footer
 from .model_limits import is_ds4, output_limit, substantive_output, HOSTED_DS4, ProviderChanged
 from .deepinfra import DeepInfraGenerationError, retry_generation_call
-from .typocheck import TypoLanes
+from .typocheck import CONTEXT as TYPO_CONTEXT, TypoLanes
 
 # 'review' is the referee report on a whole paper (every proof checked, one depth, no effort to choose); 'typos' is
 # the typo check, the paper read for typos and presentation only.
@@ -208,18 +208,6 @@ def _item(prefix, block, indent):
     for line in block[1:]:
         out += [indent + line, '']
     return out
-
-
-_ARTEFACT = re.compile(r'(?i)extract|artifact|artefact|garbl|rendered|split across|line break|spacing|spaces|hyphen')
-
-
-def _prose_comment(comment):
-    """In a PDF extraction only comments on words survive: the quote is mostly words, the comment does not
-    blame the extraction, and it is not about notation or formulas."""
-    tokens = re.findall(r'\S+', comment['quote'])
-    words = [t for t in tokens if re.fullmatch(r"[A-Za-z][a-z]+(?:[-'][a-z]+)*[,.;:)]?", t)]
-    return (bool(tokens) and len(words) / len(tokens) >= .6 and comment.get('kind') not in ('notation', 'definition')
-            and not _ARTEFACT.search(comment['comment'] + ' ' + comment.get('suggestion', '')))
 
 
 def _span(ranges):
@@ -400,6 +388,8 @@ class ReviewBase(ResearchRunner):
         self._requested_coverage = coverage
         self._target = str(target or '').strip()
         self._reference = _reference_snapshot(reference_context)[0] if reference_context is not None else None
+        roles = (self._reference or {}).get('file_roles', {})
+        self._support_only = bool(source_files) and all(roles.get(name) == 'supporting' for name in source_files)
         self._conversation_sources = False
         has_paste = bool(manuscript.checkable(manuscript.build(goal, 'pasted-text.md')))
         if not source_files and not has_paste and self.VARIANT not in MANUSCRIPT_VARIANTS:
@@ -413,12 +403,19 @@ class ReviewBase(ResearchRunner):
         return SKILLS[self.VARIANT]
 
     def _pin(self, names, prefix):
-        return [] if getattr(self, '_pasted', False) else super()._pin(names, prefix)
+        if getattr(self, '_pasted', False):
+            return []
+        # Conversation and linked manuscripts already use M1, M2, ... for their own sources.
+        return super()._pin(names, 'S' if getattr(self, '_support_only', False) else prefix)
 
     def _extra_sources(self):
-        if not getattr(self, '_pasted', False):
+        # A supporting attachment must not displace a proof supplied in the user's message.
+        supporting = getattr(self, '_support_only', False)
+        if supporting and self.VARIANT == 'review' and self._reference.get('primary_url'):
+            return []  # The reading workflow opens the selected link in its budgeted plan phase.
+        if not supporting and not getattr(self, '_pasted', False):
             return []
-        content = self._goal_text
+        content = self._reference['query'] if supporting else self._goal_text
         # A short delegated request such as "check the previous proof" is not the proof.
         # Keep each native message separate so repeated theorem numbers in a chat do not
         # get merged by the manuscript parser. The selected message stays byte-for-byte.
@@ -964,11 +961,26 @@ class ReviewBase(ResearchRunner):
         sid = self.state['sources'][0]['id']
         return len(self._numbered(sid, 1, len(self._lines(sid)), mark=False).encode()) // 3
 
+    def _source_role(self, source):
+        if source['id'] == 'P1' or source.get('role') or source.get('requested_url'):
+            return 'primary'
+        if source.get('derived_from_images'):
+            return None
+        roles = (self.state.get('reference_context') or {}).get('file_roles', {})
+        return roles.get(source.get('source_archive') or source['path'])
+
     def _select_pinned_source(self):
         sources = self.state['sources']
-        suffixes = ('.tex', '.ltx', '.latex', '.pdf', '.md', '.txt')
-        manuscripts = [s for s in sources if Path(s['path']).suffix.lower() in suffixes]
-        selectable = manuscripts if self.VARIANT in MANUSCRIPT_VARIANTS and manuscripts else sources
+        roles = (self.state.get('reference_context') or {}).get('file_roles')
+        if roles:
+            primary = [s for s in sources if self._source_role(s) == 'primary']
+            selectable = manuscripts = primary or [s for s in sources if self._source_role(s) is None]
+            if not selectable:
+                raise WorkerInputError('Select the manuscript to check.', code='needs_source')
+        else:
+            suffixes = ('.tex', '.ltx', '.latex', '.pdf', '.md', '.txt')
+            manuscripts = [s for s in sources if Path(s['path']).suffix.lower() in suffixes]
+            selectable = manuscripts if self.VARIANT in MANUSCRIPT_VARIANTS and manuscripts else sources
         request = '\n'.join((self.state.get('goal', ''), self.state.get('target', ''),
                               (self.state.get('reference_context') or {}).get('query', '')))
         def named(path):
@@ -988,7 +1000,9 @@ class ReviewBase(ResearchRunner):
                     source = assembled
                 out.append(source)
             return out
-        matches = [source for source in selectable if named(source['path'])]
+        matches = documents(selectable) if roles else []
+        if len(matches) != 1:
+            matches = [source for source in selectable if named(source['path'])]
         if not matches:
             matches = [source for source in selectable if named(Path(source['path']).name)]
         if not matches:
@@ -1020,13 +1034,14 @@ class ReviewBase(ResearchRunner):
         self.state['sources'] = [chosen] + [source for source in sources if source is not chosen]
 
     def _select_conversation_source(self):
-        sources = self.state['sources']
-        if len(sources) == 1:
-            return
+        pinned = self.state['sources']
+        sources = [source for source in pinned if self._source_role(source) != 'supporting']
         request = self.state.get('target') or self.state['goal']
         matches = [source for source in sources if self.state.get('target')
                    and manuscript.resolve(manuscript.build(source['content'], source['path']), request)]
-        if len(matches) == 1:
+        if len(sources) == 1:
+            chosen = sources[0]
+        elif len(matches) == 1:
             chosen = matches[0]
         else:
             schema = {'type': 'object', 'additionalProperties': False, 'required': ['source'],
@@ -1043,7 +1058,7 @@ class ReviewBase(ResearchRunner):
             chosen = next((source for source in sources if source['id'] == source_id), None)
             if chosen is None:
                 raise WorkerInputError('Say which result or conversation message to check.', code='target_not_found')
-        self.state['sources'] = [chosen] + [source for source in sources if source is not chosen]
+        self.state['sources'] = [chosen] + [source for source in pinned if source is not chosen]
 
     def _locate_result(self, request, proof_of=None):
         """Ask the model which lines the request means; None when it cannot tell or the text does not fit."""
@@ -1055,12 +1070,28 @@ class ReviewBase(ResearchRunner):
         quick_search = not proof_of
         policy = (P.LOCATE_PROOF_POLICY.format(name=proof_of['name'], start=proof_of['statement'][0], end=proof_of['statement'][1])
                   if proof_of else P.LOCATE_QUICK_PROOF_POLICY)
+        if quick_search:
+            mapping = self.state['map']
+            hints = [(section['line'], f'Heading at L{section["line"]}: {section["title"]}')
+                     for section in mapping.get('sections', [])]
+            hints += [(u['proofs'][0][0], f'{u["name"]}: statement {u["statement"]}, proof {u["proofs"]}')
+                      for u in manuscript.checkable(mapping)]
+            if hints:
+                policy += '\n\nSTRUCTURAL MAP (partial):\n' + '\n'.join(h for _, h in sorted(hints))
         prompt = policy + '\n\nREQUEST:\n' + request + '\n\nTEXT:\n' + '\n'.join(numbered)
-        if len(prompt.encode()) > self._room(400, policy):
-            return None
-        result = self._ask('locate', prompt, cap=400, schema=P.LOCATE_QUICK_PROOF_SCHEMA if quick_search else P.LOCATE_SCHEMA,
-                           key='locate-proof' if proof_of else 'locate')
-        value = result['value'] if isinstance(result['value'], dict) else {}
+        try:
+            result = self._ask('locate', prompt, cap=self._analysis_cap(400),
+                               schema=P.LOCATE_QUICK_PROOF_SCHEMA if quick_search else P.LOCATE_SCHEMA,
+                               key='locate-proof' if proof_of else 'locate')
+        except WorkerInputError as exc:
+            if exc.code != 'context_overflow':
+                raise
+            raise WorkerInputError('The complete source does not fit the proof locator. Supply a label or a narrower excerpt.',
+                                   code='target_not_found', details={'checked': False}) from exc
+        if result.get('complete') is False or not isinstance(result.get('value'), dict):
+            raise WorkerInputError('The proof locator did not finish. Give a label or quote the requested proof.',
+                                   code='target_not_found', details={'checked': False})
+        value = result['value']
 
         def span(a, b):
             a, b = _int(a), _int(b)
@@ -1093,43 +1124,38 @@ class ReviewBase(ResearchRunner):
         A quick review asked about a whole document with several proofs does not pick one of them: it says that it
         checks one result and lists them, so a one-proof check never reads as a verdict on the document."""
         mapping, source = self.state['map'], self.state['sources'][0]
-        target = self.state.get('target') or ''
-        goal = self.state['goal']
-        quick = self.VARIANT == 'quick'
-        candidates = manuscript.checkable(mapping) if quick else mapping['units']
-        multiple = quick and len(candidates) > 1
-        if multiple and self.state.get('requested_coverage') == 'full':
+        target = (self.state.get('target') or '').strip()
+        goal = self.state['goal'].strip()
+        candidates = manuscript.checkable(mapping)
+        if len(candidates) > 1 and self.state.get('requested_coverage') == 'full':
             self._one_result_only(candidates, source)
-        unit = manuscript.resolve(mapping, target) if target else None
-        if unit is None and not target and not multiple and not self._is_pasted():
-            unit = manuscript.resolve(mapping, goal)
-        if unit is None and len(candidates) == 1 and not target:
-            unit = candidates[0]
-        if unit is None and candidates and (multiple or not self._is_pasted() or target):
-            unit = self._ask_unit(mapping)
-            if unit is None and multiple:
-                self._one_result_only(candidates, source)
-            if unit is None and target:
-                raise WorkerInputError('The selected result could not be identified.', code='target_not_found',
-                                       details={'target': target})
-        if unit is not None:
-            chosen = {k: unit[k] for k in ('id', 'name', 'statement', 'proofs', 'refs', 'statement_refs', 'equations', 'title')}
-        elif self._is_pasted() or self.state.get('conversation_sources'):
-            chosen = self._split_pasted()
-        elif quick and not candidates:
-            chosen = self._locate_result(target or goal)
-            if chosen is None:
-                self._nothing_to_check(mapping)
+        # Only an unambiguous exact identifier settles a selection without interpreting the request.
+        # Even a single mapped proof may sit beside a different argument written in prose.
+        key = target or goal
+        exact = [u for u in mapping['units'] if key and key in (u['label'], u['name'], u['title'])]
+        request = goal + ('\nRequested focus: ' + target if target else '')
+        if len(exact) == 1:
+            unit = exact[0]
+        elif not candidates and self._is_pasted() and not target:
+            unit = self._split_pasted()
         else:
-            raise WorkerInputError('Say which result to check' +
-                                   f', for example "Lemma 3.2"; {source["path"]} contains: {_contents(mapping)}.',
-                                   code='target_not_found', details={'target': target})
+            unit = self._locate_result(request)
+            if unit is None:
+                if len(candidates) > 1:
+                    self._one_result_only(candidates, source)
+                if candidates or target:
+                    raise WorkerInputError('The requested proof could not be located. Give its label or quote its statement. '
+                                           f'{source["path"]} contains {_contents(mapping)}.',
+                                           code='target_not_found', details={'checked': False})
+                self._nothing_to_check(mapping)
+            # Restore cross-references only for the same proof.
+            unit = next((c for c in candidates if c['proofs'] == unit['proofs']), unit)
+        chosen = {k: unit[k] for k in ('id', 'name', 'statement', 'proofs', 'refs', 'statement_refs', 'equations', 'title')}
         chosen['source'] = source['id']
-        if quick and not chosen['proofs']:
-            if unit is not None and chosen['statement'] and not self._is_pasted():
-                chosen['proofs'] = self._locate_result(target or goal, proof_of=chosen) or []
-            if not chosen['proofs']:
-                self._nothing_to_check(mapping, None if unit is None else chosen['name'])
+        if not chosen['proofs'] and chosen['statement'] and not self._is_pasted():
+            chosen['proofs'] = self._locate_result(request, proof_of=chosen) or []
+        if not chosen['proofs']:
+            self._nothing_to_check(mapping, chosen['name'])
         self.state['unit'] = chosen
         self.emit('notice', 'Checking ' + chosen['name'])
 
@@ -1153,17 +1179,6 @@ class ReviewBase(ResearchRunner):
 
     def _is_pasted(self):
         return self.state['sources'][0]['id'] == 'P1'
-
-    def _ask_unit(self, mapping):
-        schema = {'type': 'object', 'additionalProperties': False, 'required': ['unit'],
-                  'properties': {'unit': {'type': 'string', 'maxLength': 8}}}
-        prompt = ('Which statement of the manuscript does this request concern? Answer with its id (such as U3), '
-                  'or an empty string if it names none, or concerns the whole manuscript or several statements.'
-                  '\n\nREQUEST:\n' + self.state['goal'] + '\nRequested focus: ' + (self.state.get('target') or '') +
-                  '\n\nSTATEMENTS:\n' + manuscript.outline(mapping))
-        result = self._ask('pick', prompt, cap=200, schema=schema, key='pick')
-        uid = str((result['value'] or {}).get('unit') or '').strip()
-        return manuscript.unit(mapping, uid)
 
     def _split_pasted(self):
         sid = self.state['sources'][0]['id']
@@ -1415,15 +1430,16 @@ class ReviewBase(ResearchRunner):
 
     def _parse_check(self, result, unit, segment):
         value = result['value']
-        if value is None:
-            return {'usable': False, 'error': 'The answer was not usable JSON' + ('' if result['complete'] else ' (cut at the output limit)'),
+        schema = P.check_schema()['properties']
+        if (not isinstance(value, dict) or set(value) != set(schema)
+                or value['verdict'] not in schema['verdict']['enum'] or not isinstance(value['explanation'], str)
+                or not isinstance(value['issues'], list) or not all(isinstance(i, dict) for i in value['issues'])):
+            return {'usable': False, 'error': 'Invalid proof check response' + ('' if result.get('complete') else ' (cut at the output limit)'),
                     'issues': [], 'verdict': 'unavailable', 'explanation': ''}
         allowed = set(n for a, b in (segment or unit['proofs']) for n in range(a, b + 1))
         issues = []
-        for item in value.get('issues') or []:
-            if not isinstance(item, dict):
-                continue
-            kind = item.get('kind') if item.get('kind') in RANK else 'uncertainty'
+        for item in value['issues']:
+            kind = item.get('kind') if item.get('kind') in P.ISSUE['properties']['kind']['enum'] else 'uncertainty'
             issue = {'start_line': _int(item.get('start_line')), 'end_line': _int(item.get('end_line')),
                      'quote': str(item.get('quote') or ''), 'kind': kind,
                      'evidence': str(item.get('evidence') or '').strip(), 'suggestion': str(item.get('suggestion') or '').strip()}
@@ -1431,7 +1447,7 @@ class ReviewBase(ResearchRunner):
                 issue['end_line'] = issue['start_line']
             issue['located'] = self._locate(issue, unit['source'], allowed)
             issues.append(issue)
-        verdict = value.get('verdict') if value.get('verdict') in ('no_issue_found', 'issues_found', 'uncertain') else 'uncertain'
+        verdict = value['verdict']
         concrete = [i for i in issues if i['kind'] != 'uncertainty']
         if verdict == 'no_issue_found' and issues:
             verdict = 'issues_found' if concrete else 'uncertain'
@@ -1441,75 +1457,75 @@ class ReviewBase(ResearchRunner):
                 'claimed': value.get('verdict') == 'issues_found' and not concrete}
 
     def _locate(self, issue, source_id, allowed):
-        """'exact' or 'approximate' when the quote is at the cited lines (moved there if it is elsewhere in the proof), else 'no'."""
+        """Keep a literal quote or a spacing variant at the cited lines. Move only a unique literal quote."""
         lines = self._lines(source_id)
-        quote = _fold(issue['quote'])
-        words = _words(issue['quote'])
-
-        def found(a, b, pad):
-            window = '\n'.join(lines[max(0, a - 1 - pad):min(len(lines), b + pad)])
-            if quote and len(quote) >= 4 and quote in _fold(window):
+        quote = issue['quote'].strip()
+        if not quote:
+            return 'no'
+        a, b = issue['start_line'], issue['end_line']
+        if 1 <= a <= b <= len(lines) and all(n in allowed for n in range(a, b + 1)):
+            window = '\n'.join(lines[a - 1:b])
+            if quote in window:
                 return 'exact'
-            if words:
-                present = set(_words(window))
-                if sum(w in present for w in words) >= max(2, .6 * len(words)):
-                    return 'approximate'
-            return None
+            if ' '.join(quote.split()) in ' '.join(window.split()):
+                return 'approximate'
 
-        if issue['start_line'] in allowed or issue['end_line'] in allowed:
-            hit = found(issue['start_line'], issue['end_line'], 1)
-            if hit:
-                return hit
-        # A miscounted line: move the issue to the line that holds its exact quote. A loose word match
-        # elsewhere could land on another step, so it never moves an issue.
-        for n in sorted(allowed):
-            if found(n, n, 0) == 'exact':
-                issue['start_line'] = issue['end_line'] = n
-                return 'exact'
-        return 'no'
+        # A miscounted line can be corrected inside the reviewed passage. Never bridge unread ranges.
+        match = None
+        for start, end in _ranges(allowed):
+            passage = '\n'.join(lines[start - 1:end])
+            pos = passage.find(quote)
+            if pos < 0:
+                continue
+            if match is not None or passage.rfind(quote) != pos:
+                return 'no'
+            match = start + passage.count('\n', 0, pos)
+        if match is None:
+            return 'no'
+        issue['start_line'], issue['end_line'] = match, match + quote.count('\n')
+        return 'exact'
 
     def _clusters(self, unit_id):
-        """Merge the issues of all usable passes on a unit by overlapping lines."""
-        items = []
+        """Only identical objections share a confirmation. Several problems can coexist on one line."""
+        groups = {}
         for key in sorted(self.state['checks']):
             check = self.state['checks'][key]
             if check.get('unit') != unit_id or not check.get('usable'):
                 continue
             for issue in check['issues']:
-                items.append(dict(issue, pass_key=key, lens=check.get('lens')))
-        located = [i for i in items if i['located'] != 'no']
-        clusters = []
-        # Independent passes that point at overlapping lines describe one issue; two issues of the same pass
-        # are two issues, however close.
-        for issue in sorted(located, key=lambda i: (i['start_line'], i['end_line'])):
-            for cluster in clusters:
-                if (issue['start_line'] <= cluster['end_line'] and issue['end_line'] >= cluster['start_line']
-                        and issue['pass_key'].split('.')[0] not in {i['pass_key'].split('.')[0] for i in cluster['items']}):
-                    cluster['items'].append(issue)
-                    cluster['start_line'] = min(cluster['start_line'], issue['start_line'])
-                    cluster['end_line'] = max(cluster['end_line'], issue['end_line'])
-                    break
-            else:
-                clusters.append({'start_line': issue['start_line'], 'end_line': issue['end_line'], 'items': [issue]})
-        for issue in items:
-            if issue['located'] == 'no':
-                clusters.append({'start_line': issue['start_line'], 'end_line': issue['end_line'], 'items': [issue], 'unlocated': True})
+                identity = (issue['located'] == 'no', issue['start_line'], issue['end_line'], issue['kind'],
+                            issue['quote'], issue['evidence'], issue['suggestion'])
+                groups.setdefault(identity, []).append(dict(issue, pass_key=key, lens=check.get('lens')))
+
+        def saved(key):
+            return any(key in (self.state.get(field) or {}) for field in
+                       ('confirms', 'legacy_confirms', 'adjudications', 'minor_checks'))
+
         out = []
-        for cluster in clusters:
-            best = max(cluster['items'], key=lambda i: (RANK[i['kind']], i['located'] == 'exact', i.get('severity') == 'major', len(i['evidence'])))
-            kind = best['kind']
-            entry = {'unit': unit_id, 'start_line': cluster['start_line'], 'end_line': cluster['end_line'],
-                     'kind': kind, 'quote': best['quote'], 'evidence': best['evidence'], 'suggestion': best['suggestion'],
-                     'passes': len({i['pass_key'].split('.')[0] for i in cluster['items']}), 'lenses': sorted({i['lens'] for i in cluster['items'] if i['lens']}),
-                     'located': best['located'], 'unlocated': bool(cluster.get('unlocated'))}
-            if any('severity' in i for i in cluster['items']):
-                entry['severity'] = 'major' if any(i.get('severity') == 'major' for i in cluster['items']) else 'minor'
+        for identity in sorted(groups, key=lambda group: group[:3]):
+            items = groups[identity]
+            loose, a, b, kind, quote, evidence, suggestion = identity
+            entry = {'unit': unit_id, 'start_line': a, 'end_line': b, 'kind': kind,
+                     'quote': quote, 'evidence': evidence, 'suggestion': suggestion,
+                     'passes': len({i['pass_key'].split('.')[0] for i in items}),
+                     'lenses': sorted({i['lens'] for i in items if i['lens']}),
+                     'located': 'exact' if any(i['located'] == 'exact' for i in items) else items[0]['located'],
+                     'unlocated': loose}
+            if any('severity' in i for i in items):
+                entry['severity'] = 'major' if any(i.get('severity') == 'major' for i in items) else 'minor'
                 # The consequence of the gravest report; checks saved before effects existed had a severity only.
-                effects = [i.get('effect') or ('breaks_proof' if i.get('severity') == 'major' else 'gap') for i in cluster['items']]
+                effects = [i.get('effect') or ('breaks_proof' if i.get('severity') == 'major' else 'gap') for i in items]
                 entry['effect'] = max(effects, key=_effect_rank)
-            entry['key'] = f'{unit_id}:L{entry["start_line"]}-L{entry["end_line"]}:{kind}'
-            if entry['unlocated'] or any(e['key'] == entry['key'] for e in out):
-                entry['key'] += ':' + hashlib.sha256((entry['quote'] + entry['evidence']).encode()).hexdigest()[:12]
+            base = f'{unit_id}:L{a}-L{b}:{kind}'
+            entry['key'] = base + ':' + hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+            # Older decisions used line numbers and kind. Never give one objection another's verdict.
+            if not saved(entry['key']):
+                legacy = base
+                if loose or not saved(base):
+                    legacy += ':' + hashlib.sha256((quote + evidence).encode()).hexdigest()[:12]
+                if saved(legacy) and sum(u == loose and k == kind and a <= x <= y <= b
+                                         for u, x, y, k, *_ in groups) == 1:
+                    entry['key'] = legacy
             out.append(entry)
         return out
 
@@ -1569,15 +1585,13 @@ class ReviewBase(ResearchRunner):
                     cluster['severity'] = confirm['severity']  # the re-check judged the consequence
         judged = [c for c in clusters if not (self.DROP_UNLOCATED and c['unlocated'])]
         statuses = {c['status'] for c in judged if not (c['unlocated'] and c['status'] != 'confirmed')}
-        # "Uncertain" needs a named undecided point: a pass that found no gap but answered "uncertain" does not
-        # make the verdict uncertain.
         if 'confirmed' in statuses:
             verdict = 'issues_found'
         elif 'unconfirmed' in statuses:
             verdict = 'issues_alleged'
         elif (statuses & {'undecided', 'uncertainty'}
               or any(c['unlocated'] and c['status'] != 'rejected' for c in judged)
-              or any(c.get('claimed') for c in usable)
+              or any(c.get('verdict') == 'uncertain' or c.get('claimed') for c in usable)
               or not self._checks_complete(unit_id)):
             verdict = 'uncertain'
         else:
@@ -1837,7 +1851,7 @@ class QuickReviewRunner(ReviewBase):
             for cluster in open_:
                 body += _item('- ', self._issue_lines(cluster, sid, unit=unit), '  ')
         if verdict == 'uncertain' and coverage['complete'] and not open_ and not loose:
-            body += ['', 'A pass reported a problem without saying where it is; read what each pass saw below.']
+            body += ['', 'At least one pass was inconclusive. The explanations appear below.']
         if loose:
             body += ['', '## Objections that could not be located', '',
                      'These were raised without a quote found in the proof; read them with care.', '']
@@ -2323,7 +2337,7 @@ class PaperReviewRunner(ReviewBase):
         if self.typos_only:
             # The paper is read for typos and presentation, and the list is checked against the paper.
             jobs = [(1, f'L{a}', self._read_job(f'L{a}', sid, a, b, pdf)) for a, b in reads if not self._reading_usable(f'L{a}')]
-            return jobs + (self._typo_jobs(2) if whole else [])
+            return jobs + self._typo_jobs(2)
         chain = self._main_chain()
         scope_done = s.get('scope') is not None
         jobs = []
@@ -3080,7 +3094,18 @@ class PaperReviewRunner(ReviewBase):
             rows = [f'R{n} (lines {c["start_line"]}-{c["end_line"]}, {c["kind"]}): "{c["quote"]}" — {c["comment"]}'
                     + (f' Suggested: {c["suggestion"]}' if c.get('suggestion') else '') for n, (_, c) in enumerate(items, 1)]
             self.emit('notice', f'Checking {len(rows)} typo and presentation remarks against the paper')
-            result = self._judge('typo-check', self._block() + '\n\n' + P.TYPO_CHECK_POLICY + '\n\nREMARKS:\n' + '\n'.join(rows),
+            policy = P.TYPO_CHECK_POLICY
+            if self.state['sources'][0]['path'].lower().endswith('.pdf'):
+                policy += ('\n' + P.PDF_READING + ' Reject a change that could be an extraction artifact '
+                           'unless the text itself establishes the error.')
+            if self.state.get('whole') and any(c.get('lane') != 'proposal' for _, c in items):
+                context = self._block()
+            else:
+                sid = self.state['sources'][0]['id']
+                spans = _ranges(n for _, c in items for line in (c.get('lines') or [c['start_line']])
+                                for n in range(line - TYPO_CONTEXT, max(line, c['end_line']) + TYPO_CONTEXT + 1))
+                context = '\n\n'.join(self._numbered(sid, a, b, mark=False) for a, b in spans)
+            result = self._judge('typo-check', context + '\n\n' + policy + '\n\nREMARKS:\n' + '\n'.join(rows),
                                  cap=self._call_cap(False), schema=P.TYPO_CHECK_SCHEMA, key=f'typo-check:{batch[0]}',
                                  reason=False)
             value = result['value']
@@ -3089,12 +3114,12 @@ class PaperReviewRunner(ReviewBase):
                 for n, (_, comment) in enumerate(items, 1):
                     comment.pop('check_pending', None)
                     verdict = verdicts.get(f'R{n}')
-                    if verdict is None:
-                        comment['check_failed'] = True  # shown unchecked; a resumed review checks it again
+                    if verdict is None or type(verdict.get('keep')) is not bool:
+                        comment['check_failed'] = True  # a resumed review checks it again
                         continue
                     comment['checked'] = True
                     if verdict.get('keep') is False:
-                        comment['rejected'] = str(verdict.get('check') or verdict.get('reason') or '')[:400]
+                        comment['rejected'] = str(verdict.get('check') or verdict.get('reason') or 'Rejected by the checker.')[:400]
                 self._typo_counts()
                 self._save()
         return run
@@ -3216,9 +3241,11 @@ class PaperReviewRunner(ReviewBase):
                     continue  # a non-comment ("no change needed") is not a referee remark
                 if comment['importance'] != 'error' and _SOURCE_REMARK.search(remark):
                     continue  # a remark on the LaTeX source, not on the paper
-                if pdf and not _prose_comment(comment):
-                    dropped += 1
+                if pdf and comment['kind'] in ('notation', 'definition'):
+                    dropped += 1  # PDF extraction is not evidence for a formula change.
                     continue
+                if pdf and self.typos_only:
+                    comment['lane'] = 'proposal'  # extraction errors require a second look
                 found.append(comment)
             with self._mutex:
                 self.state['reading'][key] = {'start_line': a, 'end_line': b,
@@ -3358,7 +3385,8 @@ class PaperReviewRunner(ReviewBase):
     def _hidden_presentation(self):
         """Presentation comments shown elsewhere: merged into a proof comment, a repeat of another one, or rejected
         by the check of the remarks."""
-        hidden = {i for i, c in enumerate(self.state['presentation']) if c.get('rejected')}
+        hidden = {i for i, c in enumerate(self.state['presentation'])
+                  if c.get('rejected') or (c.get('lane') == 'proposal' and not c.get('checked'))}
         for group in self.state.get('merged') or []:
             shown = [key for kind, key in group if kind == 'presentation']
             hidden |= set(shown if any(kind == 'cluster' for kind, _ in group) else shown[1:])
@@ -3562,7 +3590,7 @@ class PaperReviewRunner(ReviewBase):
             return self.state.get('followup_usable', False)
         self._warn_reading_gaps()
         if self.typos_only:
-            return not self._unread_parts() and (not self.state.get('whole') or all(c.get('checked') for c in self.state['presentation']))
+            return not self._unread_parts() and all(c.get('checked') for c in self.state['presentation'])
         missing, no_proof = self._provisional()
         whole = self.state.get('whole')
         return (bool(self.state.get('write')) and not self.state['write'].get('draft') and not self._unread_parts()
@@ -3756,15 +3784,15 @@ class PaperReviewRunner(ReviewBase):
         body += self._presentation_section(presentation, sid, unread, bool(read))
         if self._source(sid)['path'].lower().endswith('.pdf'):
             dropped = sum(r.get('dropped', 0) for r in s.get('reading', {}).values())
-            body += [f'The manuscript text comes from a PDF extraction, whose formulas are garbled: only comments on words and '
-                     f'sentences are kept{f" ({dropped} on symbols or formulas were left out)" if dropped else ""}. '
+            body += [f'Comments refer to extracted PDF text. Confirm suspected extraction errors on the original pages. '
+                     f'{dropped} remark(s) on notation or definitions were set aside. '
                      'Review the TeX source for typos in formulas and notation.', '']
         body += ['## What was checked', '', 'A typo check reads the paper for typos and presentation only: '
                  'its proofs were not checked, and it gives no recommendation. Ask for a review (`@review`) for a '
                  'referee report that checks every proof.']
         total = sum(b - a + 1 for a, b in self._reads())
         appendix = ['## Scope of this review', '', f'Read for presentation: {sum(b - a + 1 for a, b in read)} of {total} lines '
-                    'before the bibliography.' + (' Every remark was then checked against the whole paper.' if typo.get('checked') else '')]
+                    'before the bibliography.' + (f' Model checks of proposed remarks: {typo["checked"]}.' if typo.get('checked') else '')]
         if s.get('packages'):
             appendix += ['', 'Packages read for the theorem numbering and the macros: ' + ', '.join(Path(p['path']).name for p in s['packages']) + '.']
         return body, appendix

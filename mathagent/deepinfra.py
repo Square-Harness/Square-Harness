@@ -33,7 +33,7 @@ from urllib.request import Request
 from . import images
 from .agent import AgentError, ModelNotDispatched
 from .backends import (MeasuredStreamCancellation, OpenAICompatible, ProviderStreamError, SilentStreamStart,
-                       StalledStream)
+                       StalledStream, StreamDeadline)
 from .model_limits import HOSTED_DS4, MODEL_OUTPUT_TOKENS
 
 
@@ -323,15 +323,31 @@ def _mentions(signals, phrases):
     return any(phrase in signal for signal in signals for phrase in phrases)
 
 
-def _credit_limit(signals):
-    return any(word in s for s in signals for word in ('credit', 'balance', 'spending', 'billing', 'payment',
-                                                         'insufficient quota', 'quota exhausted'))
+def _credit_limit(value):
+    """Use billing codes. Bare prose about a balance can also describe a load balancer."""
+    fields = set()
+    if isinstance(value, dict):
+        for item in (value, value.get('error'), value.get('detail')):
+            if isinstance(item, dict):
+                meta = item.get('metadata')
+                fields.update(_provider_signals({key: item.get(key) for key in ('code', 'type', 'status', 'status_code')}))
+                if isinstance(meta, dict):
+                    fields.update(_provider_signals({'type': meta.get('error_type'), 'code': meta.get('limit_source')}))
+    if fields & {'402', 'payment required', 'billing error', 'credit limit exceeded', 'insufficient credits',
+                 'insufficient quota', 'quota exhausted', 'insufficient balance', 'spending limit exceeded'}:
+        return True
+    if fields & {'400', '401', '403', '404', '422', 'engine overloaded', 'service unavailable',
+                 'rate limit error', 'too many requests', 'invalid request error'}:
+        return False
+    # Legacy endpoints may send a standalone refusal without a typed reason.
+    return bool(_provider_signals(value) & {'insufficient credits', 'insufficient balance', 'insufficient quota',
+                                           'quota exhausted', 'account credit balance is insufficient', 'payment required'})
 
 
 def _generation_failure(value, display='DeepInfra'):
     """Map known provider signals to public diagnostics. Raw fields may reflect private inputs."""
     signals = _provider_signals(value)
-    if _credit_limit(signals) or '402' in signals:
+    if _credit_limit(value):
         return 'quota', f'{display} reported a credit or spending limit during generation.'
     if signals & {'401', '403', 'authentication', 'authentication error', 'permission denied', 'unauthorized', 'forbidden'}:
         return 'auth', f'{display} reported an authorization error during generation.'
@@ -384,15 +400,13 @@ def _read_error_body(exc, deadline):
 
 
 def _rate_limit(exc, deadline):
-    signals = _provider_signals(_read_error_body(exc, deadline))
-    if _credit_limit(signals):
+    value = _read_error_body(exc, deadline)
+    signals = _provider_signals(value)
+    if _credit_limit(value):
         return 'Check the provider credit balance and spending limit.', False
-    if signals & {'rate limited', 'rate limit exceeded', 'rate limit error', 'too many requests',
-                  'concurrency limit exceeded', 'too many concurrent requests'}:
-        return 'The provider is temporarily limiting requests.', True
     if _mentions(signals, _BUSY):
         return 'The model is temporarily at capacity.', True
-    return 'The provider rate, capacity or spending limit was reached.', False
+    return 'The provider is temporarily limiting requests.', True
 
 
 def _refusal_delay(delay, header, attempt):
@@ -818,11 +832,13 @@ class DeepInfra(OpenAICompatible):
     def _stream_failure(self, exc, category, progress, final_usage, output_started):
         if str(exc) in {'Proof preparation exceeded its short text allowance', 'Proof preparation exceeded its short tool-argument allowance'}:
             return exc
-        if isinstance(exc, SilentStreamStart):
+        if isinstance(exc, SilentStreamStart) and not final_usage:
             window = _generation_window.get()
             return DeepInfraSilentStart(progress, retry_spent=bool(window and window.retry_spent), display=self.display)
         if isinstance(exc, ProviderStreamError):
             category, message = self._stream_error(exc.detail)
+        elif isinstance(exc, StreamDeadline):
+            category, message = 'deadline', str(exc)
         elif isinstance(exc, StalledStream):
             message = str(exc)
         elif category == 'interrupted':
@@ -878,6 +894,25 @@ class DeepInfra(OpenAICompatible):
     def _image_allowance(self, payload):
         refs = getattr(self, 'image_refs', [])
         return images.input_allowance(refs, payload['messages']) if refs else 0
+
+    def context_input_estimate(self, payload, reserved):
+        """Estimate text only when the tokenizer is unavailable. The endpoint still enforces context."""
+        if self._tokenize_supported is not False or '_sh_bounded_title' in payload or '_sh_bounded_routing' in payload:
+            return reserved
+        return self._estimated_prompt(payload, self._payload(payload, include_images=False))
+
+    def _estimated_prompt(self, payload, data):
+        from .call_policy import text_token_estimate
+        size, counted = self._counted_prefix(data)
+        messages = data['messages']
+        # A reported prefix already includes the tools. Preserve the allowance for replayed reasoning.
+        if counted is None:
+            counted = self._extras(data)
+        else:
+            counted += sum(len(str(m.get('reasoning_content') or '').encode()) for m in messages[:size])
+        tail = messages[size:]
+        return (counted + text_token_estimate(json.dumps(tail, ensure_ascii=False))
+                + self._framing(tail) + self._image_allowance(payload))
 
     def _byte_bound(self, payload, data):
         """An upper bound of a request's input tokens from its UTF-8 bytes alone."""
@@ -937,14 +972,16 @@ class DeepInfra(OpenAICompatible):
             return accounting_warning
 
         try:
-            if quota is None:
-                yield from super().stream(payload)
-            else:
-                request = self._payload(payload)
+            request = self._payload(payload)
+            if quota is not None:
                 fallback_prices = request.get('provider', {}).get('max_price')
-                yield from self._stream(request, output_char_limit=payload.get('_output_char_limit'),
-                                        start_seconds=payload.get('_start_seconds'), before_send=quota.admit,
-                                        on_usage=record_usage)
+            # Private routing can be restarted in full. Allow prefill before the first delta,
+            # then give each new one the same grace as starting a fresh generation.
+            idle = min(self.stall_seconds, START_SECONDS) if payload.get('_sh_bounded_routing') else None
+            yield from self._stream(request, output_char_limit=payload.get('_output_char_limit'),
+                                    start_seconds=payload.get('_start_seconds'), idle_seconds=idle,
+                                    before_send=quota.admit if quota is not None else None,
+                                    on_usage=record_usage if quota is not None else None)
         except (AgentError, MeasuredStreamCancellation, _RejectedRetryCancelled) as exc:
             if accounting_warning:
                 exc.args = (str(exc) + ' ' + accounting_warning,)
