@@ -109,6 +109,9 @@ def main():
     if feedback_bot.is_file() and feedback_channel.is_file():
         environment.setdefault('SH_FEEDBACK_SLACK_TOKEN_FILE', str(feedback_bot))
         environment.setdefault('SH_FEEDBACK_SLACK_CHANNEL', feedback_channel.read_text().strip())
+        signals = ROOT / '.local' / 'feedback' / 'slack-signals-channel'
+        if signals.is_file():
+            environment.setdefault('SH_FEEDBACK_SLACK_SIGNALS_CHANNEL', signals.read_text().strip())
     environment.setdefault('SH_FEEDBACK_REPORT_BASE_URL', f'http://127.0.0.1:{options.port}/api/feedback')
     command = [sys.executable, '-m', 'mathagent', '--gui', '--no-browser',
                '--gui-host', '127.0.0.1', '--gui-port', str(options.port),

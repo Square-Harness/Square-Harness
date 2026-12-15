@@ -7,6 +7,13 @@
 - Use evidence assigned for comparison and attributed secondary reviews
   when drafting literature reviews. Reconsider missing qualifications
   after source checking and verify any additions before publication.
+- Rate any final answer with a thumb up or down, with optional reasons,
+  a comment and the question and answer; the rating is shown again on
+  reopening. An occasional survey asks how Square Harness is doing. The
+  Feedback form is one page guided by topic, with kinds to tick. Each
+  event reaches Slack with machine-readable metadata, optionally in a
+  separate signals channel; `scripts/feedback-pull.py` reads it back and
+  prints rates by model, worker, version and week.
 - Start sandboxed calculations needed for a requested result automatically.
   Keep proposals for optional follow-ups. A clear request to attempt an
   open problem can start Proof directly.

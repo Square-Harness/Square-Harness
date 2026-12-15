@@ -1855,6 +1855,27 @@ delivered. Webhook-only installations retain their previous summary fallback.
 When the form opens with a conversation, its trace checkbox starts checked.
 Preview is optional. Clearing the checkbox submits feedback without a chat ID or trace.
 
+Thumbs and the survey (`gui/feedback_events.py`, `components/AnswerFeedback.tsx`) exist only with the
+Slack bot (`ratings` in `/api/feedback/config`), because the analysis reads their data back from Slack
+message metadata (`event_type` `sh_feedback`, a flat payload; `scripts/feedback-pull.py`). Each event is
+saved privately under the feedback storage's `events/` before delivery. A thumb's click posts the
+compact signal and the popover's Send updates that same message (`chat.update`), so one rating stays one
+event. A thumb down with details also goes to the reports' channel, or the signal's thread when there
+is no separate `SH_FEEDBACK_SLACK_SIGNALS_CHANNEL`. A report from the form carries the same metadata on
+its own message. The rated turn's model, workers and output types come from the saved conversation
+(`feedback_events.turn`: the answer's chain, its route cards and their outputs, Office files of that
+answer), never from the browser. Contextual reasons depend on that structure only (file extensions,
+workers, Markdown fence languages): no reading of what the user wrote. The question and answer text
+leave only when the user ticks the box, redacted and bounded by `max_description_chars`. Signals carry
+a hash of the verified email, never the address. The last thumb of each answer is kept beside the private
+copies (`events/chats/<chat id>.json`, `feedback_events.remember_rating`), not in the conversation's file,
+and a reopened conversation draws it again. The survey's schedule comes from the config
+(`feedback_events.SURVEY`, `SH_FEEDBACK_SURVEY`); the browser remembers, across conversations, how many times
+it appeared and how many answers came since. The full form's topics are `answer` (needs a thumb), `bug`, `math`,
+`suggestion` and `other`; `bug`, `math` and `suggestion` offer kinds to tick (`feedback_events.TAGS`, sent as `tags`).
+With a thumb or a listed kind the description is optional unless Other is chosen. Every report carries the
+metadata record, with the rated turn's details only when it has a thumb.
+
 Keep one Feedback dialog owner outside the collapsible sidebar, with a compact
 floating opener in the work area's upper-right corner. Resolve its
 conversation from the current chat or a validated worker page's originating

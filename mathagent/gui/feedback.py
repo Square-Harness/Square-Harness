@@ -25,7 +25,7 @@ from . import store
 MAX_IMAGES = 3
 MAX_IMAGE_BYTES = 3 * 1024 * 1024
 MAX_TRACE_BYTES = 32 * 1024 * 1024
-_CATEGORIES = {'bug', 'suggestion', 'math'}
+_CATEGORIES = {'answer', 'bug', 'math', 'suggestion', 'other'}
 _ARTIFACT = re.compile(r'^\d{4,}-[A-Za-z0-9][A-Za-z0-9_.-]{0,120}\.(?:md|json|jsonl)$')
 _SECRET_KEYS = re.compile(r'(?:apikey|authorization|cookie|password|credential|webhook|privatekey|accesstoken|guitoken|cfaccessjwtassertion|secret)', re.I)
 # Credentials by their shape alone, precise enough that a note holding one is refused (secret_in), and removed first
@@ -583,11 +583,26 @@ def save(root, body, metadata=None, secrets=()):
 
 
 def _save(root, body, metadata):
-    if not isinstance(body, dict) or set(body) - {'category', 'description', 'chat_id', 'include_trace', 'images'}:
+    if not isinstance(body, dict) or set(body) - {'category', 'description', 'chat_id', 'include_trace', 'images', 'rating', 'tags'}:
         raise ValueError('Unknown feedback fields')
     category, description = body.get('category'), body.get('description')
-    if not isinstance(category, str) or category not in _CATEGORIES or not isinstance(description, str) or not description.strip() or len(description) > 8000:
-        raise ValueError('Choose bug, suggestion or math and describe the feedback in 1–8000 characters')
+    from . import feedback_events
+    rating, reasons = body.get('rating'), []
+    tags = feedback_events.report_tags(category, body.get('tags'))
+    if rating is not None:  # The form's thumb on an answer of the open conversation.
+        if not isinstance(rating, dict) or set(rating) - {'chat_id', 'answer', 'value', 'reasons'}:
+            raise ValueError('Unknown rating fields')
+        reasons, _ = feedback_events.rating_fields(rating.get('value'), rating.get('reasons', []),
+                                                   description if isinstance(description, str) else '', 8000)
+        if rating.get('answer') is not None and type(rating.get('answer')) is not int:
+            raise ValueError('Choose a final answer of this conversation')
+    if category == 'answer' and rating is None:
+        raise ValueError('Rate the answer with a thumb up or down')
+    # A thumb, or a listed kind of bug or idea, says enough unless Other is chosen; anything else needs words.
+    optional = (rating is not None and 'other' not in reasons) or (bool(tags) and 'other' not in tags)
+    if (not isinstance(category, str) or category not in _CATEGORIES or not isinstance(description, str)
+            or not (description.strip() or optional) or len(description) > 8000):
+        raise ValueError('Choose what the feedback is about and describe it in 1–8000 characters')
     include_trace = body.get('include_trace', False)
     if type(include_trace) is not bool:
         raise ValueError('Trace consent must be true or false')
@@ -605,10 +620,17 @@ def _save(root, body, metadata):
     safe_metadata = {key: value for key, value in (metadata or {}).items()
                      if key in {'version', 'build', 'model', 'tier', 'email', 'reporter_email', 'api_profile', 'service_tier'}
                      and isinstance(value, str) and len(value) <= 300}
+    # Every report carries the machine-readable record the analysis reads; the rated turn's details only with a thumb.
+    event = {'id': identifier, 'type': 'report', 'category': category, 'tags': tags, 'trigger': 'form',
+             'created_at': time.time(), **feedback_events._base(safe_metadata), 'model': safe_metadata.get('model', ''),
+             'chat_id': chat_id}
+    if rating is not None:
+        described, _, _ = feedback_events.describe(root, rating.get('chat_id'), rating.get('answer'), safe_metadata)
+        event.update(rating=rating['value'], reasons=reasons, **described)
     report = {'id': identifier, 'category': category, 'description': _text(description.strip()),
               'chat_id': chat_id, 'include_trace': include_trace, 'created_at': time.time(),
               'metadata': _redact(safe_metadata), 'status': 'saved',
-              'archive_url': '/api/feedback/' + identifier + '/archive'}
+              'archive_url': '/api/feedback/' + identifier + '/archive', 'event': event}
     prefix = os.environ.get('SH_FEEDBACK_REPORT_BASE_URL', '')
     if prefix:
         if '{tenant}' in prefix:
@@ -631,6 +653,9 @@ def _save(root, body, metadata):
     # The report is durable before any notification is attempted.
     _write(directory / 'archive.zip', _zip(files))
     _write(directory / 'report.json', _json(report))
+    if rating is not None:  # The form's thumb shows under its answer too.
+        feedback_events.remember_rating(root, event['chat_id'], event['answer'], event['rating'], reasons,
+                                        report['description'], None)
     published = storage / identifier
     os.replace(directory, published)
     directory = published
@@ -647,6 +672,11 @@ def _save(root, body, metadata):
             report['status'] = 'delivered'
     except Exception:  # Never return webhook URLs, HTTP bodies or provider exceptions to the browser.
         report['delivery_error'] = 'Notification failed; the private report is saved.'
+    try:
+        from . import feedback_slack
+        feedback_slack.post_report_signal(report)
+    except Exception:  # The report itself is delivered or saved; a missing signal only leaves the count short.
+        report['signal_error'] = 'The signals channel was not notified.'
     _write(directory / 'report.json', _json(report))
     return report
 

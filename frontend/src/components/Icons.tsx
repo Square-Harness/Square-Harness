@@ -80,6 +80,9 @@ export const StackIcon = (p: IconProps) => <Icon {...p}><rect x="4" y="9" width=
 export const InfoIcon = (p: IconProps) => <Icon {...p}><rect x="4" y="4" width="16" height="16" rx="2.5" /><path d="M12 11v5.5M12 7.6v.4" /></Icon>
 export const NotesIcon = (p: IconProps) => <Icon {...p}><rect x="5" y="3.5" width="14" height="17" rx="2" /><path d="M9 8.5h6M9 12h6M9 15.5h3.5" /></Icon>
 export const CommentIcon = (p: IconProps) => <Icon {...p}><path d="M4.5 5.5h15a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H12l-4.5 3.5v-3.5h-3a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1z" /></Icon>
+/** A raised thumb: rate an answer up; turned over, down. */
+export const ThumbUpIcon = (p: IconProps) => <Icon {...p}><path d="M7.5 10.5v9.5h-4v-9.5zm0 0 3.8-7a2.2 2.2 0 0 1 2.7 2.4l-.5 3.6h5.3a1.8 1.8 0 0 1 1.8 2.1l-1.3 7a1.8 1.8 0 0 1-1.8 1.4h-10" /></Icon>
+export const ThumbDownIcon = (p: IconProps) => <Icon {...p}><g transform="rotate(180 12 12)"><path d="M7.5 10.5v9.5h-4v-9.5zm0 0 3.8-7a2.2 2.2 0 0 1 2.7 2.4l-.5 3.6h5.3a1.8 1.8 0 0 1 1.8 2.1l-1.3 7a1.8 1.8 0 0 1-1.8 1.4h-10" /></g></Icon>
 /** A speech bubble with a plus: add to the message being written (Reply). */
 export const CommentAddIcon = (p: IconProps) => <Icon {...p}><path d="M12 5.5H4.5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h3V20l4.5-3.5h7.5a1 1 0 0 0 1-1V12" /><path d="M18 3v6m-3-3h6" /></Icon>
 /** An arrow turning back: reply to a passage. */
