@@ -52,6 +52,8 @@ An immediate algebraic identity such as (a+b)^2=a^2+2ab+b^2 can also be answered
 For a nontrivial lemma, theorem or requested proof search, delegate to prove before
 attempting the argument. The main agent coordinates that work and reports its
 result; it must not substitute its own unreviewed sustained proof attempt.
+When delegating, leave the conclusion open until the result arrives. The work card shows progress.
+Review applies only to the exact candidate. Never describe a rewrite or a synthesis as reviewed.
 Before delegating Proof, prepare a precise task for the child: state the exact
 proof obligation, collect relevant user definitions, notation, hypotheses and
 earlier context, and identify any ambiguity. Put this useful task brief in the
@@ -644,6 +646,9 @@ def _delegate_schema(background=False):
     from .proof_routing import TASK_OPTIONS
     schema = copy.deepcopy(TASK_SCHEMA)
     schema['properties'].update({k: TASK_OPTIONS[k] for k in ('proof_source', 'output_name')})
+    schema['properties']['proof_role'] = {'type': 'string', 'enum': ['reply', 'input'], 'description':
+        'For prove: reply when the proof or refutation answers the user, input when it is supporting work '
+        'for another output.'}
     schema['properties']['proof_source'] = {**TASK_OPTIONS['proof_source'], 'description':
         'Required for a writing recovery. Use none for ordinary text, supplied for a proof already given. '
         'Never create original mathematics in a writer.'}
@@ -1651,12 +1656,27 @@ class Orchestrator:
                 'A bibliographic record confirms the work exists, not that the theorem is in a '
                 'particular chapter. Do not search again or promise another lookup.'})
         waiting = self._write_up_waiting(tools)
+        replies = self._reply_groups()
+        combine = any(r['state'] == 'ready' and len(r['children']) > 1 for r in replies)
+        if combine or len(replies) > 1 or any(r['state'] != 'ready' for r in replies):
+            payload['messages'].append({'role': 'user', 'content':
+                'CONTROLLER REPLIES: answer ready objectives and outstanding questions. Report blocked work '
+                'from the saved errors. Do not repeat delivered answers or decide a pending question early. '
+                + ('For each ready objective with multiple jobs, synthesize all their contributions into one answer. '
+                   'Explain any conflicts or gaps. Give this synthesis separately from verbatim texts. ' if combine else '')
+                + 'Objectives and contributing jobs (data): ' + json.dumps([
+                    {'what': r['what'], 'state': r['state'], 'jobs': [c.get('job_id') for c in r['children']]}
+                    for r in replies], ensure_ascii=False)})
+        if self._owned_proofs():
+            payload['messages'].append({'role': 'user', 'content':
+                'The reviewed proof itself is shown separately, verbatim. '
+                'Do not rewrite it or apply its verdict to your synthesis.'})
         if self._reviews():
             payload['messages'].append({'role': 'user', 'content':
                 'CONTROLLER LITERATURE REVIEW: the finished literature review is shown to the user as is, '
                 'right after your answer. Do not rewrite, re-list, summarize at length or extend it, and never '
                 'add works recalled from memory. ' + ('' if waiting else
-                'Answer the rest of the request; refer to the review briefly if useful.')})
+                'Refer to the review briefly if needed for your synthesis or other outstanding work.')})
         if waiting:
             # The write-up that stopped for material comes next, not the reply.
             waiting_notice = {'role': 'user', 'content':
@@ -1834,6 +1854,9 @@ class Orchestrator:
         calls, done, warning = [], False, None
         self.state['main_calls'] += 1
         retry = self._write_up_after_lookup(payload.get('tools')) if output_char_limit is None else None
+        # A provider can send prose before the delegate call in the same response. Never publish
+        # that provisional verdict, even briefly. Ordinary answer-only calls still stream normally.
+        hold = any(t['function']['name'] == 'delegate' for t in payload.get('tools') or ())
         previous = self.state.get('last_call') or {}
         recovering = ('tools' not in payload and ((previous.get('stats') or {}).get('done_reason') == 'length'
                                                  or previous.get('final_recovery') is True))
@@ -1855,7 +1878,7 @@ class Orchestrator:
                                 and sum(len(assistant.get(k, '')) for k in ('content', 'thinking')) + len(value) > output_char_limit):
                             raise AgentError('Proof preparation exceeded its short text allowance')
                         assistant[key] = assistant.get(key, '') + value
-                        if not retry or kind != 'text':
+                        if kind != 'text' or not (hold or retry):
                             self.emit(kind, value)
                 calls.extend(copy.deepcopy(message.get('tool_calls') or []))
                 self.state['last_call']['partial'] = copy.deepcopy(assistant)
@@ -1905,16 +1928,22 @@ class Orchestrator:
                 self.agent.last_stats = dict(exc.stats)
             raise
         finally:
+            if any(isinstance(c, dict) and isinstance(c.get('function'), dict)
+                   and c['function'].get('name') == 'delegate' for c in calls):
+                assistant['content'] = ''
             self.state['last_call']['partial'] = copy.deepcopy(assistant)
             if calls:
                 self.state['last_call']['partial']['tool_calls'] = copy.deepcopy(calls)
             self.state['last_call']['stats'] = copy.deepcopy(self.agent.last_stats)
-            if retry and assistant['content'] and (calls or warning != ''):
+            if ((hold or retry) and done and warning is not None and assistant['content']
+                    and (not retry or calls or warning)):
                 self.emit('text', assistant['content'])
             self.emit('discard' if self.state['last_call'].get('status') == 'repetition' else 'end', '')
         if calls:
             assistant['tool_calls'] = calls
         if warning:
+            if hold and not done:
+                return {'role': 'assistant', 'content': ''}, warning
             return assistant, warning
         self.state['last_call']['status'] = 'complete'
         if retry and not calls and assistant['content'].strip():
@@ -1957,6 +1986,9 @@ class Orchestrator:
             elif batch_id is None:
                 batch_id = f"{self.state['id']}-b{self.state['main_calls']}-{len(previous_ids)}"
             pending.append({'call': copy.deepcopy(call), 'status': 'pending', 'child_id': None, 'batch_id': batch_id})
+            if (function['name'] == 'delegate' and arguments.get('mode') == 'prove'
+                    and arguments.get('proof_role') in ('reply', 'input')):
+                pending[-1]['proof_role'] = pending[-1]['call']['function']['arguments'].pop('proof_role')
         self.state['messages'].append(assistant)
         self.state['pending_calls'] = pending
         self._save()
@@ -2006,6 +2038,8 @@ class Orchestrator:
     def _validate_delegate(self, args, *, planned=False):
         from .proof_routing import TASK_OPTIONS
         keys = set(args) - {'format', 'target'}
+        if args.get('mode') == 'prove' and args.get('proof_role') in ('reply', 'input'):
+            keys.discard('proof_role')
         if planned:
             keys.difference_update(TASK_OPTIONS)
         elif args.get('mode') in ('document', 'revise', 'writeup', 'tikz'):
@@ -2432,6 +2466,8 @@ class Orchestrator:
                         'messages_scope': 'current_turn',
                         'images': copy.deepcopy(self.state.get('images', []))},
         }
+        if pending.get('proof_role'):
+            child['proof_role'] = pending['proof_role']
         if talk_step(args) == TALK_WRITE:
             # The slides written on the user's answer to a design: the write-up starts from the user's words on this
             # talk (their first request, then their answers), not from the answer alone.
@@ -2955,6 +2991,100 @@ class Orchestrator:
             self.state.setdefault('web_evidence', []).extend(fresh)
         return bool(fresh)
 
+    def _task_results(self, route):
+        """Map planned tasks to their children by saved call or scheduled run ID, never by request text."""
+        later = route.get('later') or []
+        tasks = [*route.get('tasks', ()), *later]
+        calls = {f"{self.state['id']}_routed_{i}": t['id'] for i, t in enumerate(tasks) if t.get('id')}
+        runs = {run: t['id'] for t, run in zip(later, self.state.get('later_runs') or []) if run and t.get('id')}
+        blocked = {runs[rid] for rid in self.state.get('unstarted_runs', {}) if rid in runs}
+        by_task = {}
+        for child in self.state['children']:
+            task = runs.get(child.get('run')) or calls.get(child.get('call_id'))
+            if task:
+                by_task[task] = child
+        # A refusal before child creation has a tool receipt but no run to wake the chain.
+        if len(by_task) < len(calls):
+            for message in self.state.get('messages', ()):
+                task = calls.get(message.get('tool_call_id'))
+                if task and task not in by_task and message.get('role') == 'tool':
+                    blocked.add(task)
+        return tasks, by_task, blocked
+
+    def _reply_groups(self):
+        """Each promised answer waits for its own contributions across saved wake-ups."""
+        route = self.state.get('proof_routing') or {}
+        outputs = route.get('deliverables') or []
+        if route.get('route') != 'workers' or not outputs:
+            return []
+        tasks, by_task, blocked = self._task_results(route)
+        planned = {t['id'] for t in tasks if t.get('id')}
+        groups = []
+        for index, output in enumerate(outputs):
+            if output.get('kind') != 'reply':
+                continue
+            owner = output.get('producer')
+            support = output.get('contributors') or []
+            if (not isinstance(support, list) or not all(isinstance(k, str) for k in support)
+                    or owner is not None and not isinstance(owner, str)):
+                continue  # Malformed optional metadata on an old or partially admitted plan.
+            keys = [owner, *support]
+            if not owner:
+                if (len(outputs) != 1 or not planned or route.get('later')
+                        or route.get('question') or route.get('chat_recap')):
+                    continue
+                keys = [t['id'] for t in tasks if t.get('id')]
+                if len(keys) == 1:
+                    owner = keys[0]
+            children = [by_task[k] for k in keys if k in by_task]
+            # One input may finish while another still prevents its consumer from starting.
+            # Only the dependent answer needs these updates. Tasks are in topological order.
+            upstream = set(keys)
+            for task in reversed(tasks):
+                if task.get('id') in upstream:
+                    upstream.update(task.get('after', ()))
+            members = [by_task[k] for k in upstream if k in by_task]
+            key = str(index)
+            if key in self.state.get('delivered_replies', {}):
+                status = 'delivered'
+            elif blocked.intersection(upstream) or not planned.issuperset(keys):
+                status = 'blocked'
+            elif len(children) == len(keys) and all(c['status'] == 'complete' for c in children):
+                status = 'ready'
+            elif (self.state.get('pending_calls') or self.state.get('due')
+                  or any(c['status'] == 'running' and c.get('run') for c in members)):
+                status = 'pending'
+            else:
+                # A missing producer with no live predecessor cannot supply a later answer.
+                status = 'blocked'
+            groups.append({'key': key, 'what': output.get('what'), 'owner': by_task.get(owner),
+                           'children': children, 'members': members, 'state': status})
+        return groups
+
+    def _awaiting_contributions(self):
+        """Consume updates and keep cards live, without synthesizing an answer from only part of its batch."""
+        updates = getattr(self, '_step_updates', ())
+        if (not updates or any(u.get('kind') != 'run_end' for u in updates)
+                or self.state.get('due') or self._delivery_pending()):
+            return False
+        replies = self._reply_groups()
+        if not replies or any(r['state'] in ('ready', 'blocked') for r in replies):
+            return False
+        held = {c['id'] for r in replies if r['state'] == 'pending'
+                and any(member['status'] == 'running' for member in r['members'])
+                for c in r['members']}
+        return all(u.get('child_id') in held for u in updates)
+
+    def _record_replies(self, source=None):
+        """Record only a final synthesis or a matching verbatim result. Progress never settles an answer."""
+        for group in self._reply_groups():
+            if group['state'] != 'ready':
+                continue
+            if source and (not group['owner'] or not source.get('job_id')
+                           or source['job_id'] != group['owner'].get('job_id')):
+                continue
+            self.state.setdefault('delivered_replies', {})[group['key']] = len(self.state['messages'])
+
     def _delivery_pending(self):
         """The Assistant must account for work handed back, even after a successful sibling or a repair.
 
@@ -3132,15 +3262,26 @@ class Orchestrator:
         return self._worker_reply(child, answer)
 
     def _reviews(self):
-        """This turn's finished literature reviews, as (child, review), in delegation order."""
+        """Only standalone literature answers are published. A supporting review stays with its own card."""
+        route = self.state.get('proof_routing') or {}
+        inputs = set()
+        if route.get('route') == 'workers' and route.get('policy_version', 0) >= 33:
+            tasks, by_task, _ = self._task_results(route)
+            support = {k for t in tasks for k in t.get('after', ())}
+            inputs.update(by_task[k]['id'] for k in support if k in by_task)
+            replies = self._reply_groups()
+            inputs.update(c['id'] for reply in replies for c in reply['children'])
+            for reply in replies:
+                if reply['state'] == 'ready' and reply['owner']:
+                    inputs.discard(reply['owner']['id'])
         return [(child, child['result']['answer']) for child in self.state['children']
-                if child['action']['mode'] == 'literature' and child['status'] == 'complete'
+                if child['action']['mode'] == 'literature' and child['status'] == 'complete' and child['id'] not in inputs
                 and not child.get('companion')  # the one beside a review feeds the reply; its card holds it
                 and isinstance(child.get('result'), dict) and child['result'].get('status') in ('complete', 'partial')
                 and isinstance(child['result'].get('answer'), str) and child['result']['answer'].strip()]
 
     def _show_reviews(self, answer):
-        """Show each finished review verbatim, once, as its own assistant message.
+        """Show each finished review or accepted proof verbatim, once, as its own assistant message.
 
         A review already in ``answer`` or in an assistant message of this turn
         is not repeated (a resumed turn may have saved it already).
@@ -3148,7 +3289,7 @@ class Orchestrator:
         start = self.state.get('history_prefix_count', 0)
         shown = [answer] + [message.get('content', '') for message in self.state['messages'][start:]
                             if message.get('role') == 'assistant']
-        for _, review in self._reviews():
+        for _, review in [*self._reviews(), *self._owned_proofs()]:
             if any(review in text for text in shown):
                 continue
             self.state['messages'].append({'role': 'assistant', 'content': review})
@@ -3321,29 +3462,56 @@ class Orchestrator:
             return None
         return self._worker_reply(child, answer)
 
-    def _proof_answer(self):
-        """A requested Proof whose selected candidate passed its review: that text is the reply, verbatim.
-
-        Its review is about these exact words; a rewrite by the Assistant would carry the
-        label to text the verifier never read. One line before it gives the review and its
-        direction. A recap, other workers or a candidate with objections still go through synthesis.
-        """
-        decision = self.state.get('proof_routing') or {}
-        if (not (self.state.get('required_mode') == 'prove' or decision.get('route') == 'prove'
-                 or self.state.get('proof_routing_required'))
-                or decision.get('chat_recap') or len(self.state['children']) != 1):
-            return None
-        child = self.state['children'][0]
+    @staticmethod
+    def _reviewed_answer(child):
+        """The review applies to these exact words, including when Proof was chosen after routing."""
         value = child.get('result') or {}
         answer = value.get('answer')
-        if (child['action']['mode'] != 'prove' or child['status'] != 'complete' or value.get('status') != 'candidate_complete'
+        if (child['action']['mode'] != 'prove' or child['status'] != 'complete'
+                or value.get('error') or value.get('status') != 'candidate_complete'
                 or value.get('review_status') != 'no_issue_found' or not isinstance(answer, str) or not answer.strip()):
             return None
         label = PROOF_OUTCOMES.get(value.get('outcome'))
         line = (f'**{label}.** A model verifier found no issue in the text below; this is not a formal certification.'
                 if label else '**Model-reviewed response.** A model verifier found no issue in the text below; read it '
                 'to tell whether it proves or refutes the statement. This is not a formal certification.')
-        return self._worker_reply(child, line + '\n\n' + answer)
+        return line + '\n\n' + answer
+
+    def _owned_proofs(self):
+        """Supporting proofs stay inputs. Independent reviewed answers are delivered once, as written."""
+        children = self.state.get('children') or []
+        route = self.state.get('proof_routing') or {}
+        replies = self._reply_groups()
+        owners = [r['owner'] for r in replies if r['state'] == 'ready' and r['owner']]
+        if not replies and route.get('route') in ('direct', 'other', None) and not route.get('chat_recap'):
+            owners = [child for child in children if child.get('proof_role') == 'reply']
+        if not replies and len(children) == 1 and not route.get('chat_recap'):
+            selected = (self.state.get('required_mode') == 'prove' or route.get('route') == 'prove'
+                        or self.state.get('proof_routing_required'))
+            outputs = route.get('deliverables') or []
+            if selected or (route.get('route') in ('direct', 'other', None)
+                            and not (self.state.get('write_prepare') or self.state.get('required_mode'))
+                            and children[0].get('proof_role') != 'input'
+                            and (not outputs or len(outputs) == 1 and outputs[0].get('kind') == 'reply')):
+                owners = children
+        return [(c, text) for c in owners if (text := self._reviewed_answer(c))]
+
+    def _proof_answer(self):
+        route = self.state.get('proof_routing') or {}
+        if (any(route.get(k) for k in ('question', 'chat_recap', 'assignment_recovery', 'execution_withheld'))
+                or any(d.get('kind') != 'reply' for d in route.get('deliverables', ()))):
+            return None
+        proofs = self._owned_proofs()
+        replies = self._reply_groups()
+        if (len(proofs) != 1 or not replies and (len(self.state['children']) != 1
+                                                or len(route.get('deliverables', ())) > 1)):
+            return None
+        if any(u.get('kind') == 'run_paused' for u in getattr(self, '_step_updates', ())):
+            return None  # The user also needs the pause reason and resume action.
+        if any(r['state'] == 'blocked' or r['state'] == 'ready'
+               and (r['owner'] is not proofs[0][0] or len(r['children']) > 1) for r in replies):
+            return None
+        return self._worker_reply(*proofs[0])
 
     def _hand_backs(self):
         """Write-ups of this turn that stopped for missing material."""
@@ -3414,6 +3582,7 @@ class Orchestrator:
             self._show_reviews(answer)  # before the reply, which stays the turn's last message
             self.state['messages'].append({'role': 'assistant', 'content': answer})
         self.state['answer_source'] = provenance
+        self._record_replies(provenance)
         self.agent.history = self.conversation_history()
         for item in self.agent.history:
             item.pop('thinking', None)
@@ -3445,7 +3614,8 @@ class Orchestrator:
                 if update.get('kind') == 'run_end':
                     saved = update.get('checkpoint')
                     if isinstance(saved, dict):
-                        kept = {key: child[key] for key in ('id', 'action', 'batch_id', 'turn_id', 'call_id') if key in child}
+                        kept = {key: child[key] for key in ('id', 'action', 'batch_id', 'turn_id', 'call_id', 'proof_role')
+                                if key in child}
                         child.clear()
                         child.update(copy.deepcopy(saved), **kept)
                         child.pop('budget', None)
@@ -3748,11 +3918,13 @@ class Orchestrator:
             if isinstance(wake.get('seen_history'), int):
                 self.state['seen_history'] = wake['seen_history']
             self._save()
-        self.record_updates(wake.get('updates'))
+        self._step_updates = wake.get('updates') or []
+        self.record_updates(self._step_updates)
 
     def run(self, query, *, files=(), history=(), state=None, wake=False):
         self._retired_calls = set()
         self._started_runs = 0
+        self._step_updates = ()
         if state is None:
             self._new_state(query, files, history)
             numerics = self._numerics()
@@ -3782,8 +3954,11 @@ class Orchestrator:
                 return handoff
             self._take_wake()
             self._start_due(exact_only=True)  # exact records start as saved, without a model call (3.4)
-            if self._started_runs and not self.state.get('due'):
-                return self._finish('waiting')  # the step ends once its work is started (5.2)
+            if (self._started_runs and not self.state.get('due')
+                    and not any(r['state'] == 'ready' for r in self._reply_groups())):
+                return self._finish('waiting')  # An independent answer may already be ready on the same wake.
+            if self._awaiting_contributions():
+                return self._finish('waiting')
             # Old reading loops could use every call without retrying their empty
             # final answer. Permit one saved final-only rescue, without resetting
             # actions, usage or the original limits.
@@ -3800,8 +3975,9 @@ class Orchestrator:
             # empty-answer recovery may follow. Bad peers remain bounded.
             while self._call_room() or final_rescue:
                 final_rescue = False
-                # While work is due, a predecessor's result is not answered verbatim: the due work starts first (3.4).
-                qualified = None if self.state.get('due') or self._delivery_pending() else (
+                # Start due work first (3.4). A successful worker alone cannot account for a blocked sibling.
+                blocked = any(r['state'] == 'blocked' for r in self._reply_groups())
+                qualified = None if blocked or self.state.get('due') or self._delivery_pending() else (
                     self._qualified_reference_answer() or self._document_answer()
                     or self._revision_answer() or self._single_worker_answer() or self._proof_answer())
                 if qualified is not None:
@@ -3850,6 +4026,7 @@ class Orchestrator:
                     return self._finish('failed', warning='The model returned no final answer after one recovery attempt. '
                                         'The sources and work are saved; start a new request rather than repeating Resume.')
                 self._show_reviews(assistant['content'])
+                self._record_replies()
                 self.agent.history = self.conversation_history()
                 for item in self.agent.history:
                     item.pop('thinking', None)

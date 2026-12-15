@@ -2377,11 +2377,12 @@ The prepared task is the normal `child.action.request` and Proof `goal`.
 selected candidate passed its own hash-matched review (`proof._direction`,
 the rule `export_evidence` uses for the index), otherwise `unclassified`.
 `workers.run_worker` passes it to the Assistant as `outcome` and words the Proof
-card from it (`orchestrator.PROOF_OUTCOMES`). When the turn's required or routed
-mode is prove (without a recap) and its only child is a Proof whose selected
-candidate passed its review, `Orchestrator._proof_answer` returns that candidate
-verbatim through `_worker_reply`, after one line giving the review and its
-direction: a rewrite would carry the review's label to text it never read.
+card from it (`orchestrator.PROOF_OUTCOMES`). For a requested Proof answer,
+including a delegation from a direct turn, deliver the reviewed candidate
+verbatim with its verdict. `_proof_answer` can do this directly, or
+`_show_reviews` can append the text alongside a separate synthesis.
+The verdict applies only to the reviewed candidate. Supporting proofs
+remain inputs to the work that needs them.
 The unchanged original query, the shared conversation (`briefs.proof_reference`)
 and file references remain in `reference_context` for solving and review. The Sources tab shows Original
 request and, when different, Prepared task. Keep model usage, native tool
@@ -3684,7 +3685,14 @@ The following checks also apply before writing.
   confirm the file.
 
 The decision lists the requested replies, new files and file changes in
-`deliverables`. `proof_routing.undelivered` matches each file to one task,
+`deliverables`. For worker plans, `_bind_replies` checks each reply's
+`producer` and any parallel `contributors`. Ambiguous assignments return to
+the planner for correction. Track pending, blocked and ready replies by
+task and run ID. Save `delivered_replies` across wakes. Independent replies,
+user messages and pauses can proceed while a group waits for a contributor.
+Buffer visible text on streams that can delegate and discard a delegation's
+provisional answer. Answer-only streams retain incremental display.
+`proof_routing.undelivered` matches each file to one task,
 using its `producer` when given and the target of an edit. A calculation
 counts only for an output assigned to it. Office outputs use the Assistant's
 own tools. Check text files even on a direct route. A clarification, a

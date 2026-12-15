@@ -1285,6 +1285,11 @@ to its reply.
    questions in the queue. The queue and Up-arrow history show only your messages.
 7. **Files.** Two jobs that write the same file take turns.
 
+When several jobs contribute to one answer, the Assistant waits for those
+results before giving its conclusion. You can still follow the jobs on their
+cards. Independent answers can arrive separately. When a reply could still
+delegate work, its text may appear all at once after the model finishes.
+
 If you ask how to prove a specific proposition in your draft, the Assistant
 assigns the mathematical work to Proof. You can ask for an outline and say
 whether a related result would also help. If you ask to append the steps,
@@ -1361,11 +1366,11 @@ sources. A proof whose sources cannot fit the model's context with its review
 is refused before it starts. The Proof page's **Sources** tab shows **Original request**
 and, when the delegation differs from it, **Prepared task**.
 
-When you select **@prove** (or DS4 sends your message to Proof) and the reviewer
-finds no issue, the reply in the conversation is the reviewed text itself, under
-one line saying whether it is a model-reviewed proof or a model-reviewed
-refutation (counterexample); the Proof card says the same. Otherwise the
-Assistant reports the result in its own words.
+When Proof supplies the requested answer and its reviewer finds no issue,
+the conversation shows the reviewed text itself, even if the Assistant
+decided to delegate after starting a direct reply. The label identifies
+the reviewed proof or refutation. It applies only to that text. The Assistant
+can discuss related results separately.
 
 A request to prove that names no statement ("Prove the lemma.", with nothing in
 the message, its files or the conversation to say which) gets a question asking
