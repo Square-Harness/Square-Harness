@@ -2968,11 +2968,14 @@ to model extraction for documents with ambiguous structure. Keep a locator only
 when it matches the heading of a retained source passage.
 
 A single compact plan assigns the selected results to sections under one word
-target. For each section it lists the works explained in detail (`works`) and
-the works situated in one sentence each (`context`). Tables count towards the
-target. The opening belongs to the first checked section. A section's length
-follows its evidence: paper passages carry a theorem, an abstract a sentence or
-two (`_write_section`).
+target. The writer receives the question, scoped setting and section purpose.
+`_section_works` combines the main works, contextual comparisons and, for the
+opening, the sources chosen to answer the question. Use that same selection
+for writing eligibility and source checks. Any assigned work can supply
+decisive evidence. The word target reflects the text that fits the prompt.
+Tables count towards the target. An intact secondary review can support an
+attributed statement about what it reports. It does not reduce the priority
+of obtaining primary material. A bare record cannot enable a section.
 
 The source check judges every sentence, in waves over all sections (`_check`).
 `_locate` asks for one verdict per sentence, in groups of at most `CHECK_UNITS`
@@ -3008,6 +3011,16 @@ When a draft cites several numbered results in one work, the verifier can
 also receive the exact, unambiguous passages already exposed for those
 locators, within its evidence allowance. Its verdict still determines what
 survives checking.
+When the first checks have settled, `checks` records omitted unit numbers and
+reasons, including lost dependencies. Within the remaining check budget,
+each affected section can propose a self-contained addition in response to
+that feedback. Compare it with the surviving text and run the usual locator,
+verifier and dependency checks with fresh unit IDs. Store the candidate
+separately under `checks[i].repair`. Append the whole checked addition once
+or keep the original checked body unchanged. Rejected additions never start
+another revision. An interrupted review resumes from the saved stage.
+The existing recovery of missing primary results runs afterward. Older jobs
+without omission details keep their original recovery path.
 Keep the old call roles renderable for saved jobs.
 
 ### Saved state

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Use evidence assigned for comparison and attributed secondary reviews
+  when drafting literature reviews. Reconsider missing qualifications
+  after source checking and verify any additions before publication.
 - Start sandboxed calculations needed for a requested result automatically.
   Keep proposals for optional follow-ups. A clear request to attempt an
   open problem can start Proof directly.
