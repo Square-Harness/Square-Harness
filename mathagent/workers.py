@@ -29,7 +29,7 @@ from .model_limits import input_limit as model_input_limit, output_limit, is_ds4
 from .numerics import SandboxUnavailable
 from .numerics.executor import PROTOCOL_BYTES
 from .orchestrator import (CUT_MARK, FINAL_PREDICT, PROOF_OUTCOMES, TALK_WRITE,
-                           calculation_context, talk_step)
+                           calculation_context, check_calculation_inputs, talk_step)
 from .proof import ProofRunner
 from .proof_support import complete_proof_evidence
 from .refcheck import EFFORTS as REFCHECK_EFFORTS, CheckRunner, nested_checker
@@ -308,7 +308,7 @@ def _web_inputs(workspace, context):
             unavailable.append(f'input {index} from record {number}')
             continue
         size = len(json.dumps(data, ensure_ascii=False).encode()) + 16
-        if size > room:
+        if size > room or not data.strip():
             unavailable.append(url)
             continue
         key = str(index)
@@ -844,6 +844,12 @@ def run_worker(host, parent, budget, action, child, save):
     try:
         if sandbox_error:
             raise ValueError(sandbox_error)
+        if numerical_assignment and context['execution_results']:
+            # Cache reads may be refused or fail after the task was admitted. A resumed
+            # worker can still report a successful measurement from its own saved run.
+            session = agent.workspace.numerics
+            if not _sandbox_succeeded(session, child):
+                check_calculation_inputs(action, context['execution_results'], web_data=session.web_data or {})
         if mode == 'prove':
             runner = ProofRunner(agent, emit, evidence_coordinator=True, review_concurrency=host.review_concurrency())
             if child.get('job_id'):

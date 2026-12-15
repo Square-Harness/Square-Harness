@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Accept larger valid tool batches and retain opened web sources and
+  supported paragraphs when a report fails. Check for usable inputs
+  before running a dependent calculation.
+- Coordinate jobs contributing to one answer and show reviewed proofs
+  verbatim even when the Assistant delegates during a direct reply.
+
 - Use DeepSeek V4.1 Flash 1214 for new OpenRouter selections with automatic
   provider routing. Keep the original checkpoint for paused 1017 jobs.
 - Use evidence assigned for comparison and attributed secondary reviews

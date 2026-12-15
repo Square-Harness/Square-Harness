@@ -979,6 +979,9 @@ Install the parts the user chose in step 1:
   image and a successful test run. Without Docker, the harness works and these
   two skills explain what is missing. Snap-packaged Docker makes `doctor` report
   `"no_new_privileges": "process"`; that is expected.
+  For a calculation that uses web research, keep the workspace cache
+  available between the two jobs. The harness verifies cached data
+  before passing it to the offline sandbox.
 - **Write-up compilation**: `latexmk` with a TeX distribution (TeX Live, or MacTeX
   on macOS); bibliographies also use BibTeX or Biber, which both include. Without
   `latexmk`, write-ups produce `.tex` files that are not compiled.

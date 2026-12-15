@@ -219,13 +219,13 @@ def data_sources(receipts):
             *sorted((item for key, item in opened.items() if key not in preferred), key=by_kind)]
 
 
-def usable_partial_input(result):
+def usable_partial_input(result, *, allow_sources=True):
     """A written report can supply values from a paper. A limitation alone needs sandbox-readable data."""
     text = result.get('answer') or result.get('text')
     if not result.get('web_sources_only') and isinstance(text, str) and text.strip():
         # Older checked reports predate the explicit distinction.
         return bool(result.get('web_sources'))
-    return bool(data_sources([{'mode': 'web_research', 'result': result}]))
+    return allow_sources and bool(data_sources([{'mode': 'web_research', 'result': result}]))
 
 
 def _resource_link(item):
@@ -548,26 +548,28 @@ def run_public_web(agent, request, *, as_of, broad, state, save, emit, previous_
         # completed reads. A failed checkpoint is replayable without another provider call.
         if isinstance(exc, DeepInfraGenerationError) and (exc.retryable or rejected_before_inference(exc)):
             raise
-        if not runner.state:
+        if not runner.state or not runner._sources()[0]:
             raise
-        pages, evidence, _ = runner._sources()
-        if not pages:
-            raise
-        # A failed correction may have a checked subset from the previous complete draft.
-        # Never read from the interrupted response, even if it ended with a valid citation.
-        kept = runner._saved_paragraphs(runner._grounding(pages, evidence))
-        runner.state['web_sources_only'] = not kept
-        limitation = 'The web report could not be completed. ' + (
-            'Only the sourced paragraphs above were retained.' if kept else
-            'Pages were opened, but their relevance and coverage still need checking.')
-        result = runner._finish('failed', '\n\n'.join([*kept, limitation]), str(exc))
+        result = runner._finish('failed', warning=str(exc))
     if broad:
         agent.history = runner.conversation_history()  # Native child answer trails include the public source reads.
-    pages, _, _ = runner._sources()
+    pages, evidence, _ = runner._sources()
     answer = result['answer']
     complete = result['status'] == 'complete' and not runner.state.get('web_incomplete')
-    sources_only = not answer.strip() or runner.state.get('web_sources_only', result['status'] != 'complete')
+    sources_only = runner.state.get('web_sources_only', False)
+    if result['status'] != 'complete':
+        # The controller can also return a failure directly (including on restore).
+        # Only a previously completed draft can supply text, never an interrupted response.
+        kept = runner._saved_paragraphs(runner._grounding(pages, evidence))
+        sources_only = not kept
+        answer = ''
+        if pages:
+            limitation = 'The web report could not be completed. ' + (
+                'Only the sourced paragraphs above were retained.' if kept else
+                'Pages were opened, but their relevance and coverage still need checking.')
+            answer = '\n\n'.join([*kept, limitation])
     if not answer.strip():
+        sources_only = True
         answer, complete = 'The web search ended without a verified report.', False
     return {'answer': answer, 'status': 'complete' if complete else 'incomplete',
             'warnings': result['warnings'], **({'web_sources_only': True} if sources_only else {}),

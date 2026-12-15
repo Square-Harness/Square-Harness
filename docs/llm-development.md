@@ -3902,6 +3902,13 @@ saved results and card restoration. `check_calculation_inputs` checks bound
 inputs on both immediate and scheduled starts. A limitation alone requires
 a supported data receipt or a separate usable input. Preserve full-success
 requirements and return permanent refusals to the Assistant for recovery.
+Handle a terminal exception, a failed controller result and its replay the
+same way. Revalidate paragraphs saved from a completed draft against the
+opened pages and passage checks. Discard interrupted output.
+Recheck calculation inputs after loading the sandbox data. A receipt whose
+text failed validation or exceeded the input budget cannot initiate a
+calculation on its own. Preserve usable reports, files, other bound results
+and this worker's own successful experiments on resume.
 The worker can read complete cached extractions from its approved inputs in
 `PARAMS["web_data"]` even when the report is incomplete. Restore consumed
 receipts from the matching saved answer and keep them private to the assigned run.

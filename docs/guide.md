@@ -1312,7 +1312,11 @@ input allowance. The sandbox stays offline. When coverage is incomplete,
 the Assistant can show the supported portion and say what is missing.
 If the report fails after a page opens, the saved data can still be used
 for a calculation that accepts partial results. A calculation that requires
-a successful report still waits. A failure notice alone supplies no values.
+a successful report stays blocked if the report fails. If a correction
+fails, the report can retain paragraphs with sources that still pass the
+link and reading checks. If the saved page is unavailable and there is no
+other usable input, the Assistant reports what is missing before calculating.
+
 For a build failure, attach the source or the compiler's `.log` file. The
 Assistant can use the diagnostic when searching public documentation. Your
 configured model processes the attachment. A search provider receives the

@@ -724,21 +724,23 @@ PROOF_HELD = ('{run} waits for the user: the proof it waited for was not validat
               'they ask for that.')
 
 
-def check_calculation_inputs(action, receipts):
-    """Only for calculations bound to predecessor results. A failure notice supplies no data."""
+def check_calculation_inputs(action, receipts, *, web_data=None):
+    """Before dispatch a receipt suffices. After loading, only data actually available can count."""
     from .web_research import usable_partial_input
-    if action.get('files'):
+    if action.get('files') or web_data:
         return
     for receipt in receipts:
         result = receipt.get('result') or {}
         if result.get('status') in ('failed', 'error', 'blocked', 'invalid_action'):
             continue
         if receipt.get('mode') == 'web_research' and result.get('status') in ('partial', 'incomplete'):
-            if usable_partial_input(result):
+            if usable_partial_input(result, allow_sources=web_data is None):
                 return
             continue
-        if result.get('web_sources') or any(isinstance(result.get(k), str) and result[k].strip()
-                                            for k in ('answer', 'recorded_measurements')):
+        if web_data is None and result.get('web_sources'):
+            return
+        if not result.get('web_sources_only') and any(isinstance(result.get(k), str) and result[k].strip()
+                                                     for k in ('answer', 'recorded_measurements')):
             return
     raise ValueError('The selected inputs returned no usable data. Recover the missing inputs before calculating.')
 
