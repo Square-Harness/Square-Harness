@@ -15,6 +15,18 @@ title call. A queued turn captures its own choice. Resumed work uses its saved
 model. OpenRouter settlement uses the reported cost when available and the
 request’s price caps when it must estimate a charge.
 
+Each hosted profile supplies its own `default_model`. OpenRouter uses DeepSeek
+V4.1 Flash 1214. `MODEL_CHOICES` defines new selections. `SUPPORTED_MODELS`
+also includes 1017 for saved work, with its original wire ID, ordered route
+and price caps. The shared DS4 budget profile keeps its existing identifier.
+
+For 1214, OpenRouter chooses among Relace FP4, Inferact vLLM (precision
+unreported), Cohere FP8 and Morph FP8. The caps are $0.10 per million input
+tokens and $0.50 per million output tokens. Use `only` without `order` or
+`sort` by default. An explicit `SH_OPENROUTER_PROVIDERS` sets the order.
+On a repetition retry the transport moves the repeating provider to the
+end of the eligible list for that request.
+
 For Kimi, send the eligible endpoints in `only` and omit `order` and `sort`.
 OpenRouter chooses among endpoints that support the request and meet the
 privacy and price limits. The pool includes native MXFP4 endpoints. The caps
@@ -1796,7 +1808,7 @@ workspace's content-addressed `.mathagent/images` cache. JSON histories and job
 state carry only validated image references, never base64. Freeze before queue
 admission; subsequent turns, child workers and resume use those same snapshots.
 The DeepInfra and OpenRouter adapters insert user-role native image blocks only
-into transport copies for DS4.1 Flash 1017. OpenRouter sends the same provider
+into transport copies for models that accept images. OpenRouter sends the same provider
 allow-list, privacy filters and price caps for image and text requests.
 Input preflight counts text plus a labelled conservative vision
 allowance, never base64 as text. Provider-reported usage settles ordinary

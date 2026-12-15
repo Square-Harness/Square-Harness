@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Use DeepSeek V4.1 Flash 1214 for new OpenRouter selections with automatic
+  provider routing. Keep the original checkpoint for paused 1017 jobs.
 - Use evidence assigned for comparison and attributed secondary reviews
   when drafting literature reviews. Reconsider missing qualifications
   after source checking and verify any additions before publication.

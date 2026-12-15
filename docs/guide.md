@@ -20,12 +20,12 @@ the terminal. The current release is version 1.2.0.
 Self-hosting on your own computer or research GPU is the primary setup. For a
 temporary hosted-model test, `--backend openai --api-profile deepinfra`
 uses DeepSeek V4.1 Flash 1017. With `--api-profile openrouter`, choose
-**DeepSeek V4.1 Flash 1017**, **Mistral Large 4**, **Amazon Ergo 1.0** or
+**DeepSeek V4.1 Flash 1214**, **Mistral Large 4**, **Amazon Ergo 1.0** or
 **Kimi K3.1 Pro** from the model menu in the sidebar. A turn keeps the model
 you selected when you sent or queued it, including its routing and worker
 calls. You can choose a different model for the next turn. Each model has its
-own list of eligible endpoints and input/output price caps. For Kimi, OpenRouter
-chooses automatically among compatible endpoints. A Proof started with the
+own list of eligible endpoints and input/output price caps. For DeepSeek and Kimi,
+OpenRouter chooses automatically among compatible endpoints. A Proof started with the
 previous Kimi settings keeps them when you resume it. The setup commands
 are `scripts/setup-deepinfra.py` and `scripts/setup-openrouter.py`.
 The harness and
@@ -41,9 +41,10 @@ confirm the destination before sending its saved conversation. The provider
 credential stays on the backend.
 Use `--allow-remote-model` to authorize a non-loopback model endpoint. See the hosted-API setup in [llm-install.md](llm-install.md).
 
-The default DeepSeek checkpoint is `deepseek-ai/DeepSeek-V4.1-Flash-1017`.
-Existing V4 Flash 0731 jobs keep their saved model and allowances; resuming
-them requires a credential that also permits that older checkpoint.
+OpenRouter defaults to `deepseek/deepseek-v4.1-flash-1214`. DeepInfra defaults
+to `deepseek-ai/DeepSeek-V4.1-Flash-1017`. Paused OpenRouter 1017 jobs and
+DeepInfra 0731 jobs keep their saved model and allowances. Resuming them
+requires access to the original checkpoint.
 
 A hosted pilot can use Cloudflare Access email codes before opening the same
 interface. The verified email selects the private workspace on the server;
@@ -250,7 +251,7 @@ links it retrieves the HTML article body or PDF. Cached sources are available of
 
 ## Images
 
-With **DS4.1 Flash 1017** on DeepInfra or OpenRouter, attach PNG, JPEG or static WebP
+With **DS4.1 Flash** on DeepInfra or OpenRouter, attach PNG, JPEG or static WebP
 images using **Attach files**, paste a screenshot, or drop files into the work
 pane. Check the thumbnails before sending; Send/Start waits for uploads to
 finish. Images work in conversations and all specialist modes, including Proof,

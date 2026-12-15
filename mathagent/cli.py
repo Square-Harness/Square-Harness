@@ -293,12 +293,12 @@ def main():
         p.error(str(exc))
     if args.api_profile != 'default' and args.backend != 'openai':
         p.error('A non-default --api-profile requires --backend openai')
-    remote_profile = args.backend == 'openai' and hosted_profile(args.api_profile)
-    args.host = args.host or (profile_class(args.api_profile).default_base_url() if remote_profile else
+    remote_profile = profile_class(args.api_profile) if args.backend == 'openai' and hosted_profile(args.api_profile) else None
+    args.host = args.host or (remote_profile.default_base_url() if remote_profile else
                               'http://localhost:11434' if args.backend == 'ollama' else 'http://localhost:8000')
     # The interface names a model nobody configured only once it answers (see the sidebar footer).
     args.model_default = args.model is None and not remote_profile
-    args.model = args.model or ('deepseek-ai/DeepSeek-V4.1-Flash-1017' if remote_profile else
+    args.model = args.model or (remote_profile.default_model if remote_profile else
                                 'qwen3.8:27b' if args.backend == 'ollama' else 'square-qwen')
     apply_defaults(args, sys.argv[1:])
     if (not math.isfinite(args.temperature) or not 0 <= args.temperature <= 2

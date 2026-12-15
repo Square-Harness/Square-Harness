@@ -382,7 +382,11 @@ Keep each tester's existing quota path, budget and rates when changing providers
 The OpenRouter GUI offers a curated model menu. Each request uses the selected
 model’s endpoint allowlist, standard service tier, ZDR requirement and price caps.
 A key with model restrictions must permit the models you intend to use.
-`SH_OPENROUTER_PROVIDERS` customizes the DeepSeek provider order.
+The default model is `deepseek/deepseek-v4.1-flash-1214`. Keep access to
+`deepseek/deepseek-v4.1-flash-1017` for paused jobs. Leave
+`SH_OPENROUTER_PROVIDERS` unset for automatic selection or set it to a
+comma-separated provider order for DeepSeek. The privacy and price filters
+still apply.
 Existing launch commands can omit `--gui-concurrency` and
 `--gui-model-concurrency`. The GUI uses ten job slots and 200 model-request
 slots even when an older service passes these flags.
@@ -411,8 +415,8 @@ different name. An existing credential prevents minting another allowance.
 The provider's spending limit is distinct from workflow token limits; ongoing
 requests may settle after admission.
 
-Both the DeepInfra and OpenRouter profiles accept native images with the pinned
-**DS4.1 Flash 1017** model. Image input uses the configured provider and needs
+Both the DeepInfra and OpenRouter profiles accept native images with their
+default **DS4.1 Flash** model. Image input uses the configured provider and needs
 no additional service or dependency. Keep the private `.mathagent/images`
 cache when moving or backing up a workspace, alongside its
 saved job state. The GUI uses authenticated same-origin thumbnail requests.

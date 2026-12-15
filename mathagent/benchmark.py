@@ -20,8 +20,7 @@ import threading
 from .agent import Agent, AgentError
 from .backends import create_client, TokenBudgetError, openai_thinking_budget_policy
 from .api_profiles import create_profile_client, profile_class
-from .deepinfra import (BASE_URL as DEEPINFRA_URL, MODEL as DEEPINFRA_MODEL,
-                        CONTEXT_TOKENS as DEEPINFRA_CONTEXT, MAX_OUTPUT_TOKENS as DEEPINFRA_OUTPUT)
+from .deepinfra import CONTEXT_TOKENS as DEEPINFRA_CONTEXT, MAX_OUTPUT_TOKENS as DEEPINFRA_OUTPUT
 from .ledger import MAX_FILE_BYTES
 from .model_limits import DEFAULTS as DS4_DEFAULTS, DEFAULT_TEMPERATURE, HOSTED_DS4
 from .proof import ProofRunner, ProofContext, check_context
@@ -153,7 +152,7 @@ def backend_settings(args):
             raise ValueError('Hosted DS4 profiles do not support vLLM thinking-budget fractions')
         if profile == 'openrouter':
             from .openrouter import routing
-            settings['provider_routing'] = routing()
+            settings['provider_routing'] = routing(args.model)
     return settings
 
 
@@ -166,8 +165,9 @@ def preflight(args):
     if getattr(args, 'api_profile', 'default') in HOSTED_DS4:
         if args.backend != 'openai' or not args.allow_remote_model:
             raise ValueError('Hosted DS4 profiles require --backend openai and explicit --allow-remote-model')
-        if args.model != DEEPINFRA_MODEL:
-            raise ValueError('Use the pinned DeepSeek V4.1 Flash 1017 model for this profile')
+        pinned = profile_class(args.api_profile).default_model
+        if args.model != pinned:
+            raise ValueError(f'Use the pinned model {pinned} for this profile')
         if args.ctx > DEEPINFRA_CONTEXT or max(args.predict, args.verify_tokens,
                 args.repair_tokens or args.predict) > DEEPINFRA_OUTPUT:
             raise ValueError('Hosted DS4 supports at most 1048576 context and 384000 output tokens per call')
@@ -613,7 +613,8 @@ def main(argv=None):
         if args.api_profile in HOSTED_DS4:
             arguments = sys.argv[1:] if argv is None else argv
             explicit = {value.split('=', 1)[0] for value in arguments if value.startswith('--')}
-            defaults = {'host': profile_class(args.api_profile).default_base_url(), 'model': DEEPINFRA_MODEL,
+            profile = profile_class(args.api_profile)
+            defaults = {'host': profile.default_base_url(), 'model': profile.default_model,
                         'ctx': DS4_DEFAULTS['ctx'], 'predict': DS4_DEFAULTS['proof_solve_tokens'],
                         'verify_tokens': DS4_DEFAULTS['proof_verify_tokens'],
                         'request_timeout': DS4_DEFAULTS['proof_call_seconds']}

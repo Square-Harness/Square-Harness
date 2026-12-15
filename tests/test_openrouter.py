@@ -9,10 +9,9 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
-from mathagent.deepinfra import MODEL
 from mathagent.gui import store
 from mathagent.model_limits import MODEL_OUTPUT_TOKENS
-from mathagent.openrouter import OpenRouter, WIRE_MODEL
+from mathagent.openrouter import MODEL, OpenRouter
 from test_gui import GuiCase
 
 
@@ -39,7 +38,7 @@ class FakeOpenRouter:
 
             def do_GET(self):
                 if self.path == '/api/v1/models':
-                    self.respond(200, {'data': [{'id': WIRE_MODEL}, {'id': 'someone/other-model'}]})
+                    self.respond(200, {'data': [{'id': MODEL}, {'id': 'someone/other-model'}]})
                 else:
                     self.respond(404, {'error': {'code': 404, 'message': 'Not found'}})
 
@@ -52,7 +51,7 @@ class FakeOpenRouter:
                     self.respond(404, {'error': {'code': 404, 'message': 'Not found'}})
                     return
                 fake.completions.append(data)
-                frame = {'id': 'gen-1', 'object': 'chat.completion.chunk', 'created': 1, 'model': WIRE_MODEL,
+                frame = {'id': 'gen-1', 'object': 'chat.completion.chunk', 'created': 1, 'model': MODEL,
                          'provider': 'DeepInfra'}
                 content, reasoning, count = fake.replies.pop(0)
                 # The shape OpenRouter streams: reasoning as delta.reasoning (+ reasoning_details), content, then
@@ -114,7 +113,7 @@ class OpenRouterWorkflowTests(GuiCase):
         self.assertEqual((state['proof_routing']['route'], state['status']), ('direct', 'complete'))
         self.assertIn('Hello! How can I help?', state['answer'])
         sent = self.fake.completions
-        self.assertEqual({c['model'] for c in sent}, {WIRE_MODEL})
+        self.assertEqual({c['model'] for c in sent}, {MODEL})
         self.assertEqual([c['temperature'] for c in sent], [1.0, 1.0])
         self.assertTrue(all(c['provider']['zdr'] and c['provider']['data_collection'] == 'deny' for c in sent))
         # The DS4 answer ceiling (384k), fitted into this test's 128k context, not the local default of --predict 1024.
