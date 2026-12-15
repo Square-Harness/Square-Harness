@@ -35,7 +35,7 @@ from ..format_request import (can_recover_previous_markdown, compile_followup_re
 from ..backends import LlamaCpp, MeasuredStreamCancellation, OpenAICompatible, RepetitionLoop, create_client
 from ..api_profiles import MLX, DeepInfra, create_profile_client, resolve_api_profile
 from ..deepinfra import TITLE_OUTPUT_TOKENS, TITLE_SECONDS
-from ..openrouter import MODEL as LEGACY_OPENROUTER_MODEL, MODEL_CHOICES, OpenRouter
+from ..openrouter import LEGACY_MODEL as LEGACY_OPENROUTER_MODEL, SUPPORTED_MODELS, OpenRouter
 from ..model_limits import (MODEL_OUTPUT_TOKENS, substantive_output, output_limit, is_ds4, PROOF_CALL_SECONDS, workflow_budget,
                             HOSTED_DS4, ProviderChanged, for_model)
 from ..ledger import LedgerError, ProofStore
@@ -673,7 +673,7 @@ class Hub:
         if model is None:
             model = self.args.model
         if getattr(self.args, 'api_profile', None) == 'openrouter':
-            if isinstance(model, str) and model in MODEL_CHOICES:
+            if isinstance(model, str) and model in SUPPORTED_MODELS:
                 return model
         elif model == self.args.model:
             return model
@@ -685,7 +685,7 @@ class Hub:
         model = self.selected_model(model)
         if getattr(self.args, 'api_profile', None) != 'openrouter':
             return self.args
-        choice = MODEL_CHOICES[model]
+        choice = SUPPORTED_MODELS[model]
         return for_model(self.args, choice.context_tokens, choice.output_tokens)
 
     def _publish_uploads(self, chat, content, files, upload_ids, model):
@@ -2525,7 +2525,7 @@ class Hub:
         args = self.model_args(model)
         context, predict = ctx or args.ctx, args.predict
         if getattr(args, 'api_profile', None) == 'openrouter':
-            choice = MODEL_CHOICES[model]
+            choice = SUPPORTED_MODELS[model]
             context = min(context, choice.context_tokens)
             predict = min(predict, choice.output_tokens)
         library = LiteratureTools(self.root,

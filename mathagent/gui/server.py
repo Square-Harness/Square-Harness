@@ -45,7 +45,7 @@ from ..explore_samples import MAX_EXPLORE_SAMPLES
 from ..ledger import _directory
 from ..proof import MAX_ADD_ROUNDS, MAX_ADD_TOKENS
 from ..model_limits import HOSTED_DS4
-from ..openrouter import model_choices
+from ..openrouter import MODEL_CHOICES, model_choices
 from .. import images, memory, quotes, revisions
 from ..literature import DOC_ID, UNLIMITED_SOURCE
 from . import effort, personalization, projects, runs, store, texsync
@@ -1904,6 +1904,10 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, UnicodeError, RecursionError) as exc:
                 return self.error(400, 'Invalid JSON body' if isinstance(exc, (json.JSONDecodeError, RecursionError)) else str(exc))
         try:
+            # Only saved jobs may restore a model retired from the picker.
+            if isinstance(body, dict) and body.get('model') is not None and self.server.hub.args.api_profile == 'openrouter':
+                if not isinstance(body['model'], str) or body['model'] not in MODEL_CHOICES:
+                    raise ValueError('This model is unavailable. Choose a model from the current menu.')
             if isinstance(body, dict) and path.startswith(('/api/chats', '/api/proofs', '/api/research')):
                 keys = ('online', 'literature') if path == '/api/proofs' else ('online',)
                 if any(_flag(body, key) is False for key in keys):

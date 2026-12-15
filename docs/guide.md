@@ -20,12 +20,12 @@ the terminal. The current release is version 1.2.0.
 Self-hosting on your own computer or research GPU is the primary setup. For a
 temporary hosted-model test, `--backend openai --api-profile deepinfra`
 uses DeepSeek V4.1 Flash 1017. With `--api-profile openrouter`, choose
-**DeepSeek V4.1 Flash 1017**, **Mistral Large 4**, **Amazon Ergo 1.0** or
+**DeepSeek V4.1 Flash 1214**, **Mistral Large 4**, **Amazon Ergo 1.0** or
 **Kimi K3.1 Pro** from the model menu in the sidebar. A turn keeps the model
 you selected when you sent or queued it, including its routing and worker
 calls. You can choose a different model for the next turn. Each model has its
-own list of eligible endpoints and input/output price caps. For Kimi, OpenRouter
-chooses automatically among compatible endpoints. A Proof started with the
+own list of eligible endpoints and input/output price caps. For DeepSeek and Kimi,
+OpenRouter chooses automatically among compatible endpoints. A Proof started with the
 previous Kimi settings keeps them when you resume it. The setup commands
 are `scripts/setup-deepinfra.py` and `scripts/setup-openrouter.py`.
 The harness and
@@ -41,9 +41,10 @@ confirm the destination before sending its saved conversation. The provider
 credential stays on the backend.
 Use `--allow-remote-model` to authorize a non-loopback model endpoint. See the hosted-API setup in [llm-install.md](llm-install.md).
 
-The default DeepSeek checkpoint is `deepseek-ai/DeepSeek-V4.1-Flash-1017`.
-Existing V4 Flash 0731 jobs keep their saved model and allowances; resuming
-them requires a credential that also permits that older checkpoint.
+OpenRouter defaults to `deepseek/deepseek-v4.1-flash-1214`. DeepInfra defaults
+to `deepseek-ai/DeepSeek-V4.1-Flash-1017`. Paused OpenRouter 1017 jobs and
+DeepInfra 0731 jobs keep their saved model and allowances. Resuming them
+requires access to the original checkpoint.
 
 A hosted pilot can use Cloudflare Access email codes before opening the same
 interface. The verified email selects the private workspace on the server;
@@ -250,7 +251,7 @@ links it retrieves the HTML article body or PDF. Cached sources are available of
 
 ## Images
 
-With **DS4.1 Flash 1017** on DeepInfra or OpenRouter, attach PNG, JPEG or static WebP
+With **DS4.1 Flash** on DeepInfra or OpenRouter, attach PNG, JPEG or static WebP
 images using **Attach files**, paste a screenshot, or drop files into the work
 pane. Check the thumbnails before sending; Send/Start waits for uploads to
 finish. Images work in conversations and all specialist modes, including Proof,
@@ -1771,7 +1772,7 @@ claims. This can take more time. The comparison in a companion review
 keeps the original mathematical notation and lists the references used
 for each result. A shared author name alone cannot establish priority.
 
-The search uses zbMATH, arXiv, Crossref and Semantic Scholar. For a key paper available by DOI, it can use OpenAIRE to locate a deposited manuscript. It follows references from relevant works, including papers with different terminology. Search terms, claims in a supplied brief and works recalled by the model are leads to investigate. Each citation in the review points to a retrieved record. A dagger in the references identifies works for which the review used only an abstract or a bibliographic record. The other entries used passages from the paper. A new outline chooses which additional works to recommend under **Further reading**. The references include all works cited in the published text. Older saved outlines can list other works assigned to the plan. A bibliography entry establishes the identity of a work but a precise theorem still depends on its hypotheses and on the passage supporting it.
+The search uses zbMATH, arXiv, Crossref and Semantic Scholar. For a key paper available by DOI, it can use OpenAIRE to locate a deposited manuscript. It follows references from relevant works, including papers with different terminology. Search terms, claims in a supplied brief and works recalled by the model are leads to investigate. Each citation in the review points to a retrieved record. A dagger in the references identifies works for which the review used only an abstract, a secondary review or a bibliographic record. When a result comes from a secondary review, the reference identifies it as such. The other entries used passages from the paper. A new outline chooses which additional works to recommend under **Further reading**. The references include all works cited in the published text. Older saved outlines can list other works assigned to the plan. A bibliography entry establishes the identity of a work but a precise theorem still depends on its hypotheses and on the passage supporting it.
 
 Every sentence of a section is checked against the available evidence. A first pass names the source sentences that carry it, and a second compares it with those passages. A checker can correct a local error or withhold a sentence it cannot support. When the proof of an attribution comes from a later paper, the citation can identify both the original work and the account that was read. When a check fails, the export withholds unchecked claims and keeps the underlying source material accessible. A partial result identifies gaps, including a review based entirely on abstracts, an unavailable section check or an interrupted search. Neither a completed check nor a search that returned no later paper establishes that a question is open. When the question names an object after people (a "Boulard–Carillo conjecture") that no retrieved record mentions, the review's title and first paragraph say that no work defining or studying it was found, and the works it discusses are presented as nearby literature only. When the request excludes online research, the review identifies the cached sources it used; an arXiv rate limit (HTTP 429) is reported as such, with the advice to resume later. Open **Evidence** on the job page to inspect a numbered reference. Each entry links to the paper or registry and shows the saved source passage with its line range, the source-record abstract excerpt, or a bibliographic record. Papers already read appear there while the review runs.
 
@@ -1792,6 +1793,15 @@ and related primary results first. When a topic in the plan lacks a primary
 passage, it tries another ranked source. It seeks the full text of the works
 the outline uses, including sources assigned to a brief comparison.
 A systematic request can ask for full-text assessment of every selected work.
+If the main paper is inaccessible, an assigned comparison paper or an
+attributed bibliographic review can still support a discussion. A title
+alone cannot support a mathematical conclusion.
+
+After checking, the writer can revisit a missing qualification or a
+comparison that lost a premise. It sees the objections, the surviving text
+and the sources. The review keeps the checked text and adds a revision only
+if it passes a fresh source check. This can take extra time. An accepted
+addition does not certify that the search answered every question.
 When draft material is withheld, the status gives the number of sections
 whose checks finished and the number of draft units withheld, when recorded.
 An operator can set a source-request or evidence allowance. With the defaults,

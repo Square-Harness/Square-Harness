@@ -208,7 +208,8 @@ Answer with one JSON object {"verdicts": [...]} holding exactly one verdict per 
   whose evidence states it.
   "follows": the unit states no result of its own: it only introduces, summarises, connects or contrasts other
   units of this section, or fixes the notation and the standard definitions they use, and claims no more than they
-  do. List those units in depends_on. Any new assertion, including the status of a problem, needs direct support.
+  do. This includes stating what those particular results leave unanswered in the requested setting.
+  List those units in depends_on. Any new assertion, including the status of a problem, needs direct support.
   "unsupported": the supplied evidence does not state it, even if it is plausible. This includes internal
   workflow notes or response metadata that do not belong in the requested mathematical review.
   "wrong": the evidence contradicts the unit, or the unit attributes a statement to the wrong work.
@@ -234,7 +235,8 @@ Rules:
 - A statement about an earlier work that the unit makes on the authority of another work it cites (that paper's own
   account of the literature) is supported by the sentence of the citing paper that names the earlier authors: give
   that entry; the earlier work then needs none.
-- When only a part of a unit is unsupported, repair it: quote that part and give a replacement that removes it.
+- Correct the faulty part in place. If a correction would merely duplicate another unit, omit it.
+  Keep a comparison only within the scope of its corrected premises.
 - A theorem number, formula, exponent, hypothesis or attribution absent from the evidence makes the unit unsupported,
   however familiar it looks. A claim that something is open, unknown or sharp needs an evidence sentence saying so.
 - A unit that relies on a symbol defined nowhere in the section, or on a paper's own equation number, is unsupported:
@@ -252,14 +254,15 @@ cited work counts. Equivalent notation and a short valid consequence are faithfu
 reader would understand it with its stated dependencies. When a condition or quantifier in your reading is missing
 from the assertion, check whether the omission broadens the domain, conclusion or family over which a bound is
 uniform. If so, mark the unit unfaithful and restore the missing qualification. Immaterial details may be omitted.
-An abstract supports exactly what it says, and a title only what the work studies. A statement about
+An abstract or attributed secondary review supports exactly what it says. A title supports only what the work studies. A statement about
 an earlier work can rest on the account that a cited paper gives of it, in a passage naming the earlier authors.
 The numbered record identifies that earlier work even if its own text was unavailable. Keep its citation on
 its authors' names and identify the paper supplying the account separately.
 Check each deduction, including substitutions, endpoint cases and scope in the precise model under discussion.
 A hypothesis alone proves no conclusion. Existence does not supply an explicit value. Reject ambiguous or damaged
 symbols. An assertion of open status needs explicit evidence. Silence does not establish it.
-A unit marked CONNECTOR must only connect or define notation for the listed units and add no substantive claim.
+A unit marked CONNECTOR may contrast the listed units with the requested setting or state the limits of
+those results. It must add no substantive claim, including a claim about the literature as a whole.
 Set setting_only true for a unit that only states hypotheses for a later claim.
 
 Answer with one JSON object {"checks": [...]}, one entry per unit, in order:
@@ -2294,7 +2297,7 @@ class ReviewRunner(ResearchRunner):
         anchors = {w for group in self._term_words() for w in group}
         anchors.intersection_update(re.findall(r'\w+', _fold(self._review_question())))
         if anchors and len(related) > keep_related and not any(self._direct_application(n, anchors) for n in related[:keep_related]):
-            replace = next((i for i in reversed(range(keep_related)) if not self._has_source_text(related[i])), None)
+            replace = next((i for i in reversed(range(keep_related)) if not self._has_primary_text(related[i])), None)
             application = next((i for i in range(keep_related, len(related)) if self._direct_application(related[i], anchors)), None)
             if replace is not None and application is not None:
                 related[replace], related[application] = related[application], related[replace]
@@ -2818,7 +2821,7 @@ class ReviewRunner(ResearchRunner):
         placed = list(dict.fromkeys(n for sec in s['outline']['sections'] for n in sec['works']))
         attempted = s.setdefault('outline_read_attempts', [])
         def priority(n):
-            return (not self._has_source_text(n), n in answers, s['importance'].get(str(n), 0))
+            return (not self._has_primary_text(n), n in answers, s['importance'].get(str(n), 0))
         candidates = sorted((n for n in placed if not (s['cards'].get(str(n)) or {}).get('passages')
                              and (self._by_n(n).get('arxiv') or self._by_n(n).get('doi'))),
                             key=priority, reverse=True)
@@ -2970,17 +2973,38 @@ class ReviewRunner(ResearchRunner):
                     and self._contrast_strength(card['passages'][tag]) and not self._damaged_pdf_math(n, card['passages'][tag])),
                    key=lambda tag: (self._contrast_strength(card['passages'][tag]), -len(card['passages'][tag])), default=None)
 
+    def _evidence_level(self, n):
+        """Strongest material the writer can receive for a work, before fitting the prompt."""
+        card = self.state['cards'].get(str(n)) or {}
+        passages = card.get('passages') or {}
+        if passages and (card.get('mode') == 'primary_passages' or any(
+                x.get('verified') and x.get('lines') in passages for x in card.get('results', []))):
+            return 'paper passages'
+        record = self._by_n(n)
+        if _intact_abstract(record.get('abstract')):
+            return 'abstract'
+        if _intact_abstract(record.get('review')):
+            return 'bibliographic review'
+        return 'record only'
+
+    def _has_primary_text(self, n):
+        # A secondary account permits a qualified discussion but cannot replace a primary lookup.
+        return bool(_intact_abstract(self._by_n(n).get('abstract')) or (self.state['cards'].get(str(n)) or {}).get('passages'))
+
+    def _has_source_text(self, n):
+        return self._evidence_level(n) != 'record only'
+
     def _evidence_line(self, n):
         r, card = self._by_n(n), self.state['cards'].get(str(n)) or {}
         screening = self.state['screened'].get(str(n), {})
         # Outline text is for assigning works only. It is deliberately short and not a
         # freestanding theorem statement that could be printed as an unchecked introduction.
         topics = [x['kind'] + ': ' + x['statement'] for x in card.get('results', []) if x.get('verified') and x.get('lines') in (card.get('passages') or {})]
-        note = ' / '.join(topics) or r.get('abstract') or screening.get('note') or ''
+        note = (' / '.join(topics) or _intact_abstract(r.get('abstract')) or _intact_abstract(r.get('review'))
+                or screening.get('note') or '')
         questions = self._has_documented_question([n])
         locators = ', '.join((card.get('primary_locators') or {}).values())
-        level = ('paper passages' if card.get('passages') else 'abstract' if _intact_abstract(r.get('abstract'))
-                 else 'bibliographic review' if r.get('review') else 'record only')
+        level = self._evidence_level(n)
         contrast = self._complementary_passage(n, card.get('passages') or {})
         if contrast:
             passage = card['passages'][contrast]
@@ -2989,9 +3013,6 @@ class ReviewRunner(ResearchRunner):
                 + ('arXiv version | ' if self._preprint(r) else '') + f'evidence: {level} | ' + note
                 + (f' | primary passages: {locators}' if locators else '')
                 + (' | dated question in source' if questions else ''))
-
-    def _has_source_text(self, n):
-        return bool(_intact_abstract(self._by_n(n).get('abstract')) or (self.state['cards'].get(str(n)) or {}).get('passages'))
 
     def _outline(self):
         s, level = self.state, self._level()
@@ -3038,8 +3059,8 @@ class ReviewRunner(ResearchRunner):
             'length_request. Use unnumbered topic titles, without mathematical or open-status assertions in headings. '
             'For each section give its purpose as an editorial question (no proposed formula or proof), kind, and two '
             'lists of work numbers. works: the few works whose results the section explains in detail; prefer those '
-            'with paper passages, then an informative abstract. context_works: the further candidate works directly '
-            'whose comparison is needed for this section. A work known '
+            'with paper passages, then an informative abstract or an explicitly attributed secondary review. '
+            'context_works: the further works needed for comparison in this section. A work known '
             'by its record alone supports only bibliographic facts. Assign it to works if obtaining the paper '
             'would be important to the section; its claims still require evidence. The screened catalogue can be '
             'much larger than the published review. Assign a work only if its contribution serves the requested scope. '
@@ -3073,7 +3094,7 @@ class ReviewRunner(ResearchRunner):
         s['outline_omitted'] = [n for n in s['selected'] if n not in placed]
         self._note('Plan', '\n'.join(
             f'{i + 1}. {x["heading"]} ({x["kind"]}): ' + ', '.join(f'#{n}' for n in x['works'])
-            + ('; in brief: ' + ', '.join(f'#{n}' for n in x['context']) if x.get('context') else '')
+            + ('; context: ' + ', '.join(f'#{n}' for n in x['context']) if x.get('context') else '')
             for i, x in enumerate(best['sections'])))
         # The outline can elevate any selected record, including one known only by title.
         # Checkpoint the outline before resolving those sources through the regular reader.
@@ -3199,7 +3220,8 @@ class ReviewRunner(ResearchRunner):
 
     # -- writing ----------------------------------------------------------------------------
 
-    def _pack(self, works, *, focus='', sources_only=False, source_spans=None, budget=WRITE_EVIDENCE, legacy_labels=False):
+    def _pack(self, works, *, focus='', sources_only=False, source_spans=None, budget=WRITE_EVIDENCE, legacy_labels=False,
+              included=None):
         """Allocate evidence round-robin so a single paper cannot crowd out every other source."""
         entries, options = [], []
         works = list(dict.fromkeys(works))
@@ -3243,7 +3265,8 @@ class ReviewRunner(ResearchRunner):
             # Legacy cards without anchored passages may only contribute the actual record text.
             if abstract := _intact_abstract(r.get('abstract')):
                 choices.append(('', {"Authors' abstract": abstract}))
-            elif r.get('review'):
+            elif r.get('review') and (source_spans is not None or _intact_abstract(r['review'])):
+                # Preserve the numbering of saved checks. _support still rejects damaged evidence.
                 choices.append(('', {'Bibliographic review (secondary)': r['review']}))
         seen = [set() for _ in entries]
         for rank in range(max((len(q) for q in options), default=0)):
@@ -3275,6 +3298,8 @@ class ReviewRunner(ResearchRunner):
                     seen[i].update(blocks)
                     if source_spans is not None:
                         source_spans.update(pending)
+        if included is not None:
+            included.update((n, tags) for n, tags in zip(works, seen) if tags)
         for n, parts in zip(works, entries):
             if len(parts) == 1:
                 note = 'Bibliographic record only. No mathematical conclusion supplied.'
@@ -3310,8 +3335,8 @@ class ReviewRunner(ResearchRunner):
             s['phase'] = 'assemble'
             return
         self._read_outline_sources()
-        for i, section in enumerate(outline['sections']):
-            if str(i) not in s['sections'] and not any(self._has_source_text(n) for n in section['works']):
+        for i in range(len(outline['sections'])):
+            if str(i) not in s['sections'] and not any(self._has_source_text(n) for n in self._section_works(i)):
                 s['sections'][str(i)] = {'text': '', 'failed': 'bibliographic metadata only'}
         todo = [i for i in range(len(outline['sections'])) if str(i) not in s['sections']]
         todo.sort(key=lambda i: self._failure_count('write', i))
@@ -3347,15 +3372,18 @@ class ReviewRunner(ResearchRunner):
         s = self.state
         section = s['outline']['sections'][i]
         works = self._section_works(i)
-        context = [n for n in section.get('context') or [] if n in works]
-        # Paper passages carry a theorem with its hypotheses; an abstract carries a sentence or two. A
-        # longer target than the evidence can fill is met with commentary that the check then removes.
-        cards = s['cards']
-        room = 100 + sum(150 if (cards.get(str(n)) or {}).get('passages') else 80 if self._has_source_text(n) else 0
-                         for n in section['works']) + 40 * sum(n not in section['works'] and n not in context for n in works)
-        words = (self._section_words(i) if s['outline'].get('length_requested') else
-                 min(self._section_words(i), room)) + 25 * len(context)
-        other_topics = ' / '.join(sec['heading'] for j, sec in enumerate(s['outline']['sections']) if j != i)
+        included = {}
+        evidence = self._pack(works, budget=self._evidence_room(WRITE_EVIDENCE), included=included)
+        if not included:
+            with self._mutex:
+                s['sections'][str(i)] = {'text': '', 'failed': 'no source text fit the writing context'}
+            return
+        # A contextual source can carry the answer when the planned primary text was unavailable.
+        detailed = {n for n, tags in included.items() if any(tag.startswith('L') for tag in tags)}
+        room = 100 + sum(150 if n in detailed else 80 for n in included)
+        words = self._section_words(i)
+        if not s['outline'].get('length_requested'):
+            words = min(words, room)
         directions = [
             'Write the section body in connected Markdown, in the language of the request. '
             'Put only publishable text in blocks, one full paragraph, display or table per block. '
@@ -3373,31 +3401,31 @@ class ReviewRunner(ResearchRunner):
             'own hypotheses or with another version, report the discrepancy or omit it. '
             'Use analogies only to explain the result; a theorem for an adjacent problem is not proof for this one.',
             'Explain a model calculation or decisive proof step only when the supplied paper text gives that '
-            'argument. An abstract may support its stated conclusions and named methods; never reconstruct the '
+            'argument. Use abstracts and secondary reviews only for what they explicitly report. Attribute a '
+            'secondary account to the bibliographic review. Never reconstruct the '
             'proof, necessary hypotheses, sharpness, or direction of a criterion from the name of a method. '
             'Where the evidence gives only conclusions, use the space to compare their actual scope. Include an original heuristic '
             'only if explicitly identified as such. Mention each principal result once; compare later work '
             'by the assumption or conclusion it changes. Match the reader and the depth of the request.',
             'Use only the sources below. Cite locally as [@n], [@n; @m] or [@n, Theorem 1.2] for a locator supplied '
-            'in the evidence. Use {@n} for author names. Every sentence is checked against these sources and is '
-            'removed when they do not state it: write what the passages and abstracts say, to the precision they '
-            'say it, and define each symbol you use. A work given by its record alone supports only a statement '
+            'in the evidence. Use {@n} for author names. Match the precision of the evidence and define each '
+            'symbol you use. A work given by its record alone supports only a statement '
             'of what its title says it studies, or what a cited paper\'s own text says about it (then cite that '
             'paper in the same sentence); give such a work a sentence apart from the results you can support. '
             'Use a theorem locator only for the statement of that theorem. '
             'An arXiv record identifies the version consulted and cannot establish that a paper remains unpublished. '
             'Authors’ questions are historical claims: attribute and date them. '
             'A theorem stopping short of a case does not establish current open status.',
-            'Give the reader the supported mathematics directly. Avoid commentary about supplied records, '
-            'missing details or the writing process. State each result once: no recapitulation of what the '
+            'Answer the assigned question. Leave the other planned topics to their sections, including any '
+            'limits on their evidence. Avoid commentary on the writing process. '
+            'State each result once: no recapitulation of what the '
             'section has already said and no closing summary. When a work is the subject of a sentence, '
             'name its authors with {@n}; a bare citation number is never the subject. Omit a source’s internal reference numbers and any claim '
             'which requires identifying that reference. Use the review’s [@n] citations only. '
             'Enclose every LaTeX expression in math delimiters and use standard LaTeX macros that render in Markdown.',
             'The request, plan and headings describe what to investigate; they are not mathematical evidence.',
         ]
-        primary = [n for n in section['works'] if self.state['cards'].get(str(n), {}).get('passages')
-                   and self.state['screened'].get(str(n), {}).get('relevance') == 3]
+        primary = [n for n in section['works'] if n in detailed and s['screened'].get(str(n), {}).get('relevance') == 3]
         if primary and words >= 140:
             anchors = primary[:1]
             others = [(self._complementary_passage(n, s['cards'][str(n)]['passages']), n) for n in primary[1:]]
@@ -3412,14 +3440,9 @@ class ReviewRunner(ResearchRunner):
                               'When the main theorem uses two strict inequalities, check for a separate proposition '
                               'deciding equality in specific cases. State its additional hypothesis and conclusion with '
                               'its own citation; otherwise say only what the theorem covers.')
-        if context:
-            directions.append('Also situate each of these related works in one sentence, with its citation: '
-                              + ', '.join(f'[@{n}]' for n in context) + '. Say only what its abstract (or, failing '
-                              'that, its title) states that it establishes or treats, and how it relates to the '
-                              'results above: another equation or setting, a parallel approach, an earlier or later '
-                              'step. Group works of the same kind in one sentence. Give them no theorem number and '
-                              'no formula that their evidence does not show. Place these sentences where they '
-                              'connect, or in a closing paragraph.')
+        if section.get('context'):
+            directions.append('Use related works for comparison, or develop their results if they supply the '
+                              'decisive evidence: ' + ', '.join(f'[@{n}]' for n in section['context']) + '.')
         if i == 0:
             directions.append('In the first paragraph answer the question across its principal regimes. Cite the primary '
                               'positive and negative results separately where both exist, one short supported conclusion each. '
@@ -3433,9 +3456,8 @@ class ReviewRunner(ResearchRunner):
                           r'Use leading and trailing pipes and write \lvert, \rvert or \Vert inside formulas.')
         if section.get('table_columns'):
             directions.append('Suggested columns: ' + ' | '.join(section['table_columns']))
-        prompt = ('\n'.join(directions) + f'\n\nREQUEST:\n{self._review_question()}\nSECTION: {section["heading"]}\n'
-                  + f'Other sections (avoid repeating them): {other_topics}\n\n'
-                  + 'SOURCES FOR THIS SECTION:\n' + self._pack(works, budget=self._evidence_room(WRITE_EVIDENCE)))
+        prompt = ('\n'.join(directions) + self._section_context(i) + self._other_sections(i)
+                  + '\n\nSOURCES FOR THIS SECTION:\n' + evidence)
         text = cut = ''
         for attempt in range(2):
             result = self._ask('write', prompt, cap=cap, schema=SECTION_SCHEMA, units=[i])
@@ -3544,6 +3566,15 @@ class ReviewRunner(ResearchRunner):
         sections = (s['outline'] or {}).get('sections', [])
         unchecked = [i for i in range(len(sections)) if s['sections'].get(str(i), {}).get('text')
                      and str(i) not in s['checks']]
+        if (not unchecked and s.get('checked_export') and self._level()['check']
+                and not s.get('core_recovery') and not s.get('editorial_check')):
+            # Finish the first pass everywhere before spending the remaining allowance on repairs.
+            affected = [i for i in range(len(sections)) if s['checks'].get(str(i), {}).get('omissions')]
+            pending = [i for i in affected if 'repair' not in s['checks'][str(i)]]
+            unchecked = [i for i in affected if s['checks'][str(i)].get('repair', {}).get('stage') == 'checking']
+            if pending and not unchecked and not self._late('check'):
+                self._repair_sections(pending[:self.concurrency])
+                return
         if not self._level()['check'] or not unchecked:
             if (s.get('checked_export') and not unchecked
                     and (s.get('core_recovery') or {'stage': 'proposed'}).get('stage') == 'proposed'):
@@ -3584,6 +3615,79 @@ class ReviewRunner(ResearchRunner):
                 work['misses' if stage == 'locate' else 'unverified'][str(j)] = 2
         self._wave(jobs, failed)
 
+    def _repair_sections(self, pending):
+        """One opportunity per affected section to supply missing prose. Never rewrite a checked passage."""
+        self.emit('notice', f'Reconsidering omitted material in {len(pending)} sections')
+        # A proposal still needs both locating and verification under the same allowance.
+        cap = int(min(self._wave_cap(10000, len(pending)), self._tokens_left() / (3 * len(pending))))
+        if cap < 256:
+            for i in pending:
+                self.state['checks'][str(i)]['repair'] = {'stage': 'insufficient_budget'}
+            return
+
+        def failed(i, reason):
+            self.state['checks'][str(i)]['repair'] = {'stage': 'failed', 'reason': reason}
+
+        self._wave([(i, lambda i=i: self._repair_section(i, cap)) for i in pending], failed)
+
+    def _repair_section(self, i, cap):
+        s, key = self.state, str(i)
+        section = s['outline']['sections'][i]
+        original, check = s['sections'][key], s['checks'][key]
+        works = [n for n in self._section_works(i) if self._has_source_text(n)]
+        included = {}
+        evidence = self._pack(works, budget=self._evidence_room(WRITE_EVIDENCE), included=included)
+        if not included:
+            check['repair'] = {'stage': 'no_evidence'}
+            return
+        units = [part for part in self._assertion_units(original['previous']) if part.strip()]
+        draft = '\n'.join(f'{j}. {part}' for j, part in enumerate(units, 1))
+        prompt = (
+            'Return empty blocks unless a useful part of this section’s answer was lost and can be supported. '
+            'Supply only new, self-contained Markdown paragraphs following the retained text. Address the '
+            'objections. In a comparison, state the decisive premise and its consequence together with a '
+            'local [@n] citation. Attribute secondary accounts. Describe limits only where they change the '
+            'answer. Do not infer open status from silence or discuss gaps assigned to other sections. '
+            'Use only the source evidence below. Set status complete for a finished revision, partial otherwise.\n'
+            + self._section_context(i) + '\nORIGINAL DRAFT (not evidence)\n' + draft
+            + '\nOMITTED UNITS AND REASONS\n' + json.dumps(check['omissions'], ensure_ascii=False)
+            + '\nRETAINED TEXT\n' + original['text'] + self._other_sections(i)
+            + '\nSOURCE EVIDENCE\n' + evidence)
+        try:
+            response = self._ask('repair', prompt, cap=cap, schema=SECTION_SCHEMA, units=[i])
+        except WorkerInputError as exc:
+            if exc.code != 'context_overflow':
+                raise
+            check['repair'] = {'stage': 'failed', 'reason': str(exc)}
+            return
+        try:
+            value = loads_single(response['text']) if response['complete'] else None
+        except (TypeError, ValueError):
+            value = None
+        blocks = value.get('blocks') if isinstance(value, dict) else None
+        if not (isinstance(blocks, list) and all(isinstance(b, str) for b in blocks) and value.get('status') == 'complete'):
+            check['repair'] = {'stage': 'incomplete'}
+            return
+        body = '\n\n'.join(blocks)
+        candidate = self._clean_section(body, section['heading'], allowed=included)
+        if (not candidate or candidate in original['text'] or candidate == original['previous'] or self._uneven_table(candidate)
+                or any(n not in included for n in _citation_ids(body))):
+            check['repair'] = {'stage': 'no_addition'}
+            return
+        check['repair'] = {'stage': 'checking', 'candidate': candidate}
+
+    def _other_sections(self, i):
+        topics = [sec['heading'] for j, sec in enumerate(self.state['outline']['sections'])
+                  if j != i and not self.state['sections'].get(str(j), {}).get('failed')]
+        return '\nOther planned topics: ' + ' / '.join(topics) if topics else ''
+
+    def _section_context(self, i):
+        """Scope is for interpreting a comparison. It cannot certify a result."""
+        section = self.state['outline']['sections'][i]
+        return (f'\n\nCONTEXT (not source evidence)\nREQUEST: {self._review_question()}\n'
+                f'Problem as scoped: {(self.state.get("scope") or {}).get("setting") or ""}\n'
+                f'SECTION: {section["heading"]}\nPurpose: {section.get("purpose") or ""}\n')
+
     def _settle_judged(self):
         """Apply the verdicts collected so far when the check stops early (time, budget): a section whose
         sentences were judged is published as an incomplete check, not lost with the unfinished ones."""
@@ -3591,6 +3695,9 @@ class ReviewRunner(ResearchRunner):
         for key, work in list((s.get('check_work') or {}).items()):
             if work['verdicts'] and key not in s['checks'] and s['sections'].get(key, {}).get('text'):
                 self._settle_check(int(key), self._check_frame(int(key)))
+        for check in s['checks'].values():
+            if check.get('repair', {}).get('stage') == 'checking':
+                check['repair']['stage'] = 'incomplete'
 
     def _evidence_room(self, limit):
         """Characters of source text one prompt can carry: a 16k local context holds less than a hosted one."""
@@ -3619,7 +3726,15 @@ class ReviewRunner(ResearchRunner):
 
     def _check_frame(self, i):
         """The numbered sentences of a written section and the labelled source text its check can cite."""
-        text = self.state['sections'][str(i)]['text']
+        retained = self.state['sections'][str(i)]['text']
+        repair = self.state['checks'].get(str(i), {}).get('repair', {})
+        checking_repair = repair.get('stage') == 'checking'
+        text = repair['candidate'] if checking_repair else retained
+        context = self._section_context(i)
+        if checking_repair:
+            context += (self._other_sections(i) + '\nRETAINED IN THIS SECTION (comparison only, not evidence). '
+                        'Reject mere repetition, contradiction and additions unrelated to this section’s purpose. '
+                        'A new comparison can restate its premise.\n' + retained + '\n')
         pieces = self._assertion_units(text)
         units = [p for p in pieces if p.strip()]
         paragraphs, paragraph = [], 0
@@ -3647,7 +3762,8 @@ class ReviewRunner(ResearchRunner):
                 header = None
             if header:
                 headers[j] = header
-        return {'text': text, 'units': units, 'paragraphs': paragraphs, 'works': works, 'spans': spans,
+        return {'text': text, 'context': context, 'unit_prefix': f'repair:{i}' if checking_repair else str(i),
+                'units': units, 'paragraphs': paragraphs, 'works': works, 'spans': spans,
                 'evidence': evidence, 'todo': todo, 'headers': headers}
 
     def _locating_jobs(self, frames):
@@ -3672,9 +3788,8 @@ class ReviewRunner(ResearchRunner):
 
     def _locate(self, i, chunk, frame, cap):
         """One verdict per sentence of the chunk, with the evidence sentences that carry it."""
-        section = self.state['outline']['sections'][i]
         run = chunk == list(range(chunk[0], chunk[-1] + 1))
-        prompt = (LOCATE + f'\nSECTION: {section["heading"]}\n'
+        prompt = (LOCATE + frame['context']
                   + '\n'.join(f'UNIT {j}: {part}' for j, part in enumerate(frame['units'], 1))
                   + '\n\nSOURCE EVIDENCE\n' + frame['evidence'] + '\n\nJudge now '
                   + (f'units {chunk[0]} to {chunk[-1]}' if run and len(chunk) > 1 else
@@ -3683,7 +3798,8 @@ class ReviewRunner(ResearchRunner):
                   + (' The support given before for these units was incomplete: every work a unit cites needs '
                      'an entry of its own, with labels copied from the square brackets in that work\'s evidence.'
                      if any(self._check_work(i)['misses'].get(str(j)) for j in chunk) else ''))
-        answer = self._referee('check', prompt, cap=cap, schema=_check_schema(len(chunk)), units=[f'{i}:{j}' for j in chunk])
+        answer = self._referee('check', prompt, cap=cap, schema=_check_schema(len(chunk)),
+                               units=[f'{frame["unit_prefix"]}:{j}' for j in chunk])
         work = self._check_work(i)
         with self._mutex:
             for item in _items(answer.get('verdicts')):
@@ -3961,9 +4077,10 @@ class ReviewRunner(ResearchRunner):
         if indirect:
             evidence += '\n\nCITED RECORDS (identity only)\n' + '\n'.join(
                 f'[@{n}] {self._card_header(n)}' for n in indirect)
-        prompt = (VERIFY + (RECHECK if objections else '') + '\nSOURCE PASSAGES\n' + evidence
+        prompt = (VERIFY + (RECHECK if objections else '') + frame['context'] + '\nSOURCE PASSAGES\n' + evidence
                   + '\n\nUNITS\n' + '\n\n'.join(lines))
-        answer = self._referee('verify', prompt, cap=cap, schema=_verify_schema(len(batch)), units=[f'{i}:{j}' for j in batch])
+        answer = self._referee('verify', prompt, cap=cap, schema=_verify_schema(len(batch)),
+                               units=[f'{frame["unit_prefix"]}:{j}' for j in batch])
         work = self._check_work(i)
         with self._mutex:
             answers = _items(answer.get('checks'))
@@ -4031,18 +4148,48 @@ class ReviewRunner(ResearchRunner):
             support.pop(j, None)
             follows.pop(j, None)
         named = {j: self._named_works(current[j], anchors, frame['spans']) for j, anchors in support.items()}
-        revised, withheld = self._apply_findings(i, found, support=support, follows=follows, named=named, settings=settings)
+        omitted = []
+        revised, withheld = self._apply_findings(i, found, support=support, follows=follows, named=named,
+                                                 settings=settings, original=text, omitted=omitted)
         substantive = set(frame['todo'])
         judged = {j for j in substantive if str(j) in work['verdicts']}
         usable = judged == substantive and not unverified
         with self._mutex:
-            s['checks'][str(i)] = {'findings': found, 'ran': usable, 'revised': True, 'withheld': withheld,
-                                  'support': support, 'rejected': rejected, 'follows': follows, 'unverified': unverified,
-                                  'judged_units': len(judged), 'substantive_units': len(substantive),
-                                  'supported_only': bool(revised and support)}
-            if revised != text:
-                s['sections'][str(i)].update(previous=text, text=revised)
+            result = {'findings': found, 'ran': usable, 'revised': True, 'withheld': withheld,
+                      'support': support, 'rejected': rejected, 'follows': follows, 'unverified': unverified,
+                      'judged_units': len(judged), 'substantive_units': len(substantive),
+                      'supported_only': bool(revised and support)}
             s['check_work'].pop(str(i), None)
+            repair = s['checks'].get(str(i), {}).get('repair')
+            section = s['sections'][str(i)]
+            if repair:
+                # The candidate had its own unit numbering and fresh verdicts. Commit it atomically,
+                # only after the entire addition survives. A pause always exports the checked text.
+                repair.update(stage='rejected', check=result)
+                grounded = any(self._has_source_text(n) for anchors in support.values() for n in anchors)
+                if usable and not withheld and revised and grounded and revised not in section['text']:
+                    section['text'] = '\n\n'.join(filter(None, (section['text'], revised)))
+                    s['checks'][str(i)]['supported_only'] = True
+                    repair.update(stage='accepted', text=revised)
+                return
+            s['checks'][str(i)] = result
+            if revised != text:
+                section.update(previous=text, text=revised)
+                if omitted:
+                    reasons = {}
+                    for j in omitted:
+                        missing = [d for d in located['dependencies'].get(j, []) if d in omitted]
+                        if j in rejected:
+                            reasons[j] = rejected[j]
+                        elif missing:
+                            reasons[j] = f'missing premises {missing}'
+                        elif j in unverified or j not in judged:
+                            reasons[j] = 'source check incomplete'
+                        elif work['verdicts'][str(j)]['verdict'] == 'supported' and j not in support:
+                            reasons[j] = 'condition and conclusion lack a matching source passage and setup'
+                        else:
+                            reasons[j] = 'no verified supporting passage or independent claim'
+                    result['omissions'] = reasons
             if not usable:
                 self._warn(f'The source check for "{s["outline"]["sections"][i]["heading"]}" was incomplete.')
 
@@ -4459,8 +4606,10 @@ class ReviewRunner(ResearchRunner):
             kept.append(sentence)
         return ' '.join(kept)
 
-    def _apply_findings(self, i, findings, *, support=None, follows=None, named=None, settings=None):
-        original = self.state['sections'][str(i)]['text']
+    def _apply_findings(self, i, findings, *, support=None, follows=None, named=None, settings=None,
+                        original=None, omitted=None):
+        if original is None:
+            original = self.state['sections'][str(i)]['text']
         pieces = self._check_units(original) if support is None else self._assertion_units(original)
         units = [k for k, part in enumerate(pieces) if part.strip()]
         withheld = {}
@@ -4539,6 +4688,8 @@ class ReviewRunner(ResearchRunner):
                             or j in settings and not prepares(j)):
                         withhold(j)
                         changed = True
+            if omitted is not None:
+                omitted.extend(j for j, k in enumerate(units, 1) if k in withheld)
             if not (claims - settings) & visible:
                 return '', len(withheld)
         section = self.state['outline']['sections'][i]
@@ -4873,16 +5024,17 @@ class ReviewRunner(ResearchRunner):
         if order:
             provisional = s.get('phase') in SELECTION_PHASES
             out += ['## Provisional references' if provisional else '## References', '']
-            legend = '† Abstract or bibliographic record only. Unmarked entries used passages from the paper.'
+            legend = '† Abstract, secondary review or bibliographic record only. Unmarked entries used passages from the paper.'
             for k, n in enumerate(order, 1):
                 if separate_reading and k == discussed + 1:
                     if any(row['read'] != 'full_text' for row in s['references']):
                         out += ['', legend]
                     out += ['', '**Further reading.** Works on the topic that the text above does not discuss.', '']
-                r, card = _publication_record(self._by_n(n)), s['cards'].get(str(n)) or {}
-                read = card.get('mode') or ('abstract' if r.get('abstract') else 'metadata')
-                if read == 'primary_passages':
-                    read = 'full_text'  # existing public field denotes consulting passages from a primary paper
+                r = _publication_record(self._by_n(n))
+                level = self._evidence_level(n)
+                # The public read field describes primary material. Record secondary accounts separately.
+                read = {'paper passages': 'full_text', 'abstract': 'abstract'}.get(level, 'metadata')
+                secondary = level == 'bibliographic review'
                 links = []
                 if r.get('doi'):
                     links.append(f'[doi:{r["doi"]}](https://doi.org/{r["doi"]})')
@@ -4902,12 +5054,13 @@ class ReviewRunner(ResearchRunner):
                         + (imprint or 'n.d.').rstrip('.') + '.'
                         + (' arXiv version.' if self._preprint(r) else '')
                         + (' ' + ' · '.join(links) if links else '')
+                        + (' (secondary review)' if secondary and k <= discussed else '')
                         + (' †' if read != 'full_text' and (not separate_reading or k <= discussed) else ''))
                 out.append(line)
                 s['references'].append({'k': k, 'n': n, 'title': r['title'], 'authors': r['authors'], 'year': r.get('year'),
                                         'venue': venue or None, 'doi': r.get('doi'), 'arxiv': r.get('arxiv'), 'zbl': r.get('zbl'),
                                         'url': r.get('url'), 'preprint': self._preprint(r), 'read': read,
-                                        'cited': not separate_reading or k <= discussed})
+                                        'secondary_review': secondary, 'cited': not separate_reading or k <= discussed})
             if len(order) == discussed and any(row['read'] != 'full_text' for row in s['references']):
                 out += ['', legend, '']
         if out[-1]:
@@ -4951,7 +5104,12 @@ class ReviewRunner(ResearchRunner):
             return f'{units} withheld after source checking'
         done = sum(bool((checks.get(str(i)) or {}).get('ran')) for i in range(len(sections)))
         noun = 'section' if len(sections) == 1 else 'sections'
-        return f'source checks completed for {done} of {len(sections)} planned {noun}, with {units} withheld'
+        summary = f'source checks completed for {done} of {len(sections)} planned {noun}, with {units} withheld'
+        repaired = sum(c.get('repair', {}).get('stage') == 'accepted' for c in checks.values())
+        if repaired:
+            label = 'section' if repaired == 1 else 'sections'
+            summary += f'. Independently checked revisions were added to {repaired} {label}'
+        return summary
 
     def _about(self, cited):
         s = self.state
@@ -4963,11 +5121,17 @@ class ReviewRunner(ResearchRunner):
                  'opencitations': 'OpenCitations'}
         providers = ', '.join(names.get(n, n) for n, v in coverage['sources'].items() if v['answered'])
         selection = ('selection pending' if s.get('phase') in SELECTION_PHASES else f'{coverage["selected"]} selected')
+        full = coverage["full_text"]
+        papers = 'paper' if full == 1 else 'papers'
         text = (f'*About this review.* Square Harness, {date.today().strftime("%d %B %Y").lstrip("0")}. '
                 f'{coverage["screened"]} works screened, {selection}, {cited} in the bibliography. '
-                f'Passages from {coverage["full_text"]} full-text papers were consulted.')
+                f'Passages from {full} full-text {papers} were consulted.')
         if providers:
             text += f' Sources: {providers}.'
+        skipped = sum(section.get('failed') == 'bibliographic metadata only' for section in s['sections'].values())
+        if skipped:
+            label = 'section was' if skipped == 1 else 'sections were'
+            text += f' {skipped} planned {label} skipped because only bibliographic metadata was available.'
         unchecked = sum(1 for key, section in s['sections'].items() if section.get('text')
                         and not (s['checks'].get(key) or {}).get('ran'))
         if unchecked:
@@ -4976,7 +5140,7 @@ class ReviewRunner(ResearchRunner):
             if s.get('checked_export'):
                 text += ' Unchecked claims were withheld.'
         if summary := self._withholding_summary():
-            text += ' ' + summary.capitalize() + '.'
+            text += ' ' + summary[0].upper() + summary[1:] + '.'
         if offline:
             text += (f' Web research was off: only searches and papers already in the local cache were used '
                      f'({offline} requests were not cached).')
@@ -5015,13 +5179,19 @@ class ReviewRunner(ResearchRunner):
         elif not any(self._has_source_text(n) for n in s['selected']):
             issues.append('only bibliographic metadata was available')
         elif not any(r.get('read') == 'full_text' and r.get('cited', True) for r in s.get('references', [])):
-            issues.append('the cited results could only be checked against abstracts')
+            issues.append('no cited work was checked against full-text passages')
         if s['outline_fallback']:
             issues.append('the plan was made by code, not by the model')
         sections = (s['outline'] or {}).get('sections') or []
-        failed = [x['heading'] for i, x in enumerate(sections) if not s['sections'].get(str(i), {}).get('text')]
+        empty = [(x['heading'], s['sections'].get(str(i), {})) for i, x in enumerate(sections)
+                 if not s['sections'].get(str(i), {}).get('text')]
+        failed = [heading for heading, draft in empty if not draft.get('previous')]
         if failed:
-            issues.append(f'{len(failed)} sections were not written ({", ".join(failed[:3])})')
+            label = 'section was' if len(failed) == 1 else 'sections were'
+            issues.append(f'{len(failed)} {label} not written ({", ".join(failed[:3])})')
+        withheld = [heading for heading, draft in empty if draft.get('previous')]
+        if withheld:
+            issues.append('no text survived checking in ' + ', '.join(withheld))
         cut = [x['heading'] for i, x in enumerate(sections) if s['sections'].get(str(i), {}).get('truncated')]
         if cut:
             issues.append(f'{len(cut)} sections have incomplete drafts ({", ".join(cut[:3])})')
@@ -5193,6 +5363,8 @@ def export_evidence(state):
             passages.append({'range': tag, 'label': label, 'sha256': hashlib.sha256(text.encode()).hexdigest()})
         title = record.get('title') or 'Untitled source'
         status = {'full_text': 'passages read', 'primary_passages': 'passages read', 'abstract': 'abstract only'}.get(read, 'record only')
+        if record.get('secondary_review'):
+            status = 'secondary bibliographic review'
         docs = [{'document_id': doc['document_id'], 'title': title, 'extractor': extractor, 'passages': passages}
                 ] if status == 'passages read' and doc.get('document_id') and passages else []
         evidence = {key: record.get(key) for key in ('title', 'authors', 'year', 'doi', 'arxiv', 'zbl', 'url')}

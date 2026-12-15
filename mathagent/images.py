@@ -43,8 +43,8 @@ def _fail(message):
 
 def supported(profile, model):
     if profile == 'openrouter':
-        from .openrouter import MODEL_CHOICES
-        choice = MODEL_CHOICES.get(model)
+        from .openrouter import SUPPORTED_MODELS
+        choice = SUPPORTED_MODELS.get(model)
         return bool(choice and choice.image_support)
     return profile == 'deepinfra' and model == 'deepseek-ai/DeepSeek-V4.1-Flash-1017'
 

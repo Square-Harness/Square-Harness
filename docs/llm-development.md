@@ -15,6 +15,18 @@ title call. A queued turn captures its own choice. Resumed work uses its saved
 model. OpenRouter settlement uses the reported cost when available and the
 request’s price caps when it must estimate a charge.
 
+Each hosted profile supplies its own `default_model`. OpenRouter uses DeepSeek
+V4.1 Flash 1214. `MODEL_CHOICES` defines new selections. `SUPPORTED_MODELS`
+also includes 1017 for saved work, with its original wire ID, ordered route
+and price caps. The shared DS4 budget profile keeps its existing identifier.
+
+For 1214, OpenRouter chooses among Relace FP4, Inferact vLLM (precision
+unreported), Cohere FP8 and Morph FP8. The caps are $0.10 per million input
+tokens and $0.50 per million output tokens. Use `only` without `order` or
+`sort` by default. An explicit `SH_OPENROUTER_PROVIDERS` sets the order.
+On a repetition retry the transport moves the repeating provider to the
+end of the eligible list for that request.
+
 For Kimi, send the eligible endpoints in `only` and omit `order` and `sort`.
 OpenRouter chooses among endpoints that support the request and meet the
 privacy and price limits. The pool includes native MXFP4 endpoints. The caps
@@ -1796,7 +1808,7 @@ workspace's content-addressed `.mathagent/images` cache. JSON histories and job
 state carry only validated image references, never base64. Freeze before queue
 admission; subsequent turns, child workers and resume use those same snapshots.
 The DeepInfra and OpenRouter adapters insert user-role native image blocks only
-into transport copies for DS4.1 Flash 1017. OpenRouter sends the same provider
+into transport copies for models that accept images. OpenRouter sends the same provider
 allow-list, privacy filters and price caps for image and text requests.
 Input preflight counts text plus a labelled conservative vision
 allowance, never base64 as text. Provider-reported usage settles ordinary
@@ -2989,11 +3001,14 @@ to model extraction for documents with ambiguous structure. Keep a locator only
 when it matches the heading of a retained source passage.
 
 A single compact plan assigns the selected results to sections under one word
-target. For each section it lists the works explained in detail (`works`) and
-the works situated in one sentence each (`context`). Tables count towards the
-target. The opening belongs to the first checked section. A section's length
-follows its evidence: paper passages carry a theorem, an abstract a sentence or
-two (`_write_section`).
+target. The writer receives the question, scoped setting and section purpose.
+`_section_works` combines the main works, contextual comparisons and, for the
+opening, the sources chosen to answer the question. Use that same selection
+for writing eligibility and source checks. Any assigned work can supply
+decisive evidence. The word target reflects the text that fits the prompt.
+Tables count towards the target. An intact secondary review can support an
+attributed statement about what it reports. It does not reduce the priority
+of obtaining primary material. A bare record cannot enable a section.
 
 The source check judges every sentence, in waves over all sections (`_check`).
 `_locate` asks for one verdict per sentence, in groups of at most `CHECK_UNITS`
@@ -3029,6 +3044,16 @@ When a draft cites several numbered results in one work, the verifier can
 also receive the exact, unambiguous passages already exposed for those
 locators, within its evidence allowance. Its verdict still determines what
 survives checking.
+When the first checks have settled, `checks` records omitted unit numbers and
+reasons, including lost dependencies. Within the remaining check budget,
+each affected section can propose a self-contained addition in response to
+that feedback. Compare it with the surviving text and run the usual locator,
+verifier and dependency checks with fresh unit IDs. Store the candidate
+separately under `checks[i].repair`. Append the whole checked addition once
+or keep the original checked body unchanged. Rejected additions never start
+another revision. An interrupted review resumes from the saved stage.
+The existing recovery of missing primary results runs afterward. Older jobs
+without omission details keep their original recovery path.
 Keep the old call roles renderable for saved jobs.
 
 ### Saved state
