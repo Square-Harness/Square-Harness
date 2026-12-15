@@ -3293,12 +3293,17 @@ class Hub:
         chat = store.load_chat(self.root, chat_id)
         if chat['mode'] != 'free':
             raise ValueError('Only Assistant conversations orchestrate workers.')
+        closes_card = None
         if answers is not None:
             given = questions.resolved(chat.get('transcript') or [], answers)
-            content = questions.message(given, questions.request_of(chat['transcript'], answers['reply']))
             reply = chat['transcript'][answers['reply']]
+            content = questions.message(given, questions.request_of(chat['transcript'], answers['reply']),
+                                        reply.get('questions') or ())
             answers = {'reply': answers['reply'], 'items': given,
                        **({'language': reply['questions_language']} if reply.get('questions_language') else {})}
+        elif starts is None:
+            # A message typed while a card is open closes it: the model reads the card first (questions.after_card).
+            closes_card = questions.open_card(chat.get('transcript') or [])
         if not isinstance(content, str) or not content.strip():
             raise ValueError('Write a nonempty message.')
         reply_quotes.check_replies(chat.get('transcript') or [], quotes)
@@ -3311,6 +3316,11 @@ class Hub:
                 raise Busy('A message to this conversation is being saved. Send it again in a moment.')
             self.routing[chat_id] = time.time()
         try:
+            # The card was checked on a copy read before this message held the conversation: a step may have
+            # committed a newer card since, or another answer been saved.
+            if answers is not None and questions.open_card(
+                    store.load_chat(self.root, chat_id).get('transcript') or []) != answers['reply']:
+                raise ValueError('These questions can no longer be answered: the conversation went on.')
             project_snapshot = projects.snapshot(self.root, chat.get('project_id'))
             switches = memory.load_settings(self.base)
             notes_off = (not switches['enabled'] or (project_snapshot or {}).get('id') in switches['projects_off']
@@ -3323,11 +3333,15 @@ class Hub:
                     **({'button': button} if button else {}),
                     **({'quotes': quotes} if quotes else {}),
                     **({'answers': answers} if answers else {}),
+                    **({'closes_card': closes_card} if closes_card is not None else {}),
                     **({'starts': starts, 'start_kind': 'scheduled' if taking else 'card'} if starts else {}),
                     # the memory review never keeps anything from a message sent with notes off
                     **({'notes_off': True} if notes_off else {}),
                     'images': [], 'project_snapshot': project_snapshot, 'time': store._now()}
-            task = Task('chat', chat_id, 'Assistant', content, model=model, reasoning_effort=reasoning_effort)
+            # Answers to a card are named by what was given, not by the text built for the model.
+            shown = ('; '.join(label for item in answers['items'] for label in [*item['chosen'], *([item['other']] if item['other'] else [])])
+                     or content) if answers else content
+            task = Task('chat', chat_id, 'Assistant', shown, model=model, reasoning_effort=reasoning_effort)
             task.live = {'chat': chat_id, 'kind': 'message', 'user': '', 'steps': [], 'mode': 'free'}
             task.chain = chain_id
             with self._lock:
@@ -3489,7 +3503,8 @@ class Hub:
                     queued_images=item.get('queued_images') or (),
                     button=None if item.get('starts') else item.get('button'),
                     chain_id=chain_id, events=ids, during_step=bool(item.get('during_step')), starts=item.get('starts'),
-                    quotes=None if item.get('starts') else item.get('quotes'))
+                    quotes=None if item.get('starts') else item.get('quotes'),
+                    closes_card=None if item.get('starts') else item.get('closes_card'))
             except (Busy, ValueError, OSError, AgentError, store.NotFound) as exc:
                 store.drop_message(self.root, chat_id, chain_id, ids, str(exc))
                 with self._lock:
@@ -3640,7 +3655,8 @@ class Hub:
 
     def _assistant_turn(self, chat_id, content, files=(), resume=False, required_mode=None, required_effort=None, task=None,
                         reasoning_effort=None, upload_ids=(), queued_images=(), model=None, button=None, *,
-                        chain_id=None, events=(), during_step=False, wake=False, carrier=None, starts=None, quotes=None):
+                        chain_id=None, events=(), during_step=False, wake=False, carrier=None, starts=None, quotes=None,
+                        closes_card=None):
         """One step of a chain, started by the conversation loop (`chain_id`, the inbox `events` it takes): the first
         step of a saved message, a resume step of a paused chain (`resume`), or a wake-up of a waiting chain (`resume`
         and `wake`). `during_step`: the message was sent while another reply was being written.
@@ -3673,6 +3689,12 @@ class Hub:
         # the message was saved. The checks on the user's own words below read `content`; a resumed step's saved query
         # already holds the quotes.
         query = content if resume else reply_quotes.request(content, quotes)
+        # A message typed while a card of questions was open (`closes_card`, the reply's index): read after the card,
+        # which later turns no longer see in the reply that asked (questions.py).
+        asked = (chat.get('transcript') or [])[closes_card].get('questions') if (
+            not resume and type(closes_card) is int and 0 <= closes_card < len(chat.get('transcript') or [])) else None
+        if asked:
+            query = questions.after_card(query, asked)
         model = self.selected_model(task.model if task is not None else model)
         reasoning_effort = task.reasoning_effort if task is not None else self._reasoning_effort(reasoning_effort)
         if not isinstance(content, str) or not content.strip():

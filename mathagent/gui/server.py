@@ -878,7 +878,7 @@ def chat_message(h, body, id):
 def chat_route(h, body, id):
     # Answers to clickable questions (questions.py) are data: the message is built from them and the card.
     answers = questions.checked(body.get('answers'))
-    if answers is not None and any(body.get(key) for key in ('mode_call', 'button', 'quotes', 'files', 'upload_ids')):
+    if answers is not None and any(body.get(key) for key in ('content', 'mode_call', 'button', 'quotes', 'files', 'upload_ids')):
         raise ValueError('Answers to questions go alone')
     content, mode = (('', None) if answers is not None else
                      validated_mode_call(_text(body, 'content'), body.get('mode_call'), _files(body, 'files')))

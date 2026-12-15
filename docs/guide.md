@@ -1224,6 +1224,7 @@ to its reply.
 something before it acts (a subject, a level, a format, the statement to prove),
 or when you ask it to question you, it asks up to four questions in a card under
 its reply, one at a time. Click an option, or **Other** to write your own answer;
+a question marked *Several answers possible* takes as many options as apply, and
 a question that needs a text (a subject, a statement) is a text field. After a
 choice, **Add context** lets you say more about your answer. **Not precise
 enough**, beside a question, asks the Assistant to ask it again more precisely

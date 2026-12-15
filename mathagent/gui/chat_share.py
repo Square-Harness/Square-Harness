@@ -13,7 +13,7 @@ import stat
 from uuid import uuid4
 from zipfile import ZipFile
 
-from .. import images, project_index
+from .. import images, project_index, questions as asked_questions
 from ..agent import AgentError
 from ..investigation import load_record
 from ..numerics.artifacts import ExperimentStore
@@ -190,12 +190,17 @@ class _Snapshot:
                 files = self.attachments(item)
                 self.macros.update(macro_definitions(text))
                 title = 'Chat author'
+                if (item.get('answers') or {}).get('items'):
+                    # Answers to a card of questions: what the user chose, not the text built for the model.
+                    text = asked_questions.shared_answers(item['answers']['items'])
             elif role == 'assistant':
                 title = 'Square Harness'
                 calls = [call.get('function') or {} for call in item.get('tool_calls') or []]
                 self.readings(item.get('readings'))
                 if calls or item.get('discarded'):
                     continue  # Tool requests and discarded drafts are not replies.
+                if item.get('questions'):  # the card of questions under the reply, as text
+                    text = '\n\n'.join(part for part in (text, asked_questions.shared_card(item['questions'])) if part)
             elif role == 'review':
                 title = 'Fresh-context review'
             elif role == 'notice':
@@ -211,6 +216,8 @@ class _Snapshot:
             elif role == 'tool':
                 tool = item.get('tool_name') or 'tool'
                 call = calls.pop(0) if calls else {}
+                if tool == 'ask_user':
+                    continue  # Its questions are shown with the reply.
                 title = 'Tool · ' + tool.replace('_', ' ')
                 if tool == 'memory':
                     continue  # The Assistant's notes are never part of a shared page.

@@ -1581,9 +1581,11 @@ class ModeOrchestrator(Orchestrator):
             if not runnable:
                 self._schedule_later(decision)
                 # Nothing to start: the reply has no tools, unless it asks the routing step's question with the card
-                # (questions.py), with the narrowed tools of _mode_payload, which never start work.
+                # (questions.py), with the narrowed tools of _mode_payload, which never start work. When the payload
+                # is not narrowed (assignments to recover, a delivery pending), it would offer every tool: no card.
                 asks = (decision.get('question') and not decision.get('later') and getattr(self, 'ask_questions', False)
-                        and not state.get('required_mode'))
+                        and not state.get('required_mode') and not decision.get('assignment_recovery')
+                        and not self._delivery_pending())
                 if not decision.get('execution_withheld') and not asks:
                     state['force_final'] = True
                 self._save()

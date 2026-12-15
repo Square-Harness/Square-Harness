@@ -1360,10 +1360,11 @@ def list_chats(root, templates_root=None, *, query=None, search=None, live=None,
         match = _chat_match(path, chat, view.file_version, folded_query, search) if folded_query else None
         if folded_query and match is None:
             continue
-        last = next((item['content'] if item.get('role') != 'route' else
+        # A reply that only asked clickable questions has no text: its first question stands for it.
+        last = next((item['content'] or item['questions'][0].get('question', '') if item.get('role') != 'route' else
                      f"{ROUTE_NAMES.get(item.get('mode'), 'Suggestion')}: {item.get('request', '')}"
                      for item in reversed(chat['transcript'])
-                     if (item.get('role') in ('assistant', 'review') and item.get('content'))
+                     if (item.get('role') in ('assistant', 'review') and (item.get('content') or item.get('questions')))
                      or (item.get('role') == 'route' and item.get('status') not in ('dismissed',))), '')
         chats.append({'id': chat['id'], 'kind': chat['mode'], 'title': chat['title'] or 'New conversation',
                       'project_id': chat.get('project_id'),
@@ -1536,8 +1537,10 @@ def _turn_items(messages, calls, stamp, *, echo_user=True, mode=None, files=(), 
                 asked, language = _asked_questions(messages, message['asked'])
                 if asked:
                     item['questions'] = asked  # drawn as a card under the reply (questions.py)
-                    if message.get('asked_listed'):
-                        item['content'] = ''  # the questions written out for the model: the card shows them
+                    if 'asked_intro' in message:  # the reply's own text; the card shows the questions
+                        item['content'] = message['asked_intro']
+                    elif message.get('asked_listed'):  # saved before asked_intro: the questions only
+                        item['content'] = ''
                     if language:
                         item['questions_language'] = language  # the card's own labels
             if not message.get('work_update'):

@@ -3239,33 +3239,46 @@ the hub sets `ask_questions` on every step of the conversation loop (a wake-up s
 the routing step's question once the work it started is under way), never with an @skill
 (`required_mode`) nor in an investigation. Its policy
 (`questions.POLICY`) is sent only with it. A call holds a language code and one to four
-questions, each with a header, the question, two to four options (`label`, `description`,
-at most one `recommended`) or none for a text answer, and `multi_select`; `validated`
-refuses anything else, with what to fix, as an `invalid_action`. The call must be the only
+questions, each with a header, the question, its form (`type`: `single_choice`,
+`multiple_choice` or `text`) and, for a choice, two to four options (`label`, `description`,
+at most one `recommended`); `validated` refuses anything else, with what to fix, as an
+`invalid_action`, and normalizes the form to `multi_select` and the options for the card (a
+call saved before `type` gives the form by `multi_select` and options). The call must be the only
 one of its round (a turn that asks starts no work). It ends the turn
 (`Orchestrator._asked`): the text written with the call becomes the step's reply, which
-names the call (`asked`, in `LOOP_KEYS`, never sent to a model); with no text, the reply holds
-the questions written out (`questions.listing`, marked `asked_listed`), so that no empty
-assistant message reaches a later call, and its transcript item shows no text.
+names the call (`asked`, in `LOOP_KEYS`, never sent to a model), and keeps only its own text
+(`asked_intro`, what the transcript item shows), or a short note when it has none
+(`questions.asked_note`; `asked_listed` marks replies saved before, shown empty). Later turns
+drop tool calls and results from their history, so the card reaches the model on the user's
+side, never in its own reply (a model imitates what it believes it wrote and would then write
+questions as text instead of calling the tool): the answers message lists each question with
+its form and every option offered, and a message typed while a card is open is saved with
+`closes_card` and read after the card (`questions.after_card`, composed in
+`Hub._assistant_turn` like quoted passages). A shared page draws the card and the answers as
+text (`shared_card`, `shared_answers`).
 `store._turn_items` puts the checked questions on that reply's item (`questions`,
 `questions_language`). A resumed `ask_user` reuses its saved result.
 
 The routing step's question uses the same card: when it asks (`decision['question']`), the
 narrowed tools of `_mode_payload` keep `ask_user`, and a plan with nothing to start (and no
-later task) does not set `force_final` when the card is available; with work to start, the
+later task, no assignment to recover, no delivery pending: the payload would not be narrowed)
+does not set `force_final` when the card is available; with work to start, the
 question is asked in the step that follows; a proof with no statement (`statement_missing`)
 offers `ask_user` alone, for a text question.
 
 The answers are data. The request (`POST /api/chats/<id>/route` with `answers`: the reply's
 transcript index and, per question, `choices` (option indices), `other`, `context`,
-`unclear`) goes alone: no @skill, button, quote or file, and its `content` is ignored. `questions.checked`
+`unclear`) goes alone: no @skill, button, quote, file or `content`. A text made only of
+spaces, control characters or invisible format characters counts as empty (`_blank`). `questions.checked`
 checks its shape; `questions.resolved` checks it against the card, which must be the open
 one (the last reply with questions, no user message after it; a start message of scheduled
 work does not count), and requires an answer to
-every question. `Hub.post_message` builds the message from them (`questions.message`): the
-request they complete first (`request_of`, the user message that started the exchange,
-through earlier cards), then each question with the labels chosen, the user's text and
-context, and the questions marked not precise enough. The user item keeps that text as
+every question; `Hub.post_message` checks the open card again once it holds the conversation.
+It builds the message from them (`questions.message`): the request they complete first
+(`request_of`, the user message that started the exchange, through earlier cards, with the
+reminder that work already under way goes on), then each question as the card showed it
+(form, every option) with the labels chosen, the user's text and context, and the questions
+marked not precise enough. The user item keeps that text as
 `content` (what the routing step, the Assistant and later turns read) and `answers` (what
 the bubble shows: `GivenAnswers`). Nothing reads the user's words: the labels are the
 model's, the rest is passed on as written. A message typed instead closes the card

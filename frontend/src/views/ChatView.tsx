@@ -47,7 +47,7 @@ import { BusyNote, QUIET_TOOLS, Thinking, toolLine } from './shared'
 
 import { activeAgent, deriveAgents, groupsOf, type AgentLane } from '../agents'
 import { AgentGroup, FirstReading, ReviewOffer, SlidesAnswer, WaitingForResults } from '../components/AgentGroup'
-import { GivenAnswers, QuestionCard, UnansweredQuestions } from '../components/QuestionCard'
+import { cardLabels, GivenAnswers, QuestionCard, UnansweredQuestions } from '../components/QuestionCard'
 import { DocumentActions, JobDownloads } from '../components/JobDownloads'
 import { RevisionActions } from '../components/Changes'
 import { AttachMenu } from '../components/FileExplorer'
@@ -1057,7 +1057,10 @@ function Transcript({ items, from = 0, mode, chatId, lanes, plan, runStates, wai
     const user = users.get(chain)
     if (!user) return ''
     if (user.starts) return 'For the card you started'
-    const words = (user.content || '').replace(/\s+/g, ' ').trim()
+    // Answers to a card: what was given, not the text the server built for the model.
+    const words = (user.answers?.items.length ? user.answers.items.flatMap((item) => [...item.chosen, ...(item.other ? [item.other] : [])]).join('; ')
+      : user.content || '').replace(/\s+/g, ' ').trim()
+    if (user.answers?.items.length) return `For your answers “${words.length > 80 ? words.slice(0, 80) + '…' : words}”`
     return `For your message “${words.length > 80 ? words.slice(0, 80) + '…' : words}”`
   }
   const officeByTurn = new Map<number, OfficeOutput[]>()
@@ -1149,9 +1152,12 @@ function StartLine({ item }: { item: TranscriptItem }) {
   </div>
 }
 
-/** Answers to a card as text, as the bubble shows them: each question, then what was given. */
-const answersText = (items: NonNullable<TranscriptItem['answers']>['items']) => items.map((item) =>
-  [item.question, '→ ' + [...item.chosen, ...(item.other ? [item.other] : [])].join('; '), item.context].filter(Boolean).join('\n')).join('\n\n')
+/** Answers to a card as text, as the bubble shows them: each question, then what was given, the mark "not precise
+ * enough" in the card's language, and the context. */
+const answersText = (answers: NonNullable<TranscriptItem['answers']>) => answers.items.map((item) => {
+  const given = [...item.chosen, ...(item.other ? [item.other] : []), ...(item.unclear ? [cardLabels(answers.language).unclear] : [])]
+  return [item.question, given.length ? '→ ' + given.join('; ') : '', item.context].filter(Boolean).join('\n')
+}).join('\n\n')
 
 function UserMessage({ item, call }: { item: TranscriptItem; call?: TranscriptItem }) {
   const files = (item.files || []).filter(path => !item.images?.length || !isImagePath(path))
@@ -1163,7 +1169,7 @@ function UserMessage({ item, call }: { item: TranscriptItem; call?: TranscriptIt
     <section className={'message message-user' + (item.discarded ? ' message-discarded' : '')} aria-label="Your message"
       title={item.time ? 'Sent ' + ago(item.time) : undefined}>
       {item.content && <CopyButton className="message-user-copy" label="Copy" title="Copy your message"
-        text={item.answers?.items.length ? answersText(item.answers.items) : item.content} />}
+        text={item.answers?.items.length ? answersText(item.answers) : item.content} />}
       <div className="message-body bubble">
         {picked && <p className="message-call" title="You selected this skill for the message">
           {cover && <span className={`route-cover mode-${cover}`} aria-hidden="true"><Glyph mode={cover} /></span>}
@@ -1295,7 +1301,7 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
           {final && !!item.questions?.length && (questionCards?.get(index) === 'unanswered'
             ? <UnansweredQuestions questions={item.questions} language={item.questions_language} />
             : questionCards?.get(index) !== 'answered' && <QuestionCard key={index} questions={item.questions} language={item.questions_language}
-              onSend={onQuestions && ((answers) => onQuestions(index, answers))} />)}
+              onSend={onQuestions && ((answers) => onQuestions(index, answers))} storageKey={chatId + ':' + index} />)}
           {designed && onAnswer && index === lastReply && <SlidesAnswer onYes={(label) => onAnswer(label, 'write_slides')} />}
           {item.run && runStates?.[item.run]?.offer && runStates[item.run].actions?.includes('start') && onOffer &&
             <ProofOffer onStart={() => onOffer(item.run!)} />}

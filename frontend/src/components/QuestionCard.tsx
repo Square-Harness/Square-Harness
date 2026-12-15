@@ -5,7 +5,7 @@
  * the same card once a typed message left it unanswered, and the answers as the user's message shows them. What the
  * user picks is sent as data (indices and flags); what they write is sent as written. The card shows one question at
  * a time; its own labels follow the language code the Assistant gave with the questions. */
-import { useId, useState, type KeyboardEvent } from 'react'
+import { useEffect, useId, useState, type KeyboardEvent } from 'react'
 import type { AskedQuestion, GivenAnswer, QuestionAnswer } from '../api'
 import { Markdown } from './Markdown'
 
@@ -60,9 +60,13 @@ const contextShown = (question: AskedQuestion, answer: QuestionAnswer, otherOn: 
   !!question.options.length && (answer.choices.length > 0 || (!otherOn && answer.unclear))
 const OTHER = -1
 
+/** Whether a text shows anything: not only spaces, control characters or invisible format characters (as the server
+ * checks, mathagent/questions.py _blank). */
+const visible = (text: string) => !!text.replace(/[\p{Cc}\p{Cf}]/gu, '').trim()
+
 /** A question has an answer once an option is chosen, "Other" holds text, or it is marked not precise enough. */
 const answered = (answer: QuestionAnswer, otherOn: boolean) =>
-  answer.choices.length > 0 || (otherOn && !!answer.other.trim()) || answer.unclear
+  answer.choices.length > 0 || (otherOn && visible(answer.other)) || answer.unclear
 
 /** The mark on the left of an option or a step: a circle (one answer) or a square (several), ticked when chosen. */
 function Tick({ on, multi }: { on: boolean; multi: boolean }) {
@@ -71,21 +75,41 @@ function Tick({ on, multi }: { on: boolean; multi: boolean }) {
   </span>
 }
 
-export function QuestionCard({ questions, language, onSend }: {
+/** Answers being written, kept in this tab until sent (a reload or another conversation does not lose them). */
+type Draft = { answers: QuestionAnswer[]; others: boolean[]; at: number }
+const draftKey = (key: string) => 'square-card-' + key
+
+function readDraft(key: string | undefined, count: number): Draft | null {
+  if (!key) return null
+  try {
+    const draft = JSON.parse(sessionStorage.getItem(draftKey(key)) || 'null') as Draft | null
+    return draft && Array.isArray(draft.answers) && draft.answers.length === count && Array.isArray(draft.others)
+      && draft.others.length === count && typeof draft.at === 'number' && draft.at >= 0 && draft.at < count ? draft : null
+  } catch { return null }
+}
+
+export function QuestionCard({ questions, language, onSend, storageKey }: {
   questions: AskedQuestion[]
   /** The language code the Assistant gave with the questions: the card's own labels. */
   language?: string
   /** Sends the answers; absent while the card cannot be answered (a message being sent). */
   onSend?: (answers: QuestionAnswer[]) => Promise<void>
+  /** Where this tab keeps the answers being written (the conversation and the reply's index). */
+  storageKey?: string
 }) {
   const t = cardLabels(language)
-  const [answers, setAnswers] = useState<QuestionAnswer[]>(() => questions.map(blank))
+  const [draft] = useState(() => readDraft(storageKey, questions.length))
+  const [answers, setAnswers] = useState<QuestionAnswer[]>(() => draft?.answers || questions.map(blank))
   // Whether "Other" is chosen, per question: its text is the answer only while it is. A question with no options
   // asks for a text: its field is always there.
-  const [others, setOthers] = useState<boolean[]>(() => questions.map((question) => !question.options.length))
+  const [others, setOthers] = useState<boolean[]>(() => draft?.others || questions.map((question) => !question.options.length))
   // The option clicked last, per question: the context box opens under it (OTHER: under the own answer).
   const [last, setLast] = useState<(number | null)[]>(() => questions.map(() => null))
-  const [at, setAt] = useState(0)
+  const [at, setAt] = useState(draft?.at || 0)
+  useEffect(() => {
+    if (!storageKey) return
+    try { sessionStorage.setItem(draftKey(storageKey), JSON.stringify({ answers, others, at })) } catch { /* storage full or off */ }
+  }, [storageKey, answers, others, at])
   const [sending, setSending] = useState(false)
   const [error, setError] = useState('')
   const id = useId()
@@ -116,6 +140,7 @@ export function QuestionCard({ questions, language, onSend }: {
     try {
       await onSend(answers.map((value, n) => ({ ...value, other: others[n] ? value.other.trim() : '',
         context: contextShown(questions[n], value, others[n]) ? value.context.trim() : '' })))
+      if (storageKey) try { sessionStorage.removeItem(draftKey(storageKey)) } catch { /* storage off */ }
     } catch (reason) {
       setError((reason as Error).message)
       setSending(false)

@@ -3,14 +3,18 @@
 
 """Clickable questions: the Assistant asks the user, the user answers by clicking (ask_user, in the web app).
 
-The Assistant calls `ask_user` with one to four questions, each with two to four options, or none for a question
-whose answer is a text the user writes (a subject, a statement). The call is the only one of
+The Assistant calls `ask_user` with one to four questions, each of a form it chooses (`type`): one option among two
+to four, any number of them, or a text the user writes (a subject, a statement). The call is the only one of
 its round and ends the turn: the step's reply carries the questions (the transcript item's `questions`), drawn as a
 card under it. The user answers every question (an option, several for a multiple choice, their own text under
 "Other", or "not precise enough"), may add context to each, and sends: the request carries {'reply': the reply's
 index in the transcript, 'answers': one entry per question} (`checked`, then `resolved` against the transcript). The
 saved user message is the text the model reads (`message`), with the resolved answers beside it (the user item's
-`answers`) for the interface. Nothing here reads the user's words: what they chose is data (indices, flags), and their
+`answers`) for the interface. Later turns drop tool calls from their history, so the card reaches the model on the
+user's side, never in its own reply (a model imitates what it believes it wrote, and would write questions as text
+instead of calling the tool): the answers message holds every question, its form and every option offered, and a
+message typed while a card is open is read after the card (`after_card`). The reply that asked keeps only its own
+text (`asked_note` when it has none). Nothing here reads the user's words: what they chose is data (indices, flags), and their
 own text is passed on as written.
 
 A message typed instead of answering leaves the card unanswered: only the reply's card with no user message after it
@@ -23,17 +27,24 @@ import unicodedata
 QUESTIONS_MAX = 4
 OPTIONS_MIN, OPTIONS_MAX = 2, 4
 HEADER_CHARS = 40  # the chip above a question; a format limit of the card, not a limit on the model
+# The forms of a question, chosen by the Assistant; the card draws each one its own way.
+TYPES = ('single_choice', 'multiple_choice', 'text')
 
 TOOL = {'type': 'function', 'function': {
     'name': 'ask_user',
     'description': (
         'Ask the user one to four questions they answer by clicking, shown as a card under your reply. Call it alone, '
         'as the only call of its round: it ends your turn, and the answers arrive in the user\'s next message. The '
-        'text you write with the call is shown above the card: what you have to say first (results of work done), '
-        'or else one short sentence that introduces the questions; never repeat the questions or options in it. Each question has two to four options, and the interface adds "Other" for a free answer, so never '
-        'add an option of that kind. A question whose answer is a text the user must write (a subject, a statement, '
-        'a title) has no options: it is a text field. Mark at most one option per question as recommended. Questions, labels and '
-        'descriptions may use Markdown and $...$ formulas. Write them in the language of the user.'),
+        'card numbers the questions and shows the form of each, so the text you write with the call never counts, '
+        'lists or repeats the questions or their options: it holds what you have to say first (results of work done), '
+        'or else one short sentence that introduces them. Choose the form of each question with type: single_choice '
+        '(the user picks one of your options), multiple_choice (the user ticks every option that applies), or text '
+        '(no options: the user writes the answer, such as a subject, a statement or a title). A choice question has '
+        'two to four options. The card adds to every choice question a last choice, "Other", with a field for the '
+        'user\'s own answer, and a box for details under the option chosen: so none of your options is a catch-all '
+        'choice, and no option or question asks the user to write something in a field. Mark at most one option per '
+        'question as recommended. Questions, labels and descriptions may use Markdown and $...$ formulas. Write the '
+        'text written with the call, the questions, labels and descriptions in the language of the user\'s message.'),
     'parameters': {'type': 'object', 'properties': {
         'language': {'type': 'string', 'description': 'The language of the questions, as a code such as en, fr, es '
                                                       'or de: the card\'s own labels follow it.'},
@@ -43,15 +54,16 @@ TOOL = {'type': 'function', 'function': {
                 'header': {'type': 'string', 'description': f'A very short label of the question, at most '
                                                             f'{HEADER_CHARS} characters.'},
                 'question': {'type': 'string', 'description': 'The complete question.'},
+                'type': {'type': 'string', 'enum': list(TYPES), 'description': 'The form of the answer: '
+                         'single_choice (one option), multiple_choice (every option that applies) or text (written).'},
                 'options': {'type': 'array', 'maxItems': OPTIONS_MAX, 'description': f'{OPTIONS_MIN} to {OPTIONS_MAX} '
-                            'options, or none for a text answer.', 'items': {
+                            'options for single_choice and multiple_choice; none for text.', 'items': {
                     'type': 'object', 'properties': {
                         'label': {'type': 'string', 'description': 'The choice, in a few words.'},
                         'description': {'type': 'string', 'description': 'What choosing it means.'},
                         'recommended': {'type': 'boolean'}},
-                    'required': ['label'], 'additionalProperties': False}},
-                'multi_select': {'type': 'boolean', 'description': 'True when several options may be chosen.'}},
-            'required': ['header', 'question', 'options'], 'additionalProperties': False}}},
+                    'required': ['label'], 'additionalProperties': False}}},
+            'required': ['header', 'question', 'type'], 'additionalProperties': False}}},
         'required': ['language', 'questions'], 'additionalProperties': False}}}
 
 # A language code (BCP 47 shape, lower-cased): a format, not words of the user.
@@ -73,8 +85,14 @@ and keep their provisional answer in mind.
 """
 
 
+def _blank(text):
+    """Whether `text` holds nothing visible: only spaces, control characters and invisible format characters (zero
+    width spaces, joiners, direction marks, byte order marks), whatever the language."""
+    return not ''.join(ch for ch in text if unicodedata.category(ch) not in ('Cc', 'Cf')).strip()
+
+
 def _text(value, what, limit=None):
-    if not isinstance(value, str) or not value.strip():
+    if not isinstance(value, str) or _blank(value):
         raise ValueError(f'{what} must be nonempty text')
     value = value.strip()
     if limit is not None and len(value) > limit:
@@ -83,8 +101,9 @@ def _text(value, what, limit=None):
 
 
 def validated(arguments):
-    """The questions of an ask_user call, normalized: a list of {'header', 'question', 'options': [{'label',
-    'description', 'recommended'}], 'multi_select'}. Raises ValueError, with what to fix, for a malformed call."""
+    """The questions of an ask_user call, normalized: a list of {'header', 'question', 'type', 'options': [{'label',
+    'description', 'recommended'}], 'multi_select'}. Raises ValueError, with what to fix, for a malformed call. A call
+    written before `type` existed (a step resumed from an older save) gives the form by `multi_select` and options."""
     if not isinstance(arguments, dict) or set(arguments) - {'language'} != {'questions'}:
         raise ValueError('ask_user takes questions and optionally language')
     questions = arguments['questions']
@@ -92,17 +111,27 @@ def validated(arguments):
         raise ValueError(f'ask_user takes one to {QUESTIONS_MAX} questions')
     out = []
     for question in questions:
-        if not isinstance(question, dict) or not {'header', 'question', 'options'} <= set(question) <= {
-                'header', 'question', 'options', 'multi_select'}:
-            raise ValueError('A question has header, question, options and optionally multi_select')
-        multi = question.get('multi_select', False)
-        if type(multi) is not bool:
-            raise ValueError('multi_select is true or false')
-        options = question['options']
-        if not isinstance(options, list) or not (OPTIONS_MIN <= len(options) <= OPTIONS_MAX or not options):
-            raise ValueError(f'A question has {OPTIONS_MIN} to {OPTIONS_MAX} options, or none for a text answer')
-        if multi and not options:
-            raise ValueError('A text question is not multi_select')
+        if not isinstance(question, dict) or not {'header', 'question'} <= set(question) <= {
+                'header', 'question', 'type', 'options', 'multi_select'}:
+            raise ValueError('A question has header, question, type and options')
+        kind = question.get('type')
+        if kind is None:  # the older shape: options (none for a text answer) and multi_select
+            multi = question.get('multi_select', False)
+            if type(multi) is not bool or 'options' not in question:
+                raise ValueError('A question has a type: ' + ', '.join(TYPES))
+            kind = ('multiple_choice' if multi else 'single_choice') if question['options'] else 'text'
+            if multi and not question['options']:
+                raise ValueError('A text question has no options')
+        elif kind not in TYPES:
+            raise ValueError('A question\'s type is one of ' + ', '.join(TYPES))
+        options = question.get('options', [])
+        if not isinstance(options, list):
+            raise ValueError('options is a list')
+        if kind == 'text' and options:
+            raise ValueError('A text question has no options')
+        if kind != 'text' and not OPTIONS_MIN <= len(options) <= OPTIONS_MAX:
+            raise ValueError(f'A {kind} question has {OPTIONS_MIN} to {OPTIONS_MAX} options')
+        multi = kind == 'multiple_choice'
         kept = []
         for option in options:
             if not isinstance(option, dict) or not {'label'} <= set(option) <= {'label', 'description', 'recommended'}:
@@ -114,13 +143,76 @@ def validated(arguments):
                 raise ValueError('recommended is true or false')
             kept.append({'label': _text(option['label'], "An option's label"), 'description': description.strip(),
                          'recommended': option.get('recommended', False)})
-        if len({option['label'] for option in kept}) != len(kept):
+        # Labels that differ only by case or spacing read the same in the answers the model gets back.
+        if len({' '.join(option['label'].casefold().split()) for option in kept}) != len(kept):
             raise ValueError("A question's options have different labels")
         if sum(option['recommended'] for option in kept) > 1:
             raise ValueError('Mark at most one option of a question as recommended')
-        out.append({'header': _text(question['header'], 'A header', HEADER_CHARS),
-                    'question': _text(question['question'], 'A question'), 'options': kept, 'multi_select': multi})
+        header = _text(question['header'], 'A header')
+        if len(header) > HEADER_CHARS:  # the chip's width: shortened rather than costing the model a round
+            header = header[:HEADER_CHARS - 1].rstrip() + '…'
+        out.append({'header': header,
+                    'question': _text(question['question'], 'A question'), 'type': kind, 'options': kept,
+                    'multi_select': multi})
     return out
+
+
+def _kind(question):
+    """The form of a normalized question, also for one saved before `type` existed."""
+    return question.get('type') or (('multiple_choice' if question.get('multi_select') else 'single_choice')
+                                    if question.get('options') else 'text')
+
+
+_FORMS = {'single_choice': 'one answer', 'multiple_choice': 'any number of answers', 'text': 'a written answer'}
+
+
+def _card_lines(number, question):
+    """One question of a card as the model reads it: its header, text and form, then every option offered."""
+    lines = [f'{number}. {question.get("header", "")}: {question["question"]} ({_FORMS[_kind(question)]})']
+    for letter, option in zip('abcdefgh', question.get('options') or ()):
+        lines.append(f'   {letter}. {option["label"]}' + (f' ({option["description"]})' if option.get('description') else '')
+                     + (' [recommended]' if option.get('recommended') else ''))
+    return lines
+
+
+def asked_note(asked):
+    """The history text of a reply that asked with no text of its own: no assistant message is empty, and the
+    questions themselves reach the model with the user's next message."""
+    return f'({len(asked)} question{"s" if len(asked) > 1 else ""} asked with a card.)'
+
+
+def after_card(text, asked):
+    """A message typed while a card was open, as the model reads it: the card it leaves unanswered, then the message
+    (which may answer it in the user's own words)."""
+    lines = ['Your last reply asked these questions with a card. The user did not answer on the card; they wrote the '
+             'message below instead, which may answer them.']
+    for number, question in enumerate(asked, 1):
+        lines += _card_lines(number, question)
+    return '\n'.join(lines) + '\n\nTheir message:\n' + text
+
+
+def shared_card(asked):
+    """The card on a shared page (Markdown): each question and its options, the recommended one marked."""
+    blocks = []
+    for question in asked:
+        lines = [f'**{question["header"]}** · {question["question"]}']
+        lines += [f'- {option["label"]}' + (f' — {option["description"]}' if option.get('description') else '')
+                  + (' (recommended)' if option.get('recommended') else '') for option in question['options']]
+        blocks.append('\n'.join(lines))
+    return '\n\n'.join(blocks)
+
+
+def shared_answers(items):
+    """A message that answered a card, on a shared page (Markdown): each question with what the user gave."""
+    blocks = []
+    for item in items:
+        given = list(item.get('chosen') or ()) + ([item['other']] if item.get('other') else [])
+        lines = [f'**{item.get("question", "")}**', '→ ' + ('; '.join(given) if given else '—')
+                 + (' (not precise enough)' if item.get('unclear') else '')]
+        if item.get('context'):
+            lines.append(item['context'])
+        blocks.append('\n'.join(lines))
+    return '\n\n'.join(blocks)
 
 
 def language(arguments):
@@ -131,8 +223,8 @@ def language(arguments):
 
 
 def _visible(text):
-    """Text stripped, or '' when it holds only spaces and control characters (as an empty typed message)."""
-    return text.strip() if ''.join(ch for ch in text if unicodedata.category(ch) != 'Cc').strip() else ''
+    """Text stripped, or '' when nothing in it is visible (_blank)."""
+    return '' if _blank(text) else text.strip()
 
 
 def checked(value):
@@ -182,17 +274,21 @@ def resolved(transcript, value):
     'other', 'context', 'unclear'}. Raises ValueError when the card is not the open one or an answer does not fit
     its question; every question needs an answer: an option, their own text, or not precise enough."""
     if open_card(transcript) != value['reply']:
-        raise ValueError('These questions can no longer be answered: the conversation went on.')
+        asked = value['reply'] < len(transcript) and transcript[value['reply']].get('questions')
+        raise ValueError('These questions can no longer be answered: the conversation went on.' if asked else
+                         'There is no card of questions at this place in the conversation.')
     questions = transcript[value['reply']]['questions']
     if len(value['answers']) != len(questions):
-        raise ValueError('Answer every question')
+        raise ValueError(f'The card has {len(questions)} question{"s" if len(questions) > 1 else ""}: '
+                         'send one answer per question')
     out = []
     for question, answer in zip(questions, value['answers']):
         choices = answer['choices']
+        if any(not 0 <= c < len(question['options']) for c in choices):
+            raise ValueError('A text question takes a written answer' if not question['options'] else
+                             'An answer chooses an option the question does not have')
         if not question['options'] and not answer['other'] and not answer['unclear']:
             raise ValueError('Write an answer to every text question')
-        if any(not 0 <= c < len(question['options']) for c in choices):
-            raise ValueError('An answer chooses an option the question does not have')
         if not question['multi_select'] and len(choices) + bool(answer['other']) > 1:
             raise ValueError('This question takes one answer')
         if not choices and not answer['other'] and not answer['unclear']:
@@ -220,18 +316,16 @@ def request_of(transcript, reply):
     return ''
 
 
-def listing(questions):
-    """The questions as text, for the history of a reply that has no text of its own."""
-    return '\n'.join(f'{n}. {question["question"]}' for n, question in enumerate(questions, 1))
-
-
-def message(answers, request=''):
+def message(answers, request='', asked=()):
     """The user message the model reads for resolved answers; `request`: the request they complete (request_of),
-    quoted first so that the routing step and the Assistant read the answers in its light."""
-    lines = ([f'These answers complete my request: "{request.strip()}"', ''] if request.strip() else [])
-    lines.append('My answers to your questions:')
+    quoted first so that the routing step and the Assistant read the answers in its light; `asked`: the card's
+    questions, each shown with its form and every option offered before what was given."""
+    lines = ([f'These answers complete my request: "{request.strip()}" (work already under way for it goes on: start '
+              'only what needs these answers)', ''] if request.strip() else [])
+    lines.append('My answers to your questions (each question as your card showed it, with every option offered):')
     for number, answer in enumerate(answers, 1):
-        lines.append(f'{number}. {answer["question"]}')
+        question = asked[number - 1] if number <= len(asked) else None
+        lines += _card_lines(number, question) if question else [f'{number}. {answer["question"]}']
         given = answer['chosen'] + ([answer['other']] if answer['other'] else [])
         if given:
             lines.append('   Answer: ' + '; '.join(given))

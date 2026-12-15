@@ -269,8 +269,9 @@ evade it. Use an available independent capability or explain the blocker.
 """
 
 # Keys the conversation loop puts on messages (2.6, 3.5 of the stage-2 specification); never sent to a model.
-# `asked`: the reply that ends a turn of clickable questions names its ask_user call (questions.py).
-LOOP_KEYS = ('chain', 'foreign', 'work_update', 'for_call', 'asked', 'asked_listed')
+# `asked`: the reply that ends a turn of clickable questions names its ask_user call (questions.py); `asked_intro`: its
+# own text, the only part the interface shows (`asked_listed`: replies saved before it, shown empty).
+LOOP_KEYS = ('chain', 'foreign', 'work_update', 'for_call', 'asked', 'asked_intro', 'asked_listed')
 
 # A step of the interface's conversation loop: delegated work runs in the background (stage 2). The text is assembled
 # for each call from the tools offered in it (background_policy): a sentence about a tool is sent only with that tool,
@@ -1347,23 +1348,24 @@ class Orchestrator:
 
     def _asked(self):
         """The end of a turn that asked clickable questions: the text written with the ask_user call becomes the turn's
-        reply, which names the call (`asked`, kept out of model calls by LOOP_KEYS); the interface draws its card."""
+        reply, which names the call (`asked`, kept out of model calls by LOOP_KEYS); the interface draws its card.
+        Later turns drop tool calls and their results from their history: the card reaches them on the user's side
+        (questions.message, questions.after_card), never in this reply, which a model would imitate. The reply keeps
+        its own text (`asked_intro`, what the interface shows), or a short note when it has none."""
         call_id = self.state.pop('asked')
         call = next(m for m in reversed(self.state['messages'])
                     if m.get('role') == 'assistant' and any(c.get('id') == call_id for c in m.get('tool_calls') or ()))
         intro = (call.get('content') or '').strip()
         call['content'] = ''
-        reply = {'role': 'assistant', 'content': intro, 'asked': call_id}
-        if not intro:
-            # No empty assistant message in the history (a later call of this chain sends it): the questions as text,
-            # which the interface does not show beside the card (`asked_listed`).
-            call_args = next(c['function']['arguments'] for c in call['tool_calls'] if c.get('id') == call_id)
-            reply.update(content=questions.listing(questions.validated(call_args)), asked_listed=True)
+        call_args = next(c['function']['arguments'] for c in call['tool_calls'] if c.get('id') == call_id)
+        asked = questions.validated(json.loads(call_args) if isinstance(call_args, str) else call_args)
+        reply = {'role': 'assistant', 'content': intro or questions.asked_note(asked), 'asked': call_id,
+                 'asked_intro': intro}
         self.state['messages'].append(reply)
         self.agent.history = self.conversation_history()
         for item in self.agent.history:
             item.pop('thinking', None)
-        return self._finish('complete', reply['content'])
+        return self._finish('complete', intro or reply['content'])
 
     def _planned_call(self, name, args, pending):
         """propose_run, schedule_run, cancel_run (4.1). A proposal is kept in the state and written at the step's
