@@ -90,7 +90,6 @@ ANSWER_NOW = ('You reached your output limit before giving an answer. Write your
 RESULTS_ONLY = ('No further tools are available. Write your final answer now from the results above: what you '
                 'established, the values your runs printed, and what remains open. Report results only; do not '
                 'announce further checks, runs or reading.')
-ANNOUNCED_ONLY = 'The final answer announced further work instead of reporting results.'
 
 
 _PAGED_READS = {'read_file', 'search_text', 'list_files', 'read_page', 'read_index', 'list_index', 'read_experiment',
@@ -512,11 +511,6 @@ class Agent:
                 emit('notice', self.last_stop_reason)
             elif self.last_stats.get('done_reason') == 'length':
                 self.last_stop_reason = 'Generation hit its output limit; the written answer is incomplete.'
-            elif forced_final or answer_now:
-                from .orchestrator import _ends_with_work_plan  # the orchestrator imports this module
-                if _ends_with_work_plan(assistant['content']):
-                    self.last_stop_reason = ANNOUNCED_ONLY
-                    emit('notice', ANNOUNCED_ONLY)
             # Recovery notes belong only to that one request; scratch thinking is never kept in history.
             for message in messages:
                 message.pop('thinking', None)

@@ -20,9 +20,15 @@ from threading import Lock
 
 from .ledger import _ID
 
-# Code in other languages than Python (Julia, Rust, C/C++, R, MATLAB, JavaScript, shell) and settings, read as
-# text. Not .ts: it is as often a video file as TypeScript.
-CODE = {'.jl', '.rs', '.c', '.h', '.cpp', '.hpp', '.r', '.m', '.js', '.sh', '.ini', '.cfg'}
+# Code in other languages than Python (Julia, Rust, C/C++, FreeFEM, R, MATLAB, JavaScript, shell) and settings,
+# read as text. Not .ts: it is as often a video file as TypeScript.
+CODE = {'.jl', '.rs', '.c', '.h', '.cpp', '.cc', '.cxx', '.hpp', '.hh', '.hxx', '.edp', '.idp',
+        '.r', '.m', '.js', '.sh', '.ini', '.cfg', '.mk', '.cmake', '.dockerfile'}
+# Build files known by their whole name, without an extension (a closed list, compared without case), read under the
+# suffix of their kind. Besides the exact names, only `Makefile-2`, the name an upload gets beside an existing
+# `Makefile` (`upload_names`); another copy's name (`Makefile (1)`, `Makefile-v2`) is not guessed.
+NAMED_FILES = {'makefile': '.mk', 'gnumakefile': '.mk', 'dockerfile': '.dockerfile', 'containerfile': '.dockerfile'}
+_COPY_NUMBER = re.compile(r'-\d+$')
 # Logs are readable when explicitly attached. Build directories often contain
 # large generated logs, so leave them out of the ordinary workspace read groups.
 TEXT = {'.tex', '.bib', '.sty', '.cls', '.md', '.txt', '.log', '.py', '.json', '.yaml', '.yml', '.toml', '.csv'} | CODE
@@ -62,8 +68,24 @@ def is_source_archive(path):
 
 
 def source_suffix(path):
-    """Source archives belong to the existing TeX read permission."""
-    return '.tex' if is_source_archive(path) else Path(path).suffix.lower()
+    """Source archives belong to the existing TeX read permission; a build file named without an extension
+    (`Makefile`) reads under the suffix of its kind."""
+    if is_source_archive(path):
+        return '.tex'
+    path = Path(path)
+    return path.suffix.lower() or NAMED_FILES.get(_COPY_NUMBER.sub('', path.name).lower(), '')
+
+
+def numbered_name(name, number):
+    """Keep the original extension, including a compound archive extension, when a file name is taken."""
+    path = Path(name)
+    if not path.suffix and source_suffix(path):
+        # A re-upload of Makefile-2 must still be a recognized build file.
+        stem, _, previous = path.name.partition('-')
+        return f'{stem}-{number + max(0, int(previous or 1) - 1)}'
+    suffix = ''.join(path.suffixes[-2:]) if name.lower().endswith('.tar.gz') else path.suffix
+    stem = name[:-len(suffix)] if suffix else name
+    return f'{stem}-{number}{suffix}'
 
 
 def is_project_notebook(path):
@@ -112,8 +134,10 @@ def _codec(name):
         return None
 
 
-def _declared_encoding(data):
+def _declared_encoding(data, filename):
     """The encoding a TeX source declares, including explicit UTF-8; None if undeclared."""
+    if Path(filename).suffix.lower() not in READ_GROUPS['tex']:
+        return None  # Quoted LaTeX in a script, note or data file does not declare its encoding.
     for line in data.splitlines():
         magic = _MAGIC.match(line)
         if magic:
@@ -141,7 +165,7 @@ def decode_text(data, name):
             text, encoding = data.decode('utf-8-sig'), None
         except UnicodeDecodeError:
             try:
-                encoding = _declared_encoding(data) or FALLBACK
+                encoding = _declared_encoding(data, name) or FALLBACK
             except ValueError as exc:
                 raise ValueError(f'{name}: {exc}') from None
             if encoding in ('utf-8', 'utf-8-sig'):
@@ -339,7 +363,7 @@ class Workspace:
         if self.selected_files_only and p not in self.pinned:
             raise ValueError('This file is outside the document selection for this request')
         if source_suffix(p) not in self.readable and p not in self.pinned:
-            raise ValueError(f'{p.suffix} files cannot be read in this task; ask the user to attach the file')
+            raise ValueError(f'{p.suffix or p.name} files cannot be read in this task; ask the user to attach the file')
 
     def text(self, p, *, deadline=None):
         name = p.relative_to(self.root).as_posix() if p.is_relative_to(self.root) else p.name
@@ -531,7 +555,7 @@ class Workspace:
             content = content.replace('\r\n', '\n').replace('\n', '\r\n')
         # The replacement may explicitly change/remove its declaration, or be a new file.
         try:
-            kept = _declared_encoding(content.encode('utf-8')) or 'utf-8'
+            kept = _declared_encoding(content.encode('utf-8'), p) or 'utf-8'
         except ValueError as exc:
             raise ValueError(f'{path}: {exc}; no file changed') from None
         try:

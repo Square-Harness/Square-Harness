@@ -31,9 +31,11 @@ When the answer rests on comparing quantities (which is largest, how a total spl
 or converges, the effect of a parameter), show them: a chart for relative size, trend or rate, which a table
 alone hides, and a table for values the reader will look up. Keep reasoning and proofs in prose and formulas:
 never turn an argument into a table or a chart, and add no visual that does not help the reader see the point.
-Draw values stated in the conversation with a fenced block whose language is chart, holding one JSON object:
+To draw supplied or retrieved values, put ```chart on its own line, then one JSON object, then ``` on its
+own line. Unfenced JSON appears as text. Use this chart format:
 ''' + FORMAT + '''
-Plot only numbers given by the user, a source or a computation, never illustrative ones. For computed data,
+Plot only numbers given by the user, a source or a computation. Label partial coverage and gaps.
+Use one representation per result. For computed data,
 have the sandbox run save the chart (a file named <name>''' + SUFFIX + ''', same format) or a Matplotlib figure,
 so that the numbers are the run's own.
 Place a figure or chart file saved by a run where it supports the argument, on its own line, as

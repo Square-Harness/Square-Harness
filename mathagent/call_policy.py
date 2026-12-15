@@ -79,6 +79,20 @@ class CallContextError(AgentError):
         self.details = details
 
 
+def text_token_estimate(material):
+    """About 3–4 characters/token for English and 2.5–3 for LaTeX. Other scripts vary."""
+    ascii_chars = len(material.encode('ascii', 'ignore'))
+    return -(-ascii_chars * 2 // 5) + len(material) - ascii_chars
+
+
+def context_input(client, payload, reserved, output):
+    """Keep the conservative charge separate from the fit of an uncounted prompt."""
+    estimate = getattr(client, 'context_input_estimate', None)
+    if callable(estimate) and reserved + output + CONTEXT_MARGIN > payload['options']['num_ctx']:
+        return min(reserved, estimate(payload, reserved))
+    return reserved
+
+
 def count_input(client, payload):
     """Count the complete backend request, or conservatively bound its input.
 
@@ -94,9 +108,7 @@ as one payload. Backends determine how their response schema affects input.
     if count is None:
         material = json.dumps({key: payload[key] for key in ('messages', 'tools', 'format') if key in payload},
                               ensure_ascii=False)
-        # About 3-4 characters a token for English and 2.5-3 for LaTeX; other scripts about one each.
-        ascii_chars = len(material.encode('ascii', 'ignore'))
-        count = -(-ascii_chars * 2 // 5) + (len(material) - ascii_chars) + 256
+        count = text_token_estimate(material) + 256
         return count, 'conservative character estimate (2.5 per token)'
     if type(count) is not int or count < 0:
         raise AgentError('Invalid exact input token count')
@@ -140,7 +152,8 @@ implied when absent. The input is never mutated or clipped.
         context = min(context, server_context)
     context = min(context, model_context)
     options['num_ctx'] = context
-    room = max(0, context - count - CONTEXT_MARGIN)
+    fitted_input = context_input(client, fitted, count, options['num_predict'])
+    room = max(0, context - fitted_input - CONTEXT_MARGIN)
     cap = min(desired, model_output, room, explicit_cap if explicit_cap is not None else desired)
     allocation = {'policy_version': POLICY_VERSION, 'input_tokens': count, 'method': method,
                   'requested_output_tokens': desired, 'output_tokens': cap,
@@ -150,16 +163,23 @@ implied when absent. The input is never mutated or clipped.
                   'context_source': 'configured' if server_context is None else 'server_and_configured',
                   'context_margin_tokens': CONTEXT_MARGIN,
                   'available_output_tokens': room, 'explicit_cap': explicit_cap}
+    if fitted_input != count:
+        allocation['context_input_estimate'] = fitted_input
+        method = 'character estimate with framing and schema allowances'
     if cap < minimum:
         if explicit_cap is not None and explicit_cap < minimum:
             raise CallContextError(
                 f'The explicit output allowance {explicit_cap} is below the required {minimum}. '
                 'No hypotheses, sources or saved work were clipped.', allocation)
         raise CallContextError(
-            f'The complete request needs {count} input tokens ({method}); context {context} '
+            f'The complete request needs {fitted_input} input tokens ({method}); context {context} '
             f'leaves {room} output tokens after framing, below the required {minimum}. '
             'No hypotheses, sources or saved work were clipped.', allocation)
     options['num_predict'] = cap
+    if explicit_cap is not None and callable(getattr(client, 'wire_output_cap', None)):
+        # Providers that must add reasoning room may enlarge the requested answer,
+        # but the total wire request still has to fit the explicit spending limit.
+        fitted['_sh_output_limit'] = min(explicit_cap, room, fitted.get('_sh_output_limit', model_output))
     return fitted, allocation
 
 

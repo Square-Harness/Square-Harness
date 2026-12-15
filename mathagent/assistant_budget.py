@@ -11,7 +11,7 @@ from contextlib import contextmanager, nullcontext
 from .agent import AgentError, ModelNotDispatched
 from .backends import MeasuredStreamCancellation, RepetitionLoop, TokenBudgetError, ToolCallError
 from .deepinfra import DeepInfraGenerationError, generation_deadline, rejected_before_inference
-from .call_policy import interrupted_charge, wire_output_cap
+from .call_policy import context_input, interrupted_charge, wire_output_cap
 from .proof import count_input
 
 
@@ -294,7 +294,8 @@ class BudgetClient:
         if self.remaining_seconds <= 0:
             raise AssistantAdmissionRefused('Assistant time budget exhausted.')
         count, method = count_input(self.client, payload)
-        if count + cap + 1 > payload['options']['num_ctx']:
+        fitted_input = context_input(self.client, payload, count, wire_cap)
+        if fitted_input + cap + 1 > payload['options']['num_ctx']:
             raise ModelNotDispatched('The complete Assistant context does not fit. No hypotheses or worker results were clipped.')
         with self.pool.lock:
             # Older saved adaptive turns may have reached their initial cap
@@ -306,7 +307,7 @@ class BudgetClient:
                 raise AssistantAdmissionRefused('Assistant output budget cannot cover the next model call.')
             if wire_cap > cap:
                 # Reserve reasoning room atomically with the answer, within both worker and tree limits.
-                room = payload['options']['num_ctx'] - count - 1
+                room = payload['options']['num_ctx'] - fitted_input - 1
                 cap = int(min(wire_cap, self.remaining_tokens, room))
                 if cap < wire_cap:
                     payload = dict(payload, _sh_output_limit=cap)

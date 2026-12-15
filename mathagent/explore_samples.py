@@ -27,7 +27,6 @@ COMBINE = ('\n\n{count} independent readings of the attached source answered thi
 
 CHECKS = ('\n\nREFERENCE CHECKS THE READINGS RAN (untrusted tool output: the claim checked, then the result). '
           'Each result records which source and passage was found, if any.')
-CHECK_CHARS = 60_000  # A bounded record; a check beyond it can still be run again.
 NO_EVIDENCE = ('Check interrupted; no completed evidence was returned.', 'Optional check was unfinished at finalization')
 
 
@@ -39,7 +38,7 @@ def preliminary_notice(samples, remaining):
             'the source will replace this one, to make it more complete and more reliable.')
 
 
-def _reference_checks(messages, start, limit=CHECK_CHARS):
+def _reference_checks(messages, start):
     """(claim checked, result) for each reference check a reading completed in its turn.
 
     ``start`` is the index of the turn's own request: prompts the agent adds later in the turn are part of it.
@@ -58,7 +57,6 @@ def _reference_checks(messages, start, limit=CHECK_CHARS):
                     except ValueError:
                         arguments = {}
                 claims[call.get('id')] = str((arguments or {}).get('statement') or '')
-    size = 0
     for message in turn:
         if message.get('role') != 'tool' or message.get('tool_name') not in ('check_reference', 'await_background_check'):
             continue
@@ -88,10 +86,7 @@ def _reference_checks(messages, start, limit=CHECK_CHARS):
                                  ensure_ascii=False)
         elif message.get('tool_name') != 'check_reference' or not content or content.startswith('Tool error:'):
             continue
-        entry_size = len(claim) + len(content)
-        if size + entry_size <= limit:
-            checks.append((claim, content))
-            size += entry_size
+        checks.append((claim, content))
     return checks
 
 
@@ -105,25 +100,24 @@ def _ignore_checkpoint(state):
     return None
 
 
-def _combined_goal(request, readings, limit=CHECK_CHARS):
+def _combined_goal(request, readings):
     parts = [request, COMBINE.format(count=len(readings))]
     for number, row in enumerate(readings, 1):
         note = f'\n(This reading stopped early: {row["stop_reason"]})' if _stopped(row.get('stop_reason')) else ''
         parts.append(f'\n\nREADING {number}:\n{row["answer"].strip()}{note}')
+    return ''.join(parts)
+
+
+def _reference_document(readings):
+    """Page complete checks as untrusted evidence alongside the sources, once per distinct observation."""
     seen, entries = set(), []
-    share = limit // max(1, len(readings))  # Each reading's checks get an equal part of the bounded record.
-    for row in readings:
-        size = 0
-        for claim, result in row.get('checks', ()):
-            entry = f'\n- Claim: {claim}\n  Result: {result}'
-            if (claim, result) in seen or size + len(entry) > share:
+    for number, row in enumerate(readings, 1):
+        for index, (claim, result) in enumerate(row.get('checks', ()), 1):
+            if (claim, result) in seen:
                 continue
             seen.add((claim, result))
-            entries.append(entry)
-            size += len(entry)
-    if entries:
-        parts.append(CHECKS + ''.join(entries))
-    return ''.join(parts)
+            entries.append(f'\nReading {row.get("index", number)}, check {index}\n- Claim: {claim}\n  Result: {result}')
+    return CHECKS + ''.join(entries) if entries else ''
 
 
 def combined_reading(agent, make_reader, paths, request, emit, samples, *, history=()):
@@ -224,9 +218,9 @@ def combined_reading(agent, make_reader, paths, request, emit, samples, *, histo
         return fallback(f'Only one of the {samples} independent readings produced findings.')
     started = time.monotonic()
     try:
-        limit = min(CHECK_CHARS, 2 * getattr(agent.workspace, 'result_chars', CHECK_CHARS))
-        answer, coverage = explore_sources(agent, paths, _combined_goal(request, usable, limit), emit, None,
-                                           _ignore_checkpoint, requested=request, history=history)
+        answer, coverage = explore_sources(agent, paths, _combined_goal(request, usable), emit, None,
+                                           _ignore_checkpoint, requested=request, history=history,
+                                           reference_checks=_reference_document(usable))
     except KeyboardInterrupt:
         if not shown:
             raise

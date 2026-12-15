@@ -48,7 +48,7 @@ EVENTS = ('create', 'admit', 'pause', 'stop', 'interrupted', 'finish', 'fail', '
 FIELDS = ('id', 'kind', 'skill', 'request', 'effort', 'files', 'model', 'origin', 'for', 'state', 'reason', 'error',
           'stop_requested', 'boot', 'job', 'value', 'result', 'created_at', 'started_at', 'running_since', 'ended_at',
           'updated_at', 'seconds', 'target', 'checkpoint', 'frozen', 'usage',
-          'after', 'action', 'brief', 'exact', 'offer', 'version', 'plan_id', 'requires', 'proof_override')
+          'after', 'action', 'brief', 'exact', 'offer', 'version', 'plan_id', 'requires', 'proof_override', 'wait_only')
 
 MESSAGES = {'final': 'This job has already ended.', 'not_paused': 'This job is not paused.',
             'not_running': 'This job is already paused.', 'already_pausing': 'This job is already pausing.',
@@ -121,6 +121,13 @@ def _stopped_or(record, state, reason, now, error=None):
 
 
 WRITERS = ('document', 'revise', 'writeup')
+
+
+def partial_answer(record):
+    """A failed run can still own a saved, explicitly incomplete worker answer."""
+    result = record.get('result')
+    return (record.get('state') == 'failed' and record.get('skill') in ANSWER_MODES and isinstance(result, dict)
+            and result.get('status') in ('incomplete', 'partial') and bool(result.get('answer_id')))
 
 
 def evidence_ready(record):
@@ -426,6 +433,29 @@ def current_work(record):
     return record.get('state') in CURRENT_WORK and record.get('reason') != 'prerequisite_failed'
 
 
+def independent_work(rid, records):
+    """Extra waits that change the schedule. An ancestor is already awaited, a descendant would make a cycle."""
+    # Walk each direction separately so siblings remain independent, including through pending proposals.
+    by_id = {r['id']: r for r in records if r.get('state') not in FINAL}
+    parents, children = collections.defaultdict(set), collections.defaultdict(set)
+    for key, record in by_id.items():
+        for field in ('after', 'wait_only'):
+            for other in record.get(field) or ():
+                parents[key].add(other)
+                children[other].add(key)
+
+    def reachable(edges):
+        seen, pending = {rid}, [rid]
+        while pending:
+            more = edges[pending.pop()] - seen
+            seen.update(more)
+            pending.extend(more)
+        return seen
+
+    related = reachable(parents) | reachable(children)
+    return [key for key, r in by_id.items() if key not in related and current_work(r)]
+
+
 def actions(record, records, *, starting=False):
     """The buttons a run's card offers (2.3 of the stage-3 specification), from its effective state. ``records``:
     the conversation's effective records; ``starting``: a scheduled record that is due already has its `due` event
@@ -435,8 +465,10 @@ def actions(record, records, *, starting=False):
     if state == 'proposed':
         if record.get('offer') == 'open_problem':
             return ['start']
-        busy = any(other.get('id') != record.get('id') and current_work(other)
-                   for other in (records.values() if isinstance(records, dict) else records))
+        by_id = records if isinstance(records, dict) else {r['id']: r for r in records}
+        if failed_requirements(record, by_id):
+            return ['dismiss']
+        busy = independent_work(record['id'], by_id.values())
         return ['start', *(['start_after'] if busy else []), 'dismiss']
     if state == 'scheduled' and origin != 'investigation':
         by_id = records if isinstance(records, dict) else {r.get('id'): r for r in records}

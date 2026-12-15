@@ -52,5 +52,5 @@ export function activityCaption(item: { kind: string; text: string }): string {
 }
 
 export function taskNotice(text: string, tasks: { id: string; mode: string }[]): string {
-  return workNotice(text).replace(/\bt[1-8]\b/g, id => taskReference(tasks, id))
+  return workNotice(text).replace(/\bt[1-9][0-9]*\b/g, id => taskReference(tasks, id))
 }

@@ -29,6 +29,7 @@ from .proof_support import complete_proof_evidence
 from .ledger import ProofStore
 from .tools import Workspace
 from .literature import LiteratureTools, UNLIMITED_SOURCE
+from .web import WebTools
 from .litreview import ReviewRunner
 from .refcheck import CheckRunner, nested_checker
 from .research import ResearchRunner
@@ -292,12 +293,12 @@ def main():
         p.error(str(exc))
     if args.api_profile != 'default' and args.backend != 'openai':
         p.error('A non-default --api-profile requires --backend openai')
-    remote_profile = args.backend == 'openai' and hosted_profile(args.api_profile)
-    args.host = args.host or (profile_class(args.api_profile).default_base_url() if remote_profile else
+    remote_profile = profile_class(args.api_profile) if args.backend == 'openai' and hosted_profile(args.api_profile) else None
+    args.host = args.host or (remote_profile.default_base_url() if remote_profile else
                               'http://localhost:11434' if args.backend == 'ollama' else 'http://localhost:8000')
     # The interface names a model nobody configured only once it answers (see the sidebar footer).
     args.model_default = args.model is None and not remote_profile
-    args.model = args.model or ('deepseek-ai/DeepSeek-V4.1-Flash-1017' if remote_profile else
+    args.model = args.model or (remote_profile.default_model if remote_profile else
                                 'qwen3.8:27b' if args.backend == 'ollama' else 'square-qwen')
     apply_defaults(args, sys.argv[1:])
     if (not math.isfinite(args.temperature) or not 0 <= args.temperature <= 2
@@ -419,6 +420,11 @@ def main():
         literature = LiteratureTools(workspace.root,
             max_requests=args.research_requests if args.research_requests is not None else UNLIMITED_SOURCE, max_chars=args.research_chars)
         workspace.literature = literature
+        workspace.web = WebTools(literature)
+        workspace.checker = None
+        workspace.pinned.clear()
+        workspace.selected_files_only = False
+        workspace.readable = workspace.allowed_types.copy()
 
     def ensure_model():
         nonlocal model_checked
@@ -517,6 +523,13 @@ def main():
         nonlocal proof_running, last_proof_id, research_running, last_research_id
         workspace.numerics = None
         fresh_library()
+
+        def prepare_model():
+            from .proof_routing import resolve_source_scope
+            ensure_model()
+            # Saved research and proof jobs bind their own exact source records.
+            return resolve_source_scope(agent, query)
+
         if agent.mode == 'prove':
             if args.output:
                 raise ValueError('--output is for literature/referee reports; proof reports save automatically')
@@ -526,7 +539,7 @@ def main():
             if unpinned:
                 ui.say('These workspace files are mentioned but have not been pinned: '
                        + ', '.join(unpinned) + '. Relaunch with --proof-file to include them.')
-            ensure_model()
+            prepare_model()
             last_proof_id = ''
             proof_running = True
             workspace.numerics = bind_numerics('prove')
@@ -544,7 +557,7 @@ def main():
         elif agent.mode in {'literature', 'referee', 'detailed_review', 'typo_check', 'quick_review'}:
             if args.output and workspace.path(args.output).suffix.lower() != '.md':
                 raise ValueError('--output must be a workspace-relative .md file')
-            ensure_model()
+            prepare_model()
             research_running = True
             last_research_id = ''
             if agent.mode == 'literature':
@@ -566,7 +579,7 @@ def main():
             research_result(result)
             agent.history.extend([{'role': 'user', 'content': query}, {'role': 'assistant', 'content': result.get('answer') or result.get('report', '')}])
         elif agent.mode == 'check':
-            ensure_model()
+            prepare_model()
             runner = CheckRunner(agent, ui.emit)
             result = runner.start(query, lookup='auto', material=bibcheck.attached_material(workspace, args.research_file),
                                   max_tokens=args.research_tokens, max_input_tokens=args.research_input_tokens,
@@ -584,7 +597,7 @@ def main():
             if not convert:
                 if query.strip() == '/convert-markdown':
                     raise ValueError('Select one Markdown --research-file and no template for local conversion.')
-                ensure_model()
+                prepare_model()
             research_running = True
             last_research_id = ''
             result = runner.start(query, source_files=selected if convert else args.research_file,
@@ -600,7 +613,10 @@ def main():
         else:
             if args.output:
                 raise ValueError('--output is for literature/referee reports')
-            ensure_model()
+            if prepare_model() == 'given_sources_only':
+                from .source_tasks import restrict
+                restrict(workspace.literature, 'given_sources_only', args.research_file)
+                workspace.pin_files(args.research_file, selected_only=True)
             workspace.checker = nested_checker(agent, ui.emit, request=query) if workspace.literature.online else None
             chat(agent, query)
 

@@ -58,6 +58,27 @@ REQUEST = _function('request_evidence', 'Ask the coordinator for a focused refer
         'kind': {'type': 'string', 'enum': ['check']}, 'question': {'type': 'string'}},
      'required': ['kind', 'question']})
 SUBMIT = _function('submit_review', 'Finish your independent review of this candidate. Submit this alone.', VERIFIER_SCHEMA)
+# An execution claim is a semantic decision for the verifier. Its receipts are checked by the controller.
+EXECUTION_SCHEMA = {
+    **VERIFIER_SCHEMA,
+    'required': [*VERIFIER_SCHEMA['required'], 'execution_claims'],
+    'properties': {**VERIFIER_SCHEMA['properties'], 'execution_claims': {
+        'type': 'array', 'items': {
+            'type': 'object', 'additionalProperties': False,
+            'required': ['quote', 'value', 'experiment_id', 'code_block'],
+            'properties': {'quote': {'type': 'string', 'minLength': 1}, 'value': {'type': 'string', 'minLength': 1},
+                           'experiment_id': {'type': 'string', 'minLength': 1},
+                           'code_block': {'type': 'integer', 'minimum': 0}}}}},
+}
+EXECUTION_SUBMIT = _function('submit_review', SUBMIT['function']['description'], EXECUTION_SCHEMA)
+EXECUTION_POLICY = (
+    'Return execution_claims as an empty list unless a proof step depends on an actual execution. '
+    'Ask whether the argument establishes the value independently. If it does and the task does not require '
+    'execution, the code and its predicted output are illustrative and belong only in notes. '
+    'For each dependency on a run, give its exact quote, the exact observed value as text in that quote, '
+    'the inspected experiment_id and the 1-based fenced code_block number (0 if no corresponding block). '
+    'Without a matching receipt use "unverified" for experiment_id, mark the dependency unverified and do not '
+    'validate completion.')
 READ = _function('read_proof_evidence', 'Page your saved evidence by ID, or use id=index for the available records.',
                  {'type': 'object', 'properties': {'id': {'type': 'string'}, 'offset': {'type': 'integer', 'minimum': 0},
                   'chars': {'type': 'integer', 'minimum': 1}}, 'required': ['id']})
@@ -133,7 +154,7 @@ class ProofTurns:
         schemas = [s for s in self.available() if s['function']['name'] in self.names]
         if self.runner.store and (self.state.get('pending') or {}).get(role + '_indexed'):
             schemas.append(READ)
-        return [*schemas, SUBMIT] if schemas and role == 'verifier' else schemas
+        return [*schemas, EXECUTION_SUBMIT] if schemas and role == 'verifier' else schemas
 
     @property
     def state(self):

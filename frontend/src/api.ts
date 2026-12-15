@@ -328,6 +328,8 @@ export type CardRunState = {
   /** The run's version (sent with each button), its buttons, the runs a scheduled run starts after, and its kind of
    * offer ('open_problem') or exact start. */
   version?: number; actions?: RunAction[]; after?: { id: string; skill: string | null; state: RunState; missing?: boolean }[]
+  /** Extra timing waits chosen on the card. They supply no inputs. */
+  wait_only?: CardRunState['after']
   offer?: string | null; exact?: boolean
 }
 

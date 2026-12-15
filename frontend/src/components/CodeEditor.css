@@ -1,22 +1,22 @@
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors */
 
-/* Syntax colours after VS Code's Light+ and Dark+ themes. Colour only, never weight or slant: the coloured copy
-   must keep exactly the textarea's glyph widths. */
-.code-editor {
+/* Syntax colours after VS Code's Light+ and Dark+ themes, in the file viewer and in the chat's code blocks (same
+   background). Colour only, never weight or slant: the coloured copy must keep exactly the textarea's glyph widths. */
+.code-editor, .md-code {
   --tok-comment: #008000; --tok-keyword: #af00db; --tok-storage: #0000ff; --tok-constant: #0000ff;
   --tok-string: #a31515; --tok-number: #098658; --tok-function: #795e26; --tok-type: #267f99;
   --tok-variable: #001080; --tok-reference: #0070c1; --tok-heading: #800000;
   --tok-math: #267f99; --tok-math-command: #0000ff;
 }
-:root:is([data-theme='blue'], [data-theme='black']) .code-editor {
+:root:is([data-theme='blue'], [data-theme='black']) :is(.code-editor, .md-code) {
   --tok-comment: #6a9955; --tok-keyword: #c586c0; --tok-storage: #569cd6; --tok-constant: #569cd6;
   --tok-string: #ce9178; --tok-number: #b5cea8; --tok-function: #dcdcaa; --tok-type: #4ec9b0;
   --tok-variable: #9cdcfe; --tok-reference: #4fc1ff; --tok-heading: #569cd6;
   --tok-math: #4ec9b0; --tok-math-command: #569cd6;
 }
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme]) .code-editor {
+  :root:not([data-theme]) :is(.code-editor, .md-code) {
     --tok-comment: #6a9955; --tok-keyword: #c586c0; --tok-storage: #569cd6; --tok-constant: #569cd6;
     --tok-string: #ce9178; --tok-number: #b5cea8; --tok-function: #dcdcaa; --tok-type: #4ec9b0;
     --tok-variable: #9cdcfe; --tok-reference: #4fc1ff; --tok-heading: #569cd6;

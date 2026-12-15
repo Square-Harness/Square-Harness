@@ -97,6 +97,10 @@ class StalledStream(AgentError):
     """A stream that had started to answer sent no model output for its idle limit."""
 
 
+class StreamDeadline(AgentError):
+    """The logical request's time allowance elapsed, including any previous attempts."""
+
+
 def _read_timeout(response, seconds):
     sock = getattr(getattr(getattr(response, 'fp', None), 'raw', None), '_sock', None)
     if sock is not None:
@@ -107,13 +111,12 @@ def _read_timeout(response, seconds):
 
 
 def _unstalled(lines, response, seconds, output):
-    """Give up a stream that started to answer and then sent no model output for `seconds`. Keep-alive
-    comments do not count (a provider can send them for hours); a socket that sends nothing at all is
-    caught by a read timeout, set only once output has started. `output['last']` is set by the reader."""
+    """Only model deltas renew the deadline. The socket timeout covers fully silent reads too."""
     lines = iter(lines)
     while True:
-        if output['started']:
-            remaining = output['last'] + seconds - time.monotonic()
+        deadline = output['idle_deadline']
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
             _read_timeout(response, remaining)
@@ -122,10 +125,14 @@ def _unstalled(lines, response, seconds, output):
         except StopIteration:
             return
         except TimeoutError:
-            if not output['started']:
+            if deadline is None:
                 raise
             break
         yield raw
+    if time.monotonic() >= output.get('stream_deadline', math.inf):
+        raise StreamDeadline('Model stream exceeded its elapsed-time guard')
+    if not output['started']:
+        raise SilentStreamStart('The model server accepted the request but did not start to answer')
     span = f'{round(seconds / 60)} minutes' if seconds >= 120 else f'{round(seconds)} seconds'
     raise StalledStream(f'The model stopped sending output for {span} in the middle of its answer, '
                         'so the call was ended. Resume to try again.')
@@ -351,7 +358,7 @@ class OpenAICompatible:
             # Blocking reads still obey the socket's idle timeout; this is a
             # best-effort elapsed guard, not a hard process-level deadline.
             if deadline is not None and time.monotonic() >= deadline:
-                raise AgentError('Model stream exceeded its elapsed-time guard')
+                raise StreamDeadline('Model stream exceeded its elapsed-time guard')
             line = raw.decode('utf-8').rstrip('\r\n')
             if not line:
                 if lines:
@@ -378,6 +385,9 @@ class OpenAICompatible:
     def _first_model_output(self):
         """Transport hook for an observer monitoring a silent, accepted stream."""
 
+    def _watch_idle(self, output):
+        """Let an existing socket monitor enforce inactivity even inside an unfinished SSE line."""
+
     def _generation_observer(self, data):
         """A per-response metadata observer, when the service identifies its upstream."""
         return None
@@ -385,7 +395,8 @@ class OpenAICompatible:
     def _stream_deadline(self):
         return time.monotonic() + self.timeout
 
-    def _stream(self, data, output_char_limit=None, start_seconds=None, *, before_send=None, on_usage=None):
+    def _stream(self, data, output_char_limit=None, start_seconds=None, *, before_send=None, on_usage=None,
+                idle_seconds=None):
         calls, finish, usage = {}, None, None
         accepted, output_started, final_usage = False, False, None
         observe, receipt, observed_provider = None, None, None
@@ -403,10 +414,17 @@ class OpenAICompatible:
             with self.request('/chat/completions', data, **request_options) as response:
                 accepted = True
                 observe = self._generation_observer(data)
-                output = {'started': False, 'last': None}
-                lines = response if start_seconds is None else _started(response, start_seconds, output)
-                if self.stall_seconds:
-                    lines = _unstalled(lines, response, self.stall_seconds, output)
+                output = {'started': False, 'idle_deadline': None}
+                if idle_seconds is not None:
+                    output['stream_deadline'] = deadline
+                    output['idle_deadline'] = min(deadline, time.monotonic() + (start_seconds or idle_seconds))
+                    self._watch_idle(output)
+                    lines = response
+                else:
+                    idle_seconds = self.stall_seconds
+                    lines = response if start_seconds is None else _started(response, start_seconds, output)
+                if idle_seconds:
+                    lines = _unstalled(lines, response, idle_seconds, output)
                 for raw in self._sse(lines, deadline):
                     if raw.strip() == '[DONE]':
                         if finish is None or usage is None or (getattr(self, 'require_terminal_usage', False) and final_usage is None):
@@ -460,7 +478,9 @@ class OpenAICompatible:
                         delta = choice.get('delta') if isinstance(choice, dict) else None
                         if isinstance(delta, dict) and any(delta.get(field) for field in
                                 ('content', 'reasoning', 'reasoning_content', 'tool_calls', 'function_call')):
-                            output['last'] = time.monotonic()
+                            if idle_seconds:
+                                output['idle_deadline'] = min(output.get('stream_deadline', math.inf),
+                                                              time.monotonic() + idle_seconds)
                             if not output_started:
                                 output_started = output['started'] = True
                                 self._first_model_output()

@@ -13,21 +13,13 @@ import sys
 from dataclasses import dataclass
 
 from .agent import AgentError
-from .deepinfra import (DeepInfra, HINTS, MODEL, _BUSY, _credit_limit, _generation_failure, _mentions,
+from .deepinfra import (DeepInfra, HINTS, _BUSY, _credit_limit, _generation_failure, _mentions,
                         _provider_signals, _read_error_body)
 from .call_policy import CONTEXT_MARGIN
 from .model_limits import MODEL_OUTPUT_TOKENS
 
-WIRE_MODEL = 'deepseek/deepseek-v4.1-flash-1017'
-# Chosen 2026-11-27 among OpenRouter's endpoints for this model: fp8, zero data retention, at least 384k output,
-# structured outputs. Order set 2026-11-28 after 160 pinned, unseeded attempts on a loop-prone
-# structured citation request (8 public questions, temperatures 0.2 and 1.0; loops / calls, output tok/s):
-# Cohere 0/32 (~175, $0.12/$0.40 per M), DeepInfra 0/29 (~90, $0.10/$0.29), Crusoe 9/32 (~225, $0.19/$0.78),
-# Parasail 10/32 (~320, $0.30/$1.20), CoreWeave 16/32 (~340, $0.30/$1.20). At temperature 1.0 alone: 0/30 for the
-# first two against 8/48 for the others. Whitespace runaways are separate (two DeepInfra at temperature 1.0,
-# two Cohere at 0.2). Three DeepInfra attempts were refused before generation.
-DEFAULT_PROVIDERS = ('cohere', 'deepinfra', 'crusoe', 'parasail', 'coreweave')
-MAX_PRICE = {'prompt': '0.30', 'completion': '1.20'}  # USD per million tokens; leaves out "fast" tiers ($0.60/$2.40)
+MODEL = 'deepseek/deepseek-v4.1-flash-1214'
+LEGACY_MODEL = 'deepseek-ai/DeepSeek-V4.1-Flash-1017'
 
 
 @dataclass(frozen=True)
@@ -45,6 +37,8 @@ class ModelChoice:
     # Some first-party models control their own sampling.
     provider_sampling: bool = False
     automatic_routing: bool = False
+    # A model that must reason can opt into a lighter first classification.
+    quick_route_effort: str | None = None
     # Shown beside the model in the interface's menu: who makes it and where, and a short comment on how it
     # does in Square Harness at present. `caution` marks a comment the user should read before choosing it.
     origin: str = ''
@@ -63,16 +57,18 @@ _PREVIOUS_ROUTES = {
 }
 _FIRST_PARTY_PRECISION = ('unknown', 'fp8', 'fp16', 'bf16', 'fp32')
 MODEL_CHOICES = {
-    MODEL: ModelChoice('DeepSeek V4.1 Flash 1017', WIRE_MODEL, DEFAULT_PROVIDERS, ('fp8',),
-                       MAX_PRICE['prompt'], MAX_PRICE['completion'],
-                       origin='DeepSeek, China', note='The cheapest and the fastest.'),
+    # ZDR endpoints screened 2026-12-15. Inferact does not publish its precision.
+    MODEL: ModelChoice('DeepSeek V4.1 Flash 1214', MODEL,
+                       ('relace/fp4', 'inferact-vllm', 'cohere/fp8', 'morph/fp8'),
+                       ('fp4', 'unknown', 'fp8'), '0.10', '0.50', automatic_routing=True,
+                       origin='DeepSeek, China', note='Fast and inexpensive.'),
     _MISTRAL: ModelChoice('Mistral Large 4', _MISTRAL, ('mistral/zdr',), _FIRST_PARTY_PRECISION,
                           '0.70', '2.10', output_tokens=262_144, reasoning_efforts=('low', 'high'),
                           origin='Mistral AI, France', note='Poor results at present: use with caution.', caution=True),
     _ERGO: ModelChoice('Amazon Ergo 1.0', _ERGO, ('amazon-bedrock/global', 'amazon-bedrock/us'),
                        _FIRST_PARTY_PRECISION, '1.10', '3.30', output_tokens=131_072, context_tokens=1_048_568,
                        image_support=False, reasoning_efforts=('low', 'high', 'max'), provider_sampling=True,
-                       origin='Amazon, United States', note='The newest. Does not read images.'),
+                       origin='Amazon, United States', note='Does not read images.'),
     # OpenRouter ZDR endpoints checked 2026-12-08. Kimi uses native MXFP4 weights.
     # Fireworks reports no precision. Parameter support is filtered per request.
     _KIMI: ModelChoice('Kimi K3.1 Pro', _KIMI,
@@ -80,8 +76,16 @@ MODEL_CHOICES = {
                         'wafer/mxfp4', 'primalabs/mxfp4', 'pareto-inference/mxfp4', 'modal/mxfp4',
                         'baseten/fp8', 'doubleword/mxfp4'),
                        ('fp8', 'bf16', 'mxfp4', 'unknown'), '2', '10', automatic_routing=True,
-                       reasoning_efforts=('low', 'high', 'max'),
+                       reasoning_efforts=('low', 'high', 'max'), quick_route_effort='low',
                        origin='Moonshot AI, China', note='The most capable, and the most expensive.'),
+}
+
+
+# Saved work keeps its original model ID, wire name, provider order and price caps.
+SUPPORTED_MODELS = {
+    **MODEL_CHOICES,
+    LEGACY_MODEL: ModelChoice('DeepSeek V4.1 Flash 1017', 'deepseek/deepseek-v4.1-flash-1017',
+                              ('cohere', 'deepinfra', 'crusoe', 'parasail', 'coreweave'), ('fp8',), '0.30', '1.20'),
 }
 
 
@@ -131,15 +135,15 @@ def _error_fields(value):
 
 def routing(model=MODEL):
     """Build a fresh policy. The legacy environment override configures the DeepSeek route."""
-    choice = MODEL_CHOICES.get(model)
+    choice = SUPPORTED_MODELS.get(model)
     if choice is None:
         raise AgentError('This model has no configured OpenRouter route')
-    raw = os.environ.get('SH_OPENROUTER_PROVIDERS', '') if model == MODEL else ''
-    providers = [item.strip() for item in raw.split(',') if item.strip()] if raw.strip() else list(choice.providers)
+    raw = os.environ.get('SH_OPENROUTER_PROVIDERS', '').strip() if model in (MODEL, LEGACY_MODEL) else ''
+    providers = [item.strip() for item in raw.split(',') if item.strip()] if raw else list(choice.providers)
     if not 1 <= len(providers) <= 16 or any(not _SLUG.match(item) for item in providers):
         raise AgentError('SH_OPENROUTER_PROVIDERS must list 1 to 16 OpenRouter provider slugs, such as deepinfra,cohere')
     return _provider_policy(providers, choice.quantizations, choice.input_price, choice.output_price,
-                            automatic=choice.automatic_routing)
+                            automatic=choice.automatic_routing and not raw)
 
 
 def _provider_policy(providers, quantizations, input_price, output_price, *, automatic=False):
@@ -162,12 +166,13 @@ class OpenRouter(DeepInfra):
     public_routes = ('/api/v1/models',)
     tokenize_path = None
     key_file_env, key_env, loopback_env = 'OPENROUTER_API_KEY_FILE', 'OPENROUTER_API_KEY', 'OPENROUTER_ALLOW_LOOPBACK'
-    model_ids = {key: choice.wire_id for key, choice in MODEL_CHOICES.items()}
+    default_model = MODEL
+    model_ids = {key: choice.wire_id for key, choice in SUPPORTED_MODELS.items()}
     tolerate_repeated_finish = True
 
     @staticmethod
     def model_capacity(model):
-        choice = MODEL_CHOICES.get(model)
+        choice = SUPPORTED_MODELS.get(model)
         if choice is None:
             raise AgentError('This model has no configured OpenRouter route')
         return choice.context_tokens, choice.output_tokens
@@ -180,8 +185,12 @@ class OpenRouter(DeepInfra):
         return _provider_policy(*previous) if previous else None
 
     def always_reasons(self, model):
-        choice = MODEL_CHOICES.get(model)
+        choice = SUPPORTED_MODELS.get(model)
         return choice is not None and 'none' not in choice.reasoning_efforts
+
+    def quick_route_effort(self, model):
+        choice = SUPPORTED_MODELS.get(model)
+        return choice.quick_route_effort if choice else None
 
     def wire_output_cap(self, payload, cap):
         """The cap _payload sends for this call (call_policy.wire_output_cap)."""
@@ -226,7 +235,7 @@ class OpenRouter(DeepInfra):
         data.pop('stream_options', None)  # deprecated on OpenRouter; usage is requested below
         data['usage'] = {'include': True}
         data['service_tier'] = 'default'
-        choice = MODEL_CHOICES[payload['model']]
+        choice = SUPPORTED_MODELS[payload['model']]
         data['provider'] = (self.previous_routing_for(payload['model']) if payload.get('_sh_previous_routing')
                             else self.routing_for(payload['model']))
         if not data['provider']:
@@ -242,6 +251,8 @@ class OpenRouter(DeepInfra):
             # 65,536, and cut the answer in half of the calls at 1,024. The guards of every reasoning call
             # apply: repetition, stalls, time and the job's allowance.
             room = choice.context_tokens - self._byte_bound(payload, data) - CONTEXT_MARGIN
+            if room < choice.output_tokens and not getattr(self, 'image_refs', None):
+                room = choice.context_tokens - self._estimated_prompt(payload, data) - CONTEXT_MARGIN
             data['max_tokens'] = max(data['max_tokens'], min(choice.output_tokens, room))
         if '_sh_output_limit' in payload:
             data['max_tokens'] = min(data['max_tokens'], payload['_sh_output_limit'])
@@ -285,7 +296,7 @@ class OpenRouter(DeepInfra):
         if code in {403, 404}:
             if _mentions(signals, _UNSERVABLE):
                 return 'fatal', _ROUTING_HINT, False
-            if source or _credit_limit(signals):
+            if _credit_limit(value):
                 return 'fatal', 'Check the OpenRouter credit balance and the key\'s credit limit.', False
             return 'fatal', HINTS[code], False
         if code == 402:
@@ -303,7 +314,7 @@ class OpenRouter(DeepInfra):
             if category != 'unknown':
                 return category, hint, False
         if code == 429:
-            if _credit_limit(signals):
+            if _credit_limit(value):
                 return 'rate_limit', 'Check the provider credit balance and spending limit.', False
             if _mentions(signals, _BUSY):
                 return 'rate_limit', 'The model is temporarily at capacity.', True
@@ -318,7 +329,7 @@ class OpenRouter(DeepInfra):
         signals = _provider_signals(detail)
         if _mentions(signals, _UNSERVABLE):
             return 'invalid_request', _ROUTING_HINT
-        if _credit_limit(signals):
+        if _credit_limit(detail):
             return 'quota', 'OpenRouter reported a credit or spending limit during generation.'
         if code is not None and 400 <= code < 500 and code not in _BUSY_CODES:
             return _generation_failure({'code': code}, self.display)
