@@ -8,7 +8,10 @@ import re
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
-from .assistant_budget import BudgetClient
+from .assistant_budget import AssistantBudget, BudgetClient
+from .backends import RepetitionLoop, ToolStreamError
+from .call_policy import CallContextError
+from .deepinfra import DeepInfraGenerationError, rejected_before_inference
 from .orchestrator import Orchestrator
 from .web import INPUT_KINDS
 from .source_tasks import excluded_url, excludes_outside
@@ -83,7 +86,7 @@ def same_turn_leads(state):
     runs.extend(state.get('web_lookups', {}).values())
     attempted, discovered = {}, {}
     for run in runs:
-        if not run or run.get('status') != 'complete':
+        if not run or run.get('status') not in ('complete', 'failed'):
             continue
         calls = {}
         for msg in run['messages']:
@@ -412,6 +415,12 @@ class WebResearch(Orchestrator):
         if name in PAGE_TOOLS and (not isinstance(args.get('page_id'), str) or args['page_id'] not in pages):
             return {'error': 'Open this page in this request before reading it.'}
         row = super()._execute(pending, emit_tool)
+        error = row.get('error')
+        if (name == 'open_url' and isinstance(error, dict)
+                and error.get('code') in ('retrieval_failed', 'retrieval_timeout', 'rate_limited')):
+            hint = ('Check the opened pages with read_page or search_page first. ' if pages else '')
+            row = {**row, 'next_action': hint + 'Try a different source or access method if needed. '
+                   'Avoid equivalent requests that repeat this failure.'}
         if name in ('open_url', 'read_page', 'search_page') and row.get('source_url') and row.get('page_id'):
             page = row['page_id']
             number = list(pages).index(page) + 1 if page in pages else len(pages) + 1
@@ -496,6 +505,7 @@ class WebResearch(Orchestrator):
             intro = f'Coverage: {dates}.' if dates else f'Public sources checked as of {self.as_of} (UTC).'
             return {'role': 'assistant', 'content': intro + '\n\n' + '\n\n'.join(kept) +
                     '\n\nI could verify only the items above from the pages consulted.'}, ''
+        self.state['web_sources_only'] = True
         answer = 'I could not verify the requested information from the public sources available for this search.'
         if errors:
             answer += '\n\n' + errors[-1]
@@ -515,11 +525,25 @@ def run_public_web(agent, request, *, as_of, broad, state, save, emit, previous_
     if previous_topic:
         request = json.dumps({'current_public_question': request, 'previous_public_topic': previous_topic},
                              ensure_ascii=False)
-    result = runner.run(request, state=state)
+    try:
+        result = runner.run(request, state=state)
+    except (DeepInfraGenerationError, ToolStreamError, RepetitionLoop, AssistantBudget, CallContextError) as exc:
+        # Keep a resumable interruption open. On terminal generation failure, preserve only
+        # completed reads. A failed checkpoint is replayable without another provider call.
+        if isinstance(exc, DeepInfraGenerationError) and (exc.retryable or rejected_before_inference(exc)):
+            raise
+        if not runner.state or not runner._sources()[0]:
+            raise
+        result = runner._finish('failed', 'The web report could not be completed. Pages were opened, '
+                                'but their relevance and coverage still need checking.', str(exc))
     if broad:
         agent.history = runner.conversation_history()  # Native child answer trails include the public source reads.
     pages, _, _ = runner._sources()
+    answer = result['answer']
     complete = result['status'] == 'complete' and not runner.state.get('web_incomplete')
-    return {'answer': result['answer'], 'status': 'complete' if complete else 'incomplete',
-            'warnings': result['warnings'],
+    sources_only = result['status'] != 'complete' or not answer.strip() or runner.state.get('web_sources_only')
+    if not answer.strip():
+        answer, complete = 'The web search ended without a verified report.', False
+    return {'answer': answer, 'status': 'complete' if complete else 'incomplete',
+            'warnings': result['warnings'], **({'web_sources_only': True} if sources_only else {}),
             'web_sources': [{k: v for k, v in page.items() if k != 'resource_links'} for page in pages.values()]}

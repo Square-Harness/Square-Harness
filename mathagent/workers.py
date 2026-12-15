@@ -102,7 +102,8 @@ def _save_answer(root, chat_id, child, result, agent, ident):
                   created=_now(), warnings=result.get('warnings', []),
                   experiments=list(dict.fromkeys(experiments)), checks=checks, trail=trail,
                   launch_project=(child['context'].get('project_snapshot') or {}).get('id'),
-                  result_fields={k: result[k] for k in ('source_excerpt', 'source_coverage', 'shown_files', 'recorded_measurements', 'experiments', 'web_sources')
+                  result_fields={k: result[k] for k in ('source_excerpt', 'source_coverage', 'shown_files', 'recorded_measurements',
+                                                        'experiments', 'web_sources', 'web_sources_only')
                                  if k in result})
     data = _bytes(json.dumps(record, ensure_ascii=False, allow_nan=False))
     _atomic_write(_answer_path(root, chat_id, ident, create=True), data)

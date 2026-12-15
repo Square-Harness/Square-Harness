@@ -3413,6 +3413,13 @@ requests and messages are byte-for-byte those of the single-provider version. `s
 picks the profile and key file (`.local/<provider>/credential`); the runtime folder stays `.local/deepinfra`. Tests:
 `tests/test_openrouter.py` (loopback `FakeOpenRouter` shaped like the measured stream).
 
+The shared SSE parser assembles tool-call fragments by index under the
+request's output allowance and the 4 MiB batch limit. Check contiguous
+indices, distinct IDs, names and arguments before returning a batch. A
+length stop supplies no executable calls. Keep static protocol diagnostics
+through the hosted transport. The controller checks permissions and remaining
+actions separately for each proposed tool.
+
 ### DeepInfra profile
 
 `--api-profile deepinfra` defaults to the hosted DS4.1 Flash 1017 checkpoint. The

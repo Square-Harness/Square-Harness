@@ -4010,6 +4010,8 @@ class Hub:
                          'mode': record.get('skill'), 'text': text, 'evidence_ready': runs.evidence_ready(record),
                          'outcome': (record.get('result') or {}).get('outcome') or saved.get('status') or 'finished'}
                 if web and saved.get('web_sources'):
+                    if saved.get('web_sources_only') or not text:
+                        found['web_sources_only'] = True
                     found.update(status=saved.get('status'), web_sources=saved['web_sources'],
                                  text=text or 'The web worker returned source records without a written summary.')
                 if record.get('skill') == 'prove':
