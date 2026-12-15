@@ -20,9 +20,9 @@
   document's own, placed by the writer, never redrawn. The plan says what each drawn thing is (a sample path of
   the process, the graph of a function of the paper), and each worker gets the text of its frame or block, so that
   a Brownian path is not drawn as a billiard. Before, the writer drew every picture
-  itself in the same call as the text. A drawing that could not be made shows as a framed box with its name. The
-  slides and the poster load the TikZ libraries their drawings may use (a library loaded inside one frame was lost
-  to the next frame).
+  itself in the same call as the text. A drawing that could not be made, or that does not compile, shows as a
+  framed box with its name. The slides and the poster load the TikZ libraries their drawings may use (a library
+  loaded inside one frame was lost to the next frame).
 - Use DeepSeek V4.1 Flash 1214 for new OpenRouter selections with automatic
   provider routing. Keep the original checkpoint for paused 1017 jobs.
 - Use evidence assigned for comparison and attributed secondary reviews

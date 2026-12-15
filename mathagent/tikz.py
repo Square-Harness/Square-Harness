@@ -7,7 +7,8 @@ The worker is the Document worker with its own instructions (skills/tikz/SKILL.m
 standalone file as its answer, the harness compiles it (LaTeX errors are repaired as a document's are) and saves the
 .tex and its PDF where the conversation's uploads go. The skill runs when the user selects it, and for each drawing
 that the design of a talk or the plan of a poster specifies: the controller starts those beside the write-up of the
-slides or the poster (Orchestrator._plan_drawings), and the write-up pastes each drawing where it belongs.
+slides or the poster (Orchestrator._plan_drawings), and the write-up pastes each drawing where it belongs (a
+drawing that does not compile leaves a framed placeholder there).
 
 The model never sees the compiled figure: a figure that compiles but looks wrong is corrected by the user's next
 message (tests on a separate description call and on a review of the rendered figure did not improve the figures).

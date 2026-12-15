@@ -3006,8 +3006,9 @@ the worker sets to `_ChatWorkerHost.drawings`: the drawings' runs, found by
 their child, until each has ended; pause or stop interrupts the wait), then
 pastes the body of each drawing's saved file (`tikz.picture`, from its
 revision record) in place of its `\drawing{id}`, once, in the state's body.
-A drawing that was not made keeps `\drawing{id}`, which `MISSING_DRAWING`
-draws as a framed box with its id, and fails gate G4; a drawing made and not
+A drawing that was not made, or that does not compile (its revision record
+has no PDF), keeps `\drawing{id}`, which `MISSING_DRAWING` draws as a framed
+box with its id, and fails gate G4; a drawing made and not
 placed is reported (`_drawing_notes`). Both presentations load
 `tikz.DRAWING_PACKAGES` in their preamble and their drawings load nothing: a
 frame is a group, and a library loaded inside one frame is lost to the next.

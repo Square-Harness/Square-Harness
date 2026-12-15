@@ -1454,10 +1454,12 @@ def _publish_document(root, host, child, record, state_lock, save):
     saved = outputs['document'] + (' and ' + outputs['pdf'] if 'pdf' in outputs else '')
     outcome = 'Saved ' + saved + '.' + (' ' + warnings[-1] if warnings else '')
     if talk_step(child.get('action')) == TALK_DRAW:
-        answer = (f'The drawing {child["action"]["talk"]["id"]} is saved as {saved} ({lines} lines of TikZ), and the '
-                  f'write-up started with it pastes it into the {talk_kind(child["action"])}. The user sees it on its '
-                  'card. ' + ' '.join(warnings) + ' The reply is about the write-up: do not describe this drawing. What '
-                  'it contains:\n' + tikz.outline(text))
+        placed = (f'and the write-up started with it pastes it into the {talk_kind(child["action"])}'
+                  if 'pdf' in outputs else
+                  'and it does not compile, so the write-up started with it puts a framed placeholder in its place')
+        answer = (f'The drawing {child["action"]["talk"]["id"]} is saved as {saved} ({lines} lines of TikZ), {placed}. '
+                  'The user sees it on its card. ' + ' '.join(warnings) + ' The reply is about the write-up: do not '
+                  'describe this drawing. What it contains:\n' + tikz.outline(text))
     elif (child.get('action') or {}).get('mode') == 'tikz':
         answer = (f'The figure is saved as {saved} ({lines} lines of TikZ). The user sees it with this result and can '
                   'open it. ' + ' '.join(warnings) + ' Reply in one or two sentences: what the figure shows and where '

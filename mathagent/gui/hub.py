@@ -141,8 +141,9 @@ class _ChatWorkerHost:
     def drawings(self, children):
         """The drawings that tikz runs made beside a write-up (Orchestrator._plan_drawings), by the id of the child that
         drew each: {child: {'text': the drawing's file}}, or {child: {'error': why it was not made}} for a run that
-        ended without its file and for a child that has no run. Waits while any of them is open (queued, running or
-        paused), on its run's end, until this worker is paused or stopped (KeyboardInterrupt)."""
+        ended without its file, for a drawing that does not compile (its PDF was never made: pasted, it would stop the
+        presentation from compiling) and for a child that has no run. Waits while any of them is open (queued, running
+        or paused), on its run's end, until this worker is paused or stopped (KeyboardInterrupt)."""
         children = set(children)
         while True:
             chat = store.load_chat(self.root, self.chat_id)
@@ -168,9 +169,15 @@ class _ChatWorkerHost:
             if record is None:
                 received[child] = {'error': 'The drawing was not started.'}
             elif record.get('state') == 'finished' and value.get('document'):
-                data = revisions.blob(self.root, self.chat_id, str(uuid.UUID(child.removeprefix('child_'))), 'after')
-                received[child] = ({'text': data.decode('utf-8')} if data is not None
-                                   else {'error': 'The saved drawing could not be read.'})
+                version = str(uuid.UUID(child.removeprefix('child_')))
+                data = revisions.blob(self.root, self.chat_id, version, 'after')
+                if data is None:
+                    received[child] = {'error': 'The saved drawing could not be read.'}
+                elif revisions.blob(self.root, self.chat_id, version, 'after.pdf') is None:
+                    received[child] = {'error': (record.get('result') or {}).get('outcome')
+                                       or 'The drawing does not compile.'}
+                else:
+                    received[child] = {'text': data.decode('utf-8')}
             else:
                 received[child] = {'error': (record.get('result') or {}).get('outcome') or f'Its run {record["state"]}.'}
         return received

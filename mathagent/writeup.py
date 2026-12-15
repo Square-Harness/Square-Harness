@@ -1369,9 +1369,11 @@ PLACE_DRAWING = {
     'poster': 'write \\posterdrawing{\\drawing{its identifier}}, or \\posterdrawing[0.6]{\\drawing{its identifier}} '
               'for one that should take 0.6 of the width (each drawing is made at the size of a figure in a paper, '
               'and \\posterdrawing scales it to its place)'}
-# A drawing that its worker did not make keeps its place: a framed box with its identifier, so that the gap shows.
-MISSING_DRAWING = ('% A drawing that was not made: a framed box with its identifier.\n'
-                   '\\providecommand{\\drawing}[1]{\\fbox{\\parbox[c][3em][c]{.4\\linewidth}{\\centering\\ttfamily #1}}}')
+# A drawing that its worker did not make, or that does not compile, keeps its place: a framed box with its
+# identifier, so that the gap shows. Its size is a figure's, in em: a poster sets a drawing in a paper's type within
+# its wide column and then scales it, so a box as wide as the line would come out as a flat strip.
+MISSING_DRAWING = ('% A drawing that was not made, or that does not compile: a framed box with its identifier.\n'
+                   '\\providecommand{\\drawing}[1]{\\fbox{\\parbox[c][6em][c]{12em}{\\centering\\ttfamily #1}}}')
 
 
 def planned_drawings(drawings, kind):
@@ -5955,9 +5957,9 @@ class WriteupRunner(ResearchRunner):
 
     def _paste_drawings(self):
         """The drawings that @tikz workers made beside this write-up (start's `drawings`), each pasted in place of the
-        \\drawing{id} the writer wrote for it. The first assembly waits for them; a drawing that was not made keeps
-        its \\drawing{id}, which MISSING_DRAWING frames, and both it and a drawing the writer did not place are
-        reported (_points_to_check)."""
+        \\drawing{id} the writer wrote for it. The first assembly waits for them; a drawing that was not made, or that
+        does not compile, keeps its \\drawing{id}, which MISSING_DRAWING frames, and both it and a drawing the writer
+        did not place are reported (_points_to_check)."""
         drawings = self.state.get('drawings') or []
         waiting = [d for d in drawings if 'code' not in d and 'missing' not in d]
         if waiting:
@@ -6461,13 +6463,14 @@ class WriteupRunner(ResearchRunner):
         return todo_comments(body), points + self._finding_points()
 
     def _drawing_notes(self, body):
-        """What the author must know of the drawings made beside this write-up: those not made (a framed placeholder
-        in the PDF), and those made but not placed by the writer (saved as their own files only)."""
+        """What the author must know of the drawings made beside this write-up: those not made or that do not
+        compile (a framed placeholder in the PDF), and those made but not placed by the writer (saved as their own
+        files only)."""
         text, notes = _uncommented(body), []
         for drawing in self.state.get('drawings') or []:
             if 'missing' in drawing and '\\drawing{' + drawing['id'] + '}' in text:
-                notes.append(f'Drawing {drawing["id"]} ({drawing["draw"]}) was not made, and a placeholder holds its place: '
-                             + drawing['missing'])
+                notes.append(f'Drawing {drawing["id"]} ({drawing["draw"]}) is not in the document, and a placeholder '
+                             'holds its place: ' + drawing['missing'])
             elif 'code' in drawing and not drawing.get('placed'):
                 notes.append(f'Drawing {drawing["id"]} ({drawing["draw"]}) was made, saved as its own file, and not '
                              'placed in the text.')
