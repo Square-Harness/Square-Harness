@@ -220,8 +220,51 @@ def project_update(h, body, id):
 
 @route('GET', '/api/feedback/config')
 def feedback_config(h, body):
-    from . import feedback
-    return feedback.config()
+    from . import feedback, feedback_events
+    result = feedback.config()
+    # Thumbs and the survey need a Slack bot: their data is read back from its messages.
+    result['ratings'] = result['delivery_mode'] == 'slack_files'
+    result['reasons'] = feedback_events.reasons()  # The form's "An answer" works on any installation.
+    result['tags'] = feedback_events.tags()
+    if result['ratings']:
+        try:
+            result['survey'] = feedback_events.survey_schedule()
+        except ValueError:  # A malformed schedule turns the survey off; the rest of feedback still works.
+            result['survey'] = None
+    return result
+
+
+def _feedback_metadata(h):
+    hub = h.server.hub
+    metadata = {'version': VERSION, 'build': build_id(),
+                'api_profile': getattr(hub.args, 'api_profile', 'default'),
+                'service_tier': (os.environ.get('SH_DEEPINFRA_SERVICE_TIER', 'standard')
+                                 if getattr(hub.args, 'api_profile', 'default') == 'deepinfra' else 'standard')}
+    # Hosted gateways overwrite this header with the verified Access identity.
+    # A local backend is a single trusted workspace and has no account identity.
+    email = h.headers.get('X-SH-User-Email', '')
+    if email and re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+', email) and len(email) <= 254:
+        metadata['reporter_email'] = email
+    return metadata
+
+
+@route('POST', '/api/feedback/answer')
+def feedback_answer(h, body):
+    """Which answer the form's thumb rates (the last one when none is given) and the reasons its turn allows."""
+    from . import feedback_events
+    return feedback_events.answer_context(h.server.hub.root, body.get('chat_id'), body.get('answer'))
+
+
+@route('POST', '/api/feedback/ratings')
+def feedback_ratings(h, body):
+    from . import feedback_events
+    return {'ratings': feedback_events.saved_ratings(h.server.hub.root, body.get('chat_id'))}
+
+
+@route('POST', '/api/feedback/event')
+def feedback_event(h, body):
+    from . import feedback_events
+    return feedback_events.record(h.server.hub.root, body, _feedback_metadata(h), (h.server.token,))
 
 
 @route('POST', '/api/feedback/preview')
@@ -242,17 +285,7 @@ def feedback_export(h, body):
 @route('POST', '/api/feedback', body_limit=16 * 1024 * 1024)
 def feedback_submit(h, body):
     from . import feedback
-    hub = h.server.hub
-    metadata = {'version': VERSION, 'build': build_id(),
-                'api_profile': getattr(hub.args, 'api_profile', 'default'),
-                'service_tier': (os.environ.get('SH_DEEPINFRA_SERVICE_TIER', 'standard')
-                                 if getattr(hub.args, 'api_profile', 'default') == 'deepinfra' else 'standard')}
-    # Hosted gateways overwrite this header with the verified Access identity.
-    # A local backend is a single trusted workspace and has no account identity.
-    email = h.headers.get('X-SH-User-Email', '')
-    if email and re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+', email) and len(email) <= 254:
-        metadata['reporter_email'] = email
-    return feedback.save(hub.root, body, metadata, (h.server.token,))
+    return feedback.save(h.server.hub.root, body, _feedback_metadata(h), (h.server.token,))
 
 
 @route('GET', '/api/feedback/' + UUID + '/archive')

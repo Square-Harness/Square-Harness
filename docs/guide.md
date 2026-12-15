@@ -533,8 +533,27 @@ conversation menu always takes precedence. Request a further critique or review 
 explicit `@` skill. Saved reviews and Proof's solver/reviewer cycle remain
 available.
 
+When feedback goes to Slack, each final answer has a thumb up and a thumb down
+beside **Copy**. A click is sent at once; a small panel then offers reasons
+(such as *Too long*, *Wrong / incorrect math*, or *Doesn't compile* when the turn
+wrote a LaTeX file), a comment, and **Include this question and answer**,
+checked by default: it adds the text of the question and of the rated answer,
+with credentials redacted, but not the whole conversation. *Other* asks for a
+comment, and **Tell us more** opens the full form with these choices. Clicking
+the other thumb records a new rating. Your last rating of each answer is shown
+again when you reopen the conversation. Now and then, after a new answer, a line
+above the message box asks **How is Square Harness doing?** (Bad, Okay, Good);
+it never appears while the conversation is working or while you type, and ✕
+sends nothing. After **Bad**, **Tell us more** opens the full form with a thumb
+down on the last answer.
+
 The small **Feedback** button stays visible in the work area's upper-right
-corner, including when the sidebar is hidden. It accepts a bug report,
+corner, including when the sidebar is hidden. One page shows everything:
+what the feedback is about (*An answer from the model*, *Something is broken* in
+the interface, *A mathematical issue*, *An idea*, *Something else*), the details that topic needs (for an
+answer: a thumb, reasons and an optional comment; for a bug, a mathematical issue
+or an idea: kinds to tick, such as *Gap in a proof* or *New feature*, and a description), then
+screenshots and the conversation's trace. It accepts a bug report,
 suggestion or a problem with a mathematical answer. You can paste or attach up to
 three screenshots. On browsers
 that support screen capture, **Take screenshot** temporarily hides the form:
