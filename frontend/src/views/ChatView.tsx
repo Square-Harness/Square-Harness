@@ -25,6 +25,7 @@ import { chatNow, keptChat } from '../chatAhead'
 import { adoptChat, BELOW_OUT, ghostOut, glide, HERO_OUT, reducedMotion, rememberField, RISE, RISE_TIME, takeField, takeRise } from '../pageMotion'
 import { Inline, Markdown, MathMacrosProvider, StreamingMarkdown } from '../components/Markdown'
 import { MemoryNotice } from '../components/Memory'
+import { RateAnswer, SurveyBanner } from '../components/AnswerFeedback'
 import { proofLook, researchLook, Square, type Variant } from '../components/Square'
 import { useDropTarget } from '../drop'
 import { recentMessages, rememberMessage, useRecall } from '../recall'
@@ -660,6 +661,9 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     try { await api.stopInvestigation(id, data?.investigation?.id) } catch (reason) { setSendError((reason as Error).message) } finally { setResuming(false) }
   }
   const transcript = data?.transcript || []
+  // The final answers (transcript indices), for the survey's schedule.
+  const finalAnswers = useMemo(() => transcript.flatMap((item, index) =>
+    item.role === 'assistant' && !item.tool_calls?.length && item.content?.trim() ? [index] : []), [transcript])
   // The chain of the Assistant's reply being written, and the messages sent meanwhile that wait for theirs.
   const liveChain = conversation?.step?.live ? conversation.step.chain : null
   const queued = useMemo(() => free ? queuedMessages(transcript, liveChain) : [], [free, transcript, liveChain])
@@ -796,6 +800,8 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
         </div>}
       </div>
       <form key="composer" className="composer" ref={composer} onSubmit={submit}>
+        {id && <SurveyBanner key={'survey-' + id} chatId={id} answers={finalAnswers}
+          busy={ours || !!own || !!routing || sending || !!draft.trim()} />}
         {missingProject && <p className="warning-note composer-notice" role="status">The project this address names is not in this workspace.</p>}
         {deletedNotice && !id && <p className="warning-note composer-notice" role="status">
           The conversation you had open was deleted{draft.trim() || attachments.length ? '. Your unsent message is kept here, in a new conversation.' : '.'}
@@ -1249,6 +1255,7 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
             <ProofOffer onStart={() => onOffer(item.run!)} />}
           {final && item.content && <div className="message-actions">
             <CopyButton label="Copy" title="Copy this answer as Markdown, with its LaTeX source" text={item.content} />
+            <RateAnswer chatId={chatId} index={index} />
           </div>}
           {final && item.stats?.done_reason === 'length' && (
             <span className="message-time">The answer reached its length limit.</span>

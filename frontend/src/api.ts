@@ -104,9 +104,26 @@ export type Project = {
   updated_at: string
 }
 
-export type FeedbackCategory = 'bug' | 'suggestion' | 'math'
+export type FeedbackCategory = 'answer' | 'bug' | 'math' | 'suggestion' | 'other'
 export type FeedbackImage = { name: string; mime: string; data: string }
-export type FeedbackConfig = { enabled: boolean; delivery_configured: boolean; delivery_mode?: 'slack_files' | 'webhook' | 'saved'; max_images: number; max_image_bytes: number }
+export type FeedbackConfig = { enabled: boolean; delivery_configured: boolean; delivery_mode?: 'slack_files' | 'webhook' | 'saved'; max_images: number; max_image_bytes: number
+  max_description_chars?: number
+  /** Thumbs and the survey: on only with a Slack bot, which keeps their data. */
+  ratings?: boolean; reasons?: Record<Thumb, FeedbackReason[]>; survey?: SurveySchedule | null
+  /** Kinds of bug and of idea the form offers, by topic. */
+  tags?: Partial<Record<FeedbackCategory, FeedbackReason[]>> }
+export type Thumb = 'up' | 'down'
+/** `needs`: the output the rated turn must have made for the reason to be offered (decided by the server). */
+export type FeedbackReason = { id: string; label: string; needs?: 'tex' | 'code' | 'figure' | 'file' }
+export type SurveySchedule = { early_answers: number; early_chance: number; later_chance: number; shown_divisor: number }
+/** The last thumb given to an answer (`event`: the thumb event a Send may complete; null when sent with a report). */
+export type SavedRating = { value: Thumb; reasons: string[]; comment: string; event: string | null }
+/** What the full form opens with: the survey's Bad, or a thumb's "Tell us more". */
+export type FeedbackPrefill = { thumb?: Thumb; reasons?: string[]; comment?: string; answer?: number }
+export type FeedbackEvent = { type: 'rating' | 'survey'; chat_id: string | null; answer?: number | null; value: string; reasons?: string[]
+  comment?: string; include_answer?: boolean; event?: string; trigger?: 'answer' | 'survey' | 'form' }
+export type FeedbackEventResult = { id: string; status: 'delivered' | 'saved'; context: string[] | null; delivery_error?: string }
+export type FeedbackRating = { chat_id: string; answer: number | null; value: Thumb; reasons: string[] }
 export type FeedbackPreview = { files: { name: string; size: number }[]; size: number; omissions?: { name: string; reason: string }[]; scope?: string; redacted?: boolean }
 export type FeedbackResult = { id: string; status: 'delivered' | 'saved'; delivery_error?: string; archive_url: string }
 export type FileUpload = { path: string; upload_id?: string; size?: number; image?: ImageRef; note?: string }
@@ -1240,7 +1257,10 @@ export const api = {
   feedbackConfig: () => get<FeedbackConfig>('/api/feedback/config'),
   previewFeedbackTrace: (chat_id: string) => post<FeedbackPreview>('/api/feedback/preview', { chat_id }),
   exportFeedbackTrace: (chat_id: string) => zip('/api/feedback/export', { chat_id }),
-  sendFeedback: (value: { category: FeedbackCategory; description: string; chat_id: string | null; include_trace: boolean; images: FeedbackImage[] }) =>
+  feedbackAnswer: (chat_id: string, answer?: number) => post<{ answer: number | null; context: string[] }>('/api/feedback/answer', { chat_id, answer }),
+  feedbackRatings: (chat_id: string) => post<{ ratings: Record<string, SavedRating> }>('/api/feedback/ratings', { chat_id }),
+  feedbackEvent: (value: FeedbackEvent) => post<FeedbackEventResult>('/api/feedback/event', value),
+  sendFeedback: (value: { category: FeedbackCategory; description: string; chat_id: string | null; include_trace: boolean; images: FeedbackImage[]; rating?: FeedbackRating; tags?: string[] }) =>
     post<FeedbackResult>('/api/feedback', { ...value, chat_id: value.include_trace ? value.chat_id : null }),
   feedbackArchiveUrl: (id: string) => `/api/feedback/${encodeURIComponent(id)}/archive`,
 }

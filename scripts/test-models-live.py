@@ -77,7 +77,8 @@ class Server:
             port = probe.getsockname()[1]
         environment = {key: value for key, value in os.environ.items()
                        if key not in ('SQUARE_OPENAI_THINKING_FRACTION', 'SQUARE_OPENAI_STRUCTURED_THINKING_FRACTION',
-                                      'SH_FEEDBACK_WEBHOOK_FILE', 'SH_FEEDBACK_SLACK_TOKEN_FILE', 'SH_FEEDBACK_SLACK_CHANNEL')}
+                                      'SH_FEEDBACK_WEBHOOK_FILE', 'SH_FEEDBACK_SLACK_TOKEN_FILE', 'SH_FEEDBACK_SLACK_CHANNEL',
+                                      'SH_FEEDBACK_SLACK_SIGNALS_CHANNEL')}
         environment['PYTHONPATH'] = str(ROOT)
         self.log = open(log, 'w')
         self.process = subprocess.Popen(

@@ -252,6 +252,24 @@
 .feedback-omissions p { margin-bottom: 3px; }
 .feedback-omissions ul { margin-top: 0; padding-left: 18px; overflow-wrap: anywhere; }
 .feedback-result h3 { margin-top: 0; }
+/* The full form: one page that unfolds (what it is about, its details, then screenshots and trace). */
+.feedback-heading { margin: 0 0 12px; font: var(--ui); font-size: 17px; font-weight: 700; }
+.feedback-topics { display: flex; flex-wrap: wrap; gap: 6px; }
+.feedback-section { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+.feedback-topic { min-height: 30px; padding: 0 12px; border: 1px solid var(--line); border-radius: 15px; background: var(--sheet);
+  color: var(--text-2); font: var(--ui); font-size: 13px; cursor: pointer; }
+.feedback-topic:hover:not(:disabled), .feedback-topic-on { border-color: var(--ink); background: var(--ink-soft); color: var(--ink); }
+.feedback-topic-on { font-weight: 700; }
+.feedback-topic:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.feedback-topic:disabled { cursor: default; opacity: 0.55; }
+.feedback-topic-hint { margin: 6px 0 0; }
+.feedback-thumbs { display: flex; gap: 8px; margin-bottom: 14px; }
+.feedback-thumb { display: inline-flex; align-items: center; gap: 7px; }
+/* Chosen: filled with the ink, as a primary button (the plain .btn rule comes later in this file). */
+.feedback-dialog .feedback-thumb.feedback-thumb-on { border-color: var(--ink); background: var(--ink); color: var(--on-ink); }
+.feedback-dialog .feedback-reasons { margin: 6px 0 14px; }
+.feedback-dialog .feedback-section textarea { min-height: 0; }
+.feedback-dialog .feedback-section .field { margin-bottom: 12px; }
 @media (max-width: 480px) {
   .feedback-images { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .project-notes { min-height: 220px; font-size: 17px; }

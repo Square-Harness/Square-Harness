@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Rate any final answer with a thumb up or down, with optional reasons,
+  a comment and the question and answer. An occasional survey asks how
+  Square Harness is doing, and the Feedback form can rate the last answer.
+  Each event reaches Slack with machine-readable metadata, optionally in a
+  separate signals channel; `scripts/feedback-pull.py` reads it back and
+  prints rates by model, worker, version and week.
 - Start sandboxed calculations needed for a requested result automatically.
   Keep proposals for optional follow-ups. A clear request to attempt an
   open problem can start Proof directly.
