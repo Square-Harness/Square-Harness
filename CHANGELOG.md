@@ -12,7 +12,8 @@
   result included. A poster is not sent to the paper review. For a poster about an
   attached paper (a PDF or a `.tex` file), the Assistant has the paper read first, shows the plan of the poster
   (title, main block, blocks and pictures) and writes it once you agree: **Yes, write the poster**, or an answer
-  in your own words.
+  in your own words. Posters do not all look alike: each takes one of nine templates (how the head and the blocks
+  are set) and one pair of colours.
 - **Drawings of slides and posters by the TikZ worker.** Once you accept the design of a talk or the plan of a
   poster, each drawing it specifies is made by a TikZ worker of its own (its own card and file), all at the same
   time as the write-up, which pastes each one where the design puts it. The figures of the document stay the

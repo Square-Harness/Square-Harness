@@ -1442,19 +1442,7 @@ SLIDES_CITATIONS = ('Do not use \\cite. Cite a work on the frame that uses it, b
 # Decks do not all look alike: each takes one pair of colours, one template and one tint for its blocks, drawn from
 # its job (beamer_look). The pairs are chosen to match and to read when projected: on white, a contrast of at least 7
 # for the accent and 4.9 for the alert colour (the WCAG ratio), the two of clearly different hues.
-BEAMER_PALETTES = (  # (name, accent, alert), as RGB
-    ('teal', (0, 98, 112), (196, 70, 16)), ('navy', (22, 72, 140), (190, 60, 24)),
-    ('burgundy', (130, 28, 52), (16, 100, 164)), ('forest', (22, 100, 62), (178, 36, 84)),
-    ('indigo', (72, 56, 150), (184, 80, 0)), ('slate', (48, 72, 96), (198, 60, 26)),
-    ('plum', (112, 44, 116), (0, 116, 122)), ('umber', (112, 66, 20), (20, 92, 168)),
-    ('petrol', (0, 84, 100), (200, 64, 48)), ('cobalt', (0, 71, 171), (196, 62, 0)),
-    ('midnight', (20, 40, 90), (190, 64, 10)), ('crimson', (150, 20, 40), (0, 104, 140)),
-    ('wine', (100, 20, 60), (0, 112, 110)), ('pine', (10, 84, 70), (188, 56, 40)),
-    ('olive', (84, 92, 20), (150, 40, 110)), ('moss', (60, 90, 40), (176, 46, 70)),
-    ('violet', (92, 40, 150), (176, 88, 0)), ('aubergine', (70, 30, 80), (0, 118, 100)),
-    ('graphite', (50, 50, 56), (200, 50, 40)), ('steel', (40, 84, 120), (190, 70, 20)),
-    ('rust', (140, 56, 16), (14, 96, 150)), ('chestnut', (120, 50, 36), (0, 106, 128)),
-    ('ocean', (0, 90, 140), (192, 66, 30)), ('magenta', (140, 20, 100), (0, 110, 90)))
+BEAMER_PALETTES = poster.PALETTES  # (name, accent, alert), as RGB, the same pairs as the posters'
 # The foot of a slide. Every foot ends its last line of text with "n / total": the look at the compiled slides reads
 # the number of a page's frame there (pdf_figures.frame_numbers).
 _FOOT_NUMBER = r'\insertframenumber\,/\,\inserttotalframenumber'

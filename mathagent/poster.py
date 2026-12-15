@@ -43,14 +43,20 @@ PICTURE_HEIGHT = 0.2  # the height a picture may take, as a share of the height 
 # body type of the poster (about the size of a block's heading), and no more.
 LABEL_GROWTH = 1.25
 # (name, accent, alert), as RGB: on white, a contrast of at least 7 for the accent and 4.9 for the alert colour.
+# The slides take the same pairs (writeup.BEAMER_PALETTES).
 PALETTES = (
     ('teal', (0, 98, 112), (196, 70, 16)), ('navy', (22, 72, 140), (190, 60, 24)),
     ('burgundy', (130, 28, 52), (16, 100, 164)), ('forest', (22, 100, 62), (178, 36, 84)),
     ('indigo', (72, 56, 150), (184, 80, 0)), ('slate', (48, 72, 96), (198, 60, 26)),
-    ('plum', (112, 44, 116), (0, 116, 122)), ('petrol', (0, 84, 100), (200, 64, 48)),
-    ('cobalt', (0, 71, 171), (196, 62, 0)), ('midnight', (20, 40, 90), (190, 64, 10)),
-    ('pine', (10, 84, 70), (188, 56, 40)), ('graphite', (50, 50, 56), (200, 50, 40)),
-    ('steel', (40, 84, 120), (190, 70, 20)), ('ocean', (0, 90, 140), (192, 66, 30)))
+    ('plum', (112, 44, 116), (0, 116, 122)), ('umber', (112, 66, 20), (20, 92, 168)),
+    ('petrol', (0, 84, 100), (200, 64, 48)), ('cobalt', (0, 71, 171), (196, 62, 0)),
+    ('midnight', (20, 40, 90), (190, 64, 10)), ('crimson', (150, 20, 40), (0, 104, 140)),
+    ('wine', (100, 20, 60), (0, 112, 110)), ('pine', (10, 84, 70), (188, 56, 40)),
+    ('olive', (84, 92, 20), (150, 40, 110)), ('moss', (60, 90, 40), (176, 46, 70)),
+    ('violet', (92, 40, 150), (176, 88, 0)), ('aubergine', (70, 30, 80), (0, 118, 100)),
+    ('graphite', (50, 50, 56), (200, 50, 40)), ('steel', (40, 84, 120), (190, 70, 20)),
+    ('rust', (140, 56, 16), (14, 96, 150)), ('chestnut', (120, 50, 36), (0, 106, 128)),
+    ('ocean', (0, 90, 140), (192, 66, 30)), ('magenta', (140, 20, 100), (0, 110, 90)))
 # How the head and the blocks are set. Each is (name, the head's box, the title of a block, the box of a block).
 TEMPLATES = (
     ('band', 'colback=accent,colframe=accent,coltext=white',
@@ -62,7 +68,36 @@ TEMPLATES = (
      r'colback=white,colframe=white,borderline={.05em}{0pt}{accent!35},left=1em,right=1em,top=.9em,bottom=.9em'),
     ('card', 'colback=accent,colframe=accent,coltext=white',
      'coltitle=accent,colbacktitle=black!4,toptitle=.9em,bottomtitle=0pt',
-     'colback=black!4,colframe=black!4,arc=.5em,rounded corners,left=1.1em,right=1.1em,top=.6em,bottom=1em'))
+     'colback=black!4,colframe=black!4,arc=.5em,rounded corners,left=1.1em,right=1.1em,top=.6em,bottom=1em'),
+    # an outlined block, rounded, with a full title bar
+    ('frame', 'colback=accent,colframe=accent,coltext=white',
+     'coltitle=white,colbacktitle=accent,toptitle=.45em,bottomtitle=.45em',
+     'colback=white,colframe=accent,boxrule=.12em,arc=.6em,rounded corners,left=1em,right=1em,top=.8em,bottom=.9em'),
+    # a tab holding the title (wrapped within the block), on a block tinted with the accent colour; the head white
+    # under a band of the accent colour
+    ('tab', r'colback=white,colframe=white,coltext=black!85,borderline north={.9em}{0pt}{accent}',
+     r'attach boxed title to top left={yshift*=-\tcboxedtitleheight},varwidth boxed title*=-2em,'
+     r'boxed title style={colback=accent,colframe=accent,sharp corners,boxrule=0pt},coltitle=white,'
+     r'toptitle=.35em,bottomtitle=.35em,lefttitle=.8em,righttitle=.8em',
+     'colback=accent!6,colframe=accent!6,left=1em,right=1em,top=.7em,bottom=.9em'),
+    # a stripe of the accent colour down the left of the head and of every block
+    ('stripe', r'colback=accent!8,colframe=accent!8,coltext=accent,borderline west={.7em}{0pt}{accent}',
+     'coltitle=accent,colbacktitle=white,toptitle=0pt,bottomtitle=.4em',
+     r'colback=white,colframe=white,borderline west={.3em}{0pt}{accent},left=1.2em,right=0pt,top=.2em,bottom=.3em'),
+    # a dark head over a rule of the accent colour; block titles in black over a short stroke of the accent colour
+    ('stroke', r'colback=black!85,colframe=black!85,coltext=white,borderline south={.5em}{0pt}{accent}',
+     r'coltitle=black,colbacktitle=white,toptitle=0pt,bottomtitle=.55em,'
+     r'overlay unbroken={\draw[accent,line width=.28em] ([yshift=.14em]title.south west)--++(4.5em,0);}',
+     'colback=white,colframe=white,left=0pt,right=0pt,top=.6em,bottom=0pt'),
+    # a thin rounded outline, the title in the accent colour over a thin rule
+    ('outline', 'colback=accent,colframe=accent,coltext=white',
+     r'coltitle=accent,colbacktitle=white,toptitle=.8em,bottomtitle=.3em,'
+     r'overlay unbroken={\draw[accent!45,line width=.06em] ([xshift=1em]title.south west)--([xshift=-1em]title.south east);}',
+     'colback=white,colframe=accent!45,boxrule=.08em,arc=.6em,rounded corners,left=1em,right=1em,top=.7em,bottom=.9em'),
+    # a rounded card tinted with the accent colour, the title in the accent colour on it
+    ('shade', 'colback=accent,colframe=accent,coltext=white',
+     'coltitle=accent,colbacktitle=accent!7,toptitle=.9em,bottomtitle=0pt',
+     'colback=accent!7,colframe=accent!7,arc=.6em,rounded corners,left=1.1em,right=1.1em,top=.6em,bottom=1em'))
 
 _SETUP = re.compile(r'^[ \t]*\\postersetup\s*\{([^{}]*)\}[ \t]*\n?', re.M)
 # The lines the controller writes into the body and takes out again each time it lays the page out.
@@ -153,7 +188,8 @@ PREAMBLE = r"""\documentclass{article}
 \usepackage{url}
 \IfFileExists{ragged2e.sty}{\usepackage{ragged2e}}{\newcommand{\RaggedRight}{\raggedright}}
 \usepackage{tikz}
-""" + tikz.DRAWING_PACKAGES + r"""\usepackage[most]{tcolorbox}
+""" + tikz.DRAWING_PACKAGES + r"""\usepackage{varwidth}
+\usepackage[most]{tcolorbox}
 \pagestyle{empty}
 %% The look (%(palette)s, %(template)s). Two colours: change them on the next two lines.
 \definecolor{accent}{RGB}{%(accent)s}
