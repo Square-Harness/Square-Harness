@@ -719,6 +719,25 @@ PROOF_HELD = ('{run} waits for the user: the proof it waited for was not validat
               'they ask for that.')
 
 
+def check_calculation_inputs(action, receipts):
+    """Only for calculations bound to predecessor results. A failure notice supplies no data."""
+    from .web_research import usable_partial_input
+    if action.get('files'):
+        return
+    for receipt in receipts:
+        result = receipt.get('result') or {}
+        if result.get('status') in ('failed', 'error', 'blocked', 'invalid_action'):
+            continue
+        if receipt.get('mode') == 'web_research' and result.get('status') in ('partial', 'incomplete'):
+            if usable_partial_input(result):
+                return
+            continue
+        if result.get('web_sources') or any(isinstance(result.get(k), str) and result[k].strip()
+                                            for k in ('answer', 'recorded_measurements')):
+            return
+    raise ValueError('The selected inputs returned no usable data. Recover the missing inputs before calculating.')
+
+
 def calculation_context(action, context):
     """The approved instruction and selected inputs are the entire routed worker packet, also on resume."""
     files = action.get('files', [])
@@ -3464,6 +3483,18 @@ class Orchestrator:
                 **{k: copy.deepcopy(update[k]) for k in ('plan_id', 'inputs', 'requires', 'proof', 'proof_override',
                                                          'reason', 'web_restriction') if k in update}}
 
+    def _scheduled_receipt(self, rid, receipt):
+        """Keep starts and refusals in the same read_result protocol as other work updates."""
+        seen = self.state.setdefault('updates_seen', {})
+        seen[rid] = number = seen.get(rid, 0) + 1
+        call_id = f'{rid}_due_{number}'
+        self.state['messages'].append({'role': 'assistant', 'content': '', 'work_update': rid, 'tool_calls': [
+            {'id': call_id, 'type': 'function', 'function': {'name': 'read_result', 'arguments': {'run': rid}}}]})
+        content = json.dumps(receipt, ensure_ascii=False)
+        self.state['messages'].append({'role': 'tool', 'tool_name': 'read_result', 'tool_call_id': call_id,
+                                       'work_update': rid, 'content': content})
+        return content
+
     def _record_due(self, update):
         """A scheduled run of this chain is due (3.2): a read_result call and its receipt (the saved request and the
         outcomes of the runs it waited for), and an entry in ``state['due']`` that start_run, a binding delegation or
@@ -3475,24 +3506,17 @@ class Orchestrator:
         with self._state_lock:
             if any(c.get('run') == rid for c in self.state['children']):
                 return  # already started by this chain (a resumed step)
-            seen = self.state.setdefault('updates_seen', {})
-            seen[rid] = number = seen.get(rid, 0) + 1
-            call_id = f'{rid}_due_{number}'
             receipt = {'run': rid, 'status': 'due', 'skill': action.get('mode'), 'request': action.get('request') or '',
                        'files': list(action.get('files') or []), 'effort': action.get('effort'),
                        'waited_for': copy.deepcopy(update.get('after') or []),
                        'note': EXACT_NOTE if update.get('exact') else DUE_NOTE}
-            self.state['messages'].append({'role': 'assistant', 'content': '', 'work_update': rid, 'tool_calls': [
-                {'id': call_id, 'type': 'function', 'function': {'name': 'read_result', 'arguments': {'run': rid}}}]})
-            message = {'role': 'tool', 'tool_name': 'read_result', 'tool_call_id': call_id, 'work_update': rid,
-                       'content': json.dumps(receipt, ensure_ascii=False)}
-            self.state['messages'].append(message)
+            content = self._scheduled_receipt(rid, receipt)
             due = self.state.setdefault('due', [])
             if not any(entry.get('run') == rid for entry in due):
                 # A writer bound to a Proof is started by the controller, with that proof (_start_planned_child).
                 due.append(self._due_entry(update, action))
             self._save()
-        self.emit('result', message['content'])
+        self.emit('result', content)
 
     def _start_due(self, exact_only=False):
         """Start the due entries of this step (all, or only the exact ones) with their saved action (3.4)."""
@@ -3521,11 +3545,16 @@ class Orchestrator:
                 raise AgentError(f'Could not close scheduled work {rid}. Resume to retry.') from exc
         with self._state_lock:
             self.state['due'] = [e for e in self.state['due'] if e.get('run') != rid]
+            self.state.setdefault('unstarted_runs', {})[rid] = str(reason)
+            # A start_run tool gets its own refusal. An automatic start has no such reply.
+            if not self.state.get('pending_calls'):
+                self._scheduled_receipt(rid, {'run': rid, 'status': 'not_started', 'reason': str(reason)})
             self._save()
         self._warning(f'Scheduled work {rid} could not start: {reason}')
 
     def _attach_inputs(self, task, runs, required=(), *, saved_proof=False, prior=False):
         """Use saved outputs for both earlier turns and predecessors of this plan."""
+        from .web_research import usable_partial_input
         read = getattr(self.agent, 'used_result', None)
         used = []
         has_proof = False
@@ -3539,13 +3568,15 @@ class Orchestrator:
                     raise ValueError(f'Required result {run} could not be read.')
                 continue
             partial = (found.get('mode') == 'web_research' and found.get('status') in ('partial', 'incomplete')
-                       and found.get('web_sources'))
+                       and usable_partial_input(found))
             if (run in required or selected and not partial) and found.get('evidence_ready') is False:
                 raise ValueError(f'Required result {run} did not succeed.')
             if task['mode'] == 'python_lab':
                 result = {'status': found.get('status') or found.get('outcome'), 'answer': found['text']}
                 if found.get('web_sources'):
                     result['web_sources'] = found['web_sources']
+                    if found.get('web_sources_only'):
+                        result['web_sources_only'] = True
                 task['execution_results'].append({'run': run, 'mode': found.get('mode'), 'result': result})
                 used.append(run)
                 continue
@@ -3614,7 +3645,9 @@ class Orchestrator:
         inputs = {'mode': args['mode'], 'request': '', 'execution_results': prior_inputs}
         if entry.get('inputs'):
             self._attach_inputs(inputs, entry['inputs'], entry.get('requires') or ())
-            if args['mode'] != 'python_lab':
+            if args['mode'] == 'python_lab':
+                check_calculation_inputs(args, inputs['execution_results'])
+            else:
                 args['request'] += inputs['request']
 
         def drop():

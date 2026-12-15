@@ -12,7 +12,7 @@ from .backends import MeasuredStreamCancellation
 from .deepinfra import DeepInfraGenerationError, busy_patience, provider_busy, rejected_before_inference
 from . import memory
 from .orchestrator import (MAIN_PREDICT, REVIEWED_PROOF, TURN_BUTTONS, WORKER_SUCCESS, Orchestrator,
-                           UndesignatedFile)
+                           UndesignatedFile, check_calculation_inputs)
 from .proof_routing import execution_matches, input_digest, route_request, ROUTING_PATIENCE, TASK_OPTIONS, WRITERS
 from .research import _job_directory, _read_state
 from .review_position import (BRIEF_OUTPUT, BRIEF_POLICY, BRIEF_SCHEMA, position_answer,
@@ -656,6 +656,7 @@ class ModeOrchestrator(Orchestrator):
                 if ready is None:
                     raise ValueError('The approved calculation inputs are not ready.')
                 results.extend({'mode': c['action']['mode'], 'result': copy.deepcopy(c.get('result'))} for c in ready)
+                check_calculation_inputs(args, results)
         child = super()._child(pending, args, shared_proof_objective=target, fresh=fresh)
         if results is not None:
             child['context']['execution_results'] = results

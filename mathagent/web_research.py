@@ -218,6 +218,15 @@ def data_sources(receipts):
             *sorted((item for key, item in opened.items() if key not in preferred), key=by_kind)]
 
 
+def usable_partial_input(result):
+    """A written report can supply values from a paper. A limitation alone needs sandbox-readable data."""
+    text = result.get('answer') or result.get('text')
+    if not result.get('web_sources_only') and isinstance(text, str) and text.strip():
+        # Older checked reports predate the explicit distinction.
+        return bool(result.get('web_sources'))
+    return bool(data_sources([{'mode': 'web_research', 'result': result}]))
+
+
 def _resource_link(item):
     text = re.sub(r'[\r\n]+', ' ', item['text']).replace('\\', '\\\\').replace('[', '\\[').replace(']', '\\]')
     return f'[{text}](<{item["url"]}>)'

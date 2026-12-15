@@ -3887,6 +3887,13 @@ With `draws_charts`, the planner can leave a chart of supplied values to the
 reply. A web worker supplying those values leaves `return_web_text_verbatim`
 false so the Assistant still produces the chart. A calculation and its plot
 belong to one Python Lab task with the usual scope check.
+A terminal web generation failure after a successful read keeps the page
+receipts and an explicit limitation. A retryable interruption still pauses.
+`web_sources_only` distinguishes a limitation from written findings through
+saved results and card restoration. `check_calculation_inputs` checks bound
+inputs on both immediate and scheduled starts. A limitation alone requires
+a supported data receipt or a separate usable input. Preserve full-success
+requirements and return permanent refusals to the Assistant for recovery.
 The worker can read complete cached extractions from its approved inputs in
 `PARAMS["web_data"]` even when the report is incomplete. Restore consumed
 receipts from the matching saved answer and keep them private to the assigned run.

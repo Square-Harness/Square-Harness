@@ -1305,6 +1305,9 @@ For a calculation, Python Lab can use complete cached responses from its
 assigned research, including pages the report did not cite, within the sandbox
 input allowance. The sandbox stays offline. When coverage is incomplete,
 the Assistant can show the supported portion and say what is missing.
+If the report fails after a page opens, the saved data can still be used
+for a calculation that accepts partial results. A calculation that requires
+a successful report still waits. A failure notice alone supplies no values.
 For a build failure, attach the source or the compiler's `.log` file. The
 Assistant can use the diagnostic when searching public documentation. Your
 configured model processes the attachment. A search provider receives the
