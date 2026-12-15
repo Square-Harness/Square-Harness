@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
-import { api, ApiError, type CardRunState, type RunAction, type Chat, type ConversationState, type LiveTurn, type OfficeOutput, type ReplyQuote, type RouteMode, type TranscriptItem, type TurnButton } from '../api'
+import { api, ApiError, type CardRunState, type RunAction, type Chat, type ConversationState, type LiveTurn, type OfficeOutput, type QuestionAnswer, type ReplyQuote, type RouteMode, type TranscriptItem, type TurnButton } from '../api'
 import { activeTasks, assistantStep, capacityFull, chatWork, taskById } from '../concurrency'
 import { assistantResumable, routeActivity } from '../assistant'
 import { Collapse, CopyButton, ErrorNote, Loading, ModelWaitNote, Toggle, WorkProgressNote, useLoad } from '../components/common'
@@ -47,6 +47,7 @@ import { BusyNote, QUIET_TOOLS, Thinking, toolLine } from './shared'
 
 import { activeAgent, deriveAgents, groupsOf, type AgentLane } from '../agents'
 import { AgentGroup, FirstReading, ReviewOffer, SlidesAnswer, WaitingForResults } from '../components/AgentGroup'
+import { GivenAnswers, QuestionCard, UnansweredQuestions } from '../components/QuestionCard'
 import { DocumentActions, JobDownloads } from '../components/JobDownloads'
 import { RevisionActions } from '../components/Changes'
 import { AttachMenu } from '../components/FileExplorer'
@@ -601,6 +602,18 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     }
   }
   const submit = (event: FormEvent) => { event.preventDefault(); send() }
+  // The answers to a card of clickable questions: a message the server builds from them (mathagent/questions.py).
+  // A refusal is shown on the card, which stays as it was.
+  const answerQuestions = async (reply: number, answers: QuestionAnswer[]) => {
+    if (!id || sending) throw new Error('A message is being sent. Send the answers again in a moment.')
+    setSending(true)
+    setSendError('')
+    try {
+      await api.route(id, { content: '', files: [], upload_ids: [], reasoning_effort: thinking ?? undefined,
+        model: app.selectedModel?.id, answers: { reply, answers } })
+      pinned.current = true
+    } finally { setSending(false) }
+  }
   const changeProject = async (project: string | null) => {
     if (sending || resuming || projectSaving || work.blocked) return
     const chatId = id || createdChat.current
@@ -758,6 +771,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
           {id && <Transcript items={transcript} from={from} mode={mode} chatId={id} lanes={agentLanes} plan={data?.investigation} runStates={data?.run_states}
             waiting={data?.waiting_for_results} hiddenPause={pauseNotice} running={ours} office={data?.office_outputs}
             onAnswer={free && !sending ? (text, button) => send(text, button) : undefined}
+            onQuestions={free && !sending ? answerQuestions : undefined}
             onOffer={free && !sending ? startOffer : undefined} liveChain={liveChain} />}
           {/* While a message is saved, the Assistant reads it (beside what its jobs write here). */}
           {routing && !lives.some((turn) => free ? turn.own : true) && (
@@ -986,12 +1000,15 @@ function tailStart(items: TranscriptItem[]) {
   return turn
 }
 
-function Transcript({ items, from = 0, mode, chatId, lanes, plan, runStates, waiting, hiddenPause, running, office, onAnswer, onOffer, liveChain }: {
+function Transcript({ items, from = 0, mode, chatId, lanes, plan, runStates, waiting, hiddenPause, running, office, onAnswer, onQuestions, onOffer, liveChain }: {
   items: TranscriptItem[]; from?: number; mode: ChatMode; chatId: string; lanes: AgentLane[]; plan?: Chat['investigation']
   runStates?: Chat['run_states']
   waiting?: Chat['waiting_for_results']; hiddenPause: number; running: boolean; office?: OfficeOutput[]
   /** Sends a message for the user: the answer of a button under the last reply. Absent while a turn runs. */
   onAnswer?: (text: string, button: TurnButton) => Promise<void>
+  /** Sends the answers to the card of clickable questions under the reply at a transcript index. Absent while a
+   * message is being sent. */
+  onQuestions?: (reply: number, answers: QuestionAnswer[]) => Promise<void>
   /** Starts the Proof offered under a reply (its run); false when refused. Absent while a message is being sent. */
   onOffer?: (run: string) => Promise<boolean>
   /** The chain of the Assistant's reply being written, if any: a message sent during it waits, undrawn, for it. */
@@ -1014,6 +1031,24 @@ function Transcript({ items, from = 0, mode, chatId, lanes, plan, runStates, wai
       const at = lastReply.get(chain)
       if (at !== undefined) reviewOffers.set(at, [...(reviewOffers.get(at) || []), ...jobs])
     }
+  }
+  // Cards of clickable questions closed by a later message: answered with the card (its answers show in that message)
+  // or not (a typed message). The others are open; only the last can be answered (the server checks).
+  const questionCards = new Map<number, 'answered' | 'unanswered'>()
+  {
+    let open: number | null = null
+    items.forEach((item, index) => {
+      if (item.role === 'assistant' && item.questions?.length && !item.discarded) {
+        // A later card closes an earlier one still open (two messages sent in a row, each answered with questions).
+        if (open !== null) questionCards.set(open, 'unanswered')
+        open = index
+      }
+      // A start message (scheduled work starting by itself) is not the user's: it leaves the card open.
+      else if (item.role === 'user' && !item.discarded && !item.starts && open !== null) {
+        questionCards.set(open, item.answers?.reply === open ? 'answered' : 'unanswered')
+        open = null
+      }
+    })
   }
   // Which message a card or reply answers (7.6 of the stage-3 specification): its chain's user item.
   const users = new Map<string, TranscriptItem>()
@@ -1074,7 +1109,8 @@ function Transcript({ items, from = 0, mode, chatId, lanes, plan, runStates, wai
           <ModelSteps steps={turn.steps} mode={mode} chatId={chatId} groups={byCard} runStates={runStates}
             turnChain={turn.user?.chain} forMessage={mode === 'free' ? forMessage : undefined} reviewOffers={reviewOffers}
             hiddenPause={hiddenPause} running={running && index === turns.length - 1} office={officeByTurn.get(turn.start)}
-            onAnswer={index === turns.length - 1 ? onAnswer : undefined} onOffer={onOffer} />
+            onAnswer={index === turns.length - 1 ? onAnswer : undefined} onOffer={onOffer}
+            questionCards={questionCards} onQuestions={onQuestions} />
           {unstarted.get(index)?.map(batch => <AgentGroup key={batch[0].id} lanes={batch} chatId={chatId} />)}
           {index === turns.length - 1 && <WaitingForResults tasks={waiting} />}
           {plan && index === planTurn && finalTurn < 0 && <WorkingAnswer plan={plan} chatId={chatId} />}
@@ -1091,7 +1127,8 @@ const EXPLICIT_CALL = 'User explicitly selected @'
 function sentMessages(transcript: TranscriptItem[]) {
   const sent: string[] = []
   transcript.forEach((item, index) => {
-    if (item.role !== 'user' || item.starts || !item.content.trim()) return
+    // Answers to a card are not words the user typed: their text is built by the server.
+    if (item.role !== 'user' || item.starts || item.answers || !item.content.trim()) return
     let call: TranscriptItem | undefined
     for (let next = index + 1; next < transcript.length && transcript[next].role !== 'user' && !call; next++) {
       if (transcript[next].role === 'route' && transcript[next].reason?.startsWith(EXPLICIT_CALL)) call = transcript[next]
@@ -1112,6 +1149,10 @@ function StartLine({ item }: { item: TranscriptItem }) {
   </div>
 }
 
+/** Answers to a card as text, as the bubble shows them: each question, then what was given. */
+const answersText = (items: NonNullable<TranscriptItem['answers']>['items']) => items.map((item) =>
+  [item.question, '→ ' + [...item.chosen, ...(item.other ? [item.other] : [])].join('; '), item.context].filter(Boolean).join('\n')).join('\n\n')
+
 function UserMessage({ item, call }: { item: TranscriptItem; call?: TranscriptItem }) {
   const files = (item.files || []).filter(path => !item.images?.length || !isImagePath(path))
   const attached = files.filter(path => item.attached_files?.includes(path))
@@ -1121,14 +1162,16 @@ function UserMessage({ item, call }: { item: TranscriptItem; call?: TranscriptIt
   return (
     <section className={'message message-user' + (item.discarded ? ' message-discarded' : '')} aria-label="Your message"
       title={item.time ? 'Sent ' + ago(item.time) : undefined}>
-      {item.content && <CopyButton className="message-user-copy" label="Copy" title="Copy your message" text={item.content} />}
+      {item.content && <CopyButton className="message-user-copy" label="Copy" title="Copy your message"
+        text={item.answers?.items.length ? answersText(item.answers.items) : item.content} />}
       <div className="message-body bubble">
         {picked && <p className="message-call" title="You selected this skill for the message">
           {cover && <span className={`route-cover mode-${cover}`} aria-hidden="true"><Glyph mode={cover} /></span>}
           <strong>@{callName(picked)}</strong>{call?.effort && effortKind(picked as RouteMode) ? <span> · {effortLabel(call.effort)} effort</span> : null}
         </p>}
         {!!item.quotes?.length && <QuotedPassages quotes={item.quotes} />}
-        <Markdown quiet>{literalUnderscores(item.content)}</Markdown>
+        {item.answers?.items.length ? <GivenAnswers items={item.answers.items} language={item.answers.language} />
+          : <Markdown quiet>{literalUnderscores(item.content)}</Markdown>}
         {attached.length > 0 && (
           <div className="attachments" role="group" aria-label="Attached to this message">{attached.map(path =>
             <AttachedChip key={path} path={path} />
@@ -1160,13 +1203,16 @@ function ProofOffer({ onStart }: { onStart: () => Promise<boolean> }) {
   </div>
 }
 
-function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, running, office, onAnswer, onOffer, turnChain, forMessage, reviewOffers }: {
+function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, running, office, onAnswer, onOffer, turnChain, forMessage, reviewOffers, questionCards, onQuestions }: {
   steps: Step[]; mode: ChatMode; chatId: string; groups: Map<number, AgentLane[]>; runStates?: Chat['run_states']; hiddenPause: number; running: boolean; office?: OfficeOutput[]
   onAnswer?: (text: string, button: TurnButton) => Promise<void>; onOffer?: (run: string) => Promise<boolean>
   /** The chain of the turn's user message, and the label naming another message a card or reply answers. */
   turnChain?: string; forMessage?: (chain: string) => string
   /** The write-up jobs whose verification offer goes under the reply at a transcript index (see Transcript). */
   reviewOffers?: Map<number, string[]>
+  /** The cards of clickable questions a later message closed, and the sending of an open card's answers. */
+  questionCards?: Map<number, 'answered' | 'unanswered'>
+  onQuestions?: (reply: number, answers: QuestionAnswer[]) => Promise<void>
 }) {
   // The last reply of a turn whose reading designed a talk, with no slides written yet, asks whether to write them.
   const routes = steps.filter(({ item }) => item.role === 'route').map(({ item }) => item)
@@ -1222,7 +1268,9 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
       const results: TranscriptItem[] = []
       while (i + 1 < steps.length && steps[i + 1].item.role === 'tool' && results.length < calls.length) results.push(steps[++i].item)
       // A step that only started work draws nothing (its card says it): no empty Assistant mark under the card.
-      const hidden = (call: NonNullable<TranscriptItem['tool_calls']>[number]) => groups.size > 0 && call.function?.name === 'delegate'
+      // An ask_user call draws nothing either: its questions are the card under the reply.
+      const hidden = (call: NonNullable<TranscriptItem['tool_calls']>[number]) => (groups.size > 0 && call.function?.name === 'delegate')
+        || call.function?.name === 'ask_user'
       if (!item.thinking && !item.content && calls.length && calls.every(hidden)
           && !(item.run && runStates?.[item.run]?.offer)) continue
       const final = !calls.length
@@ -1244,6 +1292,10 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
           {final && item.content && [...new Set([...steps.filter(step => step.item.role === 'route' && step.item.mode === 'writeup'
             && step.item.job_id && !step.item.chain).map(step => step.item.job_id!), ...(reviewOffers?.get(index) || [])])]
             .map(job => <ReviewOffer key={job} job={job} />)}
+          {final && !!item.questions?.length && (questionCards?.get(index) === 'unanswered'
+            ? <UnansweredQuestions questions={item.questions} language={item.questions_language} />
+            : questionCards?.get(index) !== 'answered' && <QuestionCard key={index} questions={item.questions} language={item.questions_language}
+              onSend={onQuestions && ((answers) => onQuestions(index, answers))} />)}
           {designed && onAnswer && index === lastReply && <SlidesAnswer onYes={(label) => onAnswer(label, 'write_slides')} />}
           {item.run && runStates?.[item.run]?.offer && runStates[item.run].actions?.includes('start') && onOffer &&
             <ProofOffer onStart={() => onOffer(item.run!)} />}

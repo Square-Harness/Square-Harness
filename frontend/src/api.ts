@@ -140,7 +140,23 @@ type ChatSubmission = {
   reasoning_effort?: ThinkingLevel | 'none'
   /** Passages of earlier replies quoted with the message (Reply, components/ReplyQuote.tsx; mathagent/quotes.py). */
   quotes?: ReplyQuote[]
+  /** Answers to the open card of clickable questions (components/QuestionCard.tsx; mathagent/questions.py): the
+   * server builds the message from them, and they go alone. */
+  answers?: QuestionAnswers
 }
+/** A clickable question the Assistant asked with ask_user (mathagent/questions.py), drawn under its reply. */
+export type AskedQuestion = {
+  header: string
+  question: string
+  options: { label: string; description: string; recommended: boolean }[]
+  multi_select: boolean
+}
+/** What the user gave for each question of a card, in order: the indices of the options chosen, their own text
+ * ("Other"), their added context, and whether the question is not precise enough. */
+export type QuestionAnswer = { choices: number[]; other: string; context: string; unclear: boolean }
+export type QuestionAnswers = { reply: number; answers: QuestionAnswer[] }
+/** A question as the user answered it, kept on their message: only what they chose. */
+export type GivenAnswer = { header: string; question: string; chosen: string[]; other: string; context: string; unclear: boolean }
 /** A passage of a reply of the Assistant quoted in a message: the reply's index in the transcript, the passage as the
  * interface showed it (formulas as their TeX) and the user's comment on it (possibly empty). */
 export type ReplyQuote = { reply: number; text: string; comment: string }
@@ -717,6 +733,11 @@ export type RouteMode = 'investigate' | 'prove' | 'explore' | 'check' | 'literat
 export type TranscriptItem = AgentOrigin & {
   /** A message of the user: the passages of earlier replies it quoted (Reply). */
   quotes?: ReplyQuote[]
+  /** A reply that asked clickable questions: the card drawn under it, and the language code of its labels. */
+  questions?: AskedQuestion[]
+  questions_language?: string
+  /** A message of the user that answered a card: the card's reply, the answers given, the card's language code. */
+  answers?: { reply: number; items: GivenAnswer[]; language?: string }
   investigation_id?: string
   synthesis?: string
   synthesis_steps?: string[]

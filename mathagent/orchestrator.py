@@ -34,7 +34,7 @@ from .router import (CODE_SCOPE, DELIVERABLE_SCOPE, EFFORTS, LEGACY_EFFORTS, JOB
                      WORKER_SUCCESS, effort_for, previous_web_context, previous_web_objective)
 from .prompts import PROJECT_SCOPE, with_notebook_evidence
 from .review_position import bounded_json
-from . import charts, memory, self_knowledge, texcheck
+from . import charts, memory, questions, self_knowledge, texcheck
 from .tools import OFFICE_SUFFIXES, is_project_notebook, schema, source_suffix
 from .model_limits import output_limit, input_limit, is_ds4, HOSTED_DS4, ProviderChanged
 
@@ -269,7 +269,8 @@ evade it. Use an available independent capability or explain the blocker.
 """
 
 # Keys the conversation loop puts on messages (2.6, 3.5 of the stage-2 specification); never sent to a model.
-LOOP_KEYS = ('chain', 'foreign', 'work_update', 'for_call')
+# `asked`: the reply that ends a turn of clickable questions names its ask_user call (questions.py).
+LOOP_KEYS = ('chain', 'foreign', 'work_update', 'for_call', 'asked', 'asked_listed')
 
 # A step of the interface's conversation loop: delegated work runs in the background (stage 2). The text is assembled
 # for each call from the tools offered in it (background_policy): a sentence about a tool is sent only with that tool,
@@ -1182,6 +1183,10 @@ class Orchestrator:
                                 'when the user asks for it.', copy.deepcopy(run), ['run']))
         for tool in self._planned_tools():
             tools.append(tool)
+        # Clickable questions: only where an interface draws the card and sends the answers back (the web app sets
+        # ask_questions), in a step that answers the user's message; an @skill runs as asked.
+        if getattr(self, 'ask_questions', False) and not self.state.get('required_mode'):
+            tools.append(copy.deepcopy(questions.TOOL))
         if self._slides_design() and self._slides_designed_now() is None and not self.state.get('required_mode'):
             tools[0]['function']['parameters']['properties']['talk'] = {
                 'type': 'string', 'enum': list(TALK_CHOICES), 'description':
@@ -1316,6 +1321,49 @@ class Orchestrator:
         self._started_runs += 1
         if (getattr(self, 'run_tools', None) or {}).get('step_kind') == 'first':
             self.state['expires_proposals'] = True
+
+    def _ask_user(self, args, pending):
+        """ask_user (questions.py): checked, alone in its round; the turn ends after the round (_asked)."""
+        if isinstance(pending.get('result'), dict):
+            if pending['result'].get('status') == 'shown':
+                self.state['asked'] = pending['call'].get('id')
+            return copy.deepcopy(pending['result'])  # Resumed: shown once.
+        if 'ask_user' not in {item['function']['name'] for item in self._tools()}:
+            raise ValueError('ask_user is not available in this step')
+        asked = questions.validated(args)
+        call_id = pending['call'].get('id')
+        round_calls = next((m.get('tool_calls') or [] for m in reversed(self.state['messages'])
+                            if m.get('role') == 'assistant' and any(c.get('id') == call_id for c in m.get('tool_calls') or ())), [])
+        if len(round_calls) != 1:
+            raise ValueError('Call ask_user alone, as the only call of its round: a turn that asks starts no work. '
+                             'Do the other calls first, or after the answers.')
+        result = {'status': 'shown', 'questions': len(asked),
+                  'note': 'The questions are shown under your reply. The user\'s answers come in their next message.'}
+        with self._state_lock:
+            self.state['asked'] = call_id
+            pending['result'] = copy.deepcopy(result)
+            self._save()
+        return result
+
+    def _asked(self):
+        """The end of a turn that asked clickable questions: the text written with the ask_user call becomes the turn's
+        reply, which names the call (`asked`, kept out of model calls by LOOP_KEYS); the interface draws its card."""
+        call_id = self.state.pop('asked')
+        call = next(m for m in reversed(self.state['messages'])
+                    if m.get('role') == 'assistant' and any(c.get('id') == call_id for c in m.get('tool_calls') or ()))
+        intro = (call.get('content') or '').strip()
+        call['content'] = ''
+        reply = {'role': 'assistant', 'content': intro, 'asked': call_id}
+        if not intro:
+            # No empty assistant message in the history (a later call of this chain sends it): the questions as text,
+            # which the interface does not show beside the card (`asked_listed`).
+            call_args = next(c['function']['arguments'] for c in call['tool_calls'] if c.get('id') == call_id)
+            reply.update(content=questions.listing(questions.validated(call_args)), asked_listed=True)
+        self.state['messages'].append(reply)
+        self.agent.history = self.conversation_history()
+        for item in self.agent.history:
+            item.pop('thinking', None)
+        return self._finish('complete', reply['content'])
 
     def _planned_call(self, name, args, pending):
         """propose_run, schedule_run, cancel_run (4.1). A proposal is kept in the state and written at the step's
@@ -1757,6 +1805,8 @@ class Orchestrator:
             parts.append(POLICY_WRITE)
         if 'read_guide' in names:
             parts.append(POLICY_SELF)
+        if 'ask_user' in names:
+            parts.append(questions.POLICY)
         if 'file_changes' in names:
             parts.append(self.agent.file_versions.context())
         if 'memory' in names and getattr(getattr(self.agent, 'memory', None), 'writable', False):
@@ -2634,6 +2684,8 @@ class Orchestrator:
                     pending['result'] = copy.deepcopy(result)
                     self._save()
                 return result
+            if name == 'ask_user':
+                return self._ask_user(args, pending)
             if name == 'read_guide':
                 if (set(args) - {'part'} != {'section'} or name not in {item['function']['name'] for item in self._tools()}):
                     raise ValueError('read_guide requires the section to read, and optionally its part')
@@ -3747,6 +3799,8 @@ class Orchestrator:
                                              and last.get('final_recovery') is not True)
             if handoff is not None:
                 return handoff
+            if self.state.get('asked'):
+                return self._asked()  # resumed after its ask_user round: the turn ends as it would have
             self._take_wake()
             self._start_due(exact_only=True)  # exact records start as saved, without a model call (3.4)
             if self._started_runs and not self.state.get('due'):
@@ -3796,6 +3850,8 @@ class Orchestrator:
                 if assistant.get('tool_calls'):
                     self._prepare_calls(assistant)
                     self._complete_pending(allow_tools=tools_enabled)
+                    if self.state.get('asked'):
+                        return self._asked()
                     if self._started_runs and not self.state.get('due'):
                         return self._finish('waiting')
                     if not tools_enabled:

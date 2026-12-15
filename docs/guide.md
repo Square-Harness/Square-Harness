@@ -1220,6 +1220,23 @@ still see them. With the box empty, the last comment is sent as the message. A
 sent message shows its passages as chips above it, and a click on one scrolls
 to its reply.
 
+**Questions you answer by clicking.** When the Assistant needs to know
+something before it acts (a subject, a level, a format, the statement to prove),
+or when you ask it to question you, it asks up to four questions in a card under
+its reply, one at a time. Click an option, or **Other** to write your own answer;
+a question that needs a text (a subject, a statement) is a text field. After a
+choice, **Add context** lets you say more about your answer. **Not precise
+enough**, beside a question, asks the Assistant to ask it again more precisely
+(you can still give a provisional answer). Enter goes to the next question, and
+**Send answers** sends them once every question has an answer. Your message then
+shows each question with what you chose. If you type a message instead, the card
+closes unanswered and your message is the answer. It asks only when your answer
+changes what it will do. Ask it to question you ("ask me questions until you
+understand what I need", "quiz me on group theory") and it asks in rounds, then
+recaps what it understood and proposes what to do next; when you ask to be
+examined on a subject, it tests you and corrects your answers. The card's labels
+follow the language of the questions.
+
 **Work during work** follows a few rules.
 
 1. **The text box always works.** A job the Assistant starts runs in the

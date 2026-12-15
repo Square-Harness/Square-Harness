@@ -46,7 +46,7 @@ from ..ledger import _directory
 from ..proof import MAX_ADD_ROUNDS, MAX_ADD_TOKENS
 from ..model_limits import HOSTED_DS4
 from ..openrouter import MODEL_CHOICES, model_choices
-from .. import images, memory, quotes, revisions
+from .. import images, memory, questions, quotes, revisions
 from ..literature import DOC_ID, UNLIMITED_SOURCE
 from . import effort, personalization, projects, runs, store, texsync
 from .agent_views import RUN_STATUS
@@ -876,7 +876,12 @@ def chat_message(h, body, id):
 
 @route('POST', '/api/chats/' + UUID + '/route')
 def chat_route(h, body, id):
-    content, mode = validated_mode_call(_text(body, 'content'), body.get('mode_call'), _files(body, 'files'))
+    # Answers to clickable questions (questions.py) are data: the message is built from them and the card.
+    answers = questions.checked(body.get('answers'))
+    if answers is not None and any(body.get(key) for key in ('mode_call', 'button', 'quotes', 'files', 'upload_ids')):
+        raise ValueError('Answers to questions go alone')
+    content, mode = (('', None) if answers is not None else
+                     validated_mode_call(_text(body, 'content'), body.get('mode_call'), _files(body, 'files')))
     # A button of the interface says which one it is as data, beside the text shown as the user's message.
     button = body.get('button')
     if button is not None and (button not in TURN_BUTTONS or mode is not None):
@@ -885,7 +890,7 @@ def chat_route(h, body, id):
     posted = h.server.hub.post_message(id, content, _files(body, 'files'), required_mode=mode,
                                        required_effort=(body.get('mode_call') or {}).get('effort'), model=body.get('model'),
                                        reasoning_effort=body.get('reasoning_effort'), upload_ids=_files(body, 'upload_ids'),
-                                       button=button, quotes=quotes.checked(body.get('quotes')))
+                                       button=button, quotes=quotes.checked(body.get('quotes')), answers=answers)
     return {'ok': True, 'chain': posted['chain'], 'task': posted['task'].summary(),
             'waiting_for_reply': posted['waiting_for_reply']}
 

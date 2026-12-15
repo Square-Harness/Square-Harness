@@ -1532,6 +1532,14 @@ def _turn_items(messages, calls, stamp, *, echo_user=True, mode=None, files=(), 
                 item['job_id'] = job_id
             if message.get('tool_calls'):
                 item['tool_calls'] = message['tool_calls']
+            if message.get('asked'):
+                asked, language = _asked_questions(messages, message['asked'])
+                if asked:
+                    item['questions'] = asked  # drawn as a card under the reply (questions.py)
+                    if message.get('asked_listed'):
+                        item['content'] = ''  # the questions written out for the model: the card shows them
+                    if language:
+                        item['questions_language'] = language  # the card's own labels
             if not message.get('work_update'):
                 if index < len(calls):
                     item['thinking'], item['stats'] = calls[index]['thinking'], calls[index]['stats']
@@ -1544,6 +1552,22 @@ def _turn_items(messages, calls, stamp, *, echo_user=True, mode=None, files=(), 
         items.append(item)
     items.extend(figures)
     return items
+
+
+def _asked_questions(messages, call_id):
+    """The questions of the ask_user call `call_id` among a step's messages, as the orchestrator checked them, and
+    its language code: (None, '') when there is no such call."""
+    from .. import questions
+    for message in messages:
+        for call in message.get('tool_calls') or ():
+            if call.get('id') == call_id and (call.get('function') or {}).get('name') == 'ask_user':
+                arguments = call['function'].get('arguments')
+                try:
+                    arguments = json.loads(arguments) if isinstance(arguments, str) else arguments
+                    return questions.validated(arguments), questions.language(arguments)
+                except (TypeError, ValueError):
+                    return None, ''
+    return None, ''
 
 
 @_locked_chat

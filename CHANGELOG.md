@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Let the Assistant ask up to four questions answered by clicking, in a card
+  under its reply, one at a time, with Other, added context and "not precise
+  enough". A missing subject or proof statement is asked with the same card,
+  and a request to be questioned is asked in rounds.
 - Use DeepSeek V4.1 Flash 1214 for new OpenRouter selections with automatic
   provider routing. Keep the original checkpoint for paused 1017 jobs.
 - Use evidence assigned for comparison and attributed secondary reviews

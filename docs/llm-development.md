@@ -3231,6 +3231,47 @@ history and a resumed turn all have the quotes. The heuristics on the user's own
 (sources named, compile and conversion requests, project lookups) still read `content`.
 An investigation the message starts (`_carry_investigation`) gets the same query.
 
+### Clickable questions
+
+The Assistant asks the user with the `ask_user` tool (`mathagent/questions.py`, card in
+`components/QuestionCard.tsx`). The tool is offered only where an interface draws the card:
+the hub sets `ask_questions` on every step of the conversation loop (a wake-up step may ask
+the routing step's question once the work it started is under way), never with an @skill
+(`required_mode`) nor in an investigation. Its policy
+(`questions.POLICY`) is sent only with it. A call holds a language code and one to four
+questions, each with a header, the question, two to four options (`label`, `description`,
+at most one `recommended`) or none for a text answer, and `multi_select`; `validated`
+refuses anything else, with what to fix, as an `invalid_action`. The call must be the only
+one of its round (a turn that asks starts no work). It ends the turn
+(`Orchestrator._asked`): the text written with the call becomes the step's reply, which
+names the call (`asked`, in `LOOP_KEYS`, never sent to a model); with no text, the reply holds
+the questions written out (`questions.listing`, marked `asked_listed`), so that no empty
+assistant message reaches a later call, and its transcript item shows no text.
+`store._turn_items` puts the checked questions on that reply's item (`questions`,
+`questions_language`). A resumed `ask_user` reuses its saved result.
+
+The routing step's question uses the same card: when it asks (`decision['question']`), the
+narrowed tools of `_mode_payload` keep `ask_user`, and a plan with nothing to start (and no
+later task) does not set `force_final` when the card is available; with work to start, the
+question is asked in the step that follows; a proof with no statement (`statement_missing`)
+offers `ask_user` alone, for a text question.
+
+The answers are data. The request (`POST /api/chats/<id>/route` with `answers`: the reply's
+transcript index and, per question, `choices` (option indices), `other`, `context`,
+`unclear`) goes alone: no @skill, button, quote or file, and its `content` is ignored. `questions.checked`
+checks its shape; `questions.resolved` checks it against the card, which must be the open
+one (the last reply with questions, no user message after it; a start message of scheduled
+work does not count), and requires an answer to
+every question. `Hub.post_message` builds the message from them (`questions.message`): the
+request they complete first (`request_of`, the user message that started the exchange,
+through earlier cards), then each question with the labels chosen, the user's text and
+context, and the questions marked not precise enough. The user item keeps that text as
+`content` (what the routing step, the Assistant and later turns read) and `answers` (what
+the bubble shows: `GivenAnswers`). Nothing reads the user's words: the labels are the
+model's, the rest is passed on as written. A message typed instead closes the card
+(`UnansweredQuestions`). The card's own labels come from a table keyed by the language
+code (the browser's language without one, English for a language it does not have).
+
 ### Change how a skill works
 
 - **Wording of the method** (what the model is told): edit its `SKILL.md`, then

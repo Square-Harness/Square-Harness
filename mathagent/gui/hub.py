@@ -61,7 +61,7 @@ from ..numerics import PythonSandbox
 from ..tools import Workspace, is_project_notebook, source_suffix
 from ..writeup import WriteupRunner, requested_package_removal
 from ..worker_errors import WorkerInputError
-from .. import bibcheck, briefs, images, memory, quotes as reply_quotes, revisions
+from .. import bibcheck, briefs, images, memory, questions, quotes as reply_quotes, revisions
 from . import effort, memory_review, office, personalization, projects, store, thinking
 from .uploads import PendingUploads
 from .inference import MAX_CAPACITY, InferencePool
@@ -3272,25 +3272,33 @@ class Hub:
     # -- Assistant: bounded main agent and existing workers -----------------
 
     def route(self, chat_id, content, files=(), *, required_mode=None, required_effort=None, queue=False,
-              reasoning_effort=None, upload_ids=(), model=None, button=None, quotes=None):
+              reasoning_effort=None, upload_ids=(), model=None, button=None, quotes=None, answers=None):
         """Send a message to the Assistant (post_message): it is saved at once and answered by a step of the
         conversation loop, after the reply in progress if one is being written. ``queue`` is accepted and ignored.
         Returns the Task of the step that will answer it."""
         return self.post_message(chat_id, content, files, required_mode=required_mode, required_effort=required_effort,
                                  reasoning_effort=reasoning_effort, upload_ids=upload_ids, model=model,
-                                 button=button, quotes=quotes)['task']
+                                 button=button, quotes=quotes, answers=answers)['task']
 
     def post_message(self, chat_id, content, files=(), *, required_mode=None, required_effort=None,
-                     reasoning_effort=None, upload_ids=(), model=None, button=None, starts=None, taking=(), quotes=None):
+                     reasoning_effort=None, upload_ids=(), model=None, button=None, starts=None, taking=(), quotes=None,
+                     answers=None):
         """Save a user message and its `message` event in one write (W1) and poke the loop (3.2). Returns
         {'chain', 'task' (the Task of the step that will answer it), 'waiting_for_reply'}. `starts`: the planned run
         this message starts (a start message, stage 3 3.3: a card's Start, or due work with no open chain); its item
         is drawn as a short line and never read as the user's words (`notes_off`); `taking`: the inbox events the
         same write removes (W11). `quotes`: passages of earlier replies quoted with it (quotes.py), checked against
-        the transcript here and kept on the saved message."""
+        the transcript here and kept on the saved message. `answers`: the answers to the open card of clickable
+        questions (questions.py, checked); the message is then the text built from them, whatever `content` says."""
         chat = store.load_chat(self.root, chat_id)
         if chat['mode'] != 'free':
             raise ValueError('Only Assistant conversations orchestrate workers.')
+        if answers is not None:
+            given = questions.resolved(chat.get('transcript') or [], answers)
+            content = questions.message(given, questions.request_of(chat['transcript'], answers['reply']))
+            reply = chat['transcript'][answers['reply']]
+            answers = {'reply': answers['reply'], 'items': given,
+                       **({'language': reply['questions_language']} if reply.get('questions_language') else {})}
         if not isinstance(content, str) or not content.strip():
             raise ValueError('Write a nonempty message.')
         reply_quotes.check_replies(chat.get('transcript') or [], quotes)
@@ -3314,6 +3322,7 @@ class Hub:
                     **({'required_effort': required_effort} if required_effort else {}),
                     **({'button': button} if button else {}),
                     **({'quotes': quotes} if quotes else {}),
+                    **({'answers': answers} if answers else {}),
                     **({'starts': starts, 'start_kind': 'scheduled' if taking else 'card'} if starts else {}),
                     # the memory review never keeps anything from a message sent with notes off
                     **({'notes_off': True} if notes_off else {}),
@@ -4190,6 +4199,7 @@ class Hub:
                     name = str(value).split(' ', 1)[0]
                     message = ('Starting the requested task…' if name in ('delegate', 'start_run') else
                                'Proposing work…' if name == 'propose_run' else
+                               'Preparing questions for you…' if name == 'ask_user' else
                                'Scheduling work…' if name == 'schedule_run' else
                                'Cancelling scheduled work…' if name == 'cancel_run' else
                                'Pausing work…' if name == 'pause_run' else
@@ -4250,6 +4260,9 @@ class Hub:
                     parent.starts = start_info
             if selected_mode != 'investigate':
                 parent.background_runs = True  # delegate returns at once (5.1)
+                # Clickable questions (questions.py) in every step of the loop: a wake-up step may ask the routing
+                # step's question once the work it started is under way; the user's next message answers the card.
+                parent.ask_questions = True
                 step_kind = getattr(task, 'step_kind', None)
                 if step_kind == 'first':
                     # pause_run / stop_run / resume_run only in a step that answers the user's message (7.3), never in

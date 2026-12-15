@@ -693,7 +693,10 @@ class ModeOrchestrator(Orchestrator):
 
     def _payload(self, tools):
         if self.state.get('statement_missing'):
-            return super()._payload([], instruction=STATEMENT_QUESTION)
+            # The question may go in the card, as a text question (questions.py); nothing else is offered.
+            asks = [tool for tool in tools if tool['function']['name'] == 'ask_user']
+            return super()._payload(asks, instruction=STATEMENT_QUESTION + (
+                ' Ask it with ask_user, as a question with no options.' if asks else ''))
         if self.state.get('open_problem_suggestion'):
             return super()._payload([], instruction=OPEN_PROBLEM_NOTE)
         payload = self._mode_payload(tools)
@@ -762,8 +765,13 @@ class ModeOrchestrator(Orchestrator):
                     instruction += ' ' + recap
                 instruction += _handed_back(decision, self.state)
                 if decision.get('question'):
+                    asks = any(t['function']['name'] == 'ask_user' for t in tools)
                     instruction += ('\nThis branch is waiting for the user to specify its subject. Ask the '
-                                    'following question directly. Do not guess titles or make claims about '
+                                    'following question directly' + (
+                                        ' with ask_user: options when its answer is a choice among a few you can name, '
+                                        'none when the user must write a text (a subject, a statement, a title); what '
+                                        'you have to report first goes in the text written with the call' if asks else '')
+                                    + '. Do not guess titles or make claims about '
                                     'network or file access on the basis of a deferred lookup. ' + decision['question'])
                 if decision.get('assignment_recovery'):
                     instruction += (' Some proposed assignments could not be validated. Read the original request '
@@ -855,6 +863,8 @@ class ModeOrchestrator(Orchestrator):
                         allowed.add('read_conversation')
                     if decision.get('chat_recap'):
                         allowed.update(record_tools)
+                    if decision.get('question'):
+                        allowed.add('ask_user')  # the routing step's question, asked with the card (questions.py)
                     if self.state['files']:
                         allowed.add('read_file')
                     office = getattr(self.agent, 'office', None)
@@ -1570,7 +1580,11 @@ class ModeOrchestrator(Orchestrator):
                     return
             if not runnable:
                 self._schedule_later(decision)
-                if not decision.get('execution_withheld'):
+                # Nothing to start: the reply has no tools, unless it asks the routing step's question with the card
+                # (questions.py), with the narrowed tools of _mode_payload, which never start work.
+                asks = (decision.get('question') and not decision.get('later') and getattr(self, 'ask_questions', False)
+                        and not state.get('required_mode'))
+                if not decision.get('execution_withheld') and not asks:
                     state['force_final'] = True
                 self._save()
                 return
