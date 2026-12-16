@@ -119,11 +119,14 @@ def evidence_ready(mode, value):
 # the Assistant, so that the two never disagree. It states principles: no wording to look for, no example request.
 WRITING_SCOPE = """Four workers specialize in writing. None of them proves, searches, computes or checks.
 Python Lab produces its own computation artifacts, including plots. Assign those directly to python_lab.
-- writeup writes a mathematical document under the conventions of mathematical writing, in LaTeX with its PDF: a
-  note or a paper with statements and proofs, lecture notes, an exercise sheet, a talk, a poster.
-- document writes any other new file: a general text or report, a table, data, a plan, long code. Its format is
-  the one the user states, otherwise the one the content calls for, otherwise md. A subject stated broadly is
-  still a subject: the writer chooses how to cover it.
+- writeup writes a new document about mathematics, under the conventions of mathematical writing, in LaTeX with
+  its PDF: a paper, a note, an account of a result or of a proof, lecture notes, an exercise sheet, a talk, a
+  poster. It is the writer of every such document, however short, whether it proves its results or only states
+  and explains them.
+- document writes the new files that are not one: a text on another subject (a letter, a report, a plan), a
+  table, data, long code, and any text, about mathematics or not, that the user wants in a format other than
+  LaTeX. Its format is the one the user states, otherwise the one the content calls for, otherwise md. A subject
+  stated broadly is still a subject: the writer chooses how to cover it.
 - tikz draws one figure (a diagram, a geometric picture, a commutative diagram, the graph of a function as a
   paper would show it, a picture or sketch to redraw) as a standalone TikZ file. An inline data chart
   is presentation. Use python_lab for computation or simulation.
@@ -136,8 +139,9 @@ contains and in which order. revise is for a change the plan survives (a correct
 or moved, a translation), however much of the text it touches: the document itself gives the change its style,
 and the result is that file, changed, with its earlier state kept in its versions. When the request calls for
 another plan (another length, readers or listeners who need other content, another kind of document, an
-organisation that no longer serves), the document is written anew: writeup or document writes a new file with the
-existing document among its files as material, and the existing file stays as it is. The plan of slides is their
+organisation that no longer serves), the document is written anew: the writer of its kind (writeup for a document
+about mathematics) writes a new file with the existing document among its files as material, and the existing
+file stays as it is. The plan of slides is their
 frames and the order of the frames: a talk that is reorganised, or reworked for another length or other
 listeners, is written anew, and a change to a few frames, to the wording or to the language is a revise.
 

@@ -3096,6 +3096,15 @@ length is a slides write-up in 10 of 10 (main alone: Revise in 8), a talk to reo
 0), a draft to rebuild as one paper in 7 of 10 (main alone: 0); the local changes stay Revise in 10 of 10. The line
 holds less firmly on the newer checkpoint for those two requests and is not tuned for it yet.
 
+Write-up or Document. `WRITING_SCOPE` gives Write-up every new document about mathematics, "however short,
+whether it proves its results or only states and explains them", and Document what is not one (another subject,
+a table, data, code, or any text wanted in a format other than LaTeX). Until 2026-12-16 Write-up was "a note or a
+paper with statements and proofs" and Document "any other new file: a general text or report": a mathematical
+note that explains rather than proves was read as a general text. On the 1214 checkpoint, 20 runs a case: slides
+to turn into a written note went to Document in 7 (main alone: 12), a short note on a theorem of a paper in 9
+(main alone: 15); after the change, 0 to 2 and 0, with a cover letter still a Document in 19 of 20. Not solved:
+a summary asked as a Markdown file goes to `summarize`, which writes LaTeX, in 6 to 8 of 20 (main alone: 9).
+
 The probe set for these rules is outside the repository (`routing-probes/probe_set.py` beside the checkout):
 each case carries the conversation that led to its request, a provider failure is retried and counted apart,
 and what is not right is printed with the plan and the model's reason.

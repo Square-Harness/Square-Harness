@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A mathematical note is written by Write-up even when it only states and explains a result ("a short note on the
+  main theorem of this paper", "turn these slides into a written note"). Such requests were often given to
+  Document, which writes general texts.
 - After a write-up that compiled but still has points to settle, the Assistant now writes the short reply itself
   (what is left, then the question about the review), as it does for a finished document. The reply was the
   write-up's own stock message, which cut a long TODO in the middle of a sentence. That message is kept for a
