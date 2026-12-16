@@ -144,6 +144,17 @@
   structured notes: one block per idea, task lists for things to check off, fenced code. A worker that changes a file
   (a revision too) now makes an open viewer load it again. New frontend dependencies declared: `unified` 11.0.5 and
   `remark-parse` 11.0.0, already bundled through react-markdown.
+- Accept larger valid tool batches and retain opened web sources and
+  supported paragraphs when a report fails. Check for usable inputs
+  before running a dependent calculation.
+- Coordinate jobs contributing to one answer and show reviewed proofs
+  verbatim even when the Assistant delegates during a direct reply.
+
+- Use DeepSeek V4.1 Flash 1214 for new OpenRouter selections with automatic
+  provider routing. Keep the original checkpoint for paused 1017 jobs.
+- Use evidence assigned for comparison and attributed secondary reviews
+  when drafting literature reviews. Reconsider missing qualifications
+  after source checking and verify any additions before publication.
 - Start sandboxed calculations needed for a requested result automatically.
   Keep proposals for optional follow-ups. A clear request to attempt an
   open problem can start Proof directly.

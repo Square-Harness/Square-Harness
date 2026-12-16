@@ -33,7 +33,7 @@ from urllib.request import Request
 from . import images
 from .agent import AgentError, ModelNotDispatched
 from .backends import (MeasuredStreamCancellation, OpenAICompatible, ProviderStreamError, SilentStreamStart,
-                       StalledStream, StreamDeadline)
+                       StalledStream, StreamDeadline, ToolStreamError)
 from .model_limits import HOSTED_DS4, MODEL_OUTPUT_TOKENS
 
 
@@ -486,6 +486,7 @@ class DeepInfra(OpenAICompatible):
     public_routes = ('/v1/openai/models',)  # sent without credentials (scoped JWTs are rejected there)
     tokenize_path = '/v1/tokenize'  # None: the token count is always the byte estimate
     key_file_env, key_env, loopback_env = 'DEEPINFRA_API_KEY_FILE', 'DEEPINFRA_API_KEY', 'DEEPINFRA_ALLOW_LOOPBACK'
+    default_model = MODEL
     model_ids = {MODEL: MODEL, LEGACY_MODEL: LEGACY_MODEL}  # model name in Square Harness -> model name on the wire
     tolerate_repeated_finish = False  # a provider that repeats an empty finish frame to carry usage (backends._stream)
     require_terminal_usage = True
@@ -839,7 +840,7 @@ class DeepInfra(OpenAICompatible):
             category, message = self._stream_error(exc.detail)
         elif isinstance(exc, StreamDeadline):
             category, message = 'deadline', str(exc)
-        elif isinstance(exc, StalledStream):
+        elif isinstance(exc, (StalledStream, ToolStreamError)):
             message = str(exc)
         elif category == 'interrupted':
             message = f'The {self.display} connection ended before the completion stream finished.'

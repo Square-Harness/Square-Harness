@@ -4455,6 +4455,8 @@ def _card_answer(root, chat, card, *, include_measurements=False, include_web_so
         if card.get('child_id') and record.get('child_id') != card['child_id']:
             raise ValueError('Saved source records differ from the selected worker')
         found['web_sources'] = fields['web_sources']
+        if fields.get('web_sources_only'):
+            found['web_sources_only'] = True
     return found
 
 

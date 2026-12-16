@@ -67,12 +67,16 @@ def main():
         info = credential.lstat()
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600:
             parser.error(f'{credential} must be your own regular file with mode 600 (run python3 {setup} --replace)')
-    if ds4 and options.provider == 'openrouter':
         sys.path.insert(0, str(ROOT))
+        from mathagent.api_profiles import profile_class
+        model = profile_class(options.provider).default_model
+    else:
+        model = options.model or 'qwen3.8-27b'
+    if ds4 and options.provider == 'openrouter':
         from mathagent.agent import AgentError
         from mathagent.openrouter import routing
         try:
-            providers = routing()['order']  # SH_OPENROUTER_PROVIDERS is checked before the server starts
+            policy = routing(model)  # Check SH_OPENROUTER_PROVIDERS before the server starts.
         except AgentError as error:
             parser.error(str(error))
     with socket.socket() as probe:
@@ -111,7 +115,6 @@ def main():
                '--workspace', str(workspace), '--backend', 'openai',
                '--api-profile', options.provider if ds4 else 'default',
                '--assistant-concurrency', '5' if ds4 else '1']
-    model = 'deepseek-ai/DeepSeek-V4.1-Flash-1017' if ds4 else options.model or 'qwen3.8-27b'
     if ds4 or options.allow_remote_model:
         command.append('--allow-remote-model')
     if ds4 and options.proof_call_seconds is not None:
@@ -153,7 +156,9 @@ def main():
     if ds4 and options.provider == 'deepinfra':
         print('DeepInfra service tier: ' + environment['SH_DEEPINFRA_SERVICE_TIER'])
     elif ds4:
-        print('Served through OpenRouter (zero data retention, fp8; providers in order: ' + ', '.join(providers) + ').')
+        providers = ', '.join(policy.get('order', policy['only']))
+        selection = f'provider order {providers}' if 'order' in policy else f'automatic selection among {providers}'
+        print(f'Served through OpenRouter with zero data retention and {selection}.')
     print('Private workspace: ' + str(workspace))
     print('The authenticated Open address is in the private GUI log: ' + str(log))
     return 0

@@ -15,6 +15,18 @@ title call. A queued turn captures its own choice. Resumed work uses its saved
 model. OpenRouter settlement uses the reported cost when available and the
 request’s price caps when it must estimate a charge.
 
+Each hosted profile supplies its own `default_model`. OpenRouter uses DeepSeek
+V4.1 Flash 1214. `MODEL_CHOICES` defines new selections. `SUPPORTED_MODELS`
+also includes 1017 for saved work, with its original wire ID, ordered route
+and price caps. The shared DS4 budget profile keeps its existing identifier.
+
+For 1214, OpenRouter chooses among Relace FP4, Inferact vLLM (precision
+unreported), Cohere FP8 and Morph FP8. The caps are $0.10 per million input
+tokens and $0.50 per million output tokens. Use `only` without `order` or
+`sort` by default. An explicit `SH_OPENROUTER_PROVIDERS` sets the order.
+On a repetition retry the transport moves the repeating provider to the
+end of the eligible list for that request.
+
 For Kimi, send the eligible endpoints in `only` and omit `order` and `sort`.
 OpenRouter chooses among endpoints that support the request and meet the
 privacy and price limits. The pool includes native MXFP4 endpoints. The caps
@@ -1947,7 +1959,7 @@ workspace's content-addressed `.mathagent/images` cache. JSON histories and job
 state carry only validated image references, never base64. Freeze before queue
 admission; subsequent turns, child workers and resume use those same snapshots.
 The DeepInfra and OpenRouter adapters insert user-role native image blocks only
-into transport copies for DS4.1 Flash 1017. OpenRouter sends the same provider
+into transport copies for models that accept images. OpenRouter sends the same provider
 allow-list, privacy filters and price caps for image and text requests.
 Input preflight counts text plus a labelled conservative vision
 allowance, never base64 as text. Provider-reported usage settles ordinary
@@ -2532,11 +2544,12 @@ The prepared task is the normal `child.action.request` and Proof `goal`.
 selected candidate passed its own hash-matched review (`proof._direction`,
 the rule `export_evidence` uses for the index), otherwise `unclassified`.
 `workers.run_worker` passes it to the Assistant as `outcome` and words the Proof
-card from it (`orchestrator.PROOF_OUTCOMES`). When the turn's required or routed
-mode is prove (without a recap) and its only child is a Proof whose selected
-candidate passed its review, `Orchestrator._proof_answer` returns that candidate
-verbatim through `_worker_reply`, after one line giving the review and its
-direction: a rewrite would carry the review's label to text it never read.
+card from it (`orchestrator.PROOF_OUTCOMES`). For a requested Proof answer,
+including a delegation from a direct turn, deliver the reviewed candidate
+verbatim with its verdict. `_proof_answer` can do this directly, or
+`_show_reviews` can append the text alongside a separate synthesis.
+The verdict applies only to the reviewed candidate. Supporting proofs
+remain inputs to the work that needs them.
 The unchanged original query, the shared conversation (`briefs.proof_reference`)
 and file references remain in `reference_context` for solving and review. The Sources tab shows Original
 request and, when different, Prepared task. Keep model usage, native tool
@@ -3077,6 +3090,12 @@ with this?" is asked about in 20 of 20 (as before); a paper attached with "I am 
 help me get it ready?" in 10 of 20 (0 before), the other 10 being the slides, whose design is shown before
 anything is written; eight requests that say what they want are never asked about (0 of 160).
 
+These figures are for the 1017 checkpoint. Measured again on 2026-12-16 after merging main (policy 36, the 1214
+checkpoint, the rule on reply owners), 10 runs a case, with main alone run beside it: a talk to rework for another
+length is a slides write-up in 10 of 10 (main alone: Revise in 8), a talk to reorganise in 5 of 10 (main alone:
+0), a draft to rebuild as one paper in 7 of 10 (main alone: 0); the local changes stay Revise in 10 of 10. The line
+holds less firmly on the newer checkpoint for those two requests and is not tuned for it yet.
+
 The probe set for these rules is outside the repository (`routing-probes/probe_set.py` beside the checkout):
 each case carries the conversation that led to its request, a provider failure is retried and counted apart,
 and what is not right is printed with the plan and the model's reason.
@@ -3207,11 +3226,14 @@ to model extraction for documents with ambiguous structure. Keep a locator only
 when it matches the heading of a retained source passage.
 
 A single compact plan assigns the selected results to sections under one word
-target. For each section it lists the works explained in detail (`works`) and
-the works situated in one sentence each (`context`). Tables count towards the
-target. The opening belongs to the first checked section. A section's length
-follows its evidence: paper passages carry a theorem, an abstract a sentence or
-two (`_write_section`).
+target. The writer receives the question, scoped setting and section purpose.
+`_section_works` combines the main works, contextual comparisons and, for the
+opening, the sources chosen to answer the question. Use that same selection
+for writing eligibility and source checks. Any assigned work can supply
+decisive evidence. The word target reflects the text that fits the prompt.
+Tables count towards the target. An intact secondary review can support an
+attributed statement about what it reports. It does not reduce the priority
+of obtaining primary material. A bare record cannot enable a section.
 
 The source check judges every sentence, in waves over all sections (`_check`).
 `_locate` asks for one verdict per sentence, in groups of at most `CHECK_UNITS`
@@ -3247,6 +3269,16 @@ When a draft cites several numbered results in one work, the verifier can
 also receive the exact, unambiguous passages already exposed for those
 locators, within its evidence allowance. Its verdict still determines what
 survives checking.
+When the first checks have settled, `checks` records omitted unit numbers and
+reasons, including lost dependencies. Within the remaining check budget,
+each affected section can propose a self-contained addition in response to
+that feedback. Compare it with the surviving text and run the usual locator,
+verifier and dependency checks with fresh unit IDs. Store the candidate
+separately under `checks[i].repair`. Append the whole checked addition once
+or keep the original checked body unchanged. Rejected additions never start
+another revision. An interrupted review resumes from the saved stage.
+The existing recovery of missing primary results runs afterward. Older jobs
+without omission details keep their original recovery path.
 Keep the old call roles renderable for saved jobs.
 
 ### Saved state
@@ -3737,6 +3769,13 @@ requests and messages are byte-for-byte those of the single-provider version. `s
 picks the profile and key file (`.local/<provider>/credential`); the runtime folder stays `.local/deepinfra`. Tests:
 `tests/test_openrouter.py` (loopback `FakeOpenRouter` shaped like the measured stream).
 
+The shared SSE parser assembles tool-call fragments by index under the
+request's output allowance and the 4 MiB batch limit. Check contiguous
+indices, distinct IDs, names and arguments before returning a batch. A
+length stop supplies no executable calls. Keep static protocol diagnostics
+through the hosted transport. The controller checks permissions and remaining
+actions separately for each proposed tool.
+
 ### DeepInfra profile
 
 `--api-profile deepinfra` defaults to the hosted DS4.1 Flash 1017 checkpoint. The
@@ -4001,7 +4040,14 @@ The following checks also apply before writing.
   confirm the file.
 
 The decision lists the requested replies, new files and file changes in
-`deliverables`. `proof_routing.undelivered` matches each file to one task,
+`deliverables`. For worker plans, `_bind_replies` checks each reply's
+`producer` and any parallel `contributors`. Ambiguous assignments return to
+the planner for correction. Track pending, blocked and ready replies by
+task and run ID. Save `delivered_replies` across wakes. Independent replies,
+user messages and pauses can proceed while a group waits for a contributor.
+Buffer visible text on streams that can delegate and discard a delegation's
+provisional answer. Answer-only streams retain incremental display.
+`proof_routing.undelivered` matches each file to one task,
 using its `producer` when given and the target of an edit. A calculation
 counts only for an output assigned to it. Office outputs use the Assistant's
 own tools. Check text files even on a direct route. A clarification, a
@@ -4204,6 +4250,20 @@ With `draws_charts`, the planner can leave a chart of supplied values to the
 reply. A web worker supplying those values leaves `return_web_text_verbatim`
 false so the Assistant still produces the chart. A calculation and its plot
 belong to one Python Lab task with the usual scope check.
+A terminal web generation failure after a successful read keeps the page
+receipts and an explicit limitation. A retryable interruption still pauses.
+`web_sources_only` distinguishes a limitation from written findings through
+saved results and card restoration. `check_calculation_inputs` checks bound
+inputs on both immediate and scheduled starts. A limitation alone requires
+a supported data receipt or a separate usable input. Preserve full-success
+requirements and return permanent refusals to the Assistant for recovery.
+Handle a terminal exception, a failed controller result and its replay the
+same way. Revalidate paragraphs saved from a completed draft against the
+opened pages and passage checks. Discard interrupted output.
+Recheck calculation inputs after loading the sandbox data. A receipt whose
+text failed validation or exceeded the input budget cannot initiate a
+calculation on its own. Preserve usable reports, files, other bound results
+and this worker's own successful experiments on resume.
 The worker can read complete cached extractions from its approved inputs in
 `PARAMS["web_data"]` even when the report is incomplete. Restore consumed
 receipts from the matching saved answer and keep them private to the assigned run.
