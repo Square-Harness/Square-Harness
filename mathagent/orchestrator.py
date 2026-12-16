@@ -1002,6 +1002,9 @@ class Orchestrator:
                 row for row in state.get('workspace_overview', '').splitlines()
                 if not is_project_notebook(row.partition(' · ')[0]))
         state['memory_projects'] = memory.read_projects(state)
+        if 'notes' in state and not (isinstance(state['notes'], dict) and notes.is_notes(state['notes'].get('path'))):
+            # A step saved when any text file could have a conversation of its own: it goes on as an ordinary step.
+            del state['notes']
         self.state = state
         if not wake:  # a wake-up continues a waiting chain: it is not a resume
             self.state['resumed_checkpoint'] = True
@@ -1240,14 +1243,9 @@ class Orchestrator:
                              if not self.state.get('notes') or item['function']['name'] == 'inspect_office')
         if self.state.get('notes'):
             modes = tools[0]['function']['parameters']['properties']['mode']['enum']
-            if notes.is_notes(self.state['notes']['path']):
-                modes[:] = [mode for mode in modes if mode not in notes.WRITERS] + [notes.MODE]
-                tools[0]['function']['parameters']['properties']['target']['description'] = (
-                    'notes only: set by the controller to the notes of this conversation.')
-            else:  # a document conversation: revise is its writer, on its file
-                modes[:] = [mode for mode in modes if mode not in notes.DOCUMENT_WRITERS]
-                tools[0]['function']['parameters']['properties']['target']['description'] = (
-                    'revise only: set by the controller to the file of this conversation.')
+            modes[:] = [mode for mode in modes if mode not in notes.WRITERS] + [notes.MODE]
+            tools[0]['function']['parameters']['properties']['target']['description'] = (
+                'notes only: set by the controller to the notes of this conversation.')
         decision = self.state.get('proof_routing') or {}
         # Earlier checkpoints only marked the individual proposal, including on a failed preflight.
         if decision.get('execution_withheld') or any(
@@ -1517,11 +1515,11 @@ class Orchestrator:
         return self._with_asked_file(messages)
 
     def _with_asked_file(self, messages):
-        """The file of a notes or document conversation (notes.py), read as the planners read it: the file with the
-        request where the user asked it, placed after the conversation's history as the result of a lookup."""
+        """The notes of a notes conversation (notes.py), read as the planners read them: the notes with the request
+        where the user asked it, placed after the conversation's history as the result of a lookup."""
         asked = self.state.get('notes') or {}
         return with_notebook_evidence(messages, asked.get('source'), self.state.get('history_prefix_count', 0),
-                                      name='read_notes' if notes.is_notes(asked.get('path') or '') else 'read_asked_document')
+                                      name='read_notes')
 
     def _notes_dropped(self):
         """With notes switched off, the memory calls the model no longer sees (None while notes are on). Memory
@@ -1604,7 +1602,8 @@ class Orchestrator:
                 'nothing else: give its reported readiness; say in a few words each what its TODOs and other points '
                 'to settle are; then ask whether the user wants to run a verification of the mathematical content of '
                 'the write-up (buttons under your reply answer that question). Do not reproduce, rewrite or describe '
-                'the document, and write no LaTeX source, heading or list.\n' if self._review_offer() is not None else
+                'the document, and write no heading, no list and none of its LaTeX source; a formula you need to '
+                'name a point is written as mathematics, between dollar signs.\n' if self._review_offer() is not None else
                 SLIDES_DELIVERED % {'button': SLIDES_BUTTON if self.state.get('button') == WRITE_SLIDES else ''}
                 if self._slides_delivered() is not None else
                 '\nReport the Write-Up result from its saved status. For a draft, give the reason, whether a PDF '
@@ -1792,8 +1791,7 @@ class Orchestrator:
         if 'write_file' in names:
             parts.append(POLICY_WRITE)
         if self.state.get('notes'):
-            path = self.state['notes']['path']
-            parts.append(notes.assistant_policy(path) if notes.is_notes(path) else notes.document_assistant_policy(path))
+            parts.append(notes.assistant_policy(self.state['notes']['path']))
         if 'read_guide' in names:
             parts.append(POLICY_SELF)
         if 'file_changes' in names:
@@ -2041,6 +2039,15 @@ class Orchestrator:
             keys.discard('continues_web_topic')
         if isinstance(args.get('talk'), str) or talk_step(args):
             keys -= {'talk', 'slides_files'}  # a talk in the making (slides_files: a call saved before the mark)
+        if 'templates' in args:
+            # The files of a write-up that only give its form (workers: every other file is material).
+            named = args['templates']
+            if args.get('mode') != 'writeup' or not named:
+                del args['templates']
+            elif (not isinstance(named, list) or not isinstance(args.get('files'), list)
+                    or any(not isinstance(f, str) or f not in args['files'] for f in named)):
+                raise ValueError('templates lists files of this write-up, by the paths given in files')
+            keys.discard('templates')
         if keys != {'mode', 'request', 'files', 'effort', 'reason'}:
             raise ValueError('delegate requires exactly mode, request, files, effort and reason (and format for '
                              'document, target for revise)')
@@ -2048,21 +2055,14 @@ class Orchestrator:
             from .web_research import allowed
             if args['files'] or self.state.get('required_mode') or not allowed(self.agent.workspace, self.state['query']):
                 raise ValueError('Public web research requires a public objective and permitted online sources.')
-        elif args['mode'] not in JOB_MODES and not (args['mode'] == notes.MODE and self.state.get('notes')
-                                                    and notes.is_notes(self.state['notes']['path'])):
+        elif args['mode'] not in JOB_MODES and not (args['mode'] == notes.MODE and self.state.get('notes')):
             raise ValueError('Unknown worker mode')
-        if self.state.get('notes') and notes.is_notes(self.state['notes']['path']):
+        if self.state.get('notes'):
             if args['mode'] in notes.WRITERS:
                 raise ValueError('This conversation belongs to the notes ' + self.state['notes']['path'] + ': delegate '
                                  'notes to change them. writeup, summarize, document and revise are not available here.')
             if args['mode'] == notes.MODE:
                 args['target'] = self.state['notes']['path']  # the notes of this conversation, whatever was given
-        elif self.state.get('notes'):
-            if args['mode'] in notes.DOCUMENT_WRITERS:
-                raise ValueError('This conversation belongs to the file ' + self.state['notes']['path'] + ': delegate '
-                                 'revise to change it. writeup, summarize and document are not available here.')
-            if args['mode'] == 'revise':
-                args['target'] = self.state['notes']['path']  # the file of this conversation, whatever was given
         if 'target' in args and args['mode'] not in ('revise', notes.MODE):
             del args['target']  # only a revision has a target
         target = self._revision_target(args) if args['mode'] in ('revise', notes.MODE) else None
@@ -2263,8 +2263,15 @@ class Orchestrator:
                 elif talk_step(args) == TALK_DESIGN:
                     documents = [f for f in args.get('files') or [] if isinstance(f, str)]
                     request, others = _talk_words(args)
+                    files = list(dict.fromkeys(documents + others))
+                    talk = args.get('talk')
+                    # The files that only give the form of the slides: those the design call recorded; for a call
+                    # saved before it recorded them, a Beamer source among the files, as the worker then decided.
+                    named = talk.get('templates') if isinstance(talk, dict) else None
+                    templates = ([f for f in named if f in files] if isinstance(named, list)
+                                 else self._beamer_templates(files))
                     found = {'call': call.get('id'), 'request': request, 'documents': documents,
-                             'files': list(dict.fromkeys(documents + others)), 'fresh': True}
+                             'files': files, 'templates': templates, 'fresh': True}
         return found if found and found['call'] in answered else None
 
     def _slides_designed_now(self):
@@ -2272,11 +2279,32 @@ class Orchestrator:
         return next((c for c in reversed(self.state['children']) if talk_step(c['action']) == TALK_DESIGN), None)
 
     @staticmethod
-    def _design_action(request, documents, others, effort):
-        """The delegate that starts a reading that designs a talk: the brief, then the user's words."""
+    def _design_action(request, documents, others, effort, templates=()):
+        """The delegate that starts a reading that designs a talk: the brief, then the user's words. It records the
+        other files of the request, and which of them only give the form of the slides (`templates`), for the
+        write-up that follows the user's answer."""
         return {'mode': 'explore', 'request': SLIDES_BRIEF + request, 'files': list(documents), 'effort': effort,
                 'reason': 'A talk is designed from a reading of its document.',
-                'talk': {'step': TALK_DESIGN, 'request': request, 'files': list(others)}}
+                'talk': {'step': TALK_DESIGN, 'request': request, 'files': list(others),
+                         'templates': [f for f in templates if f in others]}}
+
+    @staticmethod
+    def _write_action(design, request, effort, reason):
+        """The delegate that writes the slides of a designed talk, from the files of its request."""
+        return {'mode': 'writeup', 'request': request, 'files': list(design['files']), 'effort': effort,
+                'reason': reason, 'talk': {'step': TALK_WRITE},
+                **({'templates': list(design['templates'])} if design.get('templates') else {})}
+
+    def _beamer_templates(self, files):
+        """Without a plan to say which files give the form only, a Beamer source given with a request for slides is
+        their template."""
+        return [f for f in files if isinstance(f, str) and self._beamer_file(f)]
+
+    def _slides_others(self, documents):
+        """The files of a request for slides beside the documents its design reads, and those of them that only
+        give the form of the slides."""
+        others = [f for f in self.state['files'] if f not in documents]
+        return others, self._beamer_templates(others)
 
     def _chosen_effort(self, mode):
         """The effort of work the controller starts itself: the one this turn was given, as for any other worker."""
@@ -2297,6 +2325,8 @@ class Orchestrator:
         if (args.get('mode') == 'writeup' and talk_step(args) is None and self.state.get('required_mode')
                 and self._attached_documents() and self._slides_asked()):
             args['talk'] = {'step': TALK_WRITE}
+            if templates := self._beamer_templates(args.get('files') or ()):
+                args.setdefault('templates', templates)
         design = self._slides_design()
         if not design or self._slides_designed_now() is not None or self.state.get('required_mode') or talk_step(args):
             return
@@ -2304,11 +2334,13 @@ class Orchestrator:
         words = design['request'] + SLIDES_ANSWER + self.state['query']
         if args.get('mode') == 'explore' and choice == TALK_DESIGN:
             args.update(self._design_action(words, design['documents'],
-                                            [f for f in design['files'] if f not in design['documents']], args['effort']),
+                                            [f for f in design['files'] if f not in design['documents']], args['effort'],
+                                            design['templates']),
                         reason=args['reason'])
         elif args.get('mode') == 'writeup' and (
                 choice == TALK_WRITE or set(named) & set(design['files']) or (design['fresh'] and not named)):
-            args.update(request=words, files=list(design['files']), talk={'step': TALK_WRITE})
+            args.pop('templates', None)  # the files and their roles are those of the designed talk
+            args.update(self._write_action(design, words, args['effort'], args['reason']))
 
     def _slides_wait(self, args):
         """Why a write-up cannot start now, or '': the design of a talk made in this turn is shown to the user
@@ -2352,16 +2384,15 @@ class Orchestrator:
         design = self._slides_design()
         if state.get('button') == WRITE_SLIDES and design and design['fresh']:
             call_id = state['id'] + '_slides_writeup'
-            action = {'mode': 'writeup', 'request': design['request'] + SLIDES_ACCEPTED, 'files': list(design['files']),
-                      'effort': self._chosen_effort('writeup'), 'reason': 'The user accepted the design of the talk.',
-                      'talk': {'step': TALK_WRITE}}
+            action = self._write_action(design, design['request'] + SLIDES_ACCEPTED, self._chosen_effort('writeup'),
+                                        'The user accepted the design of the talk.')
         else:
             documents = self._slides_documents()
             call_id = state['id'] + '_slides_explore'
             if not documents or (design and set(documents) <= set(design['files'])):
                 return False
-            action = self._design_action(state['query'], documents, [f for f in state['files'] if f not in documents],
-                                         self._chosen_effort('explore'))
+            others, templates = self._slides_others(documents)
+            action = self._design_action(state['query'], documents, others, self._chosen_effort('explore'), templates)
         if any(call.get('id') == call_id for message in state['messages'] for call in message.get('tool_calls', [])):
             return False
         self._validate_delegate(action)
@@ -2483,8 +2514,8 @@ class Orchestrator:
                                     'Preserve assumptions and conjectures; verify mathematical claims when needed.')
         if not args.get('execution_grant') and args['mode'] != 'web_research' and self.state.get('notebook_source'):
             child['context']['notebook_source'] = self.state['notebook_source']
-        if args['mode'] == notes.MODE or (args['mode'] == 'revise' and self.state.get('notes')):
-            # The file asked from and the place asked about: a block of notes, or the passages selected in a document.
+        if args['mode'] == notes.MODE:
+            # The notes asked from and the block asked about.
             child['context']['notes'] = {key: self.state['notes'][key] for key in ('path', 'place')}
         if shared_proof_objective:
             child['shared_proof_objective'] = shared_proof_objective
@@ -2808,7 +2839,7 @@ class Orchestrator:
 
     def _direct_saves(self):
         if self.state.get('notes'):
-            return set()  # a notes or document conversation changes its file only, through its worker
+            return set()  # a notes conversation changes its notes only, through its worker
         plan = self.state.get('proof_routing') or {}
         return {item['file'] for item in plan.get('deliverables', ()) if item.get('kind') == 'new_file'
                 and item.get('producer') == 'write_file' and isinstance(item.get('file'), str)
@@ -3210,6 +3241,8 @@ class Orchestrator:
             value = last.get('result') or {}
             # A failed final document build has an authoritative draft receipt. A second model
             # pass can lose its compiler error or certify mathematical content the writer never checked.
+            # Only that case: the rule took every draft, so a document that compiled and holds a TODO was answered
+            # with the write-up's fallback message as written, instead of the Assistant's short reply.
             tasks, later = decision.get('tasks') or [], decision.get('later') or []
             document_only = (len(children) == 1 and not later
                              and (not tasks or len(tasks) == 1 and tasks[0]['mode'] == last['action']['mode']))
@@ -3220,6 +3253,7 @@ class Orchestrator:
                                   and children[0].get('batch_id') != last.get('batch_id'))
             if ((document_only or dependent_document) and last['action']['mode'] in ('writeup', 'summarize')
                     and last['status'] == 'complete' and value.get('status') == 'partial' and value.get('answer')
+                    and value.get('compiled') is False
                     and not any(decision.get(k) for k in ('question', 'assignment_recovery', 'chat_recap'))):
                 return self._worker_reply(last, value['answer'])
         if (decision.get('route') == 'workers' and len(self.state['children']) == 1

@@ -393,13 +393,10 @@ def _moved(line, before, after):
     return len(new)
 
 
-def job_inverse(root, job_id, page, x, y, fraction):
-    """The line of a write-up's LaTeX (the .tex its job keeps) at a point of a page of its compiled PDF: from the
-    SyncTeX map of that PDF's compile (writeup._record_compile), carried onto the text saved since (export drops the
-    marker lines); otherwise the line at `fraction` of the text. Returns {'line', 'approximate'}."""
-    _check_point(page, x, y, fraction)
+def _job_map(root, job_id):
+    """A write-up's LaTeX as its job keeps it now, and the SyncTeX map of its compiled PDF when that map describes the
+    PDF kept: (text, the text that was compiled, the map's data), the last two None without such a map."""
     text = store.research_tex(root, job_id)[1].decode('utf-8')
-    count = text.count('\n') + 1
     folder = store._job_directory(root, job_id) / 'artifacts'
     try:
         meta = json.loads(_read(folder / 'compiled.synctex.json'))
@@ -407,9 +404,38 @@ def job_inverse(root, job_id, page, x, y, fraction):
         with os.fdopen(os.open(folder / 'compiled.synctex.gz', os.O_RDONLY | os.O_NOFOLLOW), 'rb') as stream:
             data = stream.read()
     except (OSError, ValueError, LedgerError, LookupError):
-        meta = None
+        return text, None, None
     if isinstance(meta, dict) and isinstance(meta.get('tex'), str) and meta.get('pdf_sha256') == _sha(pdf):
+        return text, meta['tex'], data
+    return text, None, None
+
+
+def job_inverse(root, job_id, page, x, y, fraction):
+    """The line of a write-up's LaTeX (the .tex its job keeps) at a point of a page of its compiled PDF: from the
+    SyncTeX map of that PDF's compile (writeup._record_compile), carried onto the text saved since (export drops the
+    marker lines); otherwise the line at `fraction` of the text. Returns {'line', 'approximate'}."""
+    _check_point(page, x, y, fraction)
+    text, compiled, data = _job_map(root, job_id)
+    count = text.count('\n') + 1
+    if compiled is not None:
         found = _source_at(data, page, x, y)
         if found and found[0] == 'document.tex':  # an \input file is not kept with the job: no line of it to show
-            return {'line': min(_moved(found[1], meta['tex'], text), count), 'approximate': False}
+            return {'line': min(_moved(found[1], compiled, text), count), 'approximate': False}
     return {'line': _estimate(fraction, count), 'approximate': True}
+
+
+def job_forward(root, job_id, line):
+    """Where line `line` of a write-up's LaTeX (the .tex its job keeps) is in its compiled PDF, the other way of
+    job_inverse: the line carried back onto the text that was compiled, then placed by that compile's SyncTeX map;
+    otherwise the same fraction of the document. Returns {'approximate', and either 'page', 'x', 'y', 'h', 'v', 'W',
+    'H' or 'fraction'}."""
+    if type(line) is not int or line < 1:
+        raise ValueError('Give the line as a positive number')
+    text, compiled, data = _job_map(root, job_id)
+    count = text.count('\n') + 1
+    line = min(line, count)
+    if compiled is not None:
+        place = _place(data, _moved(line, text, compiled), compiled.count('\n') + 1)
+        if place is not None:
+            return {**place, 'approximate': False}
+    return {'fraction': (line - 1) / max(1, count - 1), 'approximate': True}

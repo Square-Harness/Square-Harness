@@ -875,9 +875,9 @@ refused with a short message and the buttons redraw to the current state.
   keeps its encoding. If the file changed on disk after you opened it (the model
   edited it, for example), it is not overwritten: reload it, or copy your text
   first. Text files (code, TeX, Markdown being edited) show line numbers in the
-  margin. **Ask** at the top of a text file other than Markdown selects passages
-  of it to ask about them in the file's own conversation (see
-  [Asking from a text file](#asking-from-a-text-file)).
+  margin. Select a passage of a text file open beside a conversation and
+  **Reply** appears under it: the passage goes to that conversation with your
+  comment (see [Replying to a passage of a file](#replying-to-a-passage-of-a-file)).
   A LaTeX source that starts a document (`\documentclass`) and the PDF of the
   same name beside it switch with each other, at the same place, as in a LaTeX
   editor: **View PDF** (beside **Save**) opens the PDF where the caret is (or,
@@ -1185,8 +1185,7 @@ Three skills are not in this table because you do not call them by name:
 - **Summarize** is the summary form of the Write-up. `@writeup` with nothing after it starts it, and so does
   the Assistant when you ask for a summary document; see [Write-up](#write-up).
 - The **notes** writer changes a Markdown file from its own conversation, when you ask about it with **Ask**
-  in the file viewer; see [Asking from your notes](#asking-from-your-notes). Another text file's conversation
-  changes it with Revise; see [Asking from a text file](#asking-from-a-text-file).
+  in the file viewer; see [Asking from your notes](#asking-from-your-notes).
 
 The Assistant and all workers use a sampling temperature of 1 by default, including
 on retries. To run an experiment at a different temperature, pass `--temperature`
@@ -1263,7 +1262,15 @@ reload the page, as an unsent message does. The Assistant and its
 workers read each passage and its comment before your message, and later turns
 still see them. With the box empty, the last comment is sent as the message. A
 sent message shows its passages as chips above it, and a click on one scrolls
-to its reply.
+to its reply. Passages of a file open beside the conversation are quoted the
+same way; see [Replying to a passage of a file](#replying-to-a-passage-of-a-file).
+
+**Create file.** A code block of a reply has **Create file** beside **Copy**:
+it proposes a name (the conversation's title, with the extension of the
+block's language) and Enter saves the block as a new file of the conversation's
+folder, never over an existing file (the name gets `-2`, `-3`…). The file opens
+in the viewer and joins the conversation's files: the Assistant and Revise see
+it, and what you change in it.
 
 **Work during work** follows a few rules.
 
@@ -2018,10 +2025,17 @@ What it uses:
   then the notes), or simply the subject and the content you ask for ("lecture
   notes on Fourier series"). The write-up then lists what such a document needs
   and your message does not give (a proof, a reference) and asks for it instead
-  of making it up. A complete `.tex` file (with `\begin{document}`) is used as a
-  **template**: its preamble and layout, not its text, and the reply says so. To
-  write from a draft, attach it without `\begin{document}`, or as `.md` or `.pdf`.
-  `.sty`, `.cls` and `.bib` files are templates too.
+  of making it up. A file you attach or name is material whatever its type, a
+  complete `.tex` document included: the write-up takes its statements, proofs
+  and notation from it, and only what your request asks for. It does not take
+  its form: the new document is planned and written by the write-up's own rules,
+  however the file is organised or written.
+- **Templates**: to give the new document the preamble of a file (its class or
+  theme, packages and macros), say so in the request ("with the preamble of
+  draft.tex", "with the same look as my last talk"). That file is then used as
+  a template, not for its text, and the reply says so. `.sty`, `.cls` and `.bib`
+  files are always templates. In the write-up form, the two lists of files say
+  the same thing.
 - **Notation**: `\newcommand` definitions you type in the request win; then your
   template's macros and theorem environments; then your own macros (under **Memory**);
   then those of your saved style. Your standing instructions
@@ -2257,24 +2271,30 @@ How it works:
    uses, a citation outside your bibliography, and a command or environment your
    paper does not define each keep it a draft.
 
-From a conversation, the card has four actions. **View** opens the compiled
-PDF in a notebook tab (download it from the viewer's toolbar); a write-up that
-did not compile has no View. ⌘+click (Ctrl+click) the PDF to open the main
-LaTeX file at that line, as for a source and its PDF in your folder; the same
-click on the write-up's own page shows its `.tex` there. A PDF compiled before
-write-ups kept their SyncTeX data opens the `.tex` at an estimated line, and
-says so. **.tex** opens the main LaTeX file in a notebook
-tab, read-only: it is kept with the job, not in your folder. **Edit in folder**
-copies it into your folder (the project's folder in a project's conversation),
-under a name from its title, builds its PDF there and opens it in the file
-viewer, where you edit and compile it like any file of the folder. The copy
-joins the conversation's files: "my changes" or "the tex" then mean it, and the
-Assistant sees what you changed. Once the copy exists the button reads **View
-file** and opens it as you left it; if you delete it, **Edit in folder** makes a
-new one. If the write-up gets a newer version after the copy (its review or its
-writing finished later), **Copy the new version** appears: it replaces the copy
-if you left it unchanged, and otherwise writes a new file beside it, so your
-changes are never overwritten. **Download all
+From a conversation, the card has three actions. **View the PDF** and **.tex**
+open the compiled PDF and the main LaTeX file in the file viewer, as files of
+your folder open there: the `.tex` in the editor, with **Save**, **Compile**,
+**Copy** and **Reply** on a passage you select, and the two switch with each
+other at the same place (**View the PDF** and **View source** in the header, or
+⌘+click, Ctrl+click, on a line or a page). A write-up that did not compile has
+no PDF. A PDF compiled before write-ups kept their SyncTeX data is shown at an
+estimated place, and says so; the same switch works on the write-up's own page.
+
+The write-up is kept with its job, not in your folder, until you do something
+that needs a file there: save an edit, compile, or reply to a passage. It is
+then copied into your folder (the project's folder in a project's
+conversation) under a name from its title, with your edit, its PDF is built
+there, and the viewer goes on with that file, a file like any other. A write-up
+whose LaTeX needs other files (figures, a class or style file, a bibliography)
+is copied with them into a folder of its own. The viewer's header says whether
+the write-up is in your folder yet. The copy joins the conversation's files:
+"my changes" or "the tex" then mean it, and the Assistant sees what you changed
+compared with the write-up as it was written. From then on **View the PDF**
+and **.tex** open the copy, as you left it; if you delete it, they show the
+write-up kept with the job again. If the write-up gets a newer version after
+the copy (its review or its writing finished later), the card shows **Copy the
+new version**: it replaces the copy if you left it unchanged, and otherwise
+writes a new file beside it, so your changes are never overwritten. **Download all
 (.zip)** gives the LaTeX and the exact code, figures and template files it
 needs, and the body alone as `document-body.tex`; extract it into a folder to
 compile it yourself. The notebook's **Contents** also lists, under Files
@@ -2483,7 +2503,14 @@ its arrow”); Revise then edits the file in place and compiles it again.
 
 Changes a file of your folder when you ask for a change to it: fix a bug,
 rename a variable, complete or shorten a section, make a proof more detailed,
-reorganise notes, translate a passage. Attach the file or name it. A file
+reorganise notes, translate a passage or the whole file. Revise keeps the
+document: its plan stays, and the change takes its style from the text around
+it. When you ask for another document (a 15-minute talk turned into a
+50-minute one for specialists, a talk reorganised around its applications, a
+draft rebuilt as one coherent paper, a draft turned into a short announcement),
+a write-up writes a new file from the existing one, which stays as it is; for
+slides this is the case as soon as the change goes beyond a few frames, their
+wording or their language. Attach the file or name it. A file
 this conversation wrote can also be described ("the notes you wrote on
 stability"). For any other file that you only describe, the Assistant first
 asks you to confirm it by its name, and changes nothing until you answer: no
@@ -2736,58 +2763,33 @@ not offered in a notes conversation: the notes are the only file it changes. A
 renamed or moved file starts a new conversation. Footnotes are not rendered in
 the block view.
 
-### Asking from a text file
+### Replying to a passage of a file
 
-Any other text file of the open folder that Revise can change (LaTeX, BibTeX,
-Python and other code, plain text, data files) has its own conversation too.
-Markdown notes keep the block-by-block **Ask** above. In the file viewer,
-**Ask** at the top, beside **Save**, starts selecting passages of the file;
-Ctrl+I (⌘+I on a Mac) does the same, and pressing it again stops. If you had
-selected text in the editor before pressing Ctrl+I, that text becomes the first
-passage. While you select, the file is not edited, and a line above it recalls
-the gestures:
+A text file of the open folder (LaTeX, BibTeX, code, plain text, the source of
+a Markdown file) open beside a conversation with the Assistant is quoted as a
+reply is. Select a passage in the editor and **Reply** appears under it. Its bubble takes your words about the passage: Enter (**Add to
+message**) puts the passage and your comment in the conversation's message box,
+to send with your message; Ctrl+Enter (⌘+Enter on a Mac, **Send reply**) sends
+them at once. Unsaved changes are saved first: the Assistant reads the file as
+saved. The file shows what you have quoted from it: the passages are marked,
+and their comments are in its right margin (written out when the viewer is
+wide, a dot each when it is narrow); click one to edit it. Quotes belong to the
+conversation they were made for, and stay there while you visit another one.
 
-- **drag** across a passage (press, move, release), with a mouse or a
-  touchpad; dragging near the top or bottom edge scrolls the file;
-- or **double-click** where the passage starts, then where it ends (scroll in
-  between if you need to): the words you double-click are included;
-- hold **Ctrl** (⌘ on a Mac) to select another passage while keeping the
-  first ones; without it, a new passage replaces them;
-- **Shift+click** stretches the nearest passage, up or down, to where you
-  click (nothing happens before the first passage);
-- drag a passage's **ends** (the knobs above its start and below its end) to
-  move them. Passages that come to overlap are joined.
+The quoted file is attached to the message. The Assistant and its workers read
+each passage with its file and its lines in the file as saved when the turn
+starts (or are told that it is no longer there), then your comments, then your
+message: a question in a comment is answered, and a change it asks for is made
+by Revise, on that file. A message that refers to your comments as a whole asks
+for every one of them. In **View changes**, context and added lines can be
+quoted the same way; removed lines cannot. A write-up kept with its job is
+quoted from its copy in your folder, made at your first reply (see
+[Write-up](#write-up)).
 
-A bubble under the passage you made or changed last takes your question or
-request about the passages ("is this step right?", "fix this function",
-"rewrite these two sentences"): Enter asks, Shift+Enter starts a new line. When
-you scroll it entirely out of view, it moves under the lowest passage that ends on screen
-(one with room for it below, when there is one) once 2 seconds have passed
-without scrolling or selecting; it stays where it is when no passage ends on
-screen, and its move scrolls nothing. While you hold Ctrl or
-Shift, the bubble fades and lets you select the text under it. Escape drops the
-passages; a second Escape, Ctrl+I, or a click outside the file stops selecting.
-Scrolling, anywhere, never drops a passage.
-
-The conversation of the file works as a notes conversation does: your first
-question creates it, named after the file, in the file's project (the project
-of its folder, or of the conversation it comes from), and it opens beside the
-file; the question is shown under its passages until it is answered, and
-**Asked in** under it opens the file at the first passage. For a file in no
-project, the same dialog asks where its conversation goes: a new project (named
-after its LaTeX `\title` or its file name, which the conversations it comes
-from join), an existing project, or no project; in each case the conversation
-keeps the conversations the file comes from as context. Unlike notes, the file
-is never moved or copied, so its inputs, figures and PDF stay beside it.
-
-The Assistant reads the file with your passages marked in it, each with its
-lines and characters, and your question after them: "this" and "here" mean
-those passages. It plans the work as for any message. A question is answered in
-the conversation; a change is made by Revise, on that file only, at your
-passages unless you say otherwise, once the work it needs is done (a proof, for
-example, after its review): the reply lists the changes, and **View changes**
-shows them. Write-up, Summary, Document and TikZ are not offered there: the
-file is the only one its conversation changes.
+Rendered Markdown notes are the exception: they keep their own conversation
+and their block-by-block **Ask** (see
+[Asking from your notes](#asking-from-your-notes)), and have no Reply. Reply
+works in their source, once you select **Edit**.
 
 ### Python Lab and the sanity check
 

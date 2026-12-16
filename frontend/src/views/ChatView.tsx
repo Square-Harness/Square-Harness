@@ -19,7 +19,7 @@ import { PaneFigure } from '../components/Figures'
 import { ProjectSelector } from '../components/Projects'
 import { ReasoningMenu } from '../components/ReasoningMenu'
 import { ImageGallery, isImagePath, PinnedImages } from '../components/ImageAttachments'
-import { callName, callPayload, DOCUMENT_EXCLUDED, NOTES_EXCLUDED, typedCall, validCall, type ModeCall } from '../modeCalls'
+import { callName, callPayload, NOTES_EXCLUDED, typedCall, validCall, type ModeCall } from '../modeCalls'
 import { ProjectHero, ProjectLists, SkillShowcase, StartHero } from './StartPage'
 import { clampPanel, NOTEBOOK_BESIDE, useWide } from '../components/PanelResize'
 import { workPreferences } from '../panels'
@@ -860,7 +860,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
           {free ? <ModeMessage value={draft} onChange={setDraft} call={selectedCall} onCall={setSelectedCall}
             placeholder={start ? startProject ? 'Start a conversation in this project. It reads the notes and files below.' : 'Describe what you want to do, or drag and drop files here.'
               : free && (conversation?.busy || conversation?.step?.live) ? 'You can still chat with Square Harness while a process is running.' : undefined}
-            exclude={data?.notes ? /\.md$/i.test(data.notes.path) ? NOTES_EXCLUDED : DOCUMENT_EXCLUDED : undefined}
+            exclude={data?.notes ? NOTES_EXCLUDED : undefined}
             onSend={() => { send() }} onKey={boxKeys} disabled={blocked || sending || resuming || projectSaving} /> : <textarea value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={keys}
             rows={Math.min(8, Math.max(2, draft.split('\n').length))}
             placeholder={mode === 'critic' ? 'Continue the conversation…' : 'Ask about an approach, a reformulation or a connection…'}
@@ -1145,8 +1145,8 @@ function sentMessages(transcript: TranscriptItem[]) {
   return sent
 }
 
-/** Where in its file a question of a notes or document conversation was asked: opens the file at that block (notes),
- * or at the first passage selected (another text file). */
+/** Where in its notes a question of a notes conversation was asked: opens the notes at that block. A message saved when
+ * passages of any text file could be asked about opens its file at the first of them. */
 function NotesPlace({ notes }: { notes: NonNullable<TranscriptItem['notes']> }) {
   const { status } = useApp()
   const route = useRoute()

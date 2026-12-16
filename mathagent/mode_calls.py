@@ -399,7 +399,7 @@ class ModeOrchestrator(Orchestrator):
             return (task.get('id') and task['mode'] == mode and task['request'] == args.get('request')
                     and task.get('target') == args.get('target')
                     and (route.get('policy_version', 0) < 23 or all(
-                        args.get(k) == task.get(k) for k in ('files', 'format', *TASK_OPTIONS))))
+                        args.get(k) == task.get(k) for k in ('files', 'format', 'templates', *TASK_OPTIONS))))
         planned = any(matches(t) for t in roots)
         if deferred and not planned and not preflight:
             if not any(matches(t) and self._ready_inputs(t) is not None for t in deferred) or self.state.get('later_runs'):
@@ -633,6 +633,58 @@ class ModeOrchestrator(Orchestrator):
         return {'role': 'assistant', 'content': '', 'tool_calls': [
             {'id': self.state['id'] + '_proof_handoff', 'type': 'function',
              'function': {'name': 'delegate', 'arguments': action}}]}, ''
+
+    def _slides_tasks(self):
+        """The write-up tasks that the routing step planned as the slides of a talk."""
+        routed = self.state.get('proof_routing')
+        if not isinstance(routed, dict) or not routed.get('route'):
+            return []
+        return [task for task in [*(routed.get('tasks') or ()), *(routed.get('later') or ())]
+                if isinstance(task, dict) and task.get('mode') == 'writeup' and task.get('slides') is True]
+
+    def _slides_task_files(self, key='files'):
+        """The files of the planned slides (or, with `key`, those the plan gives as templates); None without such a
+        task."""
+        tasks = self._slides_tasks()
+        return list(dict.fromkeys(name for task in tasks for name in task.get(key) or ())) if tasks else None
+
+    def _slides_asked(self):
+        """Whether this turn asks for the slides of a talk. The routing step decides it with the rest of the plan (a
+        writeup task with "slides": true): it reads the whole request, the conversation and the files, where the
+        separate question about the message alone (Orchestrator._slides_asked) took an edit that mentions a talk for
+        a request for slides. Before the plan exists the answer is no, and is not kept. A turn that gets no plan (a
+        skill the user selected, a routing step that failed) is still asked that question."""
+        state = self.state
+        routed = state.get('proof_routing')
+        if ('slides_asked' in state or state.get('required_mode')
+                or isinstance(routed, dict) and routed.get('status') == 'error'):
+            return super()._slides_asked()
+        if not isinstance(routed, dict) or not routed.get('route'):
+            return False
+        state['slides_asked'] = self._slides_task_files() is not None
+        self._save()
+        return state['slides_asked']
+
+    def _slides_documents(self):
+        """The documents a routed talk presents, which its design reads: the PDF and .tex files of its write-up task
+        that the plan does not give as templates, attached or named by the plan (an earlier talk given as material
+        is read with the rest); the attached documents when the task has none."""
+        documents = super()._slides_documents()
+        planned = self._slides_task_files()
+        if not planned or self.state.get('required_mode'):
+            return documents
+        templates = set(self._slides_task_files('templates') or ())
+        return [name for name in planned if name.lower().endswith(('.pdf', '.tex')) and name not in templates] or documents
+
+    def _slides_others(self, documents):
+        """The other files of a routed talk: those of its task and of the turn that its design does not read. The
+        plan says which of them only give the form of the slides."""
+        planned = self._slides_task_files()
+        if planned is None:
+            return super()._slides_others(documents)
+        others = [name for name in dict.fromkeys([*planned, *self.state['files']]) if name not in documents]
+        templates = set(self._slides_task_files('templates') or ())
+        return others, [name for name in others if name in templates]
 
     def _child(self, pending, args, fresh=False):
         # A recap can retrieve other claims. Keep the specific planned proof, including its inputs.
@@ -1167,7 +1219,8 @@ class ModeOrchestrator(Orchestrator):
         return {'mode': task['mode'], 'request': task['request'], 'files': list(task.get('files', [])),
                 'effort': 'high' if task['mode'] == 'literature' else decision.get('effort') or 'high',
                 'reason': 'Planned with the request.',
-                **{key: task[key] for key in ('target', 'format', 'continues_web_topic', 'execution_grant', *TASK_OPTIONS) if task.get(key)}}
+                **{key: task[key] for key in ('target', 'format', 'templates', 'continues_web_topic', 'execution_grant',
+                                              *TASK_OPTIONS) if task.get(key)}}
 
     def _schedule_later(self, decision, existing_only=False):
         """Save one batch in the existing scheduler. Translate only each task's own edges to run IDs.

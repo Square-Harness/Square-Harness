@@ -441,9 +441,9 @@
 .outputs { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-top: 12px; padding: 8px 12px; background: var(--green-soft); border-left: 2px solid var(--green); border-radius: 0 6px 6px 0; font-size: 14px; }
 .literature-review > .outputs { margin: 0 0 14px; }
 .tex .source-text { white-space: pre-wrap; }
-.tex-command { color: var(--ink); }
-.tex-comment { color: var(--text-3); }
-.tex-todo { color: var(--ochre); font-weight: 700; background: var(--ochre-soft); }
+/* A write-up's LaTeX has the editor's colours (highlight.ts, the tok- classes of CodeEditor.css); a TODO left for the
+   author stands out. */
+.source-todo .tok-comment { color: var(--ochre); font-weight: 700; background: var(--ochre-soft); }
 .source-provenance { background: var(--ink-soft); }
 .source-provenance .cite { margin-right: 4px; }
 .source-error { background: var(--red-soft); }

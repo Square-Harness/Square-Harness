@@ -1705,6 +1705,13 @@ A stated hypothesis, definition or given formula may be used as a premise. A req
 whose steps follow directly from the supplied premises, needs no additional decision or material. Read adjacent proof
 steps together before recording a gap. Record the missing implication when the available premises do not imply it.
 notation: objects written with more than one symbol, and the one symbol to use.
+The material is where the content comes from: its definitions, statements, proofs, examples and computations, and
+the notation they are written in. It does not decide the form of the document. When a source is itself a document
+(a paper, a draft, notes with their own headings, slides), its sections and their order, its length and its way of
+writing are not a plan to follow: the outline is the one the request and the rules of the document's kind call
+for, it takes from each source what the requested document needs, and a defect of a source's organisation or
+writing is never carried into it. A request that asks in so many words to keep the organisation of a source is a
+requirement like any other.
 sections: the outline, in order. role: introduction, abstract, body, proof, exercises, solutions, header or other.
 source: material when the section only restates the material, composed when it needs text or mathematics the material
 does not contain (an introduction, motivation, exercises, solutions, exam questions, a header). covers: the inventory
@@ -4353,6 +4360,14 @@ class WriteupRunner(ResearchRunner):
         again = self.state.get('outline_again')
         departures = settable((self.state.get('style') or {}).get('departures'))
         schema, manuscripts = OUTLINE_SCHEMA, {}
+        # The planner does not read the templates. A request that names one ("with the preamble of x.tex") made it
+        # report the file as missing material and stop the write-up, so it is told what the controller does with them.
+        given_form = [Path(s['path']).name for s in self._templates_in() if s['id'] != self.state.get('append_source')
+                      and not s['path'].startswith(('style-template/', 'saved-template/'))]
+        if given_form:
+            scoped += (' The controller takes the form of the document (its class, preamble, macros and theorem '
+                       'environments) from these files, which are not part of the material: ' + ', '.join(given_form)
+                       + '. What the request asks of them is done outside this plan: it is not something missing.')
         if self.state.get('append_source'):
             scoped += (' Plan only the requested addition as a paper part. The original manuscript is already '
                        'complete and will be included verbatim. Use its labels and definitions.')
@@ -4875,6 +4890,10 @@ class WriteupRunner(ResearchRunner):
         lines = ["PRIORITIES: the user's request comes first, then the author's style, then the rules of the guidelines. "
                  "A passage that does what the request asks, or follows the author's style, is right even where a rule "
                  'says otherwise. Neither changes the mathematics, its fidelity to the material, or the citations.']
+        if not self.state.get('append_source'):  # an addition to a manuscript is written to fit that manuscript
+            lines.append('The material is not in that order. It gives the mathematics (statements, proofs, definitions, '
+                         'notation) and nothing of the form: the way a source is organised, laid out or written sets '
+                         'no rule aside, and a rule the material breaks is still a rule of this document.')
         aside = self._set_aside_rules()
         if aside:
             lines.append('Set aside for this document (do not apply them, and do not report them):')
@@ -5283,7 +5302,7 @@ class WriteupRunner(ResearchRunner):
     # -- assembly of finished texts (the outline's `assemble`) ------------------------------------------------
 
     def _assembly_files(self):
-        """The material's LaTeX texts (sources ending in .tex: a complete document is a template, not material)."""
+        """The material's LaTeX texts (its sources ending in .tex)."""
         return [s for s in self._notes_in() if s['path'].lower().endswith('.tex')]
 
     def _assembling(self):
@@ -6103,12 +6122,11 @@ class WriteupRunner(ResearchRunner):
                 + '\n'.join('\\item ' + item for item in items) + '\n\\end{itemize}\n\\end{quote}\n')
 
     def _template_notes(self):
-        """Attached complete .tex files used as templates (their preamble), and how to write from one instead."""
+        """The complete .tex files that the plan gave as templates: used for their preamble, not as material."""
         if not self.state.get('explain_templates') or self.state.get('append_source'):
             return []
         names = [Path(s['path']).name for s in self._templates_in(('.tex',)) if '\\begin{document}' in s['content']]
-        return [f'{name} was used as a template (its preamble and layout), not as material. To write from it, attach '
-                'it without \\begin{document}, or as .md or .pdf.' for name in names]
+        return [f'{name} was used as a template (its preamble and layout), not as material.' for name in names]
 
     def _unknown_citations(self, body):
         """Keys the text cites that neither the author's .bib nor the document's own bibliography defines."""
@@ -6376,7 +6394,12 @@ class WriteupRunner(ResearchRunner):
         return ('\n% Defined while writing\n' + '\n'.join(lines)) if lines else ''
 
     def _definition_for(self, name):
-        """A definition for a command the sources use but nothing defines: a saved style's, else its usual meaning."""
+        """A definition for a command the sources use but nothing defines: the one a LaTeX source of the material
+        gives it (its meaning there: a complete document given as material brings its own preamble), else a saved
+        style's, else its usual meaning."""
+        for source in self._assembly_files():
+            if definition := macro_definitions(source['content']).get(name):
+                return definition
         try:
             for profile in list_profiles(self.styles_root):
                 macro = next((m for m in profile['macros'] if m['name'] == name), None)
@@ -9036,7 +9059,8 @@ class WriteupRunner(ResearchRunner):
         parts = ['The document compiled to PDF.' if s.get('readiness') == 'ready' else 'A draft PDF is available.']
         if unmet := self._unmet_request():
             parts.insert(0, 'Not done as asked: ' + unmet + '.')
-        todos = [_clip(' '.join(t.split()), 200).rstrip('.') for t in todo_comments(s.get('body') or '') if t.strip()]
+        # Each TODO whole: cut at 200 characters, the message ended a sentence in the middle when it was the reply.
+        todos = [' '.join(t.split()).rstrip('.') for t in todo_comments(s.get('body') or '') if t.strip()]
         if len(todos) == 1:
             parts.append(f'There is one TODO: {todos[0]}.')
         elif todos:

@@ -15,9 +15,10 @@ export const writeupFiles = (outputs?: TranscriptItem['outputs'] | null) =>
 
 /** A write-up's, summary's or review's actions on its card. A write-up or a summary has three, each shown when it has
  * something to open: View the PDF (its compiled PDF), .tex (its main LaTeX file) and Download all (.zip) (its sources
- * archive), the first two in notebook tabs. Its files are kept with the job, not in the folder, so the .tex is shown
- * read-only; Edit in folder copies it into the folder to edit and compile it. A review keeps its own downloads after View. `lead`: the first action is the card's filled button; while
- * the work runs it is not (Open in notebook is). */
+ * archive), the first two in the file viewer, where the .tex is edited, compiled and quoted like a file of the folder
+ * (it is copied into the folder at the first of these: FileView's WriteupSource). A review keeps its own downloads
+ * after View. `lead`: the first action is the card's filled button; while the work runs it is not (Open in notebook
+ * is). */
 export function JobDownloads({ job, outputs, partial = false, view, lead = true }: {
   job: string; outputs: Outputs
   /** A review stopped before the end: its download says it is partial. */
@@ -32,8 +33,8 @@ export function JobDownloads({ job, outputs, partial = false, view, lead = true 
     return <>
       {outputs.pdf && <button type="button" className={button(true)} onClick={() => openResult(job)} title="Open the compiled PDF">View the PDF</button>}
       {outputs.download && <button type="button" className={button(!outputs.pdf)} onClick={() => openResult(job + ':tex')}
-        title={'Open ' + outputs.download} aria-label={'Open ' + outputs.download}>.tex</button>}
-      {outputs.download && <EditInFolder job={job} />}
+        title={'Open ' + outputs.download + ', to read, edit and compile it'} aria-label={'Open ' + outputs.download}>.tex</button>}
+      {outputs.download && <NewerVersion job={job} />}
       {outputs.source && <a className={button(!outputs.pdf && !outputs.download)} href={api.researchSourceUrl(job)} download={outputs.source}
         title={(outputs.pdf ? 'The PDF, the LaTeX' : 'The LaTeX') + ' and the code, figures and template files it needs, to compile it yourself'}>Download all (.zip)</a>}
     </>
@@ -45,12 +46,12 @@ export function JobDownloads({ job, outputs, partial = false, view, lead = true 
   </>
 }
 
-/** A write-up's files are kept with its job: Edit in folder copies its LaTeX into the folder (its PDF built there),
- * joins it to the conversation's files and opens it in the file viewer, where it is edited, compiled and revised like
- * any file of the folder. Once the copy exists the button is View file, which opens it as the user left it. When the
- * write-up has a newer version than the copy (its review or its resumed writing finished after the copy), Copy the
- * new version puts it in the folder: in place of a copy left unchanged, in a new file beside an edited one. */
-function EditInFolder({ job }: { job: string }) {
+/** A write-up's files are kept with its job until the user edits its LaTeX in the viewer, compiles it or replies to a
+ * passage of it: it is then copied into the folder (FileView's WriteupSource), and View the PDF and .tex open that
+ * copy. When the write-up has a newer version than the copy (its review or its resumed writing finished after the
+ * copy), Copy the new version puts it in the folder: in place of a copy left unchanged, in a new file beside an
+ * edited one. */
+function NewerVersion({ job }: { job: string }) {
   const chat = citationChat(useRoute())
   const files = useTick('files')
   const [copy, setCopy] = useState<{ tex: string | null; outdated: boolean }>({ tex: null, outdated: false })
@@ -62,10 +63,10 @@ function EditInFolder({ job }: { job: string }) {
     api.writeupCopy(job).then((value) => { if (live) setCopy(value) }, () => {})
     return () => { live = false }
   }, [job, files])
-  const open = async (update: boolean) => {
+  const update = async () => {
     setBusy(true); setError(''); setNote('')
     try {
-      const result = await api.writeupToFolder(job, chat, update)
+      const result = await api.writeupToFolder(job, chat, { update: true })
       setCopy({ tex: result.tex, outdated: false })
       if (result.kept) setNote(`Your changes stay in ${result.kept.split('/').pop()}; the new version is ${result.tex.split('/').pop()}.`)
       openFile(result.tex)
@@ -77,12 +78,9 @@ function EditInFolder({ job }: { job: string }) {
   }
   const name = copy.tex?.split('/').pop()
   return <>
-    {copy.tex && copy.outdated && <button type="button" className="btn btn-small" disabled={busy} onClick={() => void open(true)}
-      title={`The write-up changed after ${name} was copied: put its new version in the folder (your changes, if any, are kept)`}>
+    {copy.tex && copy.outdated && <button type="button" className="btn btn-small" disabled={busy} onClick={() => void update()}
+      title={`The write-up changed after ${name} was copied into your folder: put its new version there (your changes, if any, are kept)`}>
       {busy ? 'Copying…' : 'Copy the new version'}</button>}
-    <button type="button" className="btn btn-small" disabled={busy} onClick={() => void open(false)}
-      title={copy.tex ? `Open ${name}, the copy of this write-up in the folder${copy.outdated ? ' (an older version)' : ''}` : 'Copy the LaTeX into the folder, then edit and compile it there'}>
-      {busy && !copy.tex ? 'Copying…' : copy.tex ? 'View file' : 'Edit in folder'}</button>
     {note && <span className="muted small" role="status">{note}</span>}
     {error && <span className="small" style={{ color: 'var(--red)' }} role="alert">{error}</span>}
   </>

@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-"""The project of a notes or document conversation (store.notes_chat): asking about a file never leaves a loose
-conversation in the list. The project is settled when the conversation is created, on the first question about a
-file:
+"""The project of a notes conversation (store.notes_chat): asking about notes never leaves a loose conversation in
+the list. The project is settled when the conversation is created, on the first question about the notes:
 
 - notes in a project's folder: that project;
 - notes that come from a project's conversation (a Document or Revise worker of it wrote or changed them, or one of
@@ -15,10 +14,6 @@ file:
   them; otherwise they are copied, so that the conversations that cite them keep their links and versions, and the
   notes conversation keeps the original's path (`origin`): a question asked from the original reaches it. The other
   files are always copied: other files may link to them, and the conversations' records cite their paths.
-
-A document (a text file other than notes: LaTeX, code) gets a new project in the same cases, named after it
-(document_name), and the conversations it comes from join it; but the file is never moved or copied: its inputs,
-figures, PDF and the files that refer to it stay beside it.
 """
 import os
 import re
@@ -109,16 +104,6 @@ def project_name(text, relative):
                     for match in [_HEADING.match(line.rstrip('\r'))] if match), '')
     heading = re.sub(r'!?\[([^\]]*)\]\([^)]*\)', r'\1', heading)  # a link keeps its text
     return one_line(re.sub(r'[*`]', '', heading), 100) or one_line(PurePosixPath(relative).stem, 100) or 'Notes'
-
-
-_TITLE = re.compile(r'\\title\s*(?:\[[^\]]*\]\s*)?\{((?:[^{}\n]|\{[^{}\n]*\})+)\}')
-
-
-def document_name(text, relative):
-    """A new project's name for a document: a LaTeX file's \\title, or the file's name without its extension."""
-    found = _TITLE.search(text) if PurePosixPath(relative).suffix.lower() == '.tex' else None
-    title = re.sub(r'\\[A-Za-z]+\*?|[{}~]', ' ', found.group(1)) if found else ''
-    return one_line(title, 100) or one_line(PurePosixPath(relative).stem, 100) or 'Document'
 
 
 def _split(raw):
@@ -261,14 +246,14 @@ def notice(name, relative, placed, joined, busy):
         count = placed['left']
         said.append(f'{count} more file{"s" if count > 1 else ""} {"were" if count > 1 else "was"} not copied: a new '
                     f'project receives at most {LINKED_FILES} files and {LINKED_BYTES // (1024 * 1024)} MB.')
-    return ' '.join(said + _joined(joined, busy, 'they come'))
+    return ' '.join(said + _joined(joined, busy))
 
 
-def _joined(joined, busy, whose):
-    """What became of the conversations the file comes from: those that joined the new project, those still working."""
+def _joined(joined, busy):
+    """What became of the conversations the notes come from: those that joined the new project, those still working."""
     said = []
     if joined:
-        said.append(f'The conversation{"s" if len(joined) > 1 else ""} {whose} from '
+        said.append(f'The conversation{"s" if len(joined) > 1 else ""} they come from '
                     f'({", ".join("“" + one_line(title, 80) + "”" for title in joined)}) joined the project.')
     if busy:
         said.append(f'{", ".join("“" + one_line(title, 80) + "”" for title in busy)} '
@@ -279,46 +264,34 @@ def _joined(joined, busy, whose):
     return said
 
 
-def _related(titles, document):
-    """The conversations the file comes from, which did not join this conversation's project: still its context."""
+def _related(titles):
+    """The conversations the notes come from, which did not join this conversation's project: still its context."""
     if not titles:
         return []
-    whose = 'it comes' if document else 'they come'
     many = len(titles) > 1
-    return [f'The conversation{"s" if many else ""} {whose} from '
+    return [f'The conversation{"s" if many else ""} they come from '
             f'({", ".join("“" + one_line(title, 80) + "”" for title in titles)}) '
             f'{"stay" if many else "stays"} where {"they are" if many else "it is"}; this conversation knows '
             f'{"them: their" if many else "it: its"} saved work is part of this conversation\'s research record.']
 
 
 def existing_notice(name, relative, placed, titles):
-    """What became of the file added to an existing project (`placed`: notes put in its folder, None for a document),
-    said once at the top of its conversation."""
+    """What became of the notes added to an existing project (`placed`: where they were put in its folder), said once
+    at the top of their conversation."""
     file = PurePosixPath(relative).name
-    if placed is None:
-        said = [f'This conversation of {file} is in the project “{name}”. The file stays where it is ({relative}), with '
-                'the files beside it: this conversation works on it there.']
-    else:
-        said = [f'These notes were added to the project “{name}”.',
-                f'{file} was copied into its folder, since a conversation refers to the original, which stays at '
-                f'{relative}. This conversation works on the copy.' if placed['copied'] else
-                f'{file} was moved into its folder from {relative}.']
-        if placed['linked']:
-            count = len(placed['linked'])
-            said.append(f'The {count} file{"s" if count > 1 else ""} the notes link to {"were" if count > 1 else "was"} '
-                        'copied with them.')
-    return ' '.join(said + _related(titles, placed is None))
+    said = [f'These notes were added to the project “{name}”.',
+            f'{file} was copied into its folder, since a conversation refers to the original, which stays at '
+            f'{relative}. This conversation works on the copy.' if placed['copied'] else
+            f'{file} was moved into its folder from {relative}.']
+    if placed['linked']:
+        count = len(placed['linked'])
+        said.append(f'The {count} file{"s" if count > 1 else ""} the notes link to {"were" if count > 1 else "was"} '
+                    'copied with them.')
+    return ' '.join(said + _related(titles))
 
 
-def outside_notice(relative, titles, document):
-    """The conversation of a file kept outside projects, said once at the top of it."""
+def outside_notice(relative, titles):
+    """The conversation of notes kept outside projects, said once at the top of it."""
     file = PurePosixPath(relative).name
     said = [f'This conversation of {file} is in no project; the file stays where it is ({relative}).']
-    return ' '.join(said + _related(titles, document))
-
-
-def document_notice(name, relative, joined, busy):
-    """What the new project of a document is, said once at the top of its conversation: the file is not moved."""
-    said = [f'{PurePosixPath(relative).name} has its own project, “{name}”. The file stays where it is ({relative}), '
-            'with the files beside it: this conversation works on it there.']
-    return ' '.join(said + _joined(joined, busy, 'it comes'))
+    return ' '.join(said + _related(titles))

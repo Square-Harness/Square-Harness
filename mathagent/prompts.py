@@ -12,8 +12,8 @@ def with_notebook_evidence(messages, source, user_index, name='inspect_project_n
     """A notebook looked up for a turn, placed after its request as a tool result (`name` is the tool it stands for):
     the notebook of another project named by the request of a skill the user started with its handle (mode_calls:
     such a turn starts without the Assistant, which otherwise reads notebooks with the memory tool), or the one an
-    earlier version looked up for a turn it saved (`notebook_source` in its state); or the file of a notes or
-    document conversation (`name` read_notes or read_asked_document)."""
+    earlier version looked up for a turn it saved (`notebook_source` in its state); or the notes of a notes
+    conversation (`name` read_notes)."""
     if not source:
         return messages
     call_id = 'current_notebook_lookup' if name == 'inspect_project_notebook' else 'current_' + name

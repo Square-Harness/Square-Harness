@@ -140,8 +140,7 @@ type ChatSubmission = {
   reasoning_effort?: ThinkingLevel | 'none'
   /** Passages of earlier replies quoted with the message (Reply, components/ReplyQuote.tsx; mathagent/quotes.py). */
   quotes?: ReplyQuote[]
-  /** In the conversation of Markdown notes: the block asked about (its lines, and its text as the viewer showed it); in
-   * the conversation of another text file, the passages selected in it. */
+  /** In the conversation of Markdown notes: the block asked about (its lines, and its text as the viewer showed it). */
   notes?: NotesAnchor
 }
 /** A passage quoted in a message, with the user's comment on it (possibly empty): either a passage of a reply of the
@@ -149,16 +148,13 @@ type ChatSubmission = {
  * passage of a text file shown in the viewer (FileQuote). */
 export type ReplyQuote = { reply: number; text: string; comment: string } | FileQuote
 /** A passage of a text file quoted in a message: the file (its path as the viewer opens it), [line, column] bounds from
- * 1 (columns in characters, the end just after the last character, as SelectedPassage) and its text when quoted. */
+ * 1 (columns in characters, the end just after the last character) and its text when quoted. */
 export type FileQuote = { file: string; start: [number, number]; end: [number, number]; text: string; comment: string }
 export const isFileQuote = (quote: ReplyQuote): quote is FileQuote => 'file' in quote
-/** A passage selected in a text file as a request carries it: [line, column] from 1 (columns in characters), the end
- * just after its last character, and its text. */
-export type SelectedPassage = { start: [number, number]; end: [number, number]; text: string }
 /** A file in no project, at its first question: what the user chooses from (store._settle_notes). */
-export type PlacementChoice = { path: string; kind: 'notes' | 'document'; name: string; sources: { id: string; title: string }[]; copied: boolean }
+export type PlacementChoice = { path: string; kind: 'notes'; name: string; sources: { id: string; title: string }[]; copied: boolean }
 export type FilePlacement = { placement: 'new' } | { placement: 'existing'; project: string } | { placement: 'none' }
-export type NotesAnchor = { start: number; end: number; text: string } | { selections: SelectedPassage[] }
+export type NotesAnchor = { start: number; end: number; text: string }
 
 export type Status = {
   version: string
@@ -695,7 +691,7 @@ export type ChatListItem = {
   agent_statuses?: Pick<Agent, 'id' | 'mode' | 'status'>[]
   work?: ChatWork | null
   project_id?: string | null
-  /** The conversation of Markdown notes or of another text file: its path in the open folder. */
+  /** The conversation of Markdown notes: their path in the open folder. */
   notes?: string
   id: string
   kind: 'critic' | 'explore' | 'free'
@@ -738,9 +734,9 @@ export type TranscriptItem = AgentOrigin & {
   /** A message of the user: the passages of earlier replies it quoted (Reply). */
   quotes?: ReplyQuote[]
   /** A message asked from Markdown notes: the notes, and the lines of the block it is about (`quoted`: that block was
-   * no longer in the notes when the turn started). From another text file: the passages selected in it, [line,
-   * column] bounds (`quoted`: some were no longer in the file). */
-  notes?: { path: string; start?: number; end?: number; quoted?: boolean; selections?: Pick<SelectedPassage, 'start' | 'end'>[] }
+   * no longer in the notes when the turn started). A message saved when passages of any text file could be asked
+   * about holds those passages instead, [line, column] bounds: shown as where it was asked, nothing more. */
+  notes?: { path: string; start?: number; end?: number; quoted?: boolean; selections?: { start: [number, number]; end: [number, number] }[] }
   investigation_id?: string
   synthesis?: string
   synthesis_steps?: string[]
@@ -917,9 +913,7 @@ export type ViewedFile = { path: string; name: string; kind: OfficeFormat | 'mar
   /** The file it switches with: the PDF of the same name beside a LaTeX source that starts a document, or that source. */
   pair?: string
   /** A LaTeX source that starts a document: it compiles to the PDF of the same name beside it, created if missing. */
-  compilable?: boolean
-  /** A text file of the open folder other than notes: its path there, for its own conversation (Ask). */
-  conversation?: string }
+  compilable?: boolean }
 export type CompileError = { file: string | null; line: number | null; message: string }
 /** `ok`: the PDF is now a build of the saved source; `needs_rebuild`: a PDF not compiled here awaits confirmation. */
 export type FileCompile = { pdf: string; ok: boolean; compiled: boolean; errors: CompileError[]; note: string; needs_rebuild: boolean; pdf_sha?: string }
@@ -1121,13 +1115,15 @@ export const api = {
   compileFile: (path: string, pdf_sha?: string) => post<FileCompile>('/api/files/compile', { path, rebuild: !!pdf_sha, pdf_sha }),
   syncForward: (path: string, line: number, unsaved: boolean, pdf_sha?: string) =>
     post<ForwardSync>('/api/files/sync/forward', { path, line, unsaved, rebuild: !!pdf_sha, pdf_sha }),
-  /** The copy that Edit in folder made of a write-up, while it is still in the folder. */
-  writeupCopy: (job: string) => get<{ tex: string | null; outdated: boolean }>(`/api/research/${job}/to-folder`),
-  /** With `update`, the write-up's newer version replaces a copy left unchanged, or goes to a new file (`kept`: the
-   * edited copy, left as it was). */
-  writeupToFolder: (job: string, chat?: string | null, update = false) =>
+  /** The copy of a write-up in the folder, while it is still there: its .tex, the PDF beside it, and whether the
+   * write-up has a newer version than the copy. */
+  writeupCopy: (job: string) => get<{ tex: string | null; pdf: string | null; outdated: boolean }>(`/api/research/${job}/to-folder`),
+  /** Copy a write-up into the folder (the copy already there is returned as it is). With `update`, the write-up's
+   * newer version replaces a copy left unchanged, or goes to a new file (`kept`: the edited copy, left as it was).
+   * `text`: the user's edit of the write-up in the viewer, saved over the copy. */
+  writeupToFolder: (job: string, chat?: string | null, options: { update?: boolean; text?: string } = {}) =>
     post<{ tex: string; pdf: string | null; compiled: boolean; replaced: boolean; kept: string | null }>(
-      `/api/research/${job}/to-folder`, { chat: chat || null, update }),
+      `/api/research/${job}/to-folder`, { chat: chat || null, update: !!options.update, ...(options.text !== undefined && { text: options.text }) }),
   /** Create file: a code block of a reply saved as a new file of the conversation's folder (`path`: relative to the
    * interface root; a name taken gets -2, -3...). */
   blockFile: (chat: string, name: string, text: string) => post<{ path: string }>(`/api/chats/${chat}/block-file`, { name, text }),
@@ -1218,6 +1214,11 @@ export const api = {
    * when the PDF has no SyncTeX map (compiled before write-ups kept one). */
   researchInverse: (id: string, page: number, x: number, y: number, fraction: number) =>
     post<{ line: number; approximate: boolean }>(`/api/research/${id}/sync/inverse`, { page, x, y, fraction }),
+  /** Where a line of a write-up's LaTeX is in its compiled PDF (page, point and box as ForwardSync), or the same
+   * `fraction` of the document when the PDF has no SyncTeX map. */
+  researchForward: (id: string, line: number) =>
+    post<{ approximate: boolean; page?: number; y?: number; h?: number; v?: number; W?: number; H?: number; fraction?: number }>(
+      `/api/research/${id}/sync/forward`, { line }),
   researchSourceUrl: (id: string) => `/api/research/${id}/source`,
   researchBodyUrl: (id: string) => `/api/research/${id}/body`,
   writeupReview: (id: string, action: 'run' | 'skip') => post<{ task: TaskSummary | null; id: string }>(`/api/research/${id}/review-offer`, { action }),

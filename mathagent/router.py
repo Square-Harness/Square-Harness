@@ -63,6 +63,11 @@ TASK_SCHEMA = {
         # Only for revise: the one existing file of the folder to modify.
         'target': {'type': 'string', 'description': 'revise only: the one file of the folder to modify, by its path '
                                                     'as listed in the folder. Omit it for other modes.'},
+        # Only for writeup: which of its files give the form only. Every other file is material.
+        'templates': {'type': 'array', 'items': {'type': 'string'}, 'description':
+                      'writeup only: those of its files that only give the form of the new document (its class, '
+                      'preamble, macros and layout). Its other files are the material it is written from. Omit it '
+                      'when no file is given for its form, and for other modes.'},
     },
 }
 
@@ -125,6 +130,16 @@ Python Lab produces its own computation artifacts, including plots. Assign those
 - revise changes one existing file (add to it, complete, correct, reorganise or translate it or a part of it).
 Choose among them from what the user wants to obtain, never from the wording of the request: a text in LaTeX
 that is not mathematics is a document, and so is a mathematical text the user wants in a format other than LaTeX.
+
+An existing document is either changed or written anew, and what decides is whether its plan holds: what it
+contains and in which order. revise is for a change the plan survives (a correction, an addition, a part rewritten
+or moved, a translation), however much of the text it touches: the document itself gives the change its style,
+and the result is that file, changed, with its earlier state kept in its versions. When the request calls for
+another plan (another length, readers or listeners who need other content, another kind of document, an
+organisation that no longer serves), the document is written anew: writeup or document writes a new file with the
+existing document among its files as material, and the existing file stays as it is. The plan of slides is their
+frames and the order of the frames: a talk that is reorganised, or reworked for another length or other
+listeners, is written anew, and a change to a few frames, to the wording or to the language is a revise.
 
 Where the content of the file comes from decides what runs:
 - It is in the conversation, in an earlier result of this conversation, or in a file the user designated: the

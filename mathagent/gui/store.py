@@ -996,19 +996,17 @@ _notes_lock = threading.Lock()
 
 
 def notes_chat(root, relative, think=True, model='', *, join=None, placement=None, project=None):
-    """The conversation of a notes file (a Markdown file of the folder, `relative` to it) or of a document (any other
-    text file the Revise worker can change), asked about from the file viewer. The conversation bound to that path (or to the copy made of it), otherwise a new Assistant conversation
+    """The conversation of a notes file (a Markdown file of the folder, `relative` to it), asked about from the file
+    viewer. The conversation bound to that path (or to the copy made of it), otherwise a new Assistant conversation
     in the notes' project (notes_projects): their project's, or a new one. `join(chat_id, project_id)` moves a
     conversation the notes come from into a new project, False when it is busy. Returns (conversation, what was
     settled for a new project: its id, the files placed and the conversations moved, or None)."""
-    from .. import notes, revisions
-    if not isinstance(relative, str) or not notes.has_conversation(relative):
-        raise ValueError('Only a Markdown file or another text file (LaTeX, code, plain text) has a conversation of its own')
+    from .. import notes
+    if not notes.is_notes(relative):
+        raise ValueError('Only Markdown notes have a conversation of their own')
     path = Workspace(root).path(relative)
     if not path.is_file() or is_project_notebook(relative):
         raise ValueError(f'{relative} is not a text file of the open folder')
-    if not notes.is_notes(relative) and not revisions.is_revisable(path):
-        raise ValueError(f'{relative} is not a text file of the open folder that can be changed here')
     relative = path.relative_to(Path(root).resolve()).as_posix()
     with _notes_lock:
         rows = [row for row in list_chats(root) if row.get('notes')]
@@ -1099,7 +1097,7 @@ PLACEMENTS = ('new', 'existing', 'none')  # where a file's first conversation go
 
 
 def _settle_notes(root, relative, path, think, model, join, placement=None, project=None):
-    """A new conversation of a notes file or a document, in its project (notes_projects). The conversations the file
+    """A new conversation of a notes file, in its project (notes_projects). The conversations the file
     comes from are those whose workers wrote or changed it, then those it was attached to; the conversation keeps them
     (`related`), whatever its project: their saved work stays in its research record (briefs.freeze_view).
 
@@ -1108,7 +1106,6 @@ def _settle_notes(root, relative, path, think, model, join, placement=None, proj
     project with the file (notes moved or copied into its folder) that the conversations it comes from join; 'existing',
     the project `project` (notes moved or copied into its folder; those conversations stay where they are); 'none', no
     project (the file stays where it is)."""
-    from .. import notes
     from . import notes_projects
     found = notes_projects.project_of(root, relative)
     sources = []
@@ -1133,48 +1130,31 @@ def _settle_notes(root, relative, path, think, model, join, placement=None, proj
     data = path.read_bytes()
     if len(data) > MAX_FILE_BYTES:
         raise ValueError(f'{relative} is too large to be worked on as notes')
-    text, document = decode_text(data, path.name)[0], not notes.is_notes(relative)
+    text = decode_text(data, path.name)[0]
     titles = [chat['title'] or 'New conversation' for chat in sources]
     if placement is None:
         return None, {'choose': {
-            'path': relative, 'kind': 'document' if document else 'notes',
-            'name': notes_projects.document_name(text, relative) if document else notes_projects.project_name(text, relative),
+            'path': relative, 'kind': 'notes', 'name': notes_projects.project_name(text, relative),
             'sources': [{'id': chat['id'], 'title': title} for chat, title in zip(sources, titles)],
             # Notes go into the chosen project's folder: moved, or copied when a conversation refers to them.
-            'copied': not document and (bool(sources) or _cites(root, relative))}}
+            'copied': bool(sources) or _cites(root, relative)}}
     if placement not in PLACEMENTS:
         raise ValueError('placement is new, existing or none')
     if placement == 'none':
         chat = create_chat(root, 'free', think, model, notes={'path': relative, **related})
-        append_items(root, chat['id'], [{'role': 'notice', 'content': notes_projects.outside_notice(relative, titles, document)}])
+        append_items(root, chat['id'], [{'role': 'notice', 'content': notes_projects.outside_notice(relative, titles)}])
         return load_chat(root, chat['id']), {'project': None, 'joined': [], 'files': []}
     if placement == 'existing':
         if not isinstance(project, str) or not _ID.fullmatch(project):
             raise ValueError('Choose the project to add the file to')
         target = projects.read_project(root, project)
-        if document:
-            chat = create_chat(root, 'free', think, model, project_id=target['id'], notes={'path': relative, **related})
-            placed = None
-        else:
-            placed = notes_projects.place(root, relative, target['id'], data, move=not sources and not _cites(root, relative))
-            chat = create_chat(root, 'free', think, model, project_id=target['id'],
-                               notes={'path': placed['path'], **({'origin': relative} if placed['copied'] else {}), **related})
+        placed = notes_projects.place(root, relative, target['id'], data, move=not sources and not _cites(root, relative))
+        chat = create_chat(root, 'free', think, model, project_id=target['id'],
+                           notes={'path': placed['path'], **({'origin': relative} if placed['copied'] else {}), **related})
         append_items(root, chat['id'], [{'role': 'notice', 'content': notes_projects.existing_notice(
             target['name'], relative, placed, titles)}])
         return load_chat(root, chat['id']), {'project': target['id'], 'joined': [],
-                                             'files': [relative, placed['path'], *placed['linked']] if placed else []}
-    if document:
-        # A document stays where it is, with the files beside it (notes_projects): only its conversations join.
-        created = projects.create_project(root, notes_projects.document_name(text, relative))
-        chat = create_chat(root, 'free', think, model, project_id=created['id'], notes={'path': relative, **related})
-        joined, busy = [], []
-        for source in sources:
-            moved = join(source['id'], created['id']) if join else bool(set_chat_project(root, source['id'], created['id']))
-            (joined if moved else busy).append(source)
-        append_items(root, chat['id'], [{'role': 'notice', 'content': notes_projects.document_notice(
-            created['name'], relative, [w['title'] or 'New conversation' for w in joined],
-            [w['title'] or 'New conversation' for w in busy])}])
-        return load_chat(root, chat['id']), {'project': created['id'], 'joined': [w['id'] for w in joined], 'files': []}
+                                             'files': [relative, placed['path'], *placed['linked']]}
     created = projects.create_project(root, notes_projects.project_name(text, relative))
     others = [name for source in sources for name in notes_projects.conversation_files(root, source)]
     placed = notes_projects.place(root, relative, created['id'], data, move=not sources and not _cites(root, relative),
@@ -1373,6 +1353,11 @@ def load_chat(root, chat_id):
         # Older start messages mislabeled the job's input files as explicit user selections.
         if isinstance(item, dict) and item.get('role') == 'user' and item.get('starts'):
             item['attached_files'] = []
+    # Before any release, a conversation could be bound to any text file of the folder. Only Markdown notes have a
+    # conversation of their own: another file's conversation is read as an ordinary one, with all its messages.
+    from .. import notes
+    if 'notes' in chat and not (isinstance(chat['notes'], dict) and notes.is_notes(chat['notes'].get('path'))):
+        del chat['notes']
     return chat
 
 

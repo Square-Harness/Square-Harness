@@ -13,7 +13,7 @@ import threading
 import time
 import uuid
 
-from . import bibcheck, briefs, documents, images, memory, notes, revisions, texcheck, tikz
+from . import bibcheck, briefs, documents, images, memory, notes, revisions, tikz
 from .agent import AgentError
 from .assistant_budget import AssistantBudget
 from .backends import TokenBudgetError
@@ -1004,15 +1004,15 @@ def run_worker(host, parent, budget, action, child, save):
                 if mode == 'literature':
                     kwargs['kind'] = mode
                 elif mode in ('writeup', 'summarize'):
-                    # A complete manuscript is mathematical material when the user asks to append to it.
                     append = operation == 'append'
-                    # So is the paper to present when this write-up is the slides of a talk (the controller marks it):
-                    # only a Beamer document is their template.
                     slides = talk_step(action) == TALK_WRITE
-                    def template(f):
-                        text = agent.workspace.text(agent.workspace.path(f)) if f.lower().endswith('.tex') else ''
-                        return '\\begin{document}' in text and not append and (not slides or texcheck.is_beamer(text))
-                    templates = [f for f in files if Path(f).suffix.lower() in ('.sty', '.cls', '.bib') or template(f)]
+                    # A file is material, what the document is written from, unless the plan lists it in the task's
+                    # `templates` (a file that only gives the form), as the write-up form does with its two lists.
+                    # Style, class and bibliography files are templates by their type. A complete .tex document was
+                    # taken for a template whatever the request made of it: a write-up asked to use the results of
+                    # two such files received neither, and stopped for missing material.
+                    declared = set(action.get('templates') or ()) if not append else set()
+                    templates = [f for f in files if Path(f).suffix.lower() in ('.sty', '.cls', '.bib') or f in declared]
                     kwargs['append_requested'] = append
                     if mode == 'writeup':
                         kwargs['slides_requested'] = slides
@@ -1074,8 +1074,11 @@ def run_worker(host, parent, budget, action, child, save):
             if mode in ('writeup', 'summarize') and runner.state:
                 # What a write-up lacks goes back to the main agent (status needs_input: nothing was written).
                 result['kind'] = runner.state.get('document_kind')
+                # Whether the document built: a draft whose build failed is reported in the worker's own words
+                # (Orchestrator._document_answer), any other draft is the Assistant's to word.
+                result['compiled'] = bool((runner.state.get('compile') or {}).get('ok'))
                 if runner.state.get('review_offer') == 'offered':
-                    result['review_offer'] = 'offered'  # its ready message asks the author: it is the reply as written
+                    result['review_offer'] = 'offered'  # its ready message asks the author; the Assistant words the reply from it
                 result['needs'] = [{key: need[key] for key in ('type', 'what', 'concerns')}
                                    for need in runner.state.get('needs') or [] if need.get('blocking')]
             if result_error:
@@ -1553,10 +1556,6 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
     else:
         table = revisions.frame_table(target, checker.slides(working)) if beamer else ''
         rules = revisions.instructions(target, lines, draft.check_note, look=bool(draft.look), slides=table)
-        asked = child['context'].get('notes') or {}
-        if asked.get('path') == target and asked.get('place'):
-            # A document conversation: the passages the user selected, found again in the working copy.
-            rules += notes.document_place(working, asked['place'])
     note = agent.run(goal + rules + revisions.changes_since(root, host.chat_id, target, working), emit, fresh=True,
                      recover_empty_tool_answer=True, replay_private=True)
 

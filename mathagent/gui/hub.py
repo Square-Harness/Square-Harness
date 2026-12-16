@@ -3028,9 +3028,9 @@ class Hub:
         os.replace(temporary, record)
 
     def writeup_copy(self, job_id):
-        """The copy of this write-up in the folder, while it is still there (edited or not): {'tex', 'outdated' (the
-        job's document changed since it was copied: a review or a resumed write-up finished after the copy)}, or
-        None."""
+        """The copy of this write-up in the folder, while it is still there (edited or not): {'tex', 'pdf' (the PDF
+        beside it, or None), 'outdated' (the job's document changed since it was copied: a review or a resumed
+        write-up finished after the copy)}, or None."""
         state = store.research_state(self.root, job_id)
         entry = self._writeup_copies().get(job_id) or {}
         if not isinstance(entry.get('tex'), str):
@@ -3042,67 +3042,115 @@ class Hub:
         document = state.get('document')
         outdated = bool(document and entry.get('source_sha')
                         and revisions.sha256(document.encode('utf-8')) != entry['source_sha'])
-        return {'tex': entry['tex'], 'outdated': outdated}
+        pdf = Path(entry['tex']).with_suffix('.pdf').as_posix()
+        try:
+            store.root_file(self.base, pdf)
+        except (LookupError, ValueError, OSError):
+            pdf = None
+        return {'tex': entry['tex'], 'pdf': pdf, 'outdated': outdated}
 
-    def writeup_to_folder(self, job_id, chat_id=None, update=False):
+    def _writeup_assets(self, job_id):
+        """The files a write-up's LaTeX needs beside it to compile (figures, class and style files, a bibliography),
+        from the source bundle its job keeps: {name relative to the document: bytes}; {} when it needs none."""
+        import io
+        import zipfile
+        try:
+            _name, data = store.research_source(self.root, job_id)
+            with zipfile.ZipFile(io.BytesIO(data)) as bundle:
+                names = [info.filename for info in bundle.infolist() if not info.is_dir()]
+                return {name: bundle.read(name) for name in names
+                        if name not in ('document.tex', 'document-body.tex', 'document.pdf')
+                        and not Path(name).is_absolute()
+                        and not any(part in ('', '.', '..') or part.startswith('.') for part in Path(name).parts)}
+        except (store.NotFound, LedgerError, OSError, ValueError, zipfile.BadZipFile):
+            return {}
+
+    def writeup_to_folder(self, job_id, chat_id=None, update=False, text=None):
         """Copy a write-up kept with its job (a conversation's write-up is not written into the folder) into the
         folder, under a name from its title, where the file viewer edits and compiles it: the folder of the
-        conversation's project, otherwise the open folder. The copy made earlier for this job, while it is still
-        there (edited or not), is opened again instead of a second one (.mathagent/writeup-copies.json). With
-        `update`, when the job's document changed since that copy, the new version replaces the copy if the user has
-        not changed it (compare and replace), and goes to a new file beside it otherwise: the user's edits are never
-        overwritten. The PDF is built here, so that SyncTeX and Compile treat it as their own; when that build fails,
-        the job's PDF is put beside a new source. Each version copied joins the files of the conversation
-        (revisions), as a Document's file does: the router, the Assistant (file_changes) and Revise then see it and
-        the user's changes to it. Returns {'tex', 'pdf' (or None), 'compiled', 'replaced' (the copy was updated in
-        place), 'kept' (the edited copy left as it was, when the new version went to a new file)}, relative to the
-        interface root."""
+        conversation's project, otherwise the open folder. A write-up whose LaTeX needs other files to compile
+        (_writeup_assets) goes with them into a new folder of that name, so that it compiles there and its files meet
+        no other document's. The copy made earlier for this job, while it is still there (edited or not), is opened
+        again instead of a second one (.mathagent/writeup-copies.json). With `update`, when the job's document changed
+        since that copy, the new version replaces the copy if the user has not changed it (compare and replace), and
+        goes to a new file beside it otherwise: the user's edits are never overwritten. `text`: the user's edit of the
+        write-up, made in the viewer before any copy existed; it is saved over the copy as their change (the copy's
+        first version stays the write-up's own text, so the conversation sees what they changed), onto the earlier copy
+        only while that copy is as it was copied. The PDF is built here, so that SyncTeX and Compile treat it as their
+        own; when that build fails, the job's PDF is put beside a new source. Each version copied joins the files of
+        the conversation (revisions), as a Document's file does: the router, the Assistant (file_changes) and Revise
+        then see it and the user's changes to it. Returns {'tex', 'pdf' (or None), 'compiled', 'replaced' (the copy
+        was updated in place), 'kept' (the edited copy left as it was, when the new version went to a new file)},
+        relative to the interface root."""
         from ..documents import available_path
         from ..writeup import _slug, create_new
         from . import texsync
         state = store.research_state(self.root, job_id)
         if state.get('kind') != 'writeup' or not state.get('document'):
             raise store.NotFound('This write-up has no document yet')
+        if text is not None and not isinstance(text, str):
+            raise ValueError('text is the edited LaTeX source')
         folder = self._chat_folder(chat_id)
-        text = state['document'].encode('utf-8')
+        document = state['document'].encode('utf-8')
+        edit = text if text is not None and text != state['document'] else None
         stem = _slug(state.get('title'))[:60].rstrip('-') or 'writeup'
         relative = lambda path: path.relative_to(self.base).as_posix()
-        replaced, kept = False, None
+        replaced, kept, fresh = False, None, True
         with self._copies_lock:
             copies = self._writeup_copies()
             earlier = self.writeup_copy(job_id)
-            if earlier is not None and not (update and earlier['outdated']):
-                pdf = store.root_file(self.base, earlier['tex']).with_suffix('.pdf')
-                return {'tex': earlier['tex'], 'pdf': relative(pdf) if pdf.is_file() else None, 'compiled': False,
-                        'replaced': False, 'kept': None}
             tex = None
-            if earlier is not None and copies[job_id].get('copy_sha'):
+            if earlier is not None:
+                wanted = update and earlier['outdated']
+                expected = copies[job_id].get('copy_sha')
                 try:
-                    tex = store.root_file(self.base, earlier['tex'])
-                    revisions.replace_file(tex, text, copies[job_id]['copy_sha'])  # only a copy the user left as it was
-                    replaced = True
+                    copy = store.root_file(self.base, earlier['tex'])
+                    if not wanted and (edit is None or revisions.sha256(copy.read_bytes()) == expected):
+                        tex, fresh = copy, False  # the copy as it is: nothing new is copied
+                    elif wanted and expected:
+                        revisions.replace_file(copy, document, expected)  # only a copy the user left as it was
+                        tex, replaced = copy, True
                 except (FileExistsError, LookupError, ValueError, OSError):
                     tex = None
             if tex is None:
                 kept = earlier['tex'] if earlier is not None else None
-                tex = create_new(available_path(folder, stem + '.tex', with_pdf=True), text)
-            copies[job_id] = {'tex': relative(tex), 'source_sha': revisions.sha256(text), 'copy_sha': revisions.sha256(text)}
-            self._save_writeup_copies(copies)
+                assets = self._writeup_assets(job_id)
+                if assets:
+                    # Its own folder, new: the files it needs keep their names beside it.
+                    home = available_path(folder, stem, with_pdf=False)
+                    home.mkdir()
+                    for name, data in assets.items():
+                        (home / name).parent.mkdir(parents=True, exist_ok=True)
+                        create_new(home / name, data)
+                    folder = home
+                tex = create_new(available_path(folder, stem + '.tex', with_pdf=True), document)
+            if fresh:
+                copies[job_id] = {'tex': relative(tex), 'source_sha': revisions.sha256(document),
+                                  'copy_sha': revisions.sha256(document)}
+                self._save_writeup_copies(copies)
+        pdf = tex.with_suffix('.pdf')
+        if not fresh and edit is None:
+            return {'tex': relative(tex), 'pdf': relative(pdf) if pdf.is_file() else None, 'compiled': False,
+                    'replaced': False, 'kept': None}
+        if edit is not None:
+            # The user's edit, saved as the viewer saves one: over the text just copied, or the copy left as copied.
+            store.save_text(self.base, relative(tex), edit, revisions.sha256(tex.read_bytes()))
         self.bus.publish('files', path=relative(tex))
         built = texsync.compile_source(self.base, self.root, relative(tex))
-        pdf = tex.with_suffix('.pdf')
         if not built['ok'] and not replaced and not pdf.exists() and (state.get('outputs') or {}).get('pdf'):
             create_new(pdf, store.research_pdf(self.root, job_id))
         if pdf.is_file():
             self.bus.publish('files', path=relative(pdf))
-        if chat_id:
-            after_pdf = pdf.read_bytes() if pdf.is_file() else None
+        if chat_id and fresh:
+            # The version kept is the write-up's own text and PDF, whatever the user's edit made of the file since.
+            after_pdf = (store.research_pdf(self.root, job_id) if edit is not None and (state.get('outputs') or {}).get('pdf')
+                         else pdf.read_bytes() if pdf.is_file() and edit is None else None)
             revisions.save_version(self.root, chat_id, {
                 'id': str(uuid.uuid4()), 'kind': 'create', 'origin': 'writeup', 'job_id': job_id, 'chat_id': chat_id,
                 'path': tex.relative_to(self.root).as_posix(), 'format': 'tex', 'created': store._now(),
-                'request': 'Copied into the folder from a write-up of the conversation (Edit in folder).',
-                'after_sha': revisions.sha256(text), 'after_pdf_sha': revisions.sha256(after_pdf) if after_pdf else None,
-                'warnings': []}, after=text, after_pdf=after_pdf)
+                'request': 'Copied into the folder from a write-up of the conversation.',
+                'after_sha': revisions.sha256(document), 'after_pdf_sha': revisions.sha256(after_pdf) if after_pdf else None,
+                'warnings': []}, after=document, after_pdf=after_pdf)
         return {'tex': relative(tex), 'pdf': relative(pdf) if pdf.is_file() else None, 'compiled': built['ok'],
                 'replaced': replaced, 'kept': kept}
 
@@ -3472,7 +3520,7 @@ class Hub:
         this message starts (a start message, stage 3 3.3: a card's Start, or due work with no open chain); its item
         is drawn as a short line and never read as the user's words (`notes_off`); `taking`: the inbox events the
         same write removes (W11). `quotes`: passages of earlier replies quoted with it (quotes.py), checked against
-        the transcript here and kept on the saved message. `notes_anchor`: what a notes or document conversation's
+        the transcript here and kept on the saved message. `notes_anchor`: what a notes conversation's
         question is about (notes.checked_anchor), checked here and kept on the saved message: its step reads the file
         at that place (`_notes_turn`)."""
         chat = store.load_chat(self.root, chat_id)
@@ -3837,25 +3885,16 @@ class Hub:
 
     @staticmethod
     def _notes_request(chat, anchor, required_mode):
-        """The file of a notes or document conversation (its path in the folder), None for another conversation;
-        refuses what such a conversation does not take."""
+        """The notes of a notes conversation (their path in the folder), None for another conversation; refuses what
+        such a conversation does not take."""
         path = (chat.get('notes') or {}).get('path')
         if path is None:
             if anchor is not None:
-                raise ValueError('Only the conversation of a file takes a question about a part of it.')
+                raise ValueError('Only the conversation of a notes file takes a question about a block of them.')
             return None
-        if notes.is_notes(path):
-            if anchor is not None and 'selections' in anchor:
-                raise ValueError('Ask about a block of the notes, from the notes.')
-            if required_mode in notes.WRITERS:
-                raise ValueError('In the conversation of a notes file, ask for the change to the notes themselves: '
-                                 'Write-Up, Summary, Document and Revise are not available here.')
-        else:
-            if anchor is not None and 'selections' not in anchor:
-                raise ValueError('Ask about passages selected in the file, from the file.')
-            if required_mode in notes.DOCUMENT_WRITERS:
-                raise ValueError('In the conversation of a file, ask for the change to the file itself (Revise): '
-                                 'Write-Up, Summary and Document are not available here.')
+        if required_mode in notes.WRITERS:
+            raise ValueError('In the conversation of a notes file, ask for the change to the notes themselves: '
+                             'Write-Up, Summary, Document and Revise are not available here.')
         return path
 
     def _related(self, chat):
@@ -3882,9 +3921,8 @@ class Hub:
         return items
 
     def _notes_turn(self, chat, content, anchor, required_mode):
-        """A turn of a notes or document conversation (notes.py): the file as the planners read it, with the request
-        where the user asked it (`context`), and where that is for the transcript (`item`). None for another
-        conversation."""
+        """A turn of a notes conversation (notes.py): the notes as the planners read them, with the request where the
+        user asked it (`context`), and where that is for the transcript (`item`). None for another conversation."""
         path = self._notes_request(chat, anchor, required_mode)
         if path is None:
             return None
@@ -3894,14 +3932,6 @@ class Hub:
         except (ValueError, OSError):
             raise ValueError(f'{path} is no longer a file of this folder, so this conversation cannot work on it.') from None
         related = notes.related_block(self._related(chat))
-        if not notes.is_notes(path):
-            # The passages selected, found again in the file as it is now (their place, then their text).
-            found, missing = notes.locate(text, anchor['selections']) if anchor else ([], [])
-            context = {'path': path, 'place': found or None,
-                       'source': notes.document_source(path, text, found, missing, content) + related}
-            item = {'path': path, **({'selections': [{'start': s['start'], 'end': s['end']} for s in found]} if found else {}),
-                    **({'quoted': True} if missing else {})}
-            return {'context': context, 'item': item}
         where = notes.place(text, anchor)
         quoted = anchor['text'] if anchor and where is None else ''
         context = {'path': path, 'place': list(where) if where else None,
@@ -3925,6 +3955,8 @@ class Hub:
         chat = store.load_chat(self.root, chat_id)
         if chat['mode'] != 'free':
             raise ValueError('Only Assistant conversations orchestrate workers.')
+        if isinstance(notes_anchor, dict) and 'start' not in notes_anchor:
+            notes_anchor = None  # a message saved when passages of any text file could be asked about: read as it is
         notes_turn = None if resume else self._notes_turn(chat, content, notes_anchor, required_mode)
         saved = (store.chain_state(chat, chain_id) if resume and chain_id else chat.get('assistant_state')) or {}
         resumable = ('interrupted', 'running', 'incomplete') + (('waiting',) if wake else ())
@@ -4360,7 +4392,10 @@ class Hub:
             main.turn_image_refs = attached_images
             text_files = [name for name in files if not images.is_image(name)]
             main.workspace.standing_selection = (not text_files and standing == 'given_sources_only')
-            selected_only = bool(text_files or unavailable_sources or main.workspace.standing_selection)
+            # Attaching files says what the request is about; it does not hide the folder's other files, which the
+            # plan may need (a source named in the message, a file this conversation wrote). Reads are limited to
+            # the given files only when one of them cannot be opened, or under the user's standing limit.
+            selected_only = bool(unavailable_sources or main.workspace.standing_selection)
             if selected_only and not unavailable_sources:
                 main.workspace.selection_can_expand = main.workspace.readable.copy()
             main.workspace.pin_files(text_files, selected_only=selected_only)

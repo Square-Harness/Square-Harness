@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent } from 'react'
 import { normalizeMathBlocks } from '../mathtext'
 import { blocksAround, lineAt, noteBlocks, type NoteBlock } from '../notes'
-import type { Passage } from '../selections'
-import { EditorMargin, useMarginMode } from './CodeEditor'
 import { ErrorNote } from './common'
 import { Markdown } from './Markdown'
 import { Square } from './Square'
@@ -14,9 +12,7 @@ import './Notes.css'
 /** A question asked about a block from the notes, shown under that block until its turn ends (`task`, the Assistant
  * turn or queued message that answers it; `seen` once it was seen running). */
 export type AskedQuestion = { id: string; start: number; source: string; question: string; state: 'sending' | 'working' | 'error'
-  error?: string; task?: string; seen?: boolean; sent: number
-  /** Asked about passages selected in a text file (DocumentAsk.tsx) rather than a block of notes. */
-  passages?: Pick<Passage, 'start' | 'end'>[] }
+  error?: string; task?: string; seen?: boolean; sent: number }
 
 // The questions asked from each file, kept while the viewer is replaced (opening the conversation beside the notes).
 const askedByPath = new Map<string, AskedQuestion[]>()
@@ -43,10 +39,9 @@ export type NotesCell = { start: number; end: number; caret?: number }
  * by the viewer, which holds the text and saves it), the others staying rendered, as a notebook's cells do; without
  * `onCell` it opens the whole source at that line (`onEdit`). A task box is ticked in the file, and with `onAsk` each
  * block has an Ask button on hover that opens a writing zone under it. The question goes to the notes' own
- * conversation; it is shown under its block while it is answered. With `margin`, the notes leave a margin on their
- * right for `overlay` (the comments of passages quoted with Reply, FileQuote.tsx), wide or narrow as the editor's.
+ * conversation; it is shown under its block while it is answered.
  */
-export function NotesDocument({ text, onEdit, onToggle, onAsk, asked = [], onDismiss, cell, onCell, onCellText, onCellClose, overlay, margin = false }: {
+export function NotesDocument({ text, onEdit, onToggle, onAsk, asked = [], onDismiss, cell, onCell, onCellText, onCellClose }: {
   text: string
   onEdit: (line: number) => void
   onToggle: (line: number) => void
@@ -60,18 +55,14 @@ export function NotesDocument({ text, onEdit, onToggle, onAsk, asked = [], onDis
   onCellText?: (source: string) => void
   /** Leave the block edited in place (the viewer saves its changes and shows it rendered again). */
   onCellClose?: () => void
-  overlay?: ReactNode
-  margin?: boolean
 }) {
-  const host = useRef<HTMLDivElement>(null)
-  const marginMode = useMarginMode(host, margin)
   const parts = useMemo(() => cell ? blocksAround(text, cell.start, cell.end) : { before: noteBlocks(text), source: '', after: [] },
     [text, cell?.start, cell?.end])
   const blocks = useMemo(() => [...parts.before, ...parts.after], [parts])
   const prepared = useMemo(() => normalizeMathBlocks(blocks.map((block) => block.text)), [blocks])
   // The block asked about, by its first line: a block's place in the list changes when the one edited in place closes.
   const [asking, setAsking] = useState<number | null>(null)
-  if (!blocks.length && !cell) return <div ref={host}><p className="muted notes-empty" onDoubleClick={() => onEdit(1)}>This file is empty. Double-click to write.</p></div>
+  if (!blocks.length && !cell) return <p className="muted notes-empty" onDoubleClick={() => onEdit(1)}>This file is empty. Double-click to write.</p>
   const edit = (event: MouseEvent<HTMLDivElement>, block: NoteBlock) => {
     if (event.target instanceof Element && event.target.closest('button, a, input, textarea, .notes-ask-zone, .notes-asked')) return
     const box = event.currentTarget.getBoundingClientRect()
@@ -91,7 +82,6 @@ export function NotesDocument({ text, onEdit, onToggle, onAsk, asked = [], onDis
   const editor = cell && <NoteCell key={'cell:' + cell.start} source={parts.source} start={cell.start} caret={cell.caret}
     onChange={(source) => onCellText?.(source)} onClose={() => onCellClose?.()} />
   return (
-    <div ref={host} className={'notes-host' + (marginMode ? ' notes-margin-' + marginMode : '')}>
     <div className="notes">
       {cell && !parts.before.length && editor}
       {blocks.map((block, index) => {
@@ -99,7 +89,7 @@ export function NotesDocument({ text, onEdit, onToggle, onAsk, asked = [], onDis
         const open = asking === block.start
         const shown = (
           <div key={block.start} className={`notes-block notes-${block.kind}` + (open ? ' notes-block-asking' : '')}
-            data-line={block.start} data-end={block.end} onDoubleClick={(event) => edit(event, block)} onClick={(event) => tick(event, block)}>
+            data-line={block.start} onDoubleClick={(event) => edit(event, block)} onClick={(event) => tick(event, block)}>
             {onAsk && !open && <button type="button" className="btn btn-primary notes-ask"
               onClick={() => { if (cell) onCellClose?.(); setAsking(block.start) }}
               title="Ask Square Harness about this block">Ask</button>}
@@ -112,8 +102,6 @@ export function NotesDocument({ text, onEdit, onToggle, onAsk, asked = [], onDis
         // The block edited in place comes after the blocks before it.
         return cell && index === parts.before.length - 1 ? [shown, editor] : shown
       })}
-    </div>
-    <EditorMargin.Provider value={marginMode}>{overlay}</EditorMargin.Provider>
     </div>
   )
 }

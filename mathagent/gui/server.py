@@ -1326,16 +1326,6 @@ def files_view(h, body):
     pair = texsync.pair_of(hub.base, path) if result.get('kind') in ('text', 'pdf') else None
     compilable = result.get('kind') == 'text' and texsync.target_pdf(hub.base, path) is not None
     result = {**result, **({'pair': pair} if pair else {}), **({'compilable': True} if compilable else {})}
-    if result.get('kind') == 'text' and result.get('editable'):
-        # A text file of the open folder other than notes has a conversation of its own (Ask, notes.py): its path there.
-        try:
-            file = (Path(hub.base) / result['path']).resolve()
-            relative = file.relative_to(Path(hub.root).resolve()).as_posix()
-        except (OSError, ValueError):
-            relative = None
-        if (relative and notes.is_document(relative) and not any(part.startswith('.') for part in relative.split('/'))
-                and revisions.is_revisable(file)):
-            result = {**result, 'conversation': relative}
     return result
 
 
@@ -1643,19 +1633,27 @@ def research_sync_inverse(h, body, id):
     return texsync.job_inverse(h.server.hub.root, id, body.get('page'), body.get('x'), body.get('y'), body.get('fraction', 0))
 
 
+@route('POST', '/api/research/' + UUID + '/sync/forward')
+def research_sync_forward(h, body, id):
+    """From a line of a write-up's LaTeX to its place in the compiled PDF."""
+    return texsync.job_forward(h.server.hub.root, id, body.get('line'))
+
+
 @route('GET', '/api/research/' + UUID + '/to-folder')
 def research_copy(h, body, id):
     """The copy of a write-up made with Edit in folder, while it is still in the folder."""
     copy = h.server.hub.writeup_copy(id)
-    return {'tex': copy['tex'] if copy else None, 'outdated': bool(copy and copy['outdated'])}
+    return {'tex': copy['tex'] if copy else None, 'pdf': copy['pdf'] if copy else None,
+            'outdated': bool(copy and copy['outdated'])}
 
 
-@route('POST', '/api/research/' + UUID + '/to-folder')
+@route('POST', '/api/research/' + UUID + '/to-folder', body_limit=VIEW_SAVE_BODY)
 def research_to_folder(h, body, id):
-    """Copy a write-up kept with its job into the folder, to edit and compile it there; `update` copies its newer version."""
+    """Copy a write-up kept with its job into the folder, to edit and compile it there; `update` copies its newer
+    version; `text`, the user's edit of it in the viewer, is saved over the copy."""
     chat = body.get('chat')
     return h.server.hub.writeup_to_folder(id, chat if isinstance(chat, str) and chat else None,
-                                          update=body.get('update') is True)
+                                          update=body.get('update') is True, text=body.get('text'))
 
 
 @route('POST', '/api/research/' + UUID + '/needs')
