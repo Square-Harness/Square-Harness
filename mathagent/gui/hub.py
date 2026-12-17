@@ -139,6 +139,10 @@ class _ChatWorkerHost:
         project_id = store.load_chat(self.root, self.chat_id).get('project_id')
         return projects.read_project(self.root, project_id)['folder'] if project_id else ''
 
+    def save_writeup(self, job_id):
+        """Save in the folder the write-up that a worker of this conversation delivered (Hub.save_writeup)."""
+        return self.hub.save_writeup(job_id, self.chat_id)
+
     def drawings(self, children):
         """The drawings that tikz runs made beside a write-up (Orchestrator._plan_drawings), by the id of the child that
         drew each: {child: {'text': the drawing's file}}, or {child: {'error': why it was not made}} for a run that
@@ -2966,7 +2970,10 @@ class Hub:
 
     def start_writeup(self, goal, *, source_files=(), template_files=(), template=None, save_template=None,
                       notes='', output='', conversation='', variant=None, scoped=False, deliver='folder', experiment_ids=(),
-                      reference_records=(), ask_review=False, queue=False, on_update=None, model=None, **limits):
+                      reference_records=(), ask_review=False, queue=False, on_update=None, model=None, chat_id=None,
+                      **limits):
+        # chat_id: the conversation whose card started this write-up; its document is saved in the folder when the
+        # job delivers it (save_writeup).
         budgets = self._research_budgets(**limits, model=model)
         if budgets['max_requests'] is None:
             budgets['max_requests'] = 12
@@ -2995,12 +3002,15 @@ class Hub:
                     raise ValueError('Select one Markdown file and automatic or no style for local conversion.')
                 self._ensure_model(agent)
             runner.emit = self._job_emit(task, runner, 'research')
-            return runner.start(goal, source_files=list(selected if convert else source_files), template_files=list(template_files),
-                                writeup_operation='convert_markdown' if convert else None,
-                                template_texts=texts, notes=notes, output=output, conversation=conversation,
-                                experiment_ids=experiment_ids, reference_records=reference_records,
-                                variant=variant, scoped=scoped, deliver=deliver, style_choice=style_choice,
-                                ask_review=ask_review, **budgets)
+            result = runner.start(goal, source_files=list(selected if convert else source_files), template_files=list(template_files),
+                                  writeup_operation='convert_markdown' if convert else None,
+                                  template_texts=texts, notes=notes, output=output, conversation=conversation,
+                                  experiment_ids=experiment_ids, reference_records=reference_records,
+                                  variant=variant, scoped=scoped, deliver=deliver, style_choice=style_choice,
+                                  ask_review=ask_review, **budgets)
+            if chat_id:
+                self.save_writeup(result['id'], chat_id)
+            return result
         label = LABELS['summarize' if variant == 'summary' else 'writeup']
         return self._started(self._begin('research', None, label, goal, work, queue=queue, on_update=on_update, model=model))
 
@@ -3041,7 +3051,10 @@ class Hub:
             runner.cancel = task.cancel
             runner.sandbox = self.sandbox
             runner.emit = self._job_emit(task, runner, 'research')
-            return runner.resume(job_id, additional_seconds=additional_seconds, additional_tokens=additional_tokens)
+            result = runner.resume(job_id, additional_seconds=additional_seconds, additional_tokens=additional_tokens)
+            if runner_class is WriteupRunner:
+                self.save_writeup(job_id)  # a new version (after its review, for instance) takes the copy's place
+            return result
         label = (LABELS['summarize'] if state.get('variant') == 'summary' else
                  VARIANT_LABELS.get(store._variant(state)) or LABELS.get(state['kind'], LABELS['writeup']))
         task = self._begin('research', job_id, label, state['goal'], work, queue=queue, on_update=on_update,
@@ -3096,23 +3109,56 @@ class Hub:
 
     def _writeup_assets(self, job_id):
         """The files a write-up's LaTeX needs beside it to compile (figures, class and style files, a bibliography),
-        from the source bundle its job keeps: {name relative to the document: bytes}; {} when it needs none."""
+        from the source bundle its job keeps: {name relative to the document: bytes}; {} when it needs none. Of the
+        pictures in the bundle, only those the LaTeX includes: the bundle of a write-up made from a PDF holds every
+        figure cut out of it (some sixty for one paper), of which a poster or a talk shows a few."""
         import io
         import zipfile
+        from ..writeup import GRAPHIC_SUFFIXES, _GRAPHIC, _uncommented
         try:
             _name, data = store.research_source(self.root, job_id)
             with zipfile.ZipFile(io.BytesIO(data)) as bundle:
                 names = [info.filename for info in bundle.infolist() if not info.is_dir()]
-                return {name: bundle.read(name) for name in names
-                        if name not in ('document.tex', 'document-body.tex', 'document.pdf')
-                        and not Path(name).is_absolute()
-                        and not any(part in ('', '.', '..') or part.startswith('.') for part in Path(name).parts)}
+                files = {name: bundle.read(name) for name in names
+                         if name != 'document.pdf' and not Path(name).is_absolute()
+                         and not any(part in ('', '.', '..') or part.startswith('.') for part in Path(name).parts)}
+            included = {figure.strip() for name, text in files.items() if name.lower().endswith('.tex')
+                        for figure in _GRAPHIC.findall(_uncommented(text.decode('utf-8', 'replace')))}
+            return {name: text for name, text in files.items() if name not in ('document.tex', 'document-body.tex')
+                    and (Path(name).suffix.lower() not in GRAPHIC_SUFFIXES or name in included
+                         or Path(name).with_suffix('').as_posix() in included)}
         except (store.NotFound, LedgerError, OSError, ValueError, zipfile.BadZipFile):
             return {}
 
+    def save_writeup(self, job_id, chat_id=None):
+        """A conversation's write-up is saved in the folder as soon as it is delivered, and again at each new version
+        of it (after its review, a repair, a compilation): writeup_to_folder with `update`, which replaces the copy
+        the user left unchanged and writes beside one they changed. The document is then a file the conversation
+        wrote, so a request to change it is a revision of that file; kept with its job only, it had no file to
+        revise, and such a request started a whole new write-up. `chat_id`: the conversation, when the caller knows
+        it; otherwise the one whose runs own the job. Nothing is saved for a job that writes into the folder itself
+        (the form, the terminal), that no conversation owns, or that has delivered no document yet. Returns {'tex',
+        'pdf' (or None)} relative to the open folder, {'error'} when the files could not be written, or None."""
+        state = store.research_state(self.root, job_id)
+        if (state.get('kind') != 'writeup' or state.get('deliver') != 'download' or not state.get('document')
+                or not (state.get('outputs') or {}).get('download')):
+            return None
+        if chat_id is None:
+            found = self.job_run('research', job_id, scan=True)
+            if found is None:
+                return None
+            chat_id = found[0]
+        try:
+            saved = self.writeup_to_folder(job_id, chat_id, update=True)
+        except OSError as exc:
+            return {'error': str(exc) or type(exc).__name__}
+        local = lambda name: (self.base / name).relative_to(self.root).as_posix() if name else None
+        return {'tex': local(saved['tex']), 'pdf': local(saved['pdf'])}
+
     def writeup_to_folder(self, job_id, chat_id=None, update=False, text=None):
-        """Copy a write-up kept with its job (a conversation's write-up is not written into the folder) into the
-        folder, under a name from its title, where the file viewer edits and compiles it: the folder of the
+        """Copy a write-up kept with its job into the folder, under a name from its title, where the file viewer
+        edits and compiles it (save_writeup does it for a conversation's write-up as soon as it is delivered; the
+        viewer, for one delivered before that, at the first edit, compilation or reply to a passage): the folder of the
         conversation's project, otherwise the open folder. A write-up whose LaTeX needs other files to compile
         (_writeup_assets) goes with them into a new folder of that name, so that it compiles there and its files meet
         no other document's. The copy made earlier for this job, while it is still there (edited or not), is opened
@@ -3193,7 +3239,7 @@ class Hub:
             revisions.save_version(self.root, chat_id, {
                 'id': str(uuid.uuid4()), 'kind': 'create', 'origin': 'writeup', 'job_id': job_id, 'chat_id': chat_id,
                 'path': tex.relative_to(self.root).as_posix(), 'format': 'tex', 'created': store._now(),
-                'request': 'Copied into the folder from a write-up of the conversation.',
+                'request': 'Saved in the folder from a write-up of the conversation.',
                 'after_sha': revisions.sha256(document), 'after_pdf_sha': revisions.sha256(after_pdf) if after_pdf else None,
                 'warnings': []}, after=document, after_pdf=after_pdf)
         return {'tex': relative(tex), 'pdf': relative(pdf) if pdf.is_file() else None, 'compiled': built['ok'],
@@ -5527,7 +5573,7 @@ class Hub:
                                       conversation=store.conversation_record(root, chat, before=before),
                                       experiment_ids=store.conversation_experiments(chat, before=before),
                                       variant='summary' if mode == 'summarize' else None, scoped=True, deliver='download',
-                                      queue=True, on_update=on_update, model=model,
+                                      queue=True, on_update=on_update, model=model, chat_id=chat_id,
                                       **{k: v for k, v in limits.items() if k in ('tokens', 'input_tokens', 'seconds')})
         return self.chat(chat_id, request, files=files, mode=mode, echo_user=False, on_update=on_update, model=model, queue=True)
 

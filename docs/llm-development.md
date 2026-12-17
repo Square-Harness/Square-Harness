@@ -1394,8 +1394,21 @@ The source of truth for the machine-readable version is
     The switch uses the job's own SyncTeX map both ways
     (`texsync.job_inverse`, `texsync.job_forward`, sharing `_job_map`; an
     estimate without a map) and `resultPlaces.ts` carries the place to the
-    other result's tab. Nothing is in the folder until the reader saves an
-    edit, compiles or quotes a passage: `toFolder` then calls
+    other result's tab. A conversation's write-up is saved in the folder as
+    soon as its job delivers it: `Hub.save_writeup` calls
+    `writeup_to_folder` with `update`, from the three places where such a job
+    returns (`workers.run_worker` through the host's `save_writeup`, which
+    also adds the saved names to the result the Assistant reads;
+    `start_writeup` for a card's job, which is given its `chat_id`;
+    `resume_research` for a job resumed from its page, after the review for
+    instance, whose conversation `job_run` finds). Kept with its job only, a
+    delivered poster or deck had no file for Revise, and a request to change
+    it started a whole new write-up. `save_writeup` does nothing for a job
+    that writes into the folder itself (`deliver='folder'`: the form, the
+    terminal), that no conversation owns, or whose export has not run. For a
+    write-up delivered before this (no copy yet), the viewer still makes the
+    copy when the reader saves an edit, compiles or quotes a passage:
+    `toFolder` calls
     `Hub.writeup_to_folder` (`POST /api/research/<job>/to-folder`, with the
     edit as `text`) and the viewer goes on with the copy (`leaveForCopy`,
     which closes the write-up's own tabs first). Once a copy exists the

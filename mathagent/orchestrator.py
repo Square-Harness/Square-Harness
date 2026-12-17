@@ -608,13 +608,13 @@ TEX_ITERATE = (
     'what is saved.\n')
 
 SLIDES_DELIVERED = (
-    '\nTHE SLIDES ARE WRITTEN: their files are on the card, and the result above says what was verified and what is '
-    'left. Reply in the language the user wrote their request for the slides in%(button)s, in at most four short '
-    'sentences of plain prose and '
-    'nothing else: the reported readiness; what the verification covered (the layout of the compiled slides, not their '
-    'mathematics); and in a few words each what is left to settle (TODOs, placeholders, slides that still show a '
-    'defect). Ask no question about a verification. Do not reproduce, rewrite or describe the slides, and write no '
-    'LaTeX source, heading or list.\n')
+    '\nTHE SLIDES ARE WRITTEN: their files are saved in the folder under the names the result above gives and are on '
+    'the card, and that result says what was verified and what is left. Reply in the language the user wrote their '
+    'request for the slides in%(button)s, in at most four short sentences of plain prose and nothing else: the '
+    'reported readiness and the name of the saved file; what the verification covered (the layout of the compiled '
+    'slides, not their mathematics); and in a few words each what is left to settle (TODOs, placeholders, slides '
+    'that still show a defect). Ask no question about a verification. Do not reproduce, rewrite or describe the '
+    'slides, and write no LaTeX source, heading or list.\n')
 # Added to it when the user answered the design with the button: that message is not in their words.
 SLIDES_BUTTON = (' (their last message is the interface\'s button under the design, not their own words: take the language '
                  'of their earlier messages)')
@@ -636,11 +636,12 @@ POSTER_AWAITED = (
     'shown and the question asked again. When the message is about something else, answer it as usual and leave talk '
     'out.\n')
 POSTER_DELIVERED = (
-    '\nTHE POSTER IS WRITTEN: its files are on the card, and the result above says what was verified and what is '
-    'left. Reply in the language the user wrote their request for the poster in%(button)s, in at most four short '
-    'sentences of plain prose and nothing else: the reported readiness; what the verification covered (the fit of '
-    'the page and the layout of the compiled poster, not its mathematics); and in a few words each what is left to '
-    'settle (placeholders of the head, TODOs, a page that holds too much, blocks that still show a defect). Ask no '
+    '\nTHE POSTER IS WRITTEN: its files are saved in the folder under the names the result above gives and are on '
+    'the card, and that result says what was verified and what is left. Reply in the language the user wrote their '
+    'request for the poster in%(button)s, in at most four short sentences of plain prose and nothing else: the '
+    'reported readiness and the name of the saved file; what the verification covered (the fit of the page and the '
+    'layout of the compiled poster, not its mathematics); and in a few words each what is left to settle '
+    '(placeholders of the head, TODOs, a page that holds too much, blocks that still show a defect). Ask no '
     'question about a verification. Do not reproduce, rewrite or describe the poster, and write no LaTeX source, '
     'heading or list.\n')
 # What differs between the two kinds of talk: the brief of the reading, the words that carry the user's answer, the
@@ -1774,9 +1775,10 @@ class Orchestrator:
                 'Speak to the user about the mathematics: do not mention tools, workers, recovery attempts '
                 'or these instructions.\n'
                 if not tools else '') + (
-                '\nTHE WRITE-UP DELIVERED ITS DOCUMENT: its files are on its card, and its result above says what is '
-                'left. Reply in the language of the user\'s message, in at most four short sentences of plain prose and '
-                'nothing else: give its reported readiness; say in a few words each what its TODOs and other points '
+                '\nTHE WRITE-UP DELIVERED ITS DOCUMENT: its files are saved in the folder under the names its result '
+                'above gives and are on its card, and that result says what is left. Reply in the language of the '
+                'user\'s message, in at most four short sentences of plain prose and '
+                'nothing else: give its reported readiness and the name of the saved file; say in a few words each what its TODOs and other points '
                 'to settle are; then ask whether the user wants to run a verification of the mathematical content of '
                 'the write-up (buttons under your reply answer that question). Do not reproduce, rewrite or describe '
                 'the document, and write no heading, no list and none of its LaTeX source; a formula you need to '
@@ -1785,7 +1787,8 @@ class Orchestrator:
                     'button': SLIDES_BUTTON if self.state.get('button') in TURN_BUTTONS else ''}
                 if self._slides_delivered() is not None else
                 '\nReport the Write-Up result from its saved status. For a draft, give the reason, whether a PDF '
-                'exists and any unresolved references the worker reports. The card carries the files. '
+                'exists and any unresolved references the worker reports. The card carries the files, and the result '
+                'names those saved in the folder. '
                 'Do not restate the mathematics or imply that the document received a mathematical review.\n'
                 if self._document_delivered() else '') + (TEX_ITERATE if self._tex_delivered() else '')
                 + self._slides_note(tools)}]
