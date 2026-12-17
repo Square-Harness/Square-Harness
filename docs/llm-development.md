@@ -3131,9 +3131,24 @@ slides out of the plan and keeps them as `decision['talk']`, with the tasks
 the plan put before them, and that reading starts when those tasks have ended
 (`ModeOrchestrator._slides_free`, called again at the end of
 `_complete_pending` and after a wake-up's results, `_take_wake`), whatever
-their result. A task the plan put after the slides cannot start in that turn:
-it is kept in `decision['talk']['then']` and `_handed_back` tells the
-Assistant. No slide is written in that turn
+their result. A task the plan put after the slides (a typo check of them)
+leaves the plan with them, as `decision['talk']['then']`, and starts once the
+slides are written. The design call records those tasks in its mark
+(`talk['plan']`, from `_talk_plan`: the ids the plan gave the slides, the
+tasks, and the runs of the other tasks they wait for), because the turn that
+writes the slides can have no plan: the button starts the write-up before
+any routing. When a write-up of the talk has started outside a plan (the
+controller's under the button, the Assistant's on an answer in words),
+`_follow_talk` gives those tasks to the scheduler behind it, through
+`_schedule_later` with the runs they wait for (`talk`); their records are
+kept in the turn's `talk_runs`, apart from `later_runs`. The last plan that
+placed the slides decides: a turn whose plan holds the slides again uses its
+own tasks, and one whose plan starts the slides itself schedules what follows
+them as for any plan. Until they are scheduled `_talk_note` tells the
+Assistant what waits. Without the scheduler (the terminal) nothing starts
+them and the Assistant says so. The slides of a design that awaits the
+user's answer leave the plan in the same way, and the Assistant carries the
+answer out. No slide is written in the turn of a design
 (`_slides_wait` refuses a write-up, `SLIDES_DESIGNED` tells the Assistant to
 show the design and ask). The controller marks the delegate calls of a talk
 with the argument `talk`: `{'step': 'design', 'request': the user's words so
@@ -3172,6 +3187,8 @@ routing step adds `"design_given": true` to the slides task (policy 37); a
 request that gives only part of a plan does not. `_slides_design_given` reads
 it, and the slides are then one step, a task of the plan like another:
 `_plan_talk` marks it `write` and gives it the user's message as its request
+(followed by the earlier results the plan gives that task, attached again
+with `_attach_inputs`: the request those results followed is replaced)
 and the files of the talk, `_task_action` carries the mark, and the task
 starts when the plan starts it (after a drawing or a proof the plan put
 before it, for instance). No reading designs the talk (a design took about

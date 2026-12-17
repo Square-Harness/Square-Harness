@@ -1990,7 +1990,9 @@ write the slides** under its reply, or answer in your own words, with the
 changes you want or to ask for another plan; when your request already lists the
 frames and what each one shows, the slides are written at once from your plan;
 when you ask for other work in the same message, such as a proof or a picture the
-talk uses, that work is done first and the talk is planned after it). It
+talk uses, that work is done first and the talk is planned after it; work you
+ask for on the finished slides, such as a typo check, starts by itself once
+they are written). It
 is exposition, not research: every statement, hypothesis and constant of the
 material is kept as it is, and nothing reviews the mathematics, so write up
 results you have checked. What the request asks for beyond the material (an

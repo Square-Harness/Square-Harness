@@ -2286,8 +2286,8 @@ class Orchestrator:
         """The design of a talk that awaits the user's answer, from the earlier turns of the conversation: the last
         reading that designed a talk, when it gave a design and no write-up was started after it. As {'request': the
         user's words so far (their first request, then each answer to a design), 'files': the files of that request,
-        'documents': those the reading read, 'fresh': whether the user has not written since its answer came}. None
-        otherwise."""
+        'documents': those the reading read, 'fresh': whether the user has not written since its answer came, 'plan':
+        what the plan of that request put after the slides (_talk_plan), or None}. None otherwise."""
         found, answered = None, set()
         for message in self.state['history']:
             if message.get('role') == 'user' and found:
@@ -2325,8 +2325,9 @@ class Orchestrator:
                     named = talk.get('templates') if isinstance(talk, dict) else None
                     templates = ([f for f in named if f in files] if isinstance(named, list)
                                  else self._beamer_templates(files))
-                    found = {'call': call.get('id'), 'request': request, 'documents': documents,
-                             'files': files, 'templates': templates, 'fresh': True}
+                    plan = talk.get('plan') if isinstance(talk, dict) else None
+                    found = {'call': call.get('id'), 'request': request, 'documents': documents, 'files': files,
+                             'templates': templates, 'fresh': True, 'plan': plan if isinstance(plan, dict) else None}
         return found if found and found['call'] in answered else None
 
     def _slides_designed_now(self):
@@ -2334,14 +2335,15 @@ class Orchestrator:
         return next((c for c in reversed(self.state['children']) if talk_step(c['action']) == TALK_DESIGN), None)
 
     @staticmethod
-    def _design_action(request, documents, others, effort, templates=()):
+    def _design_action(request, documents, others, effort, templates=(), plan=None):
         """The delegate that starts a reading that designs a talk: the brief, then the user's words. It records the
         other files of the request, and which of them only give the form of the slides (`templates`), for the
-        write-up that follows the user's answer."""
+        write-up that follows the user's answer; and, when the plan of the request put tasks after the slides, those
+        tasks (`plan`, _talk_plan), which start once the slides are written."""
         return {'mode': 'explore', 'request': SLIDES_BRIEF + request, 'files': list(documents), 'effort': effort,
                 'reason': 'A talk is designed from a reading of its document.',
                 'talk': {'step': TALK_DESIGN, 'request': request, 'files': list(others),
-                         'templates': [f for f in templates if f in others]}}
+                         'templates': [f for f in templates if f in others], **({'plan': plan} if plan else {})}}
 
     @staticmethod
     def _write_action(design, request, effort, reason):
@@ -2397,7 +2399,7 @@ class Orchestrator:
         if args.get('mode') == 'explore' and choice == TALK_DESIGN:
             args.update(self._design_action(words, design['documents'],
                                             [f for f in design['files'] if f not in design['documents']], args['effort'],
-                                            design['templates']),
+                                            design['templates'], self._talk_plan(design)),
                         reason=args['reason'])
         elif args.get('mode') == 'writeup' and (
                 choice == TALK_WRITE or set(named) & set(design['files']) or (design['fresh'] and not named)):
@@ -2460,7 +2462,8 @@ class Orchestrator:
                 return False
             call_id = state['id'] + '_slides_explore'
             others, templates = self._slides_others(documents)
-            action = self._design_action(state['query'], documents, others, self._chosen_effort('explore'), templates)
+            action = self._design_action(state['query'], documents, others, self._chosen_effort('explore'), templates,
+                                         self._talk_plan())
         if any(call.get('id') == call_id for message in state['messages'] for call in message.get('tool_calls', [])):
             return False
         self._validate_delegate(action)
@@ -2514,6 +2517,11 @@ class Orchestrator:
         """Whether the request itself gives the design of its talk, frame by frame. Only a routing plan says so
         (ModeOrchestrator), and its slides are then a task of that plan; without one, the talk is designed first."""
         return False
+
+    def _talk_plan(self, answered=None):
+        """The tasks that wait for the slides of the talk (of the design `answered`, when the turn answers one). Only
+        a routing plan has such tasks (ModeOrchestrator)."""
+        return None
 
     def _beamer_file(self, path):
         """Whether this file of the folder is the source of a Beamer presentation."""

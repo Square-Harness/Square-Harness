@@ -37,6 +37,11 @@
   waits for has ended. The design used to start first and the other work was left out of the plan. You still confirm
   the design before any slide is written; with frames you gave, the slides are written after that work, without a
   design.
+- Slides: work asked for on the finished slides ("make the slides, then check them for typos") now starts by itself
+  once the slides are written, after you have confirmed the design. It was dropped: the Assistant could only say that
+  it had not started. In the terminal, which has no scheduler, it is still left to you to ask for it.
+- Slides whose frames you give, written from a proof of an earlier turn: the proof and what its review said now reach
+  the write-up with your frames. They were dropped when your message replaced the planned request.
 - Slides: a Word or Excel file attached beside the document of a talk no longer makes the turn fail. The write-up of
   the slides gets every attached file that a worker can read (text, LaTeX, PDF, pictures); the Assistant still reads
   the Word or Excel file itself.
