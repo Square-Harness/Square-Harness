@@ -1240,7 +1240,13 @@ interface and verify the version in the wheel, CLI, status API and start page.
     it names, and only if the working copy changes. The model judges whether
     its correction addresses those edits. Outstanding refusals, interruption,
     a net reversal or `UNFINISHED` (including during TeX repair) leave the
-    original intact. The reply shows a bounded diff of unsaved changes and
+    original intact. A requested change the file no longer calls for (its
+    passage is gone, or already says what was asked) is not unfinished: the
+    worker names it on a `NOT NEEDED:` line, the others are saved, and
+    `_finish_revision` lists those lines under the account written from the
+    diff (`revisions.not_needed`). Before, one ticked correction of a typo
+    check whose text the user had since changed made the worker write
+    `UNFINISHED`, and the five others still valid were not saved. The reply shows a bounded diff of unsaved changes and
     flags truncation. Only a completed inspection with no edits sets `unchanged`.
     The controller preserves the source's encoding, BOM and line endings.
     `revisions.replace_file` compares the expected digest under the shared
@@ -3059,7 +3065,8 @@ paper is read (`_extras_on`), two steps follow:
   as for the Python sandbox.
 - The word check: every word no dictionary of its language knows (LanguageTool's
   spelling, with every variant of the language, else the system's `hunspell` or
-  `aspell`) is judged by a model with every place it is used (`WORDS`, batches
+  `aspell`) is judged by a model with its places (the words around the first
+  `WORD_CONTEXTS` of them, and the line of each; `WORDS`, batches
   of `WORD_BATCH_CHARS`): `error` is a correction, `ask` goes to **Spellings to
   confirm** without a suggestion (a revision never applies it), `keep` is
   dropped. Repetition is not evidence that a spelling is intended, and no regular
@@ -3085,13 +3092,28 @@ paper is read (`_extras_on`), two steps follow:
 - The report is the reply as written when the typo check is the whole turn,
   selected (`@typo`) or routed as the only task (`mode_calls._document_answer`):
   a rewrite by the Assistant dropped the tick column and changed the layout.
-- Each table of the report ends with a column of `TICK` (☐). In a conversation,
-  `components/TickTables.tsx` (`rehypeTickTables`, through `Markdown`'s
-  `onSendTicked`) makes them tickboxes and sends the ticked rows as one message
-  ("Apply exactly these corrections to `file`, and nothing else"), which the
-  Assistant passes to Revise; elsewhere the column is left out. The selection is
+- When the turn owes something beside the typo check (a recap, `chat_recap`, or
+  a deliverable the Assistant produces), the rule above does not apply: the
+  Assistant writes its own answer and the report follows it as written
+  (`orchestrator._typo_reports`, shown by `_show_reviews` like a literature
+  review, with a controller note telling the Assistant not to restate it). A
+  typo check whose corrections another task of the turn applies is not shown.
+- Each table of the report ends with a column of `TICK` (☐). `Markdown` reads
+  it only when told the text may be a typo check's report (`ticks`): in a
+  conversation, for the replies of a turn or a chain that ran a typo check
+  (`ChatView`, from the work's card, never from the words of the reply), where
+  `components/TickTables.tsx` makes them tickboxes (`onSendTicked`) and sends
+  the ticked rows as one message ("Apply exactly these corrections to `file`,
+  and nothing else"), which the Assistant passes to Revise; on the check's own
+  page (`ResearchView`) the column is left out. Any other table keeps its ☐: it
+  was once read in every Markdown text, where a checklist lost its column and
+  a two-column one raised an error in the message builder. `send` resolves to
+  whether the message left, and the ticks are cleared only then. The selection is
   in a context, not in the typeset tree, which `typesetOnce` reuses. The message
-  lists every place of a grouped row. The readings'
+  lists every place of a grouped row, and `cell(limit=None)` never clips a place list, a quote or a suggestion: a
+  ticked row is sent back as an instruction (`tickTables.ts`, `tickedMessage`). A grouped replacement shows the
+  changed words and their replacement (`change`), joined only by the places where those words stand once on their
+  line (`_stands_once`); the first place's context is not the other places'. The readings'
   part summaries are no longer shown, but stay: they tell a part that was read
   (`_reading_usable`) and the injection note reads them.
 

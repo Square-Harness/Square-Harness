@@ -4,9 +4,10 @@
 
 - The typo check works in the language of the paper. Each part is read in its own language (from babel,
   polyglossia, `\selectlanguage` or Markdown front matter, else from its words). When the server has LanguageTool
-  (`python -m mathagent.languagetool install`, Java 17), it reads the whole text for grammar and spelling in about 30
-  languages, and its corrections get the same second look; without it the report says that the model checked alone.
-  Every word no dictionary knows is judged by a model with every place it is used: misspelled (corrected, even when
+  (`python -m mathagent.languagetool install`, Java 17), it reads the parts written in a language it knows (about 30)
+  for grammar and spelling, and its corrections get the same second look; without it the report says that the model checked alone.
+  Every word no dictionary knows is judged by a model with the places it is used (the words around up to 30 of
+  them, and the line of each): misspelled (corrected, even when
   repeated), right as written (a name, a term), or possibly on purpose, listed under **Spellings to confirm** as a
   question that a revision does not apply. The rules on words stay English and run on English lines only.
 - The typo check reads whole sentences. A paragraph is shown to the readings and to the second look as one passage,
@@ -26,7 +27,8 @@
 - The French rules on words are gone: the readings and LanguageTool found every place they found on the test paper.
   The English ones stay, as proposals a model checks in context.
 - The typo check follows the Assistant's notes: a spelling you asked the Assistant to keep is given to the calls
-  that judge the corrections and the unknown words.
+  that judge the corrections and the unknown words. The notes are read when each call is made and are not kept in
+  the job: with Memory switched off, no later call carries them, in a running job or a resumed one.
 - A review or a typo check with a model that reserves its whole output for each call (DS4) no longer stops with
   "budget exhausted" on a long paper: a call starts when its reservation fits, and otherwise waits for a running call
   to finish. A 3,000-line typo check stopped after 15 calls; it now completes in about 2.5 minutes.
@@ -39,15 +41,24 @@
   for English lines.
 - The account of a revision is written in the language of the user's message (it was once written in Chinese for an
   English message). A language correction of a word the word check judged is no longer listed beside the word
-  check's own row.
+  check's own row, on the lines where it judged that word.
+- A revision asked for several changes saves those the file still calls for and lists the others as not needed (the
+  passage is gone, or already says it). Ticked corrections of a typo check sent after the file changed saved nothing
+  when one of them no longer applied.
 - A typo check asked for in plain words ("find the typos in this document") shows its report as written, as `@typo`
-  does, when it is the whole turn: the Assistant used to rewrite it in its own layout, without the tickboxes.
+  does, when it is the whole turn: the Assistant used to rewrite it in its own layout, without the tickboxes. When
+  the message asks for something more (a recap, a question), the Assistant answers that and the report follows its
+  reply as written, tickboxes included.
 - In a conversation, each row of a typo check's tables has a tickbox, and the box in a table's header ticks the whole
   table; **Send the ticked corrections** asks to apply exactly those corrections to the manuscript, and nothing else.
-  The report no longer lists the paper part by part, and it names its manuscript. A message a button sends for you
-  (this one, or "Yes, write the slides") no longer takes the text and attachments waiting in the message box.
+  The ticks stay when the message could not be sent. Only a typo check's report gets these boxes: any other table
+  keeps its ☐. The report no longer lists the paper part by part, and it names its manuscript. A message a button
+  sends for you (this one, or "Yes, write the slides") no longer takes the text, the selected skill and the
+  attachments waiting in the message box.
 - The typo check's report is a set of tables (place, text, suggested correction, why), and a correction made at
-  several places is one row of **Repeated slips** with all its places. **What was checked** is one paragraph, and the
+  several places is one row of **Repeated slips**: the changed words, their replacement and every place, where
+  those words stand once on their line (elsewhere the place keeps its own row). Places and corrections are never
+  shortened: a ticked row is an instruction. **What was checked** is one paragraph, and the
   report has no "Model draft" line and no scope section. When the server has no LanguageTool, or a language has no
   dictionary, that paragraph says only that the model checked it alone; how to install it goes to the server's log.
 - LanguageTool reads a compact text: a display is a word of its sentence (it no longer looks like a paragraph break,
@@ -58,7 +69,7 @@
 - Two proposed corrections that leave the same line (from the two readings or LanguageTool) are counted once.
 - The **Memory** page has, with your instructions, **Typo check: words to keep**: words every typo check accepts as
   written, and sentences it follows ("Keep “well-posedness” with its hyphen."). It starts with the typo check's
-  former list of mathematical terms.
+  former list of mathematical terms. A typo check started from a conversation reads it too.
 
 ## 1.2.1 — 2026-12-17
 

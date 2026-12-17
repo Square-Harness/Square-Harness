@@ -1714,6 +1714,11 @@ class Orchestrator:
                 'right after your answer. Do not rewrite, re-list, summarize at length or extend it, and never '
                 'add works recalled from memory. ' + ('' if waiting else
                 'Refer to the review briefly if needed for your synthesis or other outstanding work.')})
+        if self._typo_reports():
+            payload['messages'].append({'role': 'user', 'content':
+                'CONTROLLER TYPO CHECK: the finished typo check\'s report is shown to the user as is, with its '
+                'tables, right after your answer (below it). Do not rewrite, re-list or summarize its corrections. '
+                'Answer the rest of the request, and refer to the report briefly if needed.'})
         if waiting:
             # The write-up that stopped for material comes next, not the reply.
             waiting_notice = {'role': 'user', 'content':
@@ -3384,6 +3389,16 @@ class Orchestrator:
 
     def _reviews(self):
         """Only standalone literature answers are published. A supporting review stays with its own card."""
+        return self._standalone_reports('literature', ('complete', 'partial'))
+
+    def _typo_reports(self):
+        """The reports of this turn's typo checks that are a reply of their own: shown as written, tables and
+        tickboxes included (a reply that restated one lost its boxes and part of its rows). One whose corrections
+        another task of the turn applies stays with its card."""
+        # A finished job names its result in its own words: a typo check's is "reviewed".
+        return self._standalone_reports('typo_check', (*WORKER_SUCCESS, 'partial'))
+
+    def _standalone_reports(self, mode, statuses):
         route = self.state.get('proof_routing') or {}
         inputs = set()
         if route.get('route') == 'workers' and route.get('policy_version', 0) >= 33:
@@ -3396,13 +3411,13 @@ class Orchestrator:
                 if reply['state'] == 'ready' and reply['owner']:
                     inputs.discard(reply['owner']['id'])
         return [(child, child['result']['answer']) for child in self.state['children']
-                if child['action']['mode'] == 'literature' and child['status'] == 'complete' and child['id'] not in inputs
+                if child['action']['mode'] == mode and child['status'] == 'complete' and child['id'] not in inputs
                 and not child.get('companion')  # the one beside a review feeds the reply; its card holds it
-                and isinstance(child.get('result'), dict) and child['result'].get('status') in ('complete', 'partial')
+                and isinstance(child.get('result'), dict) and child['result'].get('status') in statuses
                 and isinstance(child['result'].get('answer'), str) and child['result']['answer'].strip()]
 
     def _show_reviews(self, answer):
-        """Show each finished review or accepted proof verbatim, once, as its own assistant message.
+        """Show each finished review, typo check report or accepted proof verbatim, once, as its own assistant message.
 
         A review already in ``answer`` or in an assistant message of this turn
         is not repeated (a resumed turn may have saved it already).
@@ -3410,7 +3425,7 @@ class Orchestrator:
         start = self.state.get('history_prefix_count', 0)
         shown = [answer] + [message.get('content', '') for message in self.state['messages'][start:]
                             if message.get('role') == 'assistant']
-        for _, review in [*self._reviews(), *self._owned_proofs()]:
+        for _, review in [*self._reviews(), *self._owned_proofs(), *self._typo_reports()]:
             if any(review in text for text in shown):
                 continue
             self.state['messages'].append({'role': 'assistant', 'content': review})

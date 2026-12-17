@@ -5284,6 +5284,7 @@ class Hub:
         agent, _ = self._engine(handle, mode='explore', think=False, source_request=frozen.get('source_request') or '',
                                 restriction=frozen.get('web_restriction'))
         agent.personal_context = frozen.get('personal_context', '')
+        agent.typo_words = personalization.load(self.base)['typo_words']  # read by a typo check this run starts
         agent.notes_context = self._run_notes(chat_id, frozen, view, agent)
         agent.scope_chat_id = chat_id
         agent.index_view = view.get('index_view')

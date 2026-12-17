@@ -1014,7 +1014,8 @@ refused with a short message and the buttons redraw to the current state.
     spaces or commas; a sentence there ("Keep “well-posedness” with its hyphen.") is an instruction the typo
     check follows. It starts with common terms of mathematics that dictionaries lack. When you tell the
     Assistant that a flagged word is right, or to keep a spelling, it saves that as one of its notes (listed on
-    the same page), and the typo check reads those notes too.
+    the same page); the typo check gives those notes (their first 6,000 characters) to the calls that judge its
+    corrections.
   - **About** lists the skills with their `@` commands, explains which ones the
     Assistant can call itself, and warns that forcing a skill can lead to errors.
 - **On a phone**: launch with `--gui-host 0.0.0.0` and open the printed address
@@ -1983,25 +1984,27 @@ The review kinds work on a proof you paste, or on a manuscript you attach
     rules without a model (a display that ends without its period, an undefined
     label, two spellings of one term and, on English text only, a doubled word
     or a wrong article), the language read twice in small units, paragraph by
-    paragraph, with each correction given a second look, and the formulas and
-    notation read with the
-    whole paper in view, shown as places to check, never "corrected". A PDF, or
+    paragraph, with each correction given a second look by a model in its
+    paragraph, and the formulas read part by part with the paper's notation in
+    view (the notation itself is compared across the whole paper), shown as
+    places to check, never "corrected". None of this verifies a correction. A PDF, or
     a paper too long for one call, is proofread part by part, and every remark
     is checked against the paper.
   - When the server has **LanguageTool** (installed once by its administrator,
-    see the install guide), it also reads the whole text for grammar and
-    spelling, in about 30 languages; its corrections get the same second look.
+    see the install guide), it also reads the parts written in a language it
+    knows (about 30) for grammar and spelling; its corrections get the same second look.
     Without it the typo check still runs, and its report says what was not
     checked.
   - The first language reading, the second look and the word check reason
     before they answer, at the model's light reasoning level. They then judge far better an
-    agreement that a formula separates from its noun. A 3,000-line paper takes
+    agreement that a formula separates from its noun. A 3,000-line paper took
     about four and a half minutes. With the reasoning level of the message set
     to "none" the check takes about two minutes and misses more of those.
   - One place gets one row: when two corrections touch the same words, the
     report keeps one.
-  - A word no dictionary knows goes to the **word check**: a model sees every
-    place the word is used and decides whether it is misspelled (corrected, even
+  - A word no dictionary knows goes to the **word check**: a model sees the
+    places the word is used (the words around up to 30 of them, and the line of
+    each) and decides whether it is misspelled (corrected, even
     when the authors repeat it), right as written (a name, a term of the field,
     a word of another language), or possibly written that way on purpose. The
     last ones are listed under **Spellings to confirm**: questions for the

@@ -10,7 +10,7 @@ paper (Nov 2026), three lanes do better, each with the check that suits it:
   lines and paragraph by paragraph (a sentence is never cut by a source line break or between two units); the model
   returns corrected paragraphs and the edits come from a word diff, placed back on their source line, which gives
   fewer junk remarks than a list of remarks. The first reading reasons before it answers, the second is quick.
-  LanguageTool, when the server has it, reads the whole text too and its corrections join the readings'. A second
+  LanguageTool, when the server has it, reads the text in the languages it knows and its corrections join the readings'. A second
   look, which reasons, sorts the edits into error / style / wrong;
 - mathematics: one formula-reading call per part, with a notation sheet of the paper and the statements the part
   cites, and one call on notation with the whole paper in front, told to report every doubt; a quick look at
@@ -18,7 +18,8 @@ paper (Nov 2026), three lanes do better, each with the check that suits it:
   shown as places to check, never as corrections. A reasoning check per remark was tried on live runs (Nov 2026): it
   found no slip the reading had not raised, removed about as many real slips as wrong corrections, and took half of
   the run's output.
-A word no dictionary knows is judged by a model with every place it is used (the word check).
+A word no dictionary knows is judged by a model with its places (the word check): the words around the first
+WORD_CONTEXTS of them, and the line of each.
 
 TypoLanes is a mixin for the typo check's runner (review.TypoCheckRunner). The lanes run when the whole paper fits in
 a call and the source is not a PDF; otherwise the runner reads part by part as before, plus the rules.
@@ -523,9 +524,11 @@ TICK = '\u2610'  # ☐: the interface's tickbox column (frontend: rehypeTickTabl
 
 
 def cell(text, code=False, limit=160):
-    """Text for a Markdown table cell: one line, clipped, | escaped; code=True shows LaTeX source as typed."""
+    """Text for a Markdown table cell: one line, clipped, | escaped; code=True shows LaTeX source as typed.
+    limit=None for a cell that is sent back as an instruction (the places, the words to change and their
+    replacement): a clipped one would name other places or other words."""
     text = ' '.join(str(text or '').split())
-    if len(text) > limit:
+    if limit is not None and len(text) > limit:
         text = text[:limit].rsplit(' ', 1)[0] + ' …'
     if not text:
         return ''
@@ -543,8 +546,14 @@ def _asked_fix(comment):
 
 
 def change_key(quote, suggestion):
-    """What a correction changes, widened to whole words and lowercased: ('to', 'us to') for "allows to conclude" ->
-    "allows us to conclude"; None when nothing is suggested."""
+    """What a correction changes, lowercased (`change`): corrections with the same key are the same correction."""
+    found = change(quote, suggestion)
+    return found and (found[0].lower(), found[1].lower())
+
+
+def change(quote, suggestion):
+    """What a correction changes, widened to whole words: ('to', 'us to') for "allows to conclude" -> "allows us to
+    conclude"; None when nothing is suggested."""
     q, s = quote or '', suggestion or ''
     if not q or not s or q == s:
         return None
@@ -558,12 +567,15 @@ def change_key(quote, suggestion):
         p -= 1
     while e > 0 and q[len(q) - e].isalnum():
         e -= 1
-    return q[p:len(q) - e].strip().lower(), s[p:len(s) - e].strip().lower()
+    return q[p:len(q) - e].strip(), s[p:len(s) - e].strip()
 
 
-def grouped(items):
-    """The remarks with every correction made at several places as one remark listing them ("allows to ..." -> "allows
-    us to ..." at eight places, "left hand side" at nine): in a list of remarks, a repeated slip is one row."""
+def grouped(items, lines=()):
+    """The remarks with every correction made at several places as one remark listing them ("left hand side" at nine
+    places): in a list of remarks, a repeated slip is one row. The row of a replacement shows the changed words alone
+    and their replacement, which is what holds at every place: the words around differ from place to place, and a
+    row is sent back as an instruction. A place joins the row only when the changed words stand once on its line
+    (`lines`, the source), so that the instruction names one thing there; any other place keeps its own row."""
     groups, out = {}, []
     for c in items:
         if c.get('ask') or c.get('look') or c.get('lane') == 'math' or c.get('lines') or c.get('kind') in ('cross_reference', 'reference'):
@@ -575,16 +587,36 @@ def grouped(items):
             out.append(c)
         else:
             groups.setdefault((c.get('importance') == 'suggestion', key), []).append(c)
-    for same in groups.values():
-        first = min(same, key=lambda c: c['start_line'])
-        lines = sorted({c['start_line'] for c in same})
-        if len(lines) == 1:
-            out.append(first)  # one place, proposed twice (a rule and a reading): one row, not a repeated slip
+    for (_, key), same in groups.items():
+        replacement = len(key) == 2  # (old words, new words); a rule's key has three parts
+        if replacement:
+            # The places where the changed words stand once on their line can share a row.
+            apart = [c for c in same if not _stands_once(c, lines)]
+            out += apart
+            same = [c for c in same if not any(c is other for other in apart)]
+        first = min(same, key=lambda c: c['start_line'], default=None)
+        places = sorted({c['start_line'] for c in same})
+        if len(places) < 2:
+            # Nothing repeated. Words that stand once on a line and are corrected twice there are one place,
+            # proposed twice (a rule and a reading): one row.
+            out += same[:1] if replacement else same
             continue
-        out.append({**first, 'grouped': len(same), 'lines': lines,
-                    'comment': first.get('comment') if first.get('lane') != 'language' else
-                    f'The same correction at {len(same)} places.'})
+        row = {**first, 'grouped': len(places), 'lines': places,
+               'comment': first.get('comment') if first.get('lane') != 'language' else
+               f'The same correction at {len(places)} places.'}
+        if replacement:
+            row['quote'], row['suggestion'] = change(first.get('quote'), first.get('suggestion'))
+        out.append(row)
     return out
+
+
+def _stands_once(c, lines):
+    """Whether the words this correction changes stand exactly once on its line."""
+    found = change(c.get('quote'), c.get('suggestion'))
+    n = c['start_line']
+    if not (found and found[0] and c['end_line'] == n and 0 < n <= len(lines)):
+        return False
+    return len(re.findall(r'(?<!\w)' + re.escape(found[0]) + r'(?!\w)', lines[n - 1])) == 1
 
 
 def _runs(each):
@@ -605,21 +637,25 @@ class TypoLanes:
     state['typo_lanes'] and state['presentation'], so a stopped job resumes without asking again.
 
     On a TeX or Markdown source, whichever way the paper is read, two more steps run: LanguageTool (when the server
-    has it) reads the whole text for grammar and spelling, its corrections join the language reading's for the same
-    second look, and the words no dictionary knows go to the word check, a model that sees every place a word is used
+    has it) reads the text in the languages it knows for grammar and spelling, its corrections join the language
+    reading's for the same second look, and the words no dictionary knows go to the word check, a model that sees
+    the places a word is used (WORD_CONTEXTS of them with their words, each by its line)
     and tells a misspelling from a name, a term or a spelling the authors may have chosen (asked, not corrected)."""
 
     def _extra_state(self):
         # What the user keeps, when the job starts: their "Typo check: words to keep" (None: never set, the default
         # list), and the Assistant's notes about them and the project (a spelling they asked to keep is one).
-        return {**super()._extra_state(), 'typo_words': getattr(self.agent, 'typo_words', None),
-                'typo_notes': str(getattr(self.agent, 'notes_context', '') or '')[:NOTES_CHARS]}
+        return {**super()._extra_state(), 'typo_words': getattr(self.agent, 'typo_words', None)}
 
     def _judge_notes(self):
         """What the user asked to keep, for the calls that judge (the second look, the word check): the sentences of
         their words to keep and the Assistant's notes. The readings only propose and do not carry the notes."""
-        kept = self.state.get('typo_notes') or ''
-        return notes_text(self._keep()[1]) + (kept + '\n' if kept else '')
+        self.state.pop('typo_notes', None)  # a job of an earlier version kept them: they are never read from a job
+        kept = str(getattr(self.agent, 'notes_context', '') or '')
+        gate = getattr(self.agent, 'notes_gate', None)
+        if kept and gate is not None and gate():
+            self.agent.notes_context = kept = ''  # switched off since the job started: no later call carries them
+        return notes_text(self._keep()[1]) + (kept[:NOTES_CHARS] + '\n' if kept else '')
 
     def _lanes_state(self):
         s = self.state
@@ -880,7 +916,7 @@ class TypoLanes:
                 engine['dictionaries'] = {code: check.name for code, check in spellers.items() if check}
                 engine['missing'] = sorted(code for code in missing if code)
             engine['seconds'] = round(time.monotonic() - started, 1)  # LanguageTool and the dictionaries: no model call
-            candidates = sorted(({'word': e['word'], 'language': e['language'], 'places': sorted(e['places'])[:400],
+            candidates = sorted(({'word': e['word'], 'language': e['language'], 'places': sorted(e['places'])[:400], 'count': len(e['places']),
                                   'lines': sorted({src.line(o) for o in e['places']}), 'suggestions': e['suggestions'][:5]}
                                  for e in found.values()), key=lambda c: c['places'][0])
             with self._mutex:
@@ -986,9 +1022,10 @@ class TypoLanes:
         o, word, fix = c['places'][0], c['word'], c['fix']
         n = bisect.bisect_right(src_starts, o)
         edit = engine_edit(lines[n - 1], n, o - src_starts[n - 1], len(word), fix)
-        many = len(c['lines']) > 1
-        where = f' ({len(c["places"])} times, lines {", ".join(map(str, c["lines"]))})' if many else ''
-        item = {'start_line': n, 'end_line': n, 'quote': edit['quote'], 'kind': 'typo', 'located': 'yes', 'lane': 'words',
+        times = c.get('count') or len(c['places'])
+        many = times > 1  # also twice on one line: the row is then the word and its correction, at every place
+        where = f' ({times} times, line{"s" if len(c["lines"]) > 1 else ""} {", ".join(map(str, c["lines"]))})' if many else ''
+        item = {'start_line': n, 'end_line': n, 'quote': word if many else edit['quote'], 'kind': 'typo', 'located': 'yes', 'lane': 'words',
                 'checked': True, 'word': word.lower(), 'spelling': word, 'fix': fix}
         if c['verdict'] == 'ask':
             item.update(importance='suggestion', ask=True, suggestion='',
@@ -996,13 +1033,13 @@ class TypoLanes:
         else:
             item.update(importance='typo', comment=f'"{word}" is misspelled{where}.', suggestion=fix if many else edit['suggestion'])
         if many:
-            item['lines'] = c['lines']
+            item.update(lines=c['lines'], times=times)
         return item
 
     def _hidden_presentation(self):
         """One row for one place. Besides what the base hides: a proposal of a rule that a judged language edit makes
-        too; a language correction of one word the word check judged (it saw every place of the word, and may have
-        kept it or put it to the author); of several corrections kept for the same words, all but one (an error before
+        too; a language correction of one word at a place where the word check judged that word (it saw the word's
+        places, and may have kept it or put it to the author); of several corrections kept for the same words, all but one (an error before
         a suggestion, a reading before the grammar program alone, then the one more readings made); and a rule's
         proposed words where a kept language correction changes the same words: the model's correction was written
         for this sentence."""
@@ -1010,12 +1047,15 @@ class TypoLanes:
         lanes = self.state.get('typo_lanes') or {}
         items = self.state['presentation']
         edits = {(e['start_line'], e['old'].strip(), e['new'].strip()) for e in lanes.get('edits', []) if e.get('judged')}
-        judged = {c['word'].lower() for c in (lanes.get('words') or {}).get('candidates') or [] if c.get('verdict')}
+        judged = {}  # word -> the lines where the word check judged it (its language's lines, not every use of the letters)
+        for c in (lanes.get('words') or {}).get('candidates') or []:
+            if c.get('verdict'):
+                judged.setdefault(c['word'].lower(), set()).update(c['lines'])
         for i, c in enumerate(items):
             if (c.get('lane') == 'proposal' and not c.get('lines')
                     and (c['start_line'], c['quote'], c.get('suggestion')) in edits):
                 hidden.add(i)
-            if c.get('lane') == 'language' and (c.get('old') or '').strip(' .,;:').lower() in judged:
+            if c.get('lane') == 'language' and c['start_line'] in judged.get((c.get('old') or '').strip(' .,;:').lower(), ()):
                 hidden.add(i)
         kept = {}
         for i, c in enumerate(items):
@@ -1377,31 +1417,35 @@ class TypoLanes:
             return {'notation': 'notation', 'definition': 'notation', 'clarity': 'clarity'}.get(c.get('kind'), 'language')
         out = []
         for name, (title, note) in blocks.items():
-            chosen = sorted((c for c in grouped(items) if block(c) == name), key=lambda c: (c['start_line'], c['end_line']))
+            chosen = sorted((c for c in grouped(items, self._lines(sid)) if block(c) == name), key=lambda c: (c['start_line'], c['end_line']))
             if chosen:
                 out += [f'### {title}', ''] + ([note, ''] if note else []) + self._table(chosen, sid, name) + ['']
         return out
 
     def _places_of(self, c, sid):
+        """Where a remark applies. A remark made at several places lists every line, never a part of them: a ticked
+        row is applied at each. `times` counts the places when a line holds more than one."""
         lines = sorted(set(c.get('lines') or []))
-        if len(lines) > 1:
-            return f'{len(lines)} places: lines {", ".join(map(str, lines))}'  # all of them: a ticked row is applied at each
+        times = max(c.get('times') or 0, len(lines))
+        if times > 1 and lines:
+            return f'{times} places: line{"s" if len(lines) > 1 else ""} {", ".join(map(str, lines))}'
         return self._place(sid, c['start_line'], c['end_line'])
 
     def _table(self, chosen, sid, block):
         if block in ('look', 'math'):
             rows = [('Place', 'Formula', 'What may be wrong')]
-            rows += [(cell(self._places_of(c, sid)), cell(c.get('quote'), code=True), cell(c.get('comment'), limit=400)) for c in chosen]
+            rows += [(cell(self._places_of(c, sid), limit=None), cell(c.get('quote'), code=True, limit=None), cell(c.get('comment'), limit=400)) for c in chosen]
         elif block == 'ask':
             rows = [('Place', 'Written', 'If it is not on purpose')]
-            rows += [(cell(self._places_of(c, sid)), cell(c.get('spelling') or c.get('word') or c.get('quote'), code=True),
+            rows += [(cell(self._places_of(c, sid), limit=None), cell(c.get('spelling') or c.get('word') or c.get('quote'), code=True, limit=None),
                       cell(c.get('fix') or _asked_fix(c.get('comment')), code=True)) for c in chosen]
         else:
             rows = [('Place', 'Text', 'Suggested', 'Why')]
             for c in chosen:
                 why = '' if c.get('lane') == 'language' and not c.get('grouped') else c.get('comment')
                 instruction = c.get('lane') in ('rule', 'proposal') and c.get('rule') not in WORD_RULES  # "Add a period."
-                rows.append((cell(self._places_of(c, sid)), cell(c.get('quote'), code=True), cell(c.get('suggestion'), code=not instruction),
+                rows.append((cell(self._places_of(c, sid), limit=None), cell(c.get('quote'), code=True, limit=None),
+                             cell(c.get('suggestion'), code=not instruction, limit=None),
                              cell(why, limit=300)))
         if len(rows[0]) == 4 and not any(row[3] for row in rows[1:]):
             rows = [row[:3] for row in rows]  # no row says why: the corrections speak for themselves

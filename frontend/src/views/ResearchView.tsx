@@ -202,7 +202,7 @@ export function Report({ data, flagged, issues, onCite, onChecks, headDownload =
             </div>
           )}
           {data.preliminary && <p role="status" className="notice">{data.preliminary}</p>}
-          <Markdown className="report-text" onCite={onCite} flagged={flagged}>{report}</Markdown>
+          <Markdown className="report-text" onCite={onCite} flagged={flagged} ticks={data.variant === 'typos'}>{report}</Markdown>
           {caveat}
         </>
       ) : (

@@ -4,48 +4,13 @@
 // The tables of a typo check's report end with a column of boxes (☐, mathagent/typocheck.py TICK). In a
 // conversation they become tickboxes: one per row, and one in the header that ticks or unticks the whole table. The
 // ticked rows are sent as one message asking to apply exactly those corrections to the manuscript, and nothing else.
-// Elsewhere (a job page, an export) the column is left out. The state lives in a context, not in the typeset tree,
-// which Markdown keeps and reuses (typesetOnce).
+// On the check's own page the column is left out. Only a text that Markdown is told is a typo check's report
+// (`ticks`) is read this way: any other table keeps its ☐, which is a character anyone may type in a checklist.
+// The state lives in a context, not in the typeset tree, which Markdown keeps and reuses (typesetOnce).
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { TICK, tickedMessage, type TickRow } from '../tickTables'
 
-export const TICK = '☐'
-
-type Cell = { text: string; code: boolean }
-export type TickRow = { headers: string[]; cells: Cell[] }
-type HastNode = { type: string; value?: string; tagName?: string; properties?: Record<string, unknown>; children?: HastNode[] }
-const text = (node?: HastNode): string => node ? (node.value ?? (node.children || []).map(text).join('')) : ''
-const hasCode = (node?: HastNode): boolean => !!node && (node.tagName === 'code' || (node.children || []).some(hasCode))
-const cells = (row: HastNode) => (row.children || []).filter(cell => cell.tagName === 'td' || cell.tagName === 'th')
-const rows = (table: HastNode) => (table.children || []).flatMap(part => part.tagName === 'tr' ? [part] : (part.children || []).filter(row => row.tagName === 'tr'))
-
-/** Marks the tick tables: the last cell of each body row carries its row (data-tick, data-tick-row), the last header
- * cell the rows of its table (data-tick-all). A table is one when its last header cell is ☐. */
-export function rehypeTickTables() {
-  const visit = (node: HastNode) => {
-    if (node.tagName === 'table') {
-      const [head, ...body] = rows(node)
-      const header = head ? cells(head) : []
-      if (!header.length || text(header[header.length - 1]).trim() !== TICK) return
-      const headers = header.slice(0, -1).map(cell => text(cell).trim())
-      const marked: { key: string; row: TickRow }[] = []
-      for (const row of body) {
-        const all = cells(row)
-        const data: TickRow = { headers, cells: all.slice(0, -1).map(cell => ({ text: text(cell).trim(), code: hasCode(cell) })) }
-        const key = JSON.stringify(data.cells.map(cell => cell.text))
-        const last = all[all.length - 1]
-        if (last) last.properties = { ...last.properties, dataTick: key, dataTickRow: JSON.stringify(data) }
-        marked.push({ key, row: data })
-      }
-      const last = header[header.length - 1]
-      last.properties = { ...last.properties, dataTickAll: JSON.stringify(marked) }
-      // Every table of the report as wide as the text, so that the boxes of all its tables line up on the right.
-      node.properties = { ...node.properties, className: ['tick-table'] }
-      return
-    }
-    for (const child of node.children || []) visit(child)
-  }
-  return (tree: unknown) => visit(tree as HastNode)
-}
+export { rehypeTickTables } from '../tickTables'
 
 type Ticks = { selected: Map<string, TickRow>; set: (items: { key: string; row: TickRow }[], on: boolean) => void }
 const TickContext = createContext<Ticks | null>(null)
@@ -77,27 +42,8 @@ export function TickAllCell({ rows: list }: { rows: string }) {
   </th>
 }
 
-const code = (value: string) => value.includes('`') ? '`` ' + value + ' ``' : '`' + value + '`'
-
-/** The message that asks to apply the ticked rows: the manuscript, then one numbered line per row. */
-export function tickedMessage(list: TickRow[], manuscript: string | null) {
-  const lines = list.map((row, index) => {
-    const [place, first, second] = row.cells
-    const what = row.headers[1]
-    const many = /^\d+ places:/.test(place?.text || '')
-    let line: string
-    if (what === 'Formula') line = `${code(first.text)} (${second?.text || 'to check'}): correct this formula only if it is wrong`
-    else if (what === 'Written') line = `${code(first.text)} → ${code(second.text)}`
-    else if (second?.text) line = second.code ? `${code(first.text)} → ${code(second.text)}` : `${code(first.text)}: ${second.text}`
-    else line = `${code(first.text)}: ${row.cells[3]?.text || 'correct it'}`
-    return `${index + 1}. ${place?.text || ''}: ${line}${many ? ' (the same correction at each of these places)' : ''}`
-  })
-  return `Apply exactly these corrections to ${manuscript ? code(manuscript) : 'the manuscript of the check above'}, and nothing else:\n`
-    + lines.join('\n')
-}
-
 /** The tickboxes of one report and, once some are ticked, the button that sends them. */
-export function TickProvider({ source, onSend, children }: { source: string; onSend?: (text: string) => Promise<void>; children: ReactNode }) {
+export function TickProvider({ source, onSend, children }: { source: string; onSend?: (text: string) => Promise<boolean>; children: ReactNode }) {
   const [selected, setSelected] = useState<Map<string, TickRow>>(() => new Map())
   const [sending, setSending] = useState(false)
   const ticks = useMemo<Ticks>(() => ({
@@ -108,11 +54,14 @@ export function TickProvider({ source, onSend, children }: { source: string; onS
       return next
     }),
   }), [selected])
+  // Without a way to send (the check's own page), the context is absent and the cells draw nothing: no column.
   if (!onSend || !source.includes('| ' + TICK + ' |')) return <>{children}</>
   const manuscript = source.match(/^Manuscript: `([^`]+)`/m)?.[1] || null
   const send = () => {
     setSending(true)
-    void onSend(tickedMessage([...selected.values()], manuscript)).then(() => setSelected(new Map())).finally(() => setSending(false))
+    // The ticks leave only once the message is sent: a failed or refused send keeps them for another try.
+    void onSend(tickedMessage([...selected.values()], manuscript)).then((sent) => { if (sent) setSelected(new Map()) })
+      .finally(() => setSending(false))
   }
   return <TickContext.Provider value={ticks}>
     {children}

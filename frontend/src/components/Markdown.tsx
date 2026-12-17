@@ -206,13 +206,16 @@ type Props = {
   fromEnd?: boolean
   /** Typeset and keep one section of the text (or the whole of a short one, 0) without drawing anything: Warmup. */
   only?: number
-  /** A typo check's report in a conversation: its tables get tickboxes, and the ticked corrections are sent with this. */
-  onSendTicked?: (text: string) => Promise<void>
+  /** The text may be a typo check's report: the ☐ column of its tables becomes tickboxes when `onSendTicked` is
+   * given (a conversation), and is left out otherwise (the check's own page). Any other text keeps its ☐. */
+  ticks?: boolean
+  /** Sends the ticked corrections of a typo check's report; resolves to whether the message was sent. */
+  onSendTicked?: (text: string) => Promise<boolean>
 }
 
 const FIRST_CHARS = 1200
 
-export const Markdown = memo(function Markdown({ children, className, onCite, flagged, inline, mathProse, papers, quiet, live, only, fromEnd, prepared, tasks, onSendTicked }: Props) {
+export const Markdown = memo(function Markdown({ children, className, onCite, flagged, inline, mathProse, papers, quiet, live, only, fromEnd, prepared, tasks, ticks, onSendTicked }: Props) {
   const macros = useContext(MathMacros)
   const katex = useMemo(() => ({ ...KATEX, macros: { ...macros }, ...(quiet ? { errorColor: 'currentColor' } : {}) }), [macros, quiet])
   const components = useMemo<Components>(() => ({
@@ -315,10 +318,10 @@ export const Markdown = memo(function Markdown({ children, className, onCite, fl
   const tree = useMemo(() => {
     const make = (text: string) => ReactMarkdown({
       remarkPlugins: plugins, components, urlTransform: safeUrl, children: text,
-      rehypePlugins: [rehypeNumericColumns, rehypeTickTables, [rehypeUnknownMacros, katex], [rehypeKatex, katex]],
+      rehypePlugins: [rehypeNumericColumns, ...(ticks ? [rehypeTickTables] : []), [rehypeUnknownMacros, katex], [rehypeKatex, katex]],
     })
     if (whole) return only === undefined ? make(source) : null
-    const key = (text: string, cont = false) => [inline ? 'i' : 'b', quiet ? 'q' : '', cont ? 'c' : '', macrosKey(macros), text].join('\u0000')
+    const key = (text: string, cont = false) => [inline ? 'i' : 'b', quiet ? 'q' : '', cont ? 'c' : '', ticks ? 't' : '', macrosKey(macros), text].join('\u0000')
     if (!sections) return only === undefined || only === 0 ? typesetOnce(key(source), source.length, () => make(source)) : null
     const one = (section: Section) => typesetOnce(key(section.text, section.cont), section.text.length,
       () => (section.cont ? continuedList(make(section.text)) : make(section.text)))
@@ -361,7 +364,7 @@ export const Markdown = memo(function Markdown({ children, className, onCite, fl
   if (only !== undefined) return null
   return (
     <Wrapper ref={box as RefObject<HTMLDivElement & HTMLSpanElement>} className={(inline ? 'prose-inline' : 'prose') + (className ? ' ' + className : '')}>
-      {inline ? tree : <TickProvider source={source} onSend={onSendTicked}>{tree}</TickProvider>}
+      {inline || !ticks ? tree : <TickProvider source={source} onSend={onSendTicked}>{tree}</TickProvider>}
     </Wrapper>
   )
 })

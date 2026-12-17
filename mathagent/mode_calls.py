@@ -1329,12 +1329,16 @@ class ModeOrchestrator(Orchestrator):
                                           + held)
         decision = self.state.get('proof_routing') or {}
         children = self.state['children']
+        tasks = decision.get('tasks') or []
         if (len(children) == 1 and children[0]['action']['mode'] == 'typo_check'
                 and (self.state.get('automatic_source_mode') == 'typo_check'
-                     or (decision.get('route') == 'workers' and len(decision.get('tasks') or []) == 1
-                         and not any(decision.get(key) for key in ('later', 'question', 'assignment_recovery'))))):
+                     or (decision.get('route') == 'workers' and len(tasks) == 1
+                         and not any(decision.get(key) for key in ('later', 'question', 'assignment_recovery', 'chat_recap'))
+                         and all(d.get('producer') in (None, '', tasks[0].get('id')) for d in decision.get('deliverables') or [])))):
             # A typo check the routing chose as the whole turn ("find the typos in this document") is shown as written,
-            # as a selected one is: a rewrite by the Assistant changed its tables and dropped their tickboxes.
+            # as a selected one is: a rewrite by the Assistant changed its tables and dropped their tickboxes. When the
+            # turn owes something more (a recap, an answer of the Assistant's own), the Assistant writes that and the
+            # report follows it as written (orchestrator._typo_reports).
             mode = 'typo_check'
         if mode in ('referee', 'detailed_review', 'typo_check'):
             child = next((c for c in reversed(self.state['children']) if c['action']['mode'] == mode), None)

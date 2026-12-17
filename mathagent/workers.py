@@ -1647,7 +1647,7 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
               'turn_id': child.get('turn_id'), 'path': target, 'format': fmt, 'created': _now(), 'read': read_at,
               'request': action['request'], 'before_sha': revisions.sha256(original), 'after_sha': revisions.sha256(after),
               'added': added, 'removed': removed, 'summary': None, 'reverted': None,
-              'unfinished': '',
+              'unfinished': '', 'not_needed': revisions.not_needed(note),
               'check': ({'py': 'Python syntax check passed.', 'json': 'JSON parsed successfully.',
                          'tex': 'LaTeX compilation passed.'}.get(fmt) if ok is True else None),
               'pdf': pdf_path.relative_to(agent.workspace.root).as_posix() if pdf is not None else None,
@@ -1829,6 +1829,8 @@ def _finish_revision(host, agent, action, emit, child, state_lock, save, record,
         summary = summary or revisions.fallback_summary(old, new)
     if record.get('unfinished'):
         summary += '\n\nUnfinished: ' + record['unfinished']
+    if record.get('not_needed'):
+        summary += '\n\n' + revisions.not_needed_text(record['not_needed'])
     if record.get('check'):
         summary += '\n\n' + record['check']
     revisions.update(host.root, host.chat_id, record['id'], summary=summary, warnings=warnings)

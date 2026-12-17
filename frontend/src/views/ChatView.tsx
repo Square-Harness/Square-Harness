@@ -566,7 +566,8 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       while (at >= 0 && !quoted[at].comment) at--
       if (at >= 0) { body = quoted[at].comment; quoted = quoted.map((quote, index) => index === at ? { ...quote, comment: '' } : quote) }
     }
-    if (!body.trim() || sending || resuming || projectSaving || uploading || workBlocks || (hasImages && !app.status?.image_support)) return
+    // Resolves to whether the message was sent: a button that sends for the user keeps what it holds otherwise.
+    if (!body.trim() || sending || resuming || projectSaving || uploading || workBlocks || (hasImages && !app.status?.image_support)) return false
     // A message written for the user by a button (text given, no reply) leaves what is typed in the box and its attachments.
     const fromBox = text === undefined
     const submitted = new Set(fromBox || reply ? attachments : [])
@@ -580,6 +581,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     setSending(true)
     setSendError('')
     setBusyError(false)
+    let delivered = false
     try {
       let chatId = id || createdChat.current
       if (!chatId) { chatId = (await api.createChat(mode, think, newProject, model)).id; createdChat.current = chatId }
@@ -598,13 +600,16 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       // before the draft effect runs, and takes that text to its conversation.
       saveDraft(id, !id && !departed.current ? '' : unsent(loadDraft(id), sent))
       setDraft((now) => unsent(now, sent))
-      setSelectedCall(null)
+      // The skill selected in the box belongs to the text typed there: it leaves with that text, and stays with a
+      // draft that a button's message left in the box.
+      if (fromBox) setSelectedCall(null)
       for (const path of submitted) staged.current.delete(path)
       setAttachments(items => items.filter(path => !submitted.has(path)))
       pinned.current = true
       // A view left meanwhile stays left: the start page opened since stays a start page.
       if (departed.current) window.dispatchEvent(new CustomEvent<Settled>(SETTLED, { detail: { chat: id, sent }, cancelable: true }))
       else if (!id) depart(chatId, typed)
+      delivered = true
     } catch (reason) {
       const message = (reason as Error).message
       // A reply typed under a passage is kept, as a quote with its comment, in the message box.
@@ -628,6 +633,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       if (departed.current) discardStaged()
       setSending(false)
     }
+    return delivered
   }
   const submit = (event: FormEvent) => { event.preventDefault(); send() }
   const changeProject = async (project: string | null) => {
@@ -800,7 +806,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
           {data && !transcript.length && !lives.length && !routing && !firstMessage && <Intro mode={mode} onPick={(text) => { setDraft(text); setSelectedCall(null) }} />}
           {id && <Transcript items={transcript} from={from} mode={mode} chatId={id} lanes={agentLanes} plan={data?.investigation} runStates={data?.run_states}
             waiting={data?.waiting_for_results} hiddenPause={pauseNotice} running={ours} office={data?.office_outputs}
-            onAnswer={free && !sending ? (text, button) => send(text, button) : undefined}
+            onAnswer={free && !sending ? async (text, button) => { await send(text, button) } : undefined}
             onOffer={free && !sending ? startOffer : undefined} liveChain={liveChain}
             onSend={free && !sending ? (text) => send(text) : undefined} />}
           {/* While a message is saved, the Assistant reads it (beside what its jobs write here). */}
@@ -1043,9 +1049,11 @@ function Transcript({ items, from = 0, mode, chatId, lanes, plan, runStates, wai
   /** The chain of the Assistant's reply being written, if any: a message sent during it waits, undrawn, for it. */
   liveChain?: string | null
   /** Sends a message for the user from any reply (a typo check's ticked corrections). Absent while a message is being sent. */
-  onSend?: (text: string) => Promise<void>
+  onSend?: (text: string) => Promise<boolean>
 }) {
   const turns = group(displayOrder(items, liveChain))
+  // The chains (a message and the work it started) that ran a typo check: their replies may hold its report.
+  const typoChains = useMemo(() => new Set(items.flatMap(item => item.role === 'route' && item.mode === 'typo_check' && item.chain ? [item.chain] : [])), [items])
   // A write-up's verification offer goes under the last reply of the chain that started it: its result comes back in
   // a later step (a wake-up), often after other messages, so not in the turn of its route item. Route items saved
   // without a chain (before chains) keep the offer under their own turn's reply (ModelSteps).
@@ -1122,7 +1130,7 @@ function Transcript({ items, from = 0, mode, chatId, lanes, plan, runStates, wai
           <ModelSteps steps={turn.steps} mode={mode} chatId={chatId} groups={byCard} runStates={runStates}
             turnChain={turn.user?.chain} forMessage={mode === 'free' ? forMessage : undefined} reviewOffers={reviewOffers}
             hiddenPause={hiddenPause} running={running && index === turns.length - 1} office={officeByTurn.get(turn.start)}
-            onAnswer={index === turns.length - 1 ? onAnswer : undefined} onOffer={onOffer} onSend={onSend} />
+            onAnswer={index === turns.length - 1 ? onAnswer : undefined} onOffer={onOffer} onSend={onSend} typoChains={typoChains} />
           {unstarted.get(index)?.map(batch => <AgentGroup key={batch[0].id} lanes={batch} chatId={chatId} />)}
           {index === turns.length - 1 && <WaitingForResults tasks={waiting} />}
           {plan && index === planTurn && finalTurn < 0 && <WorkingAnswer plan={plan} chatId={chatId} />}
@@ -1228,10 +1236,11 @@ function ProofOffer({ onStart }: { onStart: () => Promise<boolean> }) {
   </div>
 }
 
-function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, running, office, onAnswer, onOffer, onSend, turnChain, forMessage, reviewOffers }: {
+function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, running, office, onAnswer, onOffer, onSend, typoChains, turnChain, forMessage, reviewOffers }: {
   steps: Step[]; mode: ChatMode; chatId: string; groups: Map<number, AgentLane[]>; runStates?: Chat['run_states']; hiddenPause: number; running: boolean; office?: OfficeOutput[]
   onAnswer?: (text: string, button: TurnButton) => Promise<void>; onOffer?: (run: string) => Promise<boolean>
-  onSend?: (text: string) => Promise<void>
+  onSend?: (text: string) => Promise<boolean>
+  typoChains?: Set<string>
   /** The chain of the turn's user message, and the label naming another message a card or reply answers. */
   turnChain?: string; forMessage?: (chain: string) => string
   /** The write-up jobs whose verification offer goes under the reply at a transcript index (see Transcript). */
@@ -1239,6 +1248,10 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
 }) {
   // The last reply of a turn whose reading designed a talk, with no slides written yet, asks whether to write them.
   const routes = steps.filter(({ item }) => item.role === 'route').map(({ item }) => item)
+  // A reply may hold a typo check's report, with its tickboxes, when its turn or its chain ran a typo check: the
+  // interface knows it from the work's card, not from the words of the reply.
+  const typoTurn = routes.some(item => item.mode === 'typo_check')
+  const typoReply = (item: TranscriptItem) => typoTurn || (!!item.chain && !!typoChains?.has(item.chain))
   const designed = routes.some(item => item.talk_design && item.status === 'done') && !routes.some(item => item.mode === 'writeup')
   const lastReply = steps.filter(({ item }) => item.role === 'assistant' && !item.tool_calls?.length && !!item.content && !item.discarded).at(-1)?.index
   const out: ReactElement[] = []
@@ -1306,7 +1319,7 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
           ))}
           {item.content && (() => {
             const body = item.investigation_id ? <InvestigationReport content={item.content} chatId={chatId} synthesis={item.synthesis} covered={item.synthesis_steps} />
-              : <Markdown className={final ? 'answer' : 'interim'} fromEnd onSendTicked={final ? onSend : undefined}>{item.content}</Markdown>
+              : <Markdown className={final ? 'answer' : 'interim'} fromEnd ticks={final && typoReply(item)} onSendTicked={final ? onSend : undefined}>{item.content}</Markdown>
             return final && mode === 'free' ? <div className="reply-quotable" data-reply={index}>{body}</div> : body
           })()}
           {index === officeIndex && officeCard}

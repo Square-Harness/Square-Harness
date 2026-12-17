@@ -889,8 +889,24 @@ def instructions(name, lines, check_note='', look=False, slides=''):
             'example when there is one, before concluding. If you still cannot find its cause, say what you examined '
             'and that you did not find it. Never answer that the file already works.'
             ' When you have finished, briefly say what you changed. Only if you left a requested content change '
-            'out, add a final line "UNFINISHED: " followed by that change and its reason. The controller reports '
-            'validation and compilation separately.')
+            'out, add a final line "UNFINISHED: " followed by that change and its reason. A requested change that the '
+            'file no longer calls for (the passage it names is no longer there, or already says what was asked) is not '
+            'left out: for each, add instead a final line "NOT NEEDED: " followed by that change and why. The '
+            'controller reports validation and compilation separately.')
+
+
+def not_needed(reply):
+    """The requested changes a Revise worker found the file no longer calls for: its "NOT NEEDED:" lines (instructions).
+    The account of a revision is written from its diff, where a change not made cannot appear; these are listed beside
+    it, so that a user who asked for several changes (ticked corrections of a typo check, after the file changed) learns
+    which were not made and why."""
+    return [line.partition(':')[2].strip() for line in str(reply or '').splitlines()
+            if line.lstrip().startswith('NOT NEEDED:') and line.partition(':')[2].strip()]
+
+
+def not_needed_text(items):
+    """The not-needed changes as a paragraph of the account; '' when there are none."""
+    return ('Not changed, because the file no longer calls for it:\n' + '\n'.join('- ' + item for item in items)) if items else ''
 
 
 def fix_prompt(message):
