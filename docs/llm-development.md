@@ -3125,8 +3125,15 @@ its answer is saved in the turn's `slides_asked`, and a call that fails
 counts as no. No list of words decides it. For such a request
 with no selected skill, `Orchestrator._slides_steps` starts an Explore worker
 with `SLIDES_BRIEF` and the user's request, as soon as the plan is saved and
-before the Assistant's first call (`_complete_routing` calls it again there:
-its call before routing sees no plan); no slide is written in that turn
+before the Assistant's first call (its call before routing sees no plan). A
+plan that holds other tasks runs as routing wrote it: `_plan_talk` takes the
+slides out of the plan and keeps them as `decision['talk']`, with the tasks
+the plan put before them, and that reading starts when those tasks have ended
+(`ModeOrchestrator._slides_free`, called again at the end of
+`_complete_pending` and after a wake-up's results, `_take_wake`), whatever
+their result. A task the plan put after the slides cannot start in that turn:
+it is kept in `decision['talk']['then']` and `_handed_back` tells the
+Assistant. No slide is written in that turn
 (`_slides_wait` refuses a write-up, `SLIDES_DESIGNED` tells the Assistant to
 show the design and ask). The controller marks the delegate calls of a talk
 with the argument `talk`: `{'step': 'design', 'request': the user's words so
@@ -3163,10 +3170,15 @@ question (`_slides_asked`) sets the mark and no design is made. When the
 request, or a file it names, already sets the talk out frame by frame, the
 routing step adds `"design_given": true` to the slides task (policy 37); a
 request that gives only part of a plan does not. `_slides_design_given` reads
-it, and `_slides_steps` then starts the write-up at once, marked `write`, with
-the user's message as its request and the plan's files and templates; no
-reading designs the talk (a design took about two minutes, live, even when the
-frames were given) and `_slides_wait` lets that write-up through.
+it, and the slides are then one step, a task of the plan like another:
+`_plan_talk` marks it `write` and gives it the user's message as its request
+and the files of the talk, `_task_action` carries the mark, and the task
+starts when the plan starts it (after a drawing or a proof the plan put
+before it, for instance). No reading designs the talk (a design took about
+two minutes, live, even when the frames were given) and `_slides_wait` lets
+that write-up through. When that design is the one the conversation made and
+the message answers it, the request and the files are those of that talk, as
+in `_slides_answer`.
 The paper review never runs on slides and is never offered
 (`WriteupRunner._review_held`): after `tidy` has fitted the frames that run
 off their slide, the `look` phase renders the PDF in batches sized to the image

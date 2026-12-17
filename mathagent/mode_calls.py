@@ -11,8 +11,8 @@ from .call_policy import CallContextError
 from .backends import MeasuredStreamCancellation
 from .deepinfra import DeepInfraGenerationError, busy_patience, provider_busy, rejected_before_inference
 from . import memory
-from .orchestrator import (MAIN_PREDICT, REVIEWED_PROOF, TURN_BUTTONS, WORKER_SUCCESS, Orchestrator,
-                           UndesignatedFile, check_calculation_inputs)
+from .orchestrator import (MAIN_PREDICT, REVIEWED_PROOF, SLIDES_ANSWER, TALK_DESIGN, TALK_WRITE, TURN_BUTTONS,
+                           WORKER_SUCCESS, Orchestrator, UndesignatedFile, check_calculation_inputs, talk_step)
 from .proof_routing import execution_matches, input_digest, route_request, ROUTING_PATIENCE, TASK_OPTIONS, WRITERS
 from .research import _job_directory, _read_state
 from .review_position import (BRIEF_OUTPUT, BRIEF_POLICY, BRIEF_SCHEMA, position_answer,
@@ -127,6 +127,13 @@ def _handed_back(decision, state):
             'again. Check subsequent results to avoid repeating work. Produce outstanding files with tools or by '
             'delegating, once the results they need exist, and say so if one cannot be done.\n'
             + json.dumps(missing, ensure_ascii=False))
+    waiting = (decision.get('talk') or {}).get('then')
+    if waiting:
+        left += ('\nThe routing step planned these tasks after the slides of the talk. The slides are written only '
+                 'once the user has answered the design of the talk, so these tasks cannot start in this turn and '
+                 'nothing has started them. The user needs to know it.\n'
+                 + json.dumps([{k: task.get(k) for k in ('mode', 'request', 'files')} for task in waiting],
+                              ensure_ascii=False))
     scheduled = state.get('later_runs') or []
     started = {c.get('run') or c.get('start') for c in state['children']}
     held = [t for i, t in enumerate(decision.get('later', ()))
@@ -393,7 +400,9 @@ class ModeOrchestrator(Orchestrator):
                                  'narrower objective, or answer with what it saved and say that it did not finish.')
         route = (self.state or {}).get('proof_routing') or {}
         # A new delegation must not bypass a scheduled prerequisite, including on a recovery turn.
-        deferred = [t for t in route.get('later', ()) if t.get('id') and t['mode'] == mode]
+        # (The reading that designs a talk is no task of the plan, which _plan_talk took the slides out of.)
+        deferred = [] if talk_step(args) == TALK_DESIGN else [
+            t for t in route.get('later', ()) if t.get('id') and t['mode'] == mode]
         roots = route.get('tasks', ())
         def matches(task):
             return (task.get('id') and task['mode'] == mode and task['request'] == args.get('request')
@@ -635,12 +644,93 @@ class ModeOrchestrator(Orchestrator):
              'function': {'name': 'delegate', 'arguments': action}}]}, ''
 
     def _slides_tasks(self):
-        """The write-up tasks that the routing step planned as the slides of a talk."""
+        """The write-up tasks that the routing step planned as the slides of a talk: those still in its plan, and
+        those that _plan_talk took out of it to be designed first."""
         routed = self.state.get('proof_routing')
         if not isinstance(routed, dict) or not routed.get('route'):
             return []
-        return [task for task in [*(routed.get('tasks') or ()), *(routed.get('later') or ())]
+        return [task for task in [*(routed.get('tasks') or ()), *(routed.get('later') or ()),
+                                  *((routed.get('talk') or {}).get('tasks') or ())]
                 if isinstance(task, dict) and task.get('mode') == 'writeup' and task.get('slides') is True]
+
+    def _plan_talk(self, decision):
+        """Give the slides of a talk their place in the plan that routing has just made.
+
+        Slides are one job in two steps, a reading that designs the talk and the write-up, with the user's word
+        between them. When the request gives the design, there is one step, and it is a task of the plan like
+        another: it is marked as the slides of a talk (TALK_WRITE), gets the user's own words and the files of the
+        talk, and starts when the plan starts it. Slides still to design cannot be carried out by the plan of one
+        turn, so they leave it: they are kept as decision['talk'], with the tasks the plan put before them (their
+        'after'), and the controller starts their design when those tasks have ended (_slides_free, _slides_steps).
+        A task that the plan put after such slides cannot start in this turn either: it is kept with them ('then')
+        and the Assistant is told (_handed_back)."""
+        slides = self._slides_tasks()
+        if self._slides_design_given():
+            documents = self._slides_documents()
+            others, templates = self._slides_others(documents)
+            files, words = [*documents, *others], self.state['query']
+            design = self._slides_design()
+            if design and design['fresh']:
+                # The design routing found given is the one this conversation made, and the message answers it (the
+                # plan names documents it did not read, such as a picture drawn since): the talk keeps its words,
+                # its files and their roles, as when the Assistant carries the answer out (_slides_answer).
+                words = design['request'] + SLIDES_ANSWER + words
+                files = list(dict.fromkeys([*design['files'], *files]))
+                templates = list(dict.fromkeys([*design['templates'], *templates]))
+            for task in slides:
+                task.update(request=words, files=files, talk={'step': TALK_WRITE})
+                task.pop('templates', None)
+                if templates:
+                    task['templates'] = templates
+        else:
+            waited, then = {task['id'] for task in slides if task.get('id')}, []
+            for task in decision.get('later') or ():  # in the order of the plan: what waits for a task follows it
+                if all(task is not other for other in slides) and waited.intersection(task.get('after') or ()):
+                    then.append(task)
+                    waited.add(task.get('id'))
+            taken = [*slides, *then]
+            for key in ('tasks', 'later'):
+                if key in decision:
+                    decision[key] = [task for task in decision[key] if all(task is not other for other in taken)]
+            decision['talk'] = {'tasks': slides, 'then': then}
+        self.state['proof_routing'] = decision
+        self._save()
+
+    def _slides_free(self):
+        """Slides that the plan left to be designed (_plan_talk) start their reading once every task the plan put
+        before them has ended, whatever its result: the Assistant reports that result, and the user answers the
+        design before any slide is written. A task that could not start gives nothing to wait for."""
+        state = self.state
+        decision = state.get('proof_routing')
+        talk = decision.get('talk') if isinstance(decision, dict) else None
+        if not talk:
+            return super()._slides_free()
+        if self._slides_designed_now() is not None:
+            return False
+        planned = _routed_tasks(decision)
+        roots, runs = len(decision.get('tasks') or ()), state.get('later_runs') or []
+        for key in dict.fromkeys(key for task in talk['tasks'] for key in task.get('after') or ()):
+            index = next((i for i, task in enumerate(planned) if task.get('id') == key), None)
+            if index is None:
+                continue
+            call = f"{state['id']}_routed_{index}"
+            run = runs[index - roots] if roots <= index < roots + len(runs) else None
+            child = next((c for c in state['children']
+                          if c.get('call_id') == call or run and run in (c.get('run'), c.get('start'))), None)
+            if child is None or child['status'] != 'complete':
+                return False
+        return True
+
+    def _take_wake(self):
+        """The results a step is woken with can be those that the slides of a talk waited for (_slides_free)."""
+        super()._take_wake()
+        last = self.state.get('last_call') or {}
+        self._start_talk(last.get('tools_enabled') is not False and last.get('final_recovery') is not True)
+
+    def _start_talk(self, allow_tools):
+        """Start the design of the slides that the plan left to the controller, if the tasks before them have ended."""
+        if (self.state.get('proof_routing') or {}).get('talk') and self._slides_steps(allow_tools):
+            super()._complete_pending(allow_tools=allow_tools)
 
     def _slides_task_files(self, key='files'):
         """The files of the planned slides (or, with `key`, those the plan gives as templates); None without such a
@@ -1195,6 +1285,8 @@ class ModeOrchestrator(Orchestrator):
                     self._advance_graph()
             else:
                 self._start_ready_calculation()
+        if handoff is None:
+            self._start_talk(allow_tools)
         return handoff
 
     def _attach_used(self, decision):
@@ -1227,7 +1319,7 @@ class ModeOrchestrator(Orchestrator):
                 'effort': 'high' if task['mode'] == 'literature' else decision.get('effort') or 'high',
                 'reason': 'Planned with the request.',
                 **{key: task[key] for key in ('target', 'format', 'templates', 'continues_web_topic', 'execution_grant',
-                                              *TASK_OPTIONS) if task.get(key)}}
+                                              'talk', *TASK_OPTIONS) if task.get(key)}}
 
     def _schedule_later(self, decision, existing_only=False):
         """Save one batch in the existing scheduler. Translate only each task's own edges to run IDs.
@@ -1593,14 +1685,21 @@ class ModeOrchestrator(Orchestrator):
                     state['proof_routing'] = decision
                     self._save()
                     return
-            if decision['route'] == 'workers' and self._slides_documents():
-                # Slides about an attached document are not routed to a worker here. The plan has just said that the
-                # turn asks for them (the call of _slides_steps above ran before it and saw none), so the controller
-                # starts their reading now, before the Assistant's first call. A design that awaits the user's answer
-                # starts nothing: the Assistant carries that answer out.
-                if self._slides_steps(allow_tools):
-                    super()._complete_pending(allow_tools=allow_tools)
-                return
+            if decision['route'] == 'workers' and (documents := self._slides_documents()):
+                # The plan has just said that the turn asks for slides about an attached document (the call of
+                # _slides_steps above ran before it and saw none). A design that awaits the user's answer starts
+                # nothing: the Assistant carries that answer out. Otherwise the slides get their place in the plan
+                # (_plan_talk), before the Assistant's first call. Slides to design that are the whole plan start
+                # their reading now; with other tasks, those tasks start as planned and the reading follows the ones
+                # it waits for (_start_talk).
+                design = self._slides_design()
+                if design and set(documents) <= set(design['files']):
+                    return
+                self._plan_talk(decision)
+                if not _routed_tasks(decision):
+                    self._start_talk(allow_tools)
+                    return
+                actions = [self._task_action(task, decision) for task in decision['tasks']]
             # A plan chosen before the Assistant's first call can name a worker that cannot run as planned (a
             # source it does not read, a file that is not there). That is never the end of the turn: the
             # Assistant gets the reason and does that part with its own tools, or delegates it another way.

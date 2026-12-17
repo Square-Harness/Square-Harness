@@ -2408,7 +2408,7 @@ class Orchestrator:
         """Why a write-up cannot start now, or '': the design of a talk made in this turn is shown to the user
         first, and slides about an attached document that no design covers are written after its reading (which the
         controller starts). An explicit @writeup starts at once, and so do the slides of a request that gives the
-        design of its talk, which the controller starts."""
+        design of its talk, which its plan starts (the controller marked them)."""
         if args.get('mode') != 'writeup':
             return ''
         if talk_step(args) == TALK_WRITE and self._slides_design_given():
@@ -2441,31 +2441,26 @@ class Orchestrator:
         (SLIDES_BRIEF): the main model is not asked to arrange it, because it skipped the reading, or asked it to
         write slides, too often. The Assistant then shows the design and asks. The second is the write-up, in a later
         turn: at once when the user answers with the button under the design (the turn's `button`), through the
-        Assistant when they answer in words (_slides_answer). When the request already gives the design of the talk
-        (_slides_design_given), there is no first step: the slides are written at once, from the user's words.
-        Nothing is started while a design of these documents awaits its answer. Returns whether a step was prepared:
-        the caller then runs the pending calls."""
+        Assistant when they answer in words (_slides_answer). The first step starts when the turn lets it
+        (_slides_free). Nothing is started while a design of these documents awaits its answer. Returns whether a
+        step was prepared: the caller then runs the pending calls."""
         state = self.state
-        if (not allow_tools or state.get('pending_calls') or state['children'] or not self._action_room()):
+        if not allow_tools or state.get('pending_calls') or not self._action_room():
             return False
         design = self._slides_design()
         if state.get('button') == WRITE_SLIDES and design and design['fresh']:
+            if state['children']:
+                return False
             call_id = state['id'] + '_slides_writeup'
             action = self._write_action(design, design['request'] + SLIDES_ACCEPTED, self._chosen_effort('writeup'),
                                         'The user accepted the design of the talk.')
         else:
             documents = self._slides_documents()
-            if not documents or (design and set(documents) <= set(design['files'])):
+            if not documents or not self._slides_free() or (design and set(documents) <= set(design['files'])):
                 return False
+            call_id = state['id'] + '_slides_explore'
             others, templates = self._slides_others(documents)
-            if self._slides_design_given():
-                call_id = state['id'] + '_slides_given'
-                action = self._write_action({'files': [*documents, *others], 'templates': templates}, state['query'],
-                                            self._chosen_effort('writeup'), 'The request gives the design of the talk.')
-            else:
-                call_id = state['id'] + '_slides_explore'
-                action = self._design_action(state['query'], documents, others, self._chosen_effort('explore'),
-                                             templates)
+            action = self._design_action(state['query'], documents, others, self._chosen_effort('explore'), templates)
         if any(call.get('id') == call_id for message in state['messages'] for call in message.get('tool_calls', [])):
             return False
         self._validate_delegate(action)
@@ -2510,9 +2505,14 @@ class Orchestrator:
             return []
         return self._attached_documents() if self._slides_asked() else []
 
+    def _slides_free(self):
+        """Whether the reading that designs a talk can start now: nothing else has started in this turn. With a
+        routing plan (ModeOrchestrator), the plan says what the talk waits for."""
+        return not self.state['children']
+
     def _slides_design_given(self):
         """Whether the request itself gives the design of its talk, frame by frame. Only a routing plan says so
-        (ModeOrchestrator); without one, the talk is designed first."""
+        (ModeOrchestrator), and its slides are then a task of that plan; without one, the talk is designed first."""
         return False
 
     def _beamer_file(self, path):

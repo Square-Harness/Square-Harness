@@ -32,6 +32,11 @@
 - Slides: a request that already lists the frames of the talk and what each one shows, in the message or in a file it
   names, is written at once from that plan. The talk is no longer designed first, which took about two minutes and
   asked you to confirm a plan you had given.
+- Slides asked for together with other work ("prove this, then make the slides", "draw the two pictures and make the
+  slides") now follow the order of the plan: the other work starts as planned, and the talk is designed once the work it
+  waits for has ended. The design used to start first and the other work was left out of the plan. You still confirm
+  the design before any slide is written; with frames you gave, the slides are written after that work, without a
+  design.
 - Slides: a Word or Excel file attached beside the document of a talk no longer makes the turn fail. The write-up of
   the slides gets every attached file that a worker can read (text, LaTeX, PDF, pictures); the Assistant still reads
   the Word or Excel file itself.

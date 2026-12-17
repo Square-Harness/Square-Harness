@@ -1988,7 +1988,9 @@ file and its figures as images; the Assistant has the paper read first, shows
 you the plan of the talk, and writes the slides once you agree: press **Yes,
 write the slides** under its reply, or answer in your own words, with the
 changes you want or to ask for another plan; when your request already lists the
-frames and what each one shows, the slides are written at once from your plan). It
+frames and what each one shows, the slides are written at once from your plan;
+when you ask for other work in the same message, such as a proof or a picture the
+talk uses, that work is done first and the talk is planned after it). It
 is exposition, not research: every statement, hypothesis and constant of the
 material is kept as it is, and nothing reviews the mathematics, so write up
 results you have checked. What the request asks for beyond the material (an
