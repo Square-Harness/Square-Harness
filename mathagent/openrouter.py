@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 from .agent import AgentError
 from .deepinfra import (DeepInfra, HINTS, _BUSY, _credit_limit, _generation_failure, _mentions,
-                        _provider_signals, _read_error_body)
+                        _provider_signals, _read_error_body, deferred_providers)
 from .call_policy import CONTEXT_MARGIN
 from .model_limits import MODEL_OUTPUT_TOKENS
 
@@ -54,13 +54,14 @@ _ERGO = 'amazon/ergo-1.0'
 _KIMI = 'moonshotai/kimi-k3.1-pro'
 # Only exact, previously shipped policies may be restored by a paused Proof.
 _PREVIOUS_ROUTES = {
-    _KIMI: (('morph/fp8', 'deepinfra/bf16'), ('fp8', 'bf16'), '1.90', '9.50'),
+    MODEL: (('relace/fp4', 'inferact-vllm', 'cohere/fp8', 'morph/fp8'), ('fp4', 'unknown', 'fp8'), '0.10', '0.50', True),
+    _KIMI: (('morph/fp8', 'deepinfra/bf16'), ('fp8', 'bf16'), '1.90', '9.50', False),
 }
 _FIRST_PARTY_PRECISION = ('unknown', 'fp8', 'fp16', 'bf16', 'fp32')
 MODEL_CHOICES = {
     # ZDR endpoints screened 2026-12-15. Inferact does not publish its precision.
     MODEL: ModelChoice('DeepSeek V4.1 Flash 1214', MODEL,
-                       ('relace/fp4', 'inferact-vllm', 'cohere/fp8', 'morph/fp8'),
+                       ('relace/fp4', 'inferact-vllm', 'cohere/fp8'),
                        ('fp4', 'unknown', 'fp8'), '0.10', '0.50', automatic_routing=True,
                        origin='DeepSeek, China', note='Fast and inexpensive.'),
     # OpenRouter, 2026-12-17. Cap at the standard rates before the launch discount.
@@ -137,12 +138,17 @@ def _error_fields(value):
     kind, source = metadata.get('error_type'), metadata.get('limit_source')
     return code, kind if isinstance(kind, str) else None, source if isinstance(source, str) else None
 
+
+def _provider_override(model):
+    return os.environ.get('SH_OPENROUTER_PROVIDERS', '').strip() if model in (MODEL, LEGACY_MODEL) else ''
+
+
 def routing(model=MODEL):
     """Build a fresh policy. The legacy environment override configures the DeepSeek route."""
     choice = SUPPORTED_MODELS.get(model)
     if choice is None:
         raise AgentError('This model has no configured OpenRouter route')
-    raw = os.environ.get('SH_OPENROUTER_PROVIDERS', '').strip() if model in (MODEL, LEGACY_MODEL) else ''
+    raw = _provider_override(model)
     providers = [item.strip() for item in raw.split(',') if item.strip()] if raw else list(choice.providers)
     if not 1 <= len(providers) <= 16 or any(not _SLUG.match(item) for item in providers):
         raise AgentError('SH_OPENROUTER_PROVIDERS must list 1 to 16 OpenRouter provider slugs, such as deepinfra,cohere')
@@ -186,7 +192,9 @@ class OpenRouter(DeepInfra):
     @staticmethod
     def previous_routing_for(model):
         previous = _PREVIOUS_ROUTES.get(model)
-        return _provider_policy(*previous) if previous else None
+        if previous and not _provider_override(model):
+            providers, quantizations, input_price, output_price, automatic = previous
+            return _provider_policy(providers, quantizations, input_price, output_price, automatic=automatic)
 
     def always_reasons(self, model):
         choice = SUPPORTED_MODELS.get(model)
@@ -204,7 +212,7 @@ class OpenRouter(DeepInfra):
         # OpenRouter is always sent the standard tier ('default'); SH_DEEPINFRA_SERVICE_TIER is DeepInfra's.
         return 'standard'
 
-    def _generation_observer(self, data):
+    def _generation_observer(self, data, trace):
         # Compare the response's provider name to this request's eligible providers.
         # "only" can contain a provider/endpoint slug while the stream names just the provider.
         providers = {name.partition('/')[0] for name in data.get('provider', {}).get('only', ())}
@@ -220,6 +228,8 @@ class OpenRouter(DeepInfra):
                 value = chunk.get('provider')
                 if provider is None and isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9._ -]{1,80}', value):
                     provider = allowed.get(re.sub(r'[-._ ]', '', value.lower()))
+                if trace is not None:
+                    trace.generation_id, trace.provider = generation_id, provider
                 if generation_id is None or provider is None:
                     return None
             # The GUI service sends stderr to its journal. Record the receipt as soon as both
@@ -269,11 +279,12 @@ class OpenRouter(DeepInfra):
             for field in _SAMPLING_FIELDS:
                 data.pop(field, None)
             data['reasoning'] = {'effort': data.pop('reasoning_effort')}
-        if provider := payload.get('_sh_repeated_provider'):
-            # Only change priority within the original allowlist. Endpoint
-            # variants of the repeated provider stay available as fallbacks.
+        if deferred := deferred_providers(payload):
+            # Keep every original filter. Untried providers come first in
+            # configured order, then fallbacks with the latest failure last.
             allowed = data['provider']['only']
-            data['provider']['order'] = sorted(allowed, key=lambda slug: slug.partition('/')[0] == provider)
+            if any(slug.partition('/')[0] in deferred for slug in allowed):
+                data['provider']['order'] = sorted(allowed, key=lambda slug: deferred.get(slug.partition('/')[0], 0))
         data['plugins'] = [{'id': 'context-compression', 'enabled': False}]
         return data
 

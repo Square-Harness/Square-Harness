@@ -19,7 +19,6 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
-import socket
 import sys
 import threading
 import time
@@ -33,7 +32,7 @@ from ..conversation_sources import check_upload_mentions, conversation_sources, 
 from ..deepinfra import DeepInfraGenerationError, DeepInfraRateLimit, TesterAllowanceInsufficient, generation_deadline
 from ..format_request import (can_recover_previous_markdown, compile_followup_request, markdown_conversion_request,
                               package_removal_target, previous_markdown_request)
-from ..backends import LlamaCpp, MeasuredStreamCancellation, OpenAICompatible, RepetitionLoop, create_client
+from ..backends import LlamaCpp, MeasuredStreamCancellation, OpenAICompatible, RepetitionLoop, abort_response, create_client
 from ..api_profiles import MLX, DeepInfra, create_profile_client, resolve_api_profile
 from ..deepinfra import TITLE_OUTPUT_TOKENS, TITLE_SECONDS
 from ..openrouter import LEGACY_MODEL as LEGACY_OPENROUTER_MODEL, SUPPORTED_MODELS, OpenRouter
@@ -267,19 +266,6 @@ class Interruptible:
         self._active_responses = {}
         self.on_model_wait = None
 
-    @staticmethod
-    def _abort_response(response):
-        # HTTPResponse.close() can wait for the buffered reader's lock. Socket
-        # shutdown does not take that lock and wakes its blocked read instead;
-        # the streaming thread then closes the response through its context.
-        raw = getattr(getattr(response, 'fp', None), 'raw', None)
-        connection = getattr(raw, '_sock', None)
-        if connection is not None:
-            try:
-                connection.shutdown(socket.SHUT_RDWR)
-            except (OSError, ValueError):
-                pass
-
     def request(self, endpoint, data=None, **options):
         response = super().request(endpoint, data, **options)
         if endpoint not in {'/chat/completions', '/api/chat'}:
@@ -290,7 +276,7 @@ class Interruptible:
                 state['response'] = response
                 state['accepted_at'] = time.monotonic()
         if state is not None and (self.cancel.is_set() or state['expired']):
-            self._abort_response(response)
+            abort_response(response)
             if options.get('before_send') is not None:
                 # The provider has accepted this billed request. Let the stream close it and record usage
                 # even when cancellation won the race with the HTTP response headers.
@@ -307,7 +293,7 @@ class Interruptible:
             if state is not None:
                 state['received_output'] = True
 
-    def _watch_idle(self, output):
+    def _watch_idle(self, response, output):
         with self._response_lock:
             state = self._active_responses.get(threading.get_ident())
             if state is not None:
@@ -374,7 +360,7 @@ class Interruptible:
                         with self._response_lock:
                             state['expired'] = now >= deadline
                             response = state['response']
-                        self._abort_response(response)
+                        abort_response(response)
                         return
                     if self.on_model_wait:
                         with self._response_lock:

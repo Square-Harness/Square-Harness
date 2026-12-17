@@ -91,7 +91,7 @@ def _message(report, channel):
     details = [f'Report: {report["id"]}']
     metadata = report.get('metadata') or {}
     details += [f'{name}: {metadata[name]}' for name in
-        ('reporter_email', 'version', 'build', 'model', 'api_profile', 'service_tier') if metadata.get(name)]
+        ('reporter_email', 'version', 'build', 'model', 'model_scope', 'api_profile', 'service_tier') if metadata.get(name)]
     details.append('Trace: ' + ('included by explicit consent' if report['include_trace'] else 'not included'))
     if report.get('omissions'):
         details.append(f'Trace snapshot notices: {len(report["omissions"])}; see manifest in the attached report ZIP.')
