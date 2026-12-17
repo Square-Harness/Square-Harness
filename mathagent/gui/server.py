@@ -1676,6 +1676,11 @@ def research_review_offer(h, body, id):
     action = body.get('action')
     if action not in ('run', 'skip'):
         raise ValueError('action must be run or skip')
+    if action == 'run':
+        # The review is new work for the conversation that owns the write-up, when one does.
+        owner = h.server.hub.job_run('research', id, scan=True)
+        if owner is not None:
+            store.admit(h.server.hub.root, owner[0])
     task = h.server.hub.writeup_review(id, action)
     return {'task': task.summary() if task else None, 'id': id}
 

@@ -1848,8 +1848,8 @@ of further events. Stop all clears this checkpoint and pending results, includin
 
 A conversation's file has two size bounds with two jobs. `store.CHAT_BYTES` (16 MiB) is admission: `store.admit`
 refuses new work asked by a person, in the request's own handler (`server.chat_route`, `chat_message`,
-`start_route`, `chat_review`, and `run_action` for Start and Start after), before anything is saved, published
-or sent to a model. Never call it from work the conversation has accepted (a wake-up, a resume, a scheduled task
+`start_route`, `chat_review`, `run_action` for Start and Start after, and `research_review_offer` for the review
+of a write-up that a conversation owns), before anything is saved, published or sent to a model. Never call it from work the conversation has accepted (a wake-up, a resume, a scheduled task
 that became due through `Hub._start_due_messages`, Run now): that work is saved up to `ledger.MAX_FILE_BYTES`,
 the bound of reading and writing (`_read_chat`, `_save_chat`), so that a paid reply is never refused for its
 size. The 16 MiB value is provisional and owed a derivation from the process's memory limit; 64 MiB is a storage
