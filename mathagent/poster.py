@@ -10,6 +10,7 @@ import re
 import zlib
 
 from . import tikz
+from .style import _group
 
 # Width and height in millimetres, portrait.
 PAPERS = {'a0': (841, 1189), 'a1': (594, 841), 'a2': (420, 594), 'a3': (297, 420),
@@ -106,7 +107,7 @@ _BLOCK = re.compile(r'\\begin\{posterblock\}.*?\\end\{posterblock\}', re.S)
 _MAIN = re.compile(r'\\begin\{postermain\}.*?\\end\{postermain\}[ \t]*\n?', re.S)
 _LENGTH = re.compile(r'^\s*([\d.]+)\s*(mm|cm|in)\s*$')
 _PAGES = re.compile(r'Output written on [^\n]*?\((\d+) pages?')
-_MEASURE = re.compile(r'^POSTER-(HEAD|MAIN|BLOCK|COLUMN)(?: (\d+))?: (?:used )?([\d.]+)pt(?: of ([\d.]+)pt)?', re.M)
+_MEASURE = re.compile(r'^POSTER-(HEAD|MAIN|BLOCK|COLUMN)(?: (\d+))?: (?:used )?([\d.]+)pt(?: of (-?[\d.]+)pt)?', re.M)
 
 
 def setup(body):
@@ -388,7 +389,9 @@ def arrange(body, columns, heights=None, gap=0.0, counts=None):
     """The body laid out: the head's commands first, the main block under them, then the blocks in `columns` columns.
     `heights` are the measured heights of the blocks, in their order (a first guess from their text otherwise);
     `counts` deals them as given (the number of blocks in each column) when it accounts for every block. What stands
-    between two blocks stays with the block after it. Returns (body, the number of blocks in each column)."""
+    between two blocks stays with the block after it, and what follows the last block (the foot's command, where
+    writers put it) goes with the head's commands: the columns are set from the height of the foot, so it must be
+    known before them. Returns (body, the number of blocks in each column)."""
     body = strip_layout(body)
     main = _MAIN.search(body)
     if main:  # the result comes first, whatever its place in the text
@@ -404,6 +407,8 @@ def arrange(body, columns, heights=None, gap=0.0, counts=None):
     if not counts or sum(counts) != len(spans) or min(counts) < 1:
         counts = partition(list(heights), columns, gap)
     out, at = [head.rstrip('\n')] if head.strip() else [], 0
+    if tail.strip():
+        out.append(tail.strip('\n'))
     if main:
         out.append(main.group(0).strip('\n'))
     out.append('\\postercolumns{%d}' % len(counts))
@@ -412,8 +417,6 @@ def arrange(body, columns, heights=None, gap=0.0, counts=None):
             out.append('\\postercolumn')
         out += [piece.strip('\n') for piece in pieces[at:at + count]]
         at += count
-    if tail.strip():
-        out.append(tail.strip('\n'))
     out.append('\\posterend')
     return '\n'.join(out) + '\n', counts
 
@@ -706,9 +709,10 @@ REWRITE = ('This block of a research poster has a defect of layout, seen on the 
 
 def headings(body):
     """The blocks of a poster that a look can name: [(heading in plain words, start, end, environment)], the main
-    block first when there is one."""
+    block first when there is one. Every block is listed, one whose heading cannot be read with an empty heading."""
     found = []
-    for match in re.finditer(r'\\begin\{(postermain|posterblock)\}\s*\{((?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*)\}.*?\\end\{\1\}', body, re.S):
-        plain = re.sub(r'\\[A-Za-z]+\*?|[{}$^_~\\]', ' ', match.group(2))
+    for match in re.finditer(r'\\begin\{(postermain|posterblock)\}(\s*).*?\\end\{\1\}', body, re.S):
+        heading = _group(body, match.end(2))[0] or ''
+        plain = re.sub(r'\\[A-Za-z]+\*?|[{}$^_~\\]', ' ', heading)
         found.append((' '.join(plain.split()), match.start(), match.end(), match.group(1)))
     return found

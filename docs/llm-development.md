@@ -2927,7 +2927,9 @@ line, the head's commands, one `postermain` and the `posterblock`
 environments (`poster.WRITING`); it never places a block. The controller
 writes the preamble (`WriteupRunner._poster_preamble`, `poster.preamble`:
 `article` class, `tcolorbox` blocks, the paper's size), deals the blocks into
-columns (`_poster_layout`, `poster.arrange`) and, after each compilation,
+columns (`_poster_layout`, `poster.arrange`; what follows the last block,
+where writers put `\posterfoot`, goes with the head's commands, since the
+columns are set from the height of the foot) and, after each compilation,
 reads the heights that the preamble's macros write to the log
 (`POSTER-BLOCK`, `POSTER-COLUMN`; `poster.measures`) to balance the columns
 or set the size of the type again (`_poster_fit`, `poster.fit`, from

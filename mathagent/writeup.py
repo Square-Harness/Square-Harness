@@ -6139,7 +6139,7 @@ class WriteupRunner(ResearchRunner):
         scale = fitted.get('scale', 1.0)
         action, value = poster.fit(measured, counts, scale, page['columns'], poster.block_gap(page),
                                    fitted.get('trials') or (), fitted.get('dealt') or ())
-        fitted.update(pages=measured['pages'], fill=[round(used / available, 3) if available else 0 for used, available in measured['columns']],
+        fitted.update(pages=measured['pages'], fill=[round(used / available, 3) if available > 0 else 0 for used, available in measured['columns']],
                       heights=measured['blocks'], over=0, under=0, compiled=self.state['body'])
         if action == 'columns':
             fitted.update(counts=value, dealt=(fitted.get('dealt') or []) + [list(counts)], trials=[])
@@ -6171,7 +6171,8 @@ class WriteupRunner(ResearchRunner):
         heights, columns = measured['blocks'], measured['columns']
         body = poster.strip_layout(self.state['body'])
         spans = poster.blocks(body)
-        if len(heights) != sum(counts) or len(spans) != len(heights) or not self._affordable():
+        # No room at all under the head and the main block: no rewrite of the blocks can make any.
+        if len(heights) != sum(counts) or len(spans) != len(heights) or columns[0][1] <= 0 or not self._affordable():
             return False
         # What is wrong with the page, as one share of a column: how far the tallest runs off, or how empty the
         # emptiest is.
@@ -6185,7 +6186,7 @@ class WriteupRunner(ResearchRunner):
         size = poster.base_size(page) * fitted.get('scale', 1.0)
         line = size * poster.LEADING
         room = columns[0][1] / line
-        named = [heading for heading, *_ in poster.headings(body)][-len(spans):]
+        named = [heading for heading, _, _, environment in poster.headings(body) if environment == 'posterblock']
         measures, at = [], 0
         for column, (used, _) in enumerate(columns):
             inside = '; '.join(f'block {n + 1} "{named[n]}", {round(heights[n] / line)} lines' for n in range(at, at + counts[column]))
