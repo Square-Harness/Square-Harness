@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## 1.2.1 — 2026-12-17
+
+You can edit Markdown notes in place, reply to passages in files and switch
+between a write-up’s LaTeX source and its PDF. Independent jobs can run
+together while later steps wait for the results they need. Long conversations
+use less memory.
+
+**Compatibility.** Earlier versions cannot open conversations larger than
+16 MiB. Deleting a project now also deletes its conversations. Its files
+and job records remain. Rebuild the Python sandbox for the new libraries
+with `python -m mathagent.numerics build`.
+
 - Hosted streams stop on sustained short cycles of text or symbols. Empty
   tool fragments and unfinished stream lines no longer prolong a stalled call.
   When an interrupted private step can be retried, OpenRouter prefers another

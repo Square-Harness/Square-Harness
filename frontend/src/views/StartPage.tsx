@@ -18,7 +18,7 @@ import { callName, LISTED_CALLS } from '../modeCalls'
 import { reducedMotion } from '../pageMotion'
 import { href } from '../router'
 import { refreshLists, useApp, useNow } from '../store'
-import { releaseOf, WHATS_NEW, type NewsAction } from '../whatsNew'
+import { WHATS_NEW, type NewsAction } from '../whatsNew'
 import './StartPage.css'
 
 /** The skills shown, in the order of the approved design. A skill that becomes hidden (not callable) leaves the list. */
@@ -93,10 +93,9 @@ function WhatsNew() {
   const version = useApp().status?.version
   const [opened, setOpened] = useState<NewsAction | null>(null)
   if (!version) return null
-  const release = releaseOf(version)
-  const items = (WHATS_NEW[release] || []).slice(0, 3)
+  const items = (WHATS_NEW[version] || []).slice(0, 3)
   return <div className="start-news">
-    <div className="start-label"><h2>{items.length ? `New in version ${release}` : `Version ${release}`}</h2></div>
+    <div className="start-label"><h2>{items.length ? `New in version ${version}` : `Version ${version}`}</h2></div>
     {items.length > 0 && <ul className="start-news-list">{items.map((item) => <li key={item.title}>
       <strong>{item.title}</strong>
       <span>{item.text}</span>
