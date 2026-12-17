@@ -3156,7 +3156,14 @@ writes slides (`slides_requested`): a complete `.tex` attached is then the
 paper to present, and the figures of a PDF are cut out before the plan
 (`WriteupRunner._pdf_figures`). When nothing said so, the figures are cut out
 once the plan's kind is `slides`. With a selected `@writeup`, the same
-question (`_slides_asked`) sets the mark and no design is made.
+question (`_slides_asked`) sets the mark and no design is made. When the
+request, or a file it names, already sets the talk out frame by frame, the
+routing step adds `"design_given": true` to the slides task (policy 37); a
+request that gives only part of a plan does not. `_slides_design_given` reads
+it, and `_slides_steps` then starts the write-up at once, marked `write`, with
+the user's message as its request and the plan's files and templates; no
+reading designs the talk (a design took about two minutes, live, even when the
+frames were given) and `_slides_wait` lets that write-up through.
 The paper review never runs on slides and is never offered
 (`WriteupRunner._review_held`): after `tidy` has fitted the frames that run
 off their slide, the `look` phase renders the PDF in batches sized to the image

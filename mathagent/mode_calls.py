@@ -648,6 +648,11 @@ class ModeOrchestrator(Orchestrator):
         tasks = self._slides_tasks()
         return list(dict.fromkeys(name for task in tasks for name in task.get(key) or ())) if tasks else None
 
+    def _slides_design_given(self):
+        """Whether the request gives the design of its talk: every planned slides task says so ("design_given")."""
+        tasks = self._slides_tasks()
+        return bool(tasks) and all(task.get('design_given') is True for task in tasks)
+
     def _slides_asked(self):
         """Whether this turn asks for the slides of a talk. The routing step decides it with the rest of the plan (a
         writeup task with "slides": true): it reads the whole request, the conversation and the files, where the

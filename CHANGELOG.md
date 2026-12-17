@@ -29,6 +29,9 @@
 - Slides: whether a request asks for the slides of a talk is now decided by the same step that plans the rest of the
   work, with the whole request and its files in view. A request to edit a document that merely mentions a talk you
   will give ("shorten this part, I present the paper next week") is no longer taken for a request for slides.
+- Slides: a request that already lists the frames of the talk and what each one shows, in the message or in a file it
+  names, is written at once from that plan. The talk is no longer designed first, which took about two minutes and
+  asked you to confirm a plan you had given.
 - Attaching a file no longer hides the other files of the folder from the turn: a request that attaches one file and
   names or refers to another ("check in the Brezis chapter that the theorem I cite has matching hypotheses", "add a
   summary of it to my notes") is planned with both, instead of ending on "Stay within the selected files". Saying
