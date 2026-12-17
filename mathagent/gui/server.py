@@ -290,8 +290,8 @@ def _defaults(args):
 
 
 def _office_pages():
-    from . import office
-    return bool(office.page_converter())
+    from . import office_pages
+    return bool(office_pages.converter())
 
 
 @route('GET', '/api/status')
@@ -302,7 +302,7 @@ def status(h, body):
            'workspace': str(hub.root), 'model': args.model, 'host': args.host, 'backend': args.backend,
            'model_default': bool(getattr(args, 'model_default', False)),
            'image_support': hub.image_support(),
-           # Whether Word and Excel files can be shown as pages (LibreOffice installed here).
+           # Whether Word and Excel files can be shown as pages (local isolated renderer).
            'office_pages': _office_pages(),
            # Each model carries the limits its forms start from: a job is then created with that model's figures.
            'model_choices': ([{**choice, 'defaults': _defaults(hub.model_args(choice['id']))} for choice in model_choices()]
@@ -762,10 +762,10 @@ def chat_revision_revert(h, body, id, revision):
     return h.server.hub.revert_revision(id, revision, force=body.get('force') is True, block=block, expected=expected)
 
 
-def _offset(h):
+def _offset(h, key='offset'):
     """The first row (or Word paragraph) of an Office viewer page."""
     try:
-        offset = int((h.query.get('offset') or ['0'])[0])
+        offset = int((h.query.get(key) or ['0'])[0])
     except ValueError:
         offset = -1
     if offset < 0:
@@ -804,7 +804,8 @@ def chat_office_view(h, body, id, artifact):
     from . import office
     root = h.server.hub.root
     store.load_chat(root, id)
-    return {'office': office.view(root, id, artifact, sheet=(h.query.get('sheet') or [None])[0], offset=_offset(h))}
+    return {'office': office.view(root, id, artifact, sheet=(h.query.get('sheet') or [None])[0],
+                                  offset=_offset(h), column_offset=_offset(h, 'column_offset'))}
 
 
 @route('GET', '/api/chats/' + UUID)
@@ -1328,8 +1329,9 @@ def files_view(h, body):
     with (a LaTeX source and its PDF)."""
     hub = h.server.hub
     path = (h.query.get('path') or [''])[0]
-    with hub.uploads.publication:
-        result = store.view_file(hub.base, path, sheet=(h.query.get('sheet') or [None])[0], offset=_offset(h))
+    result = store.view_file(hub.base, path, sheet=(h.query.get('sheet') or [None])[0],
+                             offset=_offset(h), column_offset=_offset(h, 'column_offset'),
+                             publication=hub.uploads.publication)
     pair = texsync.pair_of(hub.base, path) if result.get('kind') in ('text', 'pdf') else None
     compilable = result.get('kind') == 'text' and texsync.target_pdf(hub.base, path) is not None
     result = {**result, **({'pair': pair} if pair else {}), **({'compilable': True} if compilable else {})}
@@ -1385,11 +1387,16 @@ def document_view(h, body, id):
 @route('GET', '/api/files/pages')
 def files_pages(h, body):
     """A Word or Excel file of the folder as its printed pages (a PDF made by LibreOffice), for the viewer."""
-    from . import office
+    from . import office_pages
     hub = h.server.hub
+    relative = (h.query.get('path') or [''])[0]
     with hub.uploads.publication:
-        path = store.root_file(hub.base, (h.query.get('path') or [''])[0])
-        data = office.pages(hub.root, path)
+        path = store.root_file(hub.base, relative)
+        source = store.office_snapshot(path)
+    data = office_pages.render(*source)
+    with hub.uploads.publication:
+        if store.office_snapshot(store.root_file(hub.base, relative)) != source:
+            raise ValueError('This file changed while its pages were being prepared. Reopen it.')
     h.send_bytes(200, data, 'application/pdf', [('Content-Disposition', f"inline; filename*=UTF-8''{quote(path.name)}.pdf"),
                                                  ('Cache-Control', 'private, no-store')], csp=False, frame=True)
     return Streamed
@@ -2150,6 +2157,8 @@ def folder_lock(root):
     handle.truncate()
     handle.write(str(os.getpid()))
     handle.flush()
+    from . import office_pages
+    office_pages.retire_cache(root)
     return handle
 
 

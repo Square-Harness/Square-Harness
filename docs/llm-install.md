@@ -357,6 +357,20 @@ Install the optional file readers and writers in the same environment:
 .venv/bin/python -m pip install -e '.[research,office]'
 ```
 
+The optional **Pages** view for Word and Excel uses a separate local Docker
+image. From the repository root, with the local Docker engine running, build
+it before starting the interface.
+
+```sh
+docker build -t square-harness/office-pages:1 - < mathagent/gui/office-pages.Dockerfile
+```
+
+Restart the interface after building or replacing the image. The server
+checks the local Unix socket and image once. It never falls back to running
+the host's LibreOffice. Text, Table and native downloads work without Docker.
+The image includes fonts for common office documents. Other fonts may give
+different line and page breaks.
+
 For scanned PDFs, make Poppler's `pdftoppm` and `tesseract` visible on the
 backend's PATH. Install English and French Tesseract language data for the
 default recognition languages. Check with `pdftoppm -v` and

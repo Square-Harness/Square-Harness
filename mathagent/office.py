@@ -49,9 +49,11 @@ WORKBOOK_BYTES = 4 * 1024 * 1024
 MAX_TOTAL_CHARS = 150_000
 SAVED_RESULTS = 'Formula results are the values saved by the source workbook and may be stale or missing.'
 OOXML_MAIN = {
-    '.docx': ('word/document.xml', b'application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml'),
-    '.xlsx': ('xl/workbook.xml', b'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml'),
+    '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml',
+    '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml',
 }
+WORKSHEET_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml'
+PASSWORD_ERROR = 'This Office file is password-protected. Save a copy without a password and open that copy.'
 CELL = re.compile(r'\$?([A-Za-z]{1,3})\$?([1-9][0-9]{0,6})\Z')
 FIELD = re.compile(r'[\w.-]{1,64}\Z')
 PLACEHOLDER = re.compile(r'\{\{[ \t]*([\w.-]{1,64})[ \t]*\}\}')
@@ -65,43 +67,108 @@ def _library(name):
         raise ValueError(f'Office support for this format requires the optional [office] installation ({name}).') from exc
 
 
-def validate_ooxml(source, suffix):
+def _encrypted_office(source):
+    """Encrypted Office files are compound files with two named streams, not ZIP archives."""
+    if hasattr(source, 'seek'):
+        source.seek(0)
+        data = source.read(MAX_FILE_BYTES + 1)
+    else:
+        with Path(source).open('rb') as stream:
+            data = stream.read(MAX_FILE_BYTES + 1)
+    if not data.startswith(bytes.fromhex('d0cf11e0a1b11ae1')):
+        return False
+    # The 128-byte directory entries hold a UTF-16 name, its byte count and an object type.
+    for name in ('EncryptionInfo', 'EncryptedPackage'):
+        key = (name + '\0').encode('utf-16-le')
+        entry = key.ljust(64, b'\0') + bytes((len(key), 0, 2))
+        if entry not in data:
+            return False
+    return True
+
+
+def _check_xml(package, item):
+    # Scan large worksheets without expanding the entire sheet into memory.
+    tail = b''
+    with package.open(item) as stream:
+        while chunk := stream.read(65536):
+            data = tail + chunk.replace(b'\x00', b'').upper()
+            if b'<!DOCTYPE' in data:
+                raise ValueError('Office XML must not declare a document type.')
+            tail = data[-8:]
+
+
+def _office_parts(package, suffix, *, rendering):
+    """Match the officeDocument relationship to its declared main content type."""
+    declared = {}
+    types = package.getinfo('[Content_Types].xml')
+    _check_xml(package, types)
+    for part in ElementTree.fromstring(package.read(types)):
+        if part.get('PartName'):
+            declared[part.get('PartName').lstrip('/')] = part.get('ContentType', '')
+    main = [name for name, kind in declared.items() if kind == OOXML_MAIN[suffix]]
+    targets = []
+    for item in package.infolist():
+        if not item.filename.lower().endswith('.rels'):
+            continue
+        _check_xml(package, item)
+        for link in ElementTree.fromstring(package.read(item)):
+            target = link.get('Target', '')
+            kind = link.get('Type', '')
+            if (link.get('TargetMode', '').lower() == 'external' or urlsplit(target).scheme
+                    or target.startswith(('//', '\\'))):
+                # An imported workbook can hold a saved value from another workbook.
+                # The structured reader never follows those links (keep_links=False).
+                if suffix == '.xlsx' and not rendering and kind.endswith('/externalLinkPath'):
+                    continue
+                if not kind.endswith('/hyperlink'):
+                    raise ValueError('This Office file links to an external resource. Embed it or remove the link.')
+            elif item.filename == '_rels/.rels' and kind.endswith('/officeDocument'):
+                targets.append(str(PurePosixPath(target.lstrip('/'))))
+    # Packages without a relationship manifest can still be identified at upload by a unique main part.
+    if len(main) != 1 or main[0] not in package.namelist() or ('_rels/.rels' in package.namelist() and targets != main):
+        raise ValueError(f'The file is missing the required {suffix[1:].upper()} main document part.')
+    return declared
+
+
+def validate_ooxml(source, suffix, *, rendering=False):
     """Check a Path or seekable stream before opening a DOCX or XLSX package."""
     if suffix not in OOXML_MAIN:
         raise ValueError('Expected a DOCX or XLSX package.')
-    main, media_type = OOXML_MAIN[suffix]
     try:
         with ZipFile(source) as package:
             items = package.infolist()
-            if len(items) > MAX_MEMBERS or sum(item.file_size for item in items) > MAX_EXPANDED_BYTES:
-                raise ValueError('The expanded Office package exceeds the size or file-count limit.')
+            if len(items) > MAX_MEMBERS:
+                raise ValueError(f'The Office file has more than {MAX_MEMBERS} parts. Split it into smaller files.')
+            if sum(item.file_size for item in items) > MAX_EXPANDED_BYTES:
+                raise ValueError(f'The Office file expands beyond {MAX_EXPANDED_BYTES >> 20} MiB. '
+                                 'Split the document or worksheet into smaller files.')
             seen = set()
             for item in items:
                 path = PurePosixPath(item.filename)
                 canonical = item.filename.lower().rstrip('/')
+                if item.flag_bits & 1:
+                    raise ValueError(PASSWORD_ERROR)
                 if (not path.parts or path.is_absolute() or '..' in path.parts or '\\' in item.filename
-                        or canonical in seen or item.flag_bits & 1
-                        or item.compress_type not in (ZIP_STORED, ZIP_DEFLATED) or item.file_size > MAX_MEMBER_BYTES):
-                    raise ValueError('The Office package contains an invalid, encrypted, or oversized member.')
+                        or canonical in seen or item.compress_type not in (ZIP_STORED, ZIP_DEFLATED)):
+                    raise ValueError('The Office package contains an invalid path, duplicate or unsupported compression.')
                 if any(part.lower() in ('vbaproject.bin', 'activex', 'embeddings') for part in path.parts):
                     raise ValueError('Office packages with macros, ActiveX, or embedded objects are unsupported.')
+                if item.file_size > MAX_MEMBER_BYTES and (suffix != '.xlsx' or not canonical.endswith('.xml')
+                                                         or canonical == '[content_types].xml'):
+                    raise ValueError(f'An Office file part exceeds {MAX_MEMBER_BYTES >> 20} MiB when expanded. '
+                                     'Split the file or reduce the size of its attachments.')
                 seen.add(canonical)
-            if main not in seen or '[content_types].xml' not in seen:
-                raise ValueError(f'The file is missing required {suffix[1:].upper()} package parts.')
-            if media_type not in package.read('[Content_Types].xml'):
-                raise ValueError(f'The file is not a standard {suffix[1:].upper()} package.')
+            declared = _office_parts(package, suffix, rendering=rendering)
             for item in items:
-                if not item.filename.lower().endswith(('.xml', '.rels')):
-                    continue
-                data = package.read(item)
-                if b'<!DOCTYPE' in data.replace(b'\x00', b'').upper():
-                    raise ValueError('Office XML must not declare a document type.')
-                if suffix == '.docx' and item.filename.lower().endswith('.rels'):
-                    for relationship in ElementTree.fromstring(data):
-                        if (relationship.get('TargetMode', '').lower() == 'external'
-                                and not relationship.get('Type', '').endswith('/hyperlink')):
-                            raise ValueError('The Word document refers to an external template or embedded resource.')
+                if item.file_size > MAX_MEMBER_BYTES and declared.get(item.filename) != WORKSHEET_TYPE:
+                    raise ValueError(f'A workbook part exceeds {MAX_MEMBER_BYTES >> 20} MiB when expanded. '
+                                     'Split the workbook into smaller files.')
+                if (item.filename.lower().endswith('.xml') and item.filename != '[Content_Types].xml'
+                        or declared.get(item.filename, '').endswith('+xml')):
+                    _check_xml(package, item)
     except (BadZipFile, KeyError, OSError, ElementTree.ParseError, RuntimeError) as exc:
+        if isinstance(exc, BadZipFile) and _encrypted_office(source):
+            raise ValueError(PASSWORD_ERROR) from exc
         raise ValueError(f'The {suffix[1:].upper()} package is unreadable or damaged.') from exc
 
 
@@ -146,140 +213,358 @@ def _fields(data, *, pdf=False):
             _text(value, f'The value for {name}')
     if sum(len(value) for value in fields.values() if isinstance(value, str)) > MAX_TOTAL_CHARS:
         raise ValueError('The field values contain too much text for one document.')
+    if not pdf:
+        # python-docx writes one break per CR or LF. Keep a CRLF pair as a single line break.
+        return {key: value.replace('\r\n', '\n').replace('\r', '\n') for key, value in fields.items()}
     return fields
 
 
-def _paragraphs(container, seen):
-    yield from container.paragraphs
-    for table in container.tables:
-        for row in table.rows:
-            for cell in row.cells:
-                if cell._tc not in seen:
-                    seen.add(cell._tc)
-                    yield from _paragraphs(cell, seen)
+_W = '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
+_M = '{http://schemas.openxmlformats.org/officeDocument/2006/math}'
+_WORD_MARKERS = {_W + name for name in ('proofErr', 'bookmarkStart', 'bookmarkEnd', 'permStart', 'permEnd',
+                                        'commentRangeStart', 'commentRangeEnd')}
+_WORD_WRAPPERS = {_W + name for name in ('sdt', 'sdtContent', 'customXml', 'ins', 'moveTo')}
+
+
+def _word_revision(node):
+    """Word can wrap changed text or mark a whole row or cell in its current properties."""
+    if node.tag in (_W + 'del', _W + 'moveFrom'):
+        return 'deleted'
+    if node.tag in (_W + 'ins', _W + 'moveTo'):
+        return 'inserted'
+    if node.tag == _W + 'tr':
+        props, deleted, inserted = node.find(_W + 'trPr'), 'del', 'ins'
+    elif node.tag == _W + 'tc':
+        props, deleted, inserted = node.find(_W + 'tcPr'), 'cellDel', 'cellIns'
+    else:
+        return None
+    if props is not None:
+        if props.find(_W + deleted) is not None:
+            return 'deleted'
+        if props.find(_W + inserted) is not None:
+            return 'inserted'
+    return None
+
+
+def _word_parts(document):
+    """The main story, each distinct header/footer and the notes referenced by the document."""
+    from docx.oxml import parse_xml
+
+    yield '', document.element.body
+    seen = set()
+    for section in document.sections:
+        for label, part in (('Header', section.header), ('First page header', section.first_page_header),
+                            ('Even page header', section.even_page_header), ('Footer', section.footer),
+                            ('First page footer', section.first_page_footer), ('Even page footer', section.even_page_footer)):
+            if not part.is_linked_to_previous and part.part.partname not in seen:
+                seen.add(part.part.partname)
+                yield label, part._element
+    for rel in document.part.rels.values():
+        kind = rel.reltype.rsplit('/', 1)[-1]
+        if kind in ('footnotes', 'endnotes') and not rel.is_external:
+            note = kind[:-1]
+            refs = {ref.get(_W + 'id') for ref in document.element.iter(_W + note + 'Reference')
+                    if not any(_word_revision(p) == 'deleted' or p.tag == _W + 'r' and _hidden_run(p)
+                               for p in ref.iterancestors())}
+            if refs:
+                for element in parse_xml(rel.target_part.blob).iter(_W + note):
+                    if (index := element.get(_W + 'id')) in refs:
+                        yield f'{note.title()} {index}', element
+
+
+def _word_math(node):
+    """Linear OMML. Retain the arguments of unfamiliar constructs as labelled groups."""
+    kind = node.tag[len(_M):]
+    if kind == 't':
+        return node.text or ''
+    if kind.endswith('Pr'):
+        return ''
+    parts = [_word_math(child) for child in node if isinstance(child.tag, str) and child.tag.startswith(_M)
+             and not child.tag.endswith('Pr')]
+    if kind in ('oMath', 'oMathPara', 'r', 'e', 'num', 'den', 'sup', 'sub', 'deg'):
+        return ''.join(parts)
+    patterns = {'f': '({})/({})', 'sSup': '({})^({})', 'sSub': '({})_({})', 'sSubSup': '({})_({})^({})'}
+    if kind in patterns and len(parts) == patterns[kind].count('{}'):
+        return patterns[kind].format(*parts)
+    if kind == 'rad' and parts and not any(parts[:-1]):
+        return '√(' + parts[-1] + ')'
+    # Operators and delimiters live in the object's properties rather than its text runs.
+    # Omitting them makes a sum and a product over the same arguments indistinguishable.
+    props = node.find(_M + kind + 'Pr')
+    if props is not None:
+        signs = [child.get(_M + 'val', '') for child in props
+                 if child.tag in (_M + 'chr', _M + 'begChr', _M + 'sepChr', _M + 'endChr')]
+        if signs:
+            kind += '[' + ''.join(signs) + ']'
+    return kind + '(' + ', '.join(parts) + ')'
+
+
+def _hidden_run(run):
+    hidden = run.find(_W + 'rPr/' + _W + 'vanish')
+    return hidden is not None and hidden.get(_W + 'val') not in ('0', 'false', 'off')
+
+
+def _word_text(element, warnings):
+    """Read the current text, including cached field results, without executing fields or reading deleted text."""
+    def visible(node):
+        tag = node.tag
+        if not isinstance(tag, str) or tag in (_W + 'instrText', _W + 'delText') or _word_revision(node) == 'deleted':
+            return ''
+        if tag == _W + 't':
+            return node.text or ''
+        if tag in (_M + 'oMath', _M + 'oMathPara'):
+            warnings.add('Word equations are shown in linear form. Check their notation in the original.')
+            return '[equation: ' + _word_math(node) + ']'
+        if tag == _W + 'sym':
+            warnings.add('Word symbols use font-specific codes. Check the glyphs in the original.')
+            return f"[symbol: {node.get(_W + 'font', '')} {node.get(_W + 'char', '')}]"
+        if tag in (_W + 'footnoteReference', _W + 'endnoteReference'):
+            return f"[{tag[len(_W):].removesuffix('Reference')} {node.get(_W + 'id', '')}]"
+        if tag in (_W + 'fldSimple', _W + 'fldChar') or tag == _W + 'r' and node.find(_W + 'fldChar') is not None:
+            warnings.add('Word fields show saved results only. Missing or outdated results are not recalculated.')
+        if tag == _W + 'pPr':
+            if node.find(_W + 'numPr') is not None:
+                warnings.add('Automatic list numbering is not reproduced in the text preview.')
+            return ''  # A tab stop in the paragraph style is not an actual tab in its text.
+        if tag == _W + 'tbl':
+            warnings.add('Nested tables are shown as text inside their parent cell.')
+        if tag in (_W + 'drawing', _W + 'pict'):
+            warnings.add('Images and drawing layout are omitted from this text preview.')
+        if tag == _W + 'txbxContent':
+            warnings.add('Text boxes are shown at their anchors, not at their printed positions.')
+        if tag.endswith('}AlternateContent'):
+            return visible(node[0]) if len(node) else ''  # Choice and Fallback describe the same object.
+        if tag in (_W + 'sdtPr', _W + 'rPr', _W + 'sectPr', _W + 'trPr', _W + 'tcPr'):
+            return ''
+        if tag == _W + 'r' and _hidden_run(node):
+            return ''
+        if not len(node):
+            return {_W + 'tab': '\t', _W + 'ptab': '\t', _W + 'br': '\n', _W + 'cr': '\n', _W + 'noBreakHyphen': '-',
+                    _W + 'softHyphen': '\u00ad'}.get(tag, '')
+        sep = ' | ' if tag == _W + 'tr' else '\n' if tag in (_W + 'tc', _W + 'tbl', _W + 'txbxContent') else ''
+        text = sep.join(filter(None, (visible(child) for child in node)))
+        return '\n' + text + '\n' if tag == _W + 'txbxContent' and text else text
+
+    return visible(element)
 
 
 def _word_paragraphs(document):
-    seen_cells, seen_parts = set(), set()
-    yield from _paragraphs(document, seen_cells)
-    for section in document.sections:
-        for container in (section.header, section.first_page_header, section.even_page_header,
-                          section.footer, section.first_page_footer, section.even_page_footer):
-            if not container.is_linked_to_previous and container.part.partname not in seen_parts:
-                seen_parts.add(container.part.partname)
-                yield from _paragraphs(container, seen_cells)
+    """Visit current paragraphs in document order, retaining field boundaries across paragraphs."""
+    def paragraphs(parent, editable=True):
+        for child in parent:
+            change = _word_revision(child)
+            if change == 'deleted':
+                continue
+            if child.tag == _W + 'p':
+                yield child, editable
+            elif child.tag in (_W + 'tbl', _W + 'tr', _W + 'tc'):
+                yield from paragraphs(child, editable and not change)
+            elif child.tag in _WORD_WRAPPERS:
+                yield from paragraphs(child, False)
+
+    for _, part in _word_parts(document):
+        if part.tag in (_W + 'body', _W + 'hdr', _W + 'ftr'):
+            fields = []
+            for paragraph, editable in paragraphs(part):
+                yield paragraph, list(_run_groups(paragraph, fields, editable))
 
 
-# Word leaves these markers between the runs of one typed word. They carry no text.
-_WORD_MARKERS = {'proofErr', 'bookmarkStart', 'bookmarkEnd', 'permStart', 'permEnd', 'commentRangeStart', 'commentRangeEnd'}
+def _run_groups(paragraph, fields, editable):
+    """Only direct visible text is editable. Field delimiters apply even in hidden or read-only runs."""
+    group = []
+    for run in paragraph:
+        if run.tag in _WORD_MARKERS:
+            continue
+        direct = run.tag == _W + 'r'
+        writable = editable and direct and not _hidden_run(run)
+        if not writable and group:
+            yield group
+            group = []
+        if not direct:
+            if run.tag in _WORD_WRAPPERS or run.tag in (_W + 'hyperlink', _W + 'smartTag'):
+                yield from _run_groups(run, fields, False)
+            continue
+        for child in run:
+            if child.tag in (_W + 'rPr', _W + 'lastRenderedPageBreak'):
+                continue
+            if child.tag == _W + 'fldChar':
+                kind = child.get(_W + 'fldCharType')
+                if kind == 'begin':
+                    fields.append(child)
+                elif kind == 'end' and fields:
+                    fields.pop()
+            elif writable and not fields and child.tag in (_W + 't', _W + 'noBreakHyphen', _W + 'tab'):
+                group.append(child)
+                continue
+            if group:
+                yield group
+                group = []
+    if group:
+        yield group
 
 
-def _run_groups(paragraph):
-    """The paragraph's own runs, grouped as uninterrupted text: a placeholder is filled within one group.
+def _replace_word_runs(nodes, fields):
+    """Change only the matched text. Leave formatting, page markers, hyphens and drawings at their original positions."""
+    from docx.oxml import OxmlElement
+    from bisect import bisect_right
 
-    A hyperlink, a field, a tracked change or a content control holds runs of its own and ends a group."""
-    from docx.text.run import Run
-
-    runs = []
-    for child in paragraph._p:
-        kind = child.tag.rsplit('}', 1)[-1]
-        if kind == 'r':
-            runs.append(Run(child, paragraph))
-        elif kind not in _WORD_MARKERS and runs:
-            yield runs
-            runs = []
-    if runs:
-        yield runs
-
-
-def _word_placeholders(document):
-    """Every placeholder of the document, headers and footers included, and whether each can be filled."""
-    seen, fillable = Counter(), Counter()
-    for paragraph in _word_paragraphs(document):
-        seen.update(match[1] for match in PLACEHOLDER.finditer(paragraph.text))
-        for runs in _run_groups(paragraph):
-            fillable.update(match[1] for match in PLACEHOLDER.finditer(''.join(run.text for run in runs)))
-    return [{'name': name, 'count': count, **({} if fillable[name] else {'fillable': False})}
-            for name, count in list(seen.items())[:MAX_FORM_VALUES]]
-
-
-def _replace_word_runs(runs, fields):
-    text = ''.join(run.text for run in runs)
+    values = [str(node) for node in nodes]
     offsets, end = [], 0
-    for run in runs:
+    for text in values:
         offsets.append(end)
-        end += len(run.text)
-    spans = [(start, start + len(run.text)) for start, run in zip(offsets, runs)]
+        end += len(text)
     replaced = Counter()
-    for match in reversed(list(PLACEHOLDER.finditer(text))):
+    for match in reversed(list(PLACEHOLDER.finditer(''.join(values)))):
         name = match[1]
         if name not in fields:
             continue
-        first = next(i for i, (start, end) in enumerate(spans) if start <= match.start() < end)
-        last = next(i for i, (start, end) in enumerate(spans) if start < match.end() <= end)
-        for run in runs[first:last + 1]:
-            if any(child.tag.rsplit('}', 1)[-1] not in ('rPr', 't', 'tab', 'br', 'cr') for child in run._r):
-                raise ValueError(f'Word placeholder {name!r} shares a run with unsupported inline content.')
-        before = runs[first].text[:match.start() - offsets[first]]
-        after = runs[last].text[match.end() - offsets[last]:]
-        if first == last:
-            runs[first].text = before + fields[name] + after
-        else:
-            runs[first].text = before + fields[name]
-            for run in runs[first + 1:last]:
-                run.text = ''
-            runs[last].text = after
+        first = bisect_right(offsets, match.start()) - 1
+        last = bisect_right(offsets, match.end() - 1) - 1
+        before = values[first][:match.start() - offsets[first]]
+        after = values[last][match.end() - offsets[last]:]
+        values[first] = before + fields[name] + (after if first == last else '')
+        if first != last:
+            values[first + 1:last] = [''] * (last - first - 1)
+            values[last] = after
         replaced[name] += 1
+    for node, value in zip(nodes, values):
+        if value != str(node):
+            # Let python-docx encode whitespace, tabs and line breaks in the original run.
+            replacement = OxmlElement('w:r')
+            replacement.text = value
+            parent = node.getparent()
+            index = parent.index(node)
+            parent[index:index + 1] = list(replacement)
     return replaced
 
 
+def _word_children(parent, *tags):
+    """Controls and tracked insertions can wrap blocks, whole rows or individual cells."""
+    for node in parent:
+        if node.tag in tags:
+            if _word_revision(node) != 'deleted':
+                yield node
+        elif node.tag in _WORD_WRAPPERS:
+            yield from _word_children(node, *tags)
+
+
+def _word_rows(table):
+    """A physical cell contributes its text once. Keep the logical grid and merge anchors across preview pages."""
+    rows, previous = [], {}
+    for number, row in enumerate(_word_children(table, _W + 'tr'), 1):
+        col, active, cells, spans = row.grid_before + 1, {}, [], []
+        for cell in _word_children(row, _W + 'tc'):
+            width = cell.grid_span
+            if width < 1 or col < 1 or col + width - 1 > MAX_COLUMNS:
+                raise ValueError('Invalid Word table column span.')
+            if cell.vMerge == 'continue' and col in previous:
+                span = previous[col]
+                span[3] = number
+                active[col] = span
+                spans.append(span)
+            else:
+                cells.append((col, cell))
+                if width > 1 or cell.vMerge == 'restart':
+                    span = [col, number, col + width - 1, number]
+                    spans.append(span)
+                    if cell.vMerge == 'restart':
+                        active[col] = span
+            col += width
+        rows.append((cells, col - 1 + row.grid_after, spans))
+        previous = active
+    for cells, width, spans in rows:
+        if not 0 <= width <= MAX_COLUMNS:
+            raise ValueError('Invalid Word table width.')
+        merges = [f'{_column_name(a)}{b}:{_column_name(c)}{d}' for a, b, c, d in spans if a != c or b != d]
+        yield cells, width, merges
+
+
 def _word_blocks(document):
-    from docx.table import Table
+    location = 0
+    for label, part in _word_parts(document):
+        for block in _word_children(part, _W + 'p', _W + 'tbl'):
+            location += 1
+            if block.tag == _W + 'p':
+                yield location, label, None, block
+            else:
+                for row_number, row in enumerate(_word_rows(block), 1):
+                    yield location, label, row_number, row
+
+
+def _word_preview(document, offset, page=PAGE_ROWS, chars=PAGE_CHARS, *, inventory=False):
     from docx.text.paragraph import Paragraph
 
-    for location, block in enumerate(document.iter_inner_content(), 1):
-        if isinstance(block, Paragraph) and block.text.strip():
-            yield location, None, block
-        elif isinstance(block, Table):
-            for row_number, row in enumerate(block.rows, 1):
-                yield location, row_number, row.cells
-
-
-def _word_preview(document, offset, page=PAGE_ROWS, chars=PAGE_CHARS):
     paragraphs, locations, styles, tables = [], [], [], {}
-    used, count = 0, 0
-    for location, row_number, value in islice(_word_blocks(document), offset, None):
-        if count == page:
-            break
-        item = value.text if row_number is None else [cell.text for cell in value]
+    seen, warnings = Counter(), set()
+    start, used, count, more = offset, 0, 0, False
+    for location, label, row_number, value in _word_blocks(document):
+        if row_number is None:
+            item = _word_text(value, warnings)
+            if not item.strip():
+                continue
+            if label:
+                item = f'[{label}] ' + item
+            texts = [item]
+        else:
+            cells, width, merges = value
+            texts = [_word_text(cell, warnings) for col, cell in cells]
+        if inventory:
+            seen.update(match[1] for text in texts for match in PLACEHOLDER.finditer(text))
+        if more:
+            continue
+        if offset:
+            offset -= 1
+            continue
+        if row_number is not None:
+            item = [None] * width
+            for (col, _), text in zip(cells, texts):
+                item[col - 1] = text
         used += len(json.dumps(item, ensure_ascii=False))
-        if count and used > chars:
-            break
+        if count == page or count and used > chars:
+            more = True
+            if not inventory:
+                break
+            continue
         if row_number is None:
             paragraphs.append(item)
             locations.append(location)
-            styles.append(getattr(value.style, 'name', '') or '')
+            style = Paragraph(value, document).style
+            styles.append(getattr(style, 'name', '') or '')
+            if style is not None and style.element.find(_W + 'pPr/' + _W + 'numPr') is not None:
+                warnings.add('Automatic list numbering is not reproduced in the text preview.')
         else:
             table = tables.setdefault(location, {'block': location, 'start_row': row_number, 'rows': []})
+            if label:
+                table['source'] = label
+            if merges:
+                table.setdefault('merges', {}).update(dict.fromkeys(merges))
             table['rows'].append(item)
         count += 1
-    else:
-        count = 0  # reached the end
     result = {'paragraphs': paragraphs, 'paragraph_blocks': locations, 'paragraph_styles': styles,
               'tables': list(tables.values())}
-    if count:
-        result['next_offset'] = offset + count
+    for table in result['tables']:
+        if 'merges' in table:
+            table['merges'] = list(table['merges'])
+    if more:
+        result['next_offset'] = start + count
+    if seen:
+        fillable = Counter(match[1] for _, groups in _word_paragraphs(document) for nodes in groups
+                           for match in PLACEHOLDER.finditer(''.join(map(str, nodes))))
+        result['placeholders'] = [{'name': name, 'count': total, **({'fillable': False} if not fillable[name] else {}),
+                                   **({'fillable_count': fillable[name]} if fillable[name] != total else {})}
+                                  for name, total in islice(seen.items(), MAX_FORM_VALUES)]
+        if len(seen) > MAX_FORM_VALUES:
+            warnings.add(f'Only the first {MAX_FORM_VALUES} of {len(seen)} placeholder names are listed. '
+                         'Read the remaining text for other names.')
+    if warnings:
+        result['warnings'] = sorted(warnings)
     return result
 
 
 def _read_word(path, offset, page, chars):
     validate_ooxml(path, '.docx')
     document = _library('docx').Document(path)
-    result = _word_preview(document, offset, page, chars)
-    if not offset and (placeholders := _word_placeholders(document)):
-        # A template: its fields, wherever they are in the document.
-        result['placeholders'] = placeholders
-    return result
+    return _word_preview(document, offset, page, chars, inventory=not offset)
 
 
 def _write_word(destination, template, fields):
@@ -287,36 +572,39 @@ def _write_word(destination, template, fields):
     docx = _library('docx')
     document = docx.Document(template)
     counts, expected = Counter(), {}
-    for index, paragraph in enumerate(_word_paragraphs(document)):
+    for index, (paragraph, groups) in enumerate(_word_paragraphs(document)):
         changes = Counter()
-        for runs in _run_groups(paragraph):
-            changes.update(_replace_word_runs(runs, fields))
+        for nodes in groups:
+            changes.update(_replace_word_runs(nodes, fields))
         if changes:
-            expected[index] = paragraph.text
+            expected[index] = _word_text(paragraph, set())
             counts.update(changes)
     missing = fields.keys() - counts.keys()
     if missing:
-        locked = {item['name'] for item in _word_placeholders(document) if item.get('fillable') is False}
+        listed = _word_preview(document, 0, inventory=True).get('placeholders', [])
+        locked = {item['name'] for item in listed if item.get('fillable') is False}
         raise ValueError('Word placeholders not found: ' + ', '.join(sorted(missing - locked)) + '. '
                          'Use the exact names the template lists.' if missing - locked else
-                         'These placeholders are inside a hyperlink, a field or a tracked change and cannot be '
-                         'filled: ' + ', '.join(sorted(missing)) + '. Leave them out and report them.')
+                         'These placeholders cannot be filled safely in the template: ' + ', '.join(sorted(missing))
+                         + '. Leave them out and report them.')
     document.save(destination)
     validate_ooxml(destination, '.docx')
     reopened = docx.Document(destination)
-    checked, left = {}, set()
-    for index, paragraph in enumerate(_word_paragraphs(reopened)):
-        if index in expected:
-            checked[index] = paragraph.text
-        left.update(match[1] for match in PLACEHOLDER.finditer(paragraph.text))
+    checked = {i: _word_text(p, set()) for i, (p, _) in enumerate(_word_paragraphs(reopened)) if i in expected}
     if checked != expected:
         raise ValueError('The generated document did not preserve the filled text.')
-    result = _word_preview(reopened, 0)
+    result = _word_preview(reopened, 0, inventory=True)
+    left = [item['name'] for item in result.pop('placeholders', [])]
     # This is the saved card, not an inspection response. A paragraph or
     # table row may itself exceed the persistent metadata envelope.
-    result['paragraphs'] = [_short(text) for text in result['paragraphs']]
+    def shorten(text):
+        value = _short(text)
+        if value != text:
+            result['preview_shortened'] = True
+        return value
+    result['paragraphs'] = [shorten(text) for text in result['paragraphs']]
     for table in result['tables']:
-        table['rows'] = [[_short(text) for text in row] for row in table['rows']]
+        table['rows'] = [[shorten(text) for text in row] for row in table['rows']]
     result.update(fields=[{'name': name, 'value': _short(value), 'count': counts[name]} for name, value in fields.items()])
     if left:
         result.setdefault('warnings', []).append('Placeholders still visible in the document: ' + ', '.join(sorted(left)[:MAX_FIELDS]) + '.')
@@ -339,7 +627,7 @@ def _cell_coordinates(cell):
     for letter in match[1].upper():
         column = 26 * column + ord(letter) - ord('A') + 1
     row = int(match[2])
-    if row > 1_048_576 or column > 16_384:
+    if row > MAX_ROWS or column > MAX_COLUMNS:
         raise ValueError('The requested cell is outside spreadsheet dimensions.')
     return row, column
 
@@ -392,11 +680,16 @@ def _continues(view, last, next_offset):
             'before computing or stating anything about the whole table.')
 
 
-def _numeric_columns(rows, left, start):
+def _numeric_columns(rows, left, start, *, selected):
     """Describe the exact cells used. Never silently omit blanks, mixed data or formula results."""
     summaries = {}
+    # A number in the first row could itself be a heading. Include it only
+    # when the caller selected a range starting with a row of numbers.
+    numeric_start = selected and bool(rows) and all(type(cell.value) in (int, float) for cell in rows[0])
     for number, cells in enumerate(zip(*rows), left):
-        heading = int(cells[0].data_type in ('s', 'inlineStr'))
+        heading = int(cells[0].data_type in ('s', 'inlineStr') and bool(cells[0].value))
+        if not heading and not numeric_start:
+            continue
         values = [cell.value for cell in cells[heading:]]
         if len(values) < 2 or any(type(v) not in (int, float) or not math.isfinite(v) for v in values):
             continue
@@ -411,10 +704,108 @@ def _numeric_columns(rows, left, start):
     return summaries
 
 
-def _read_workbook(path, sheet, cell_range, offset, page, chars=PAGE_CHARS):
+def _open_workbook(path, *, data_only=False):
+    """Keep inline and shared strings in the same form until reading a cell."""
+    from openpyxl.cell.text import Text
+    from openpyxl.reader.excel import ExcelReader
+    from openpyxl.xml.constants import SHARED_STRINGS, SHEET_MAIN_NS
+    from openpyxl.xml.functions import iterparse
+
+    class Reader(ExcelReader):
+        def read_strings(self):
+            # openpyxl otherwise removes every occurrence of 'x005F_' from
+            # shared strings, including ordinary text and escaped underscores.
+            part = self.package.find(SHARED_STRINGS)
+            if part is not None:
+                with self.archive.open(part.PartName.lstrip('/')) as source:
+                    for _, node in iterparse(source):
+                        if node.tag == f'{{{SHEET_MAIN_NS}}}si':
+                            self.shared_strings.append(Text.from_tree(node).content)
+                            node.clear()
+
+    reader = Reader(path, read_only=True, data_only=data_only, keep_links=False)
+    try:
+        reader.read()
+    except Exception:
+        reader.archive.close()
+        raise
+    return reader.wb
+
+
+# Consume quoted escapes and UTF-16 pairs together, before matching individual code units.
+_EXCEL_ESCAPE = re.compile(r'_x005[Ff]_(x[0-9A-Fa-f]{4}_)'
+                           r'|_x([Dd][89ABab][0-9A-Fa-f]{2})__x([Dd][C-Fc-f][0-9A-Fa-f]{2})_'
+                           r'|_x([0-9A-Fa-f]{4})_')
+
+
+def _excel_character(match):
+    quoted, high, low, single = match.groups()
+    if quoted:
+        return '_' + quoted
+    if high:
+        return bytes.fromhex(high + low).decode('utf-16-be')
+    unit = int(single, 16)
+    # A lone surrogate has no Unicode value. Preserve the exact source spelling.
+    return match[0] if 0xD800 <= unit <= 0xDFFF else chr(unit)
+
+
+def _workbook_value(cell):
+    value = cell.value
+    if cell.data_type == 's' and isinstance(value, str) and '_x' in value:
+        value = _EXCEL_ESCAPE.sub(_excel_character, value)
+    return _short(value, None)
+
+
+def _sheet_layout(worksheet, top, left, bottom, right):
+    """Stream actual dimensions and visible merges, absent from openpyxl's read-only API."""
+    from xml.parsers.expat import ParserCreate
+    from openpyxl.xml.constants import SHEET_MAIN_NS
+
+    row_tag, cell_tag, merge_tag = (SHEET_MAIN_NS + '}' + tag for tag in ('row', 'c', 'mergeCell'))
+    row = column = height = 0
+    width = worksheet.max_column or 1
+    merges = {}
+
+    def start(tag, attrs):
+        nonlocal row, column, height, width
+        if tag == row_tag:
+            row = int(float(attrs['r'])) if 'r' in attrs else row + 1
+            column = 0
+        elif tag == cell_tag:
+            column = _cell_coordinates(attrs['r'])[1] if 'r' in attrs else column + 1
+            height, width = max(height, row), max(width, column)
+        elif tag == merge_tag:
+            first, _, last = attrs['ref'].partition(':')
+            r1, c1 = _cell_coordinates(first)
+            r2, c2 = _cell_coordinates(last or first)
+            height, width = max(height, r2), max(width, c2)
+            if r1 <= bottom and r2 >= top and c1 <= right and c2 >= left:
+                anchor = max(top, r1), max(left, c1)
+                if anchor in merges or r1 > r2 or c1 > c2:
+                    raise ValueError('The worksheet has invalid or overlapping merged cells.')
+                merges[anchor] = f'{_column_name(c1)}{r1}:{_column_name(c2)}{r2}'
+
+    def reject_doctype(*args):
+        raise ValueError('Office XML must not declare a document type.')
+
+    parser = ParserCreate(namespace_separator='}')
+    parser.StartDoctypeDeclHandler = reject_doctype
+    parser.StartElementHandler = start
+    with worksheet._get_source() as source:
+        parser.ParseFile(source)
+    return min(MAX_ROWS, height), min(MAX_COLUMNS, width), merges
+
+
+def _read_workbook(path, sheet, cell_range, offset, page, chars=PAGE_CHARS, *, column_offset=0):
+    if type(column_offset) is not int or not 0 <= column_offset < MAX_COLUMNS:
+        raise ValueError('Supply a nonnegative column_offset within the spreadsheet.')
+    if column_offset and cell_range is not None:
+        raise ValueError('Select a cell range or a column offset, not both.')
     validate_ooxml(path, '.xlsx')
-    openpyxl = _library('openpyxl')
-    book = openpyxl.load_workbook(path, read_only=True, keep_links=False)
+    _library('openpyxl')
+    from openpyxl.cell.read_only import EMPTY_CELL
+
+    book = _open_workbook(path)
     try:
         names = [worksheet.title for worksheet in book.worksheets]  # chart sheets have no cells
         if not names:
@@ -423,25 +814,23 @@ def _read_workbook(path, sheet, cell_range, offset, page, chars=PAGE_CHARS):
         if name not in names:
             raise ValueError('Workbook sheet not found. Available sheets: ' + ', '.join(names[:30]) + '.')
         worksheet = book[name]
-        # Some exporters record a wrong sheet dimension. Read the requested window
-        # itself and use the recorded size only to keep trailing blank columns.
-        declared = min(worksheet.max_column or 1, PAGE_COLUMNS)
-        top, left, bottom, right = _table_range(cell_range, PAGE_COLUMNS, 1_048_576)
+        top, left, bottom, right = _table_range(cell_range, PAGE_COLUMNS, MAX_ROWS)
+        left, right = left + column_offset, min(MAX_COLUMNS, right + column_offset)
         start = top + offset
-        raw = list(worksheet.iter_rows(min_row=start, max_row=min(start + page, bottom), min_col=left,
-                                       max_col=right + (cell_range is None))) if start <= bottom else []
-        wide = False
+        height, columns, merges = _sheet_layout(worksheet, start, left, min(start + page - 1, bottom), right)
         if cell_range is None:
-            wide = (worksheet.max_column or 0) > PAGE_COLUMNS or any(
-                len(row) > PAGE_COLUMNS and row[PAGE_COLUMNS].value is not None for row in raw[:page])
-            used = max((index for row in raw[:page] for index, cell in enumerate(row[:PAGE_COLUMNS], 1)
-                        if cell.value is not None), default=1)
-            right = max(used, declared)
-            raw = [row[:right] for row in raw]
+            if left > columns:
+                raise ValueError('The column offset is beyond the end of the worksheet.')
+            right = min(right, columns)
         width = right - left + 1
-        fitted = _fit_rows([[cell.value for cell in row] for row in raw[:page]], chars)
-        if fitted < min(page, len(raw)):
-            page = fitted  # the next page starts at the first row left out
+        last = min(height, bottom)
+        end = min(start + page - 1, last)
+        raw = []
+        if start <= end:
+            raw = list(worksheet.iter_rows(min_row=start, max_row=end, min_col=left, max_col=right))
+            # A merge may extend past the last physical row in the XML.
+            raw.extend([(EMPTY_CELL,) * width] * (end - start + 1 - len(raw)))
+        page = _fit_rows([[cell.value for cell in row] for row in raw], chars)
         rows, formulas = [], []
         for row_number, row in enumerate(raw[:page], start):
             values = []
@@ -452,11 +841,10 @@ def _read_workbook(path, sheet, cell_range, offset, page, chars=PAGE_CHARS):
                                      'cached_value': None})
                     values.append(None)
                 else:
-                    values.append(_short(cell.value, None))
+                    values.append(_workbook_value(cell))
             rows.append(values)
-        warnings = []
         if formulas:
-            cached = openpyxl.load_workbook(path, read_only=True, data_only=True, keep_links=False)
+            cached = _open_workbook(path, data_only=True)
             try:
                 cells = {field['cell']: field for field in formulas}
                 cache_rows = cached[name].iter_rows(min_row=start, max_row=start + len(rows) - 1,
@@ -465,29 +853,26 @@ def _read_workbook(path, sheet, cell_range, offset, page, chars=PAGE_CHARS):
                     for index, cell in enumerate(cache_row):
                         field = cells.get(getattr(cell, 'coordinate', None))
                         if field is not None:
-                            field['cached_value'] = values[index] = _short(cell.value, None)
+                            field['cached_value'] = values[index] = _workbook_value(cell)
             finally:
                 cached.close()
-            warnings.append(SAVED_RESULTS)
-        if wide:
-            warnings.append(f'Showing the first {PAGE_COLUMNS} columns. Request a cell range to read other columns.')
-        result = {'sheet_names': names, 'sheets': [_table_preview(name, rows, left, start, width)]}
+        view = _table_preview(name, rows, left, start, width)
+        if merges:
+            view['merges'] = [ref for (row, _), ref in merges.items() if row < start + page]
+        result = {'sheet_names': names, 'sheets': [view]}
+        if cell_range is None:
+            result.update(column_offset=column_offset, column_count=columns)
+            if right < columns:
+                result['next_column_offset'] = right
         if formulas:
             result['formulas'] = formulas
-        if warnings:
-            result['warnings'] = warnings
-        if len(raw) > page:
+            result['warnings'] = [SAVED_RESULTS]
+        if start + page <= last:
             result['next_offset'] = offset + page
-            # The recorded sheet size can be wrong, so the rows after this page are counted.
-            last = start + len(rows) - 1
-            for number, row in enumerate(worksheet.iter_rows(min_row=last + 1, max_row=bottom, min_col=left,
-                                                             max_col=right, values_only=True), last + 1):
-                if any(value is not None for value in row):
-                    last = number
-            result.setdefault('warnings', []).append(_continues(result['sheets'][0], last, offset + page))
-        elif not offset and not wide and not formulas:
+            view['last_row'] = last
+        elif not offset and not column_offset and 'next_column_offset' not in result and not formulas and not merges:
             # Only complete selections, within the same preview allowance. No second worksheet read.
-            stats = _numeric_columns(raw, left, start)
+            stats = _numeric_columns(raw, left, start, selected=cell_range is not None)
             if stats and len(json.dumps({**result, 'numeric_columns': stats}, ensure_ascii=False)) <= chars:
                 result['numeric_columns'] = stats
         return result
@@ -554,8 +939,12 @@ def _read_csv(path, cell_range, offset, page, chars=PAGE_CHARS):
 
 
 def _workbook_data(data):
-    if not isinstance(data, dict) or set(data) - {'headers', 'rows', 'sum_columns', 'sheet'}:
-        raise ValueError('A workbook needs headers and rows, with optional sum_columns and sheet.')
+    if not isinstance(data, dict) or set(data) - {'headers', 'rows', 'sum_columns', 'sheet', 'total_label', 'chart'}:
+        raise ValueError('A workbook needs headers and rows, with optional sum_columns, total_label, sheet and chart.')
+    if 'chart' in data and type(data['chart']) is not bool:
+        raise ValueError('The chart selection must be a boolean.')
+    if 'total_label' in data and not _text(data['total_label'], 'Total label', MAX_CELL_CHARS).strip():
+        raise ValueError('The total label must be nonempty.')
     headers, rows = data.get('headers'), data.get('rows')
     sums, name = data.get('sum_columns', []), data.get('sheet', 'Sheet1')
     if not isinstance(headers, list) or not 1 <= len(headers) <= MAX_COLUMNS:
@@ -599,6 +988,7 @@ def _workbook_data(data):
 
 def _write_workbook(destination, data):
     headers, rows, name, sums = _workbook_data(data)
+    total_label = data.get('total_label', 'Σ')
     totals = {}
     columns = {name: index for index, name in enumerate(headers)}
     for header in sums:
@@ -636,7 +1026,7 @@ def _write_workbook(destination, data):
         if totals:
             label_column = next((column for column in range(len(headers)) if column not in totals), None)
             if label_column is not None:
-                sheet.write_string(len(rows) + 1, label_column, 'Total', bold)
+                sheet.write_string(len(rows) + 1, label_column, total_label, bold)
             for column, value in totals.items():
                 letter = _column_name(column + 1)
                 cell = f'{letter}{len(rows) + 2}'
@@ -664,11 +1054,11 @@ def _write_workbook(destination, data):
                           'cell': f'{_column_name(column + 1)}{len(rows) + 2}',
                           'formula': f'=SUM({_column_name(column + 1)}2:{_column_name(column + 1)}{len(rows) + 1})'}
                          for column, total in totals.items()],
-              'row_count': len(rows)}
+              'row_count': len(rows), 'total_label': total_label, 'chart': data.get('chart', False)}
     # A wide data file can be perfectly valid but larger than the chat record.
     if len(json.dumps(result, ensure_ascii=False).encode()) > MAX_TOTAL_CHARS:
         result.update(sheets=[], totals=[], column_count=len(headers),
-                      warnings=['Large preview omitted. Inspect the saved workbook by sheet and cell range.'])
+                      warnings=['The workbook is too large for a chat preview.'])
     return result
 
 
@@ -963,14 +1353,23 @@ def _read_pdf(path, page, offset, chars=PAGE_CHARS, *, field_offset=0, ocr=None)
 
 
 def inspect_file(path: Path, *, page=None, sheet=None, cell_range=None, offset=0, rows=PAGE_ROWS, chars=PAGE_CHARS,
-                 field_offset=0, ocr=None):
+                 field_offset=0, ocr=None, column_offset=0, snapshot=None):
     """Return a bounded preview and continuation for an authorized local source.
 
     rows is the number of table rows, or Word paragraphs and table rows, in one preview; chars bounds the text
     of a table preview and of a PDF page excerpt. page_for gives both for a model's context."""
     path = Path(path).absolute()
-    _check_file(path)
     suffix = path.suffix.lower()
+    if snapshot is None:
+        _check_file(path)
+        source = path
+    elif suffix in OOXML_MAIN and 0 < len(snapshot) <= MAX_FILE_BYTES:
+        # The viewer acquired these bytes under the file publication lock.
+        source = io.BytesIO(snapshot)
+    else:
+        raise ValueError('Invalid Office preview snapshot.')
+    if column_offset and suffix != '.xlsx':
+        raise ValueError('Only workbooks accept a column offset.')
     if type(field_offset) is not int or field_offset < 0 or (ocr is not None and type(ocr) is not bool):
         raise ValueError('Supply a nonnegative field_offset and a boolean ocr selection.')
     if suffix != '.pdf' and (field_offset or ocr is not None):
@@ -993,9 +1392,9 @@ def inspect_file(path: Path, *, page=None, sheet=None, cell_range=None, offset=0
         raise ValueError('Pages select PDFs, while sheet names and cell ranges select spreadsheets.')
     try:
         if suffix == '.docx':
-            result = _read_word(path, offset, rows, chars)
+            result = _read_word(source, offset, rows, chars)
         elif suffix == '.xlsx':
-            result = _read_workbook(path, sheet, cell_range, offset, rows, chars)
+            result = _read_workbook(source, sheet, cell_range, offset, rows, chars, column_offset=column_offset)
         elif suffix == '.csv':
             result = _read_csv(path, cell_range, offset, rows, chars)
         elif suffix == '.pdf':

@@ -3483,11 +3483,43 @@ finds no text in a selected PDF during ordinary chat, the Assistant can use
 need this fallback. A request to put worker results in an Office file keeps
 the Office operations available when the Assistant receives those results.
 
-For a complete, single-page XLSX selection without formulas or omitted
-columns, `office._numeric_columns` computes the count, sum, mean and sample
-and population standard deviations by cell range. It accepts a text heading
-followed by at least two finite numbers, or numbers alone. Blanks, booleans
-and mixed data disqualify a column. The summaries must fit the preview budget.
+For Office previews, validate the same bytes that will be read or rendered.
+Resolve the main part through the package relationship and content types.
+Scan XML in chunks and allow large worksheet parts within the total expanded
+size budget. Treat stored formula values as potentially stale. Never follow
+workbook links or execute a Word field while extracting its saved result.
+
+The file route takes a bounded snapshot under the upload publication lock.
+Parsing and conversion run outside it. Both folder and result Pages routes
+use `gui.office_pages` and recheck the source before returning a PDF. Pin the
+local Docker endpoint and image ID. Send only the validated package to the
+non-root, read-only container on stdin. The container has no network or host
+mount and uses a private, bounded tmpfs. The host and the container enforce
+the deadline independently. Do not retain PDFs in the workspace. On taking
+the workspace lock, retire only legacy hash-named preview PDFs. Without the
+local image, keep the structured viewer and native download available.
+
+The model and viewer share the Word reader. Preserve the current revision,
+including changes marked in row and cell properties. Skip deletions and
+field instructions. Warn about approximate notation or omitted layout.
+Use the same editable spans for placeholder discovery and replacement.
+Track field boundaries even in hidden runs and read-only insertions.
+Normalize CRLF and CR to LF before writing Word values. Reopen the result
+and check every changed paragraph.
+For both formats, keep the anchor value once and report merged A1 ranges,
+including those that continue across page boundaries.
+
+For XLSX use `next_offset` and `next_column_offset` for the two axes.
+The reader streams the sheet for actual dimensions and merged ranges.
+Decode inline and shared strings once. Combine escaped UTF-16 pairs and
+preserve quoted escapes and unpaired surrogates as literal text.
+For a complete selection without formulas or merges, `_numeric_columns`
+accepts a text heading followed by at least two finite numbers. Include a
+numeric first row only for an explicitly selected numeric range. Preserve
+the exact range with each statistic. Blanks, booleans and mixed data
+disqualify a column. Summaries must fit the preview budget. Chart previews
+use the explicit `chart` option and the original rows. The writer owns the
+sum row and `total_label`. Never classify a row by the language of its label.
 
 The inspection tool returns whole text. For an oversized row or paragraph,
 request the same selection with \`next_text_offset\` as \`text_offset\` and

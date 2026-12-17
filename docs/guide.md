@@ -651,23 +651,32 @@ a preview and a native download. Open **Files read for this result** in a
 preview to return to the inspected files.
 
 - **Excel.** Read selected sheets and ranges from an .xlsx workbook or CSV.
-  Create an .xlsx workbook with a table and SUM formulas for selected numeric
-  columns. The preview shows the sheet as a spreadsheet does, with its header
-  in row 1 and the checked total in its own row, and for compatible two-column
-  tables a bar chart. **Show all rows** reads the rest of a long table.
-  Formula values read from an existing workbook are its saved values.
+  Use **Next columns** or **Next rows** to move around a workbook. Merged cells
+  show their value once. A continuation points back to the first cell.
+  Formula results are the values saved by the source workbook and can be stale.
+  For statistics, give the data range without its headings. For example, if
+  B1 is a year and B2 through B4 are measurements, select B2:B4. An automatic
+  summary can also use a text heading followed by numbers. It shows the range,
+  count, sum, mean and both sample and population standard deviations. The
+  selection must fit on one page and contain no formulas or merged cells.
+  Columns with gaps or mixed data below the heading get no summary.
+
+  For a new workbook, ask for a table and SUM formulas on the columns to add.
+  You can specify the label for the total row. The default is Σ. You can also
+  request a bar chart in the preview of a short two-column table of categories
+  and nonnegative values. **Show all rows** opens the full worksheet for paging.
   The editable data for a new workbook must fit in 4 MiB of JSON. Sheet
   dimensions, numeric precision and package size also limit what can be saved.
-  A large table can be read by sheet and range even when its preview is omitted.
-  For an Excel selection that fits on one page and contains no formulas,
-  the Assistant can also read a summary of each numeric column. It gives the
-  range, count, sum, mean and both sample and population standard deviations.
-  A column with gaps or mixed data below its heading gets no summary.
-- **Word.** Read paragraphs and tables from .docx. To generate a document,
-  attach a template with placeholders such as {{meeting_date}}. The finished
-  file keeps the template's styles. The preview shows its text and tables in
-  the order of the document. A placeholder left without a value stays visible
-  and is listed on the result.
+- **Word.** The text view includes the current text of revisions, saved field
+  results, equations in linear form, tables, headers, footers and referenced
+  notes. Check equation notation, font-specific symbols and list numbering
+  against the original. Text boxes appear where they are anchored.
+  To generate a document, attach a template with placeholders such as
+  {{meeting_date}}. The preview identifies occurrences that cannot be edited
+  safely, including those in protected fields. Deleted rows and cells are
+  omitted. Tracked insertions are visible but read-only. Multiline values
+  keep their line breaks. The finished file keeps its styles and lists
+  placeholders still visible.
 - **PDF.** Read native text by page, and use local OCR for scanned pages when
   Poppler and Tesseract are installed. A page may contain a typed heading
   and a scanned body. The Assistant can read both and distinguish the OCR
@@ -683,6 +692,16 @@ is saved as a new version, and the earlier ones stay available. A template or
 form is attached to the message that uses it. A later message can reuse the
 one saved with an earlier result. Deleting a conversation deletes its Office
 files.
+
+**Pages** uses a local, isolated LibreOffice converter when installed. If it
+is unavailable or conversion fails, use **Text** or **Table**, or download the
+original. The server discards the rendered PDF after the request. Embed linked
+resources in the file before previewing it. For password-protected files,
+save a copy without the password first.
+
+A Word or Excel package can expand to 64 MiB in total, with at most 1,024
+parts. Individual parts other than streamed worksheets are limited to 16 MiB.
+If the file exceeds these limits, split it into smaller files.
 
 The Assistant can continue reading a long paragraph or cell beyond its
 first preview. Spreadsheet labels remain literal even when they resemble

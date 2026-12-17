@@ -44,10 +44,12 @@ function pdfjs() {
  * the reader scrolls; then the point a third of the way down the panel. If pdf.js cannot open the file, the
  * browser's own viewer shows it instead.
  */
-export function PdfView({ path, url, name, version, place, onSource, handle }: {
+export function PdfView({ path, url, name, version, place, onSource, handle, onFailure }: {
   /** A workspace file, or `url`: a PDF the harness serves (a job's result, an uploaded or converted file). */
   path?: string; url?: string; name: string; version: string; place?: PdfPlace
   onSource?: (point: PdfPoint) => void; handle?: RefObject<PdfHandle | null>
+  /** Converted documents have a structured preview instead of retrying the same conversion in an iframe. */
+  onFailure?: (message: string) => void
 }) {
   const source = url ?? fileRawUrl(path || '')
   const scroller = useRef<HTMLDivElement>(null)
@@ -76,7 +78,10 @@ export function PdfView({ path, url, name, version, place, onSource, handle }: {
     ;(async () => {
       const lib = await pdfjs()
       const response = await apiFetch(source, { signal: controller.signal })
-      if (!response.ok) throw new Error(`The PDF could not be read (${response.status})`)
+      if (!response.ok) {
+        const detail = await response.json().catch(() => null)
+        throw new Error(detail?.error || `The PDF could not be read (${response.status})`)
+      }
       const bytes = new Uint8Array(await response.arrayBuffer())
       if (controller.signal.aborted) return
       task = lib.getDocument({ data: bytes, useWasm: false })
@@ -88,9 +93,11 @@ export function PdfView({ path, url, name, version, place, onSource, handle }: {
       }
       const outline = await pdf.getOutline().catch(() => null)
       if (!controller.signal.aborted) setDoc({ pdf, lib, sizes, outline: outline?.length ? outline : null })
-    })().catch((reason: Error) => { if (!controller.signal.aborted) setFailed(reason.message || 'pdf.js could not open this PDF') })
+    })().catch((reason: Error) => {
+      if (!controller.signal.aborted) (onFailure ?? setFailed)(reason.message || 'pdf.js could not open this PDF')
+    })
     return () => { controller.abort(); void task?.destroy() }
-  }, [source, version])
+  }, [source, version, onFailure])
 
   // The panel's width, for the fit-to-width scale.
   useLayoutEffect(() => {

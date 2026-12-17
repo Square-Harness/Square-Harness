@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Office Pages uses an optional isolated local converter and discards its
+  temporary PDF. Install the new Docker image to enable Pages. Word text
+  and Excel tables remain available without it.
+- Word previews show equations, saved field results and the current revision
+  of tables. The template editor protects fields even when their markers are
+  hidden and preserves line breaks in multiline values. Word and Excel
+  previews identify merged cells.
+- Excel previews page across wide sheets, preserve escaped text and avoid
+  counting numeric headings as measurements. New workbooks support custom
+  total labels and optional chart previews. Large worksheets can be read
+  within the package limit. Password-protected files explain how to open a copy.
 - Write-ups keep the original document available if an optional review stops.
   You can resume the review or skip it. The LaTeX, PDF, body and source ZIP
   now share a free name in your folder and remain downloadable if saving fails.

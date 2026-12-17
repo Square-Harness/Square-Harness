@@ -9,6 +9,7 @@ the conversation to survive a reload.
 """
 import codecs
 from dataclasses import dataclass
+from contextlib import nullcontext
 from datetime import datetime, timezone
 import copy
 import fcntl
@@ -3927,22 +3928,45 @@ def view_kind(path):
     return 'unsupported'
 
 
-def view_file(base, relative, *, sheet=None, offset=0):
-    """What the viewer needs: the file's kind and size, and for text its content, encoding and digest (the
-    digest guards a save against a change made meanwhile, by the user elsewhere or by the model)."""
-    path = root_file(base, relative)
-    kind, size = view_kind(path), path.stat().st_size
-    result = {'path': relative.strip('/'), 'name': path.name, 'kind': kind, 'size': size,
-              'updated_at': datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat()}
-    if path.suffix.lower() in OFFICE_SUFFIXES:
-        from ..office import VIEW_ROWS, inspect_file
+def office_snapshot(path):
+    suffix = path.suffix.lower()
+    if suffix not in ('.docx', '.xlsx'):
+        raise ValueError('Only Word and Excel files have Office previews')
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError('Only regular files can be previewed.')
+        data = stream.read(UPLOAD_BYTES + 1)
+    if len(data) > UPLOAD_BYTES:
+        raise ValueError('That file is too large to preview.')
+    return suffix, data
+
+
+def view_file(base, relative, *, sheet=None, offset=0, column_offset=0, publication=nullcontext()):
+    """Capture a published file before parsing potentially large Office parts outside the global lock."""
+    with publication:
+        path = root_file(base, relative)
+        info = path.stat()
+        kind = view_kind(path)
+        result = {'path': relative.strip('/'), 'name': path.name, 'kind': kind, 'size': info.st_size,
+                  'updated_at': datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat()}
+        if path.suffix.lower() not in OFFICE_SUFFIXES:
+            return _ordinary_view(path, kind, info.st_size, result)
         try:
-            preview = inspect_file(path, offset=offset, rows=VIEW_ROWS, **({'sheet': sheet} if kind == 'xlsx' and sheet else {}))
-        except OSError:
-            return {**result, 'note': 'This Office file could not be opened.'}
-        except ValueError as exc:
-            return {**result, 'note': str(exc)}
-        return {**result, 'office': preview}
+            _, snapshot = office_snapshot(path)
+        except (OSError, ValueError):
+            return {**result, 'note': 'This file could not be opened or exceeds the Office preview size limit.'}
+    from ..office import VIEW_ROWS, inspect_file
+    try:
+        preview = inspect_file(path, snapshot=snapshot, offset=offset, rows=VIEW_ROWS,
+                               column_offset=column_offset, sheet=sheet if kind == 'xlsx' else None)
+    except ValueError as exc:
+        return {**result, 'note': str(exc)}
+    return {**result, 'office': preview}
+
+
+def _ordinary_view(path, kind, size, result):
+    """The digest guards a text save against intervening edits."""
     if kind not in ('text', 'markdown'):
         return result
     if size > VIEW_TEXT_BYTES:

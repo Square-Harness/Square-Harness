@@ -25,7 +25,8 @@
 .office-caption { margin: -4px 0 0; overflow-wrap: anywhere; }
 
 .office-preview { min-width: 0; display: grid; align-content: start; gap: 12px; font: 14px/20px var(--font-ui); }
-.office-preview > :is(p, .work-fold, .warning-note) { margin: 0; }
+.office-structured:not([hidden]) { display: contents; }
+:is(.office-preview, .office-structured) > :is(p, .work-fold, .warning-note) { margin: 0; }
 .office-preview .office-warnings { padding-inline-start: 28px; overflow-wrap: anywhere; }
 .office-preview .office-warnings > li + li { margin-top: 3px; }
 .office-sheet-head { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
@@ -46,7 +47,7 @@
   font-variant-numeric: tabular-nums;
 }
 .office-table .office-row-number + * { border-inline-start: 0; }
-.office-table td { min-width: max(42px, 3ch); max-width: 34ch; overflow-wrap: anywhere; }
+.office-table td { min-width: max(42px, 3ch); max-width: 34ch; overflow-wrap: anywhere; white-space: pre-wrap; }
 .office-table td.office-row-number { min-width: 0; }
 .office-table td.office-number { text-align: end; white-space: nowrap; }
 /* A sheet: lettered columns and numbered rows frame the cells, as in a spreadsheet. */
@@ -79,7 +80,7 @@
 .office-paper .office-table { font: 14px/20px var(--font-ui); }
 .office-sources ul { margin: 6px 0 0; padding-inline-start: 20px; overflow-wrap: anywhere; }
 .office-sources li + li { margin-top: 3px; }
-.office-preview-pdf:empty { display: none; }
+.office-preview-pdf:not(:has(> :not([hidden]))) { display: none; }
 
 .office-chart {
   min-width: 0; margin: 0; padding: 10px 12px; border: 1px solid var(--line);

@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { Fragment, useState, type ReactNode } from 'react'
-import { type OfficeCell, type OfficeFormat, type OfficeOutput, type OfficePreview, type OfficeSource, type OfficeTable } from '../api'
+import { Fragment, useCallback, useState, type ReactNode } from 'react'
+import type { OfficeCell, OfficeFormat, OfficeOutput, OfficePage, OfficePreview, OfficeSource, OfficeTable } from '../api'
 import { displayPath } from '../format'
 import { officeOutputId, officeVersion } from '../outputs'
 import { openResult, openViewer, useRoute, viewerHref, type ViewerTarget } from '../router'
 import { useApp } from '../store'
 import { DownloadIcon, FileIcon, PanelRightIcon } from './Icons'
 import { PdfView } from './PdfView'
+import { ErrorNote } from './common'
 import './OfficeFiles.css'
 
 /** A deliverable PDF is always a filled copy of the form the user attached. */
@@ -51,15 +52,44 @@ function columnIndex(name: string) {
   return Array.from(name.toUpperCase()).reduce((column, letter) => column * 26 + letter.charCodeAt(0) - 64, 0) - 1
 }
 
+/** Clip merged cells to this window. A continuation names its anchor without copying its value. */
+function mergedCells(table: OfficeTable, first: number, width: number) {
+  const top = table.start_row ?? 1
+  const spans = new Map<number, { rowSpan: number; colSpan: number; title: string; continued?: string } | null>()
+  for (const range of table.merges || []) {
+    const match = /^([A-Z]+)(\d+):([A-Z]+)(\d+)$/i.exec(range)
+    if (!match) continue
+    const row = Number(match[2]) - top, column = columnIndex(match[1]) - first
+    const left = Math.max(0, column), start = Math.max(0, row)
+    const right = Math.min(width, columnIndex(match[3]) - first + 1)
+    const end = Math.min(table.rows.length, Number(match[4]) - top + 1)
+    for (let r = start; r < end; r++) {
+      for (let c = left; c < right; c++) {
+        spans.set(r * width + c, r === start && c === left
+          ? { rowSpan: end - start, colSpan: right - left, title: 'Merged cells ' + range,
+              continued: row < 0 || column < 0 ? 'Merged with ' + match[1] + match[2] : undefined }
+          : null)
+      }
+    }
+  }
+  return spans
+}
+
 /** A table of a Word document: its rows as they are, the first one not assumed to be a header. */
 function DocumentTable({ table, label }: { table: OfficeTable; label: string }) {
   const width = Math.max(0, ...table.rows.map(row => row.length))
   if (!width) return null
+  const merges = mergedCells(table, 0, width)
   return <div className="office-table-scroll" role="region" aria-label={label} tabIndex={0}>
     <table className="office-table">
-      <caption className="sr-only">{label}</caption>
+      <caption className={table.source ? undefined : 'sr-only'}>{table.source || label}</caption>
       <tbody>{table.rows.map((row, index) => <tr key={index}>
-        {Array.from({ length: width }, (_, column) => <td key={column}>{cellText(row[column])}</td>)}
+        {Array.from({ length: width }, (_, column) => {
+          const merge = merges.get(index * width + column)
+          return merge === null ? null : <td key={column} rowSpan={merge?.rowSpan} colSpan={merge?.colSpan} title={merge?.title}>
+            {merge?.continued ?? cellText(row[column])}
+          </td>
+        })}
       </tr>)}</tbody>
     </table>
   </div>
@@ -88,7 +118,7 @@ function sheetGrid(sheet: OfficeTable, preview: OfficePreview): { first: number;
     if (totals.length) {
       const cells: GridCell[] = sheet.headers.map(() => ({ value: null }))
       const label = sheet.headers.findIndex(header => !totals.some(total => total.label === header))
-      if (label >= 0) cells[label] = { value: 'Total' }
+      if (label >= 0) cells[label] = { value: preview.total_label ?? 'Total' } // Older files used this literal.
       for (const total of totals) {
         const column = sheet.headers.indexOf(total.label)
         if (column >= 0) cells[column] = { value: Number.isFinite(Number(total.value)) ? Number(total.value) : total.value }
@@ -102,6 +132,7 @@ function sheetGrid(sheet: OfficeTable, preview: OfficePreview): { first: number;
 
 function SheetGrid({ sheet, preview }: { sheet: OfficeTable & { name: string }; preview: OfficePreview }) {
   const { first, width, rows } = sheetGrid(sheet, preview)
+  const merges = mergedCells(sheet, first, width)
   return <div className="office-table-scroll" role="region" aria-label={sheet.name} tabIndex={0}>
     <table className="office-table office-grid">
       <caption className="sr-only">{sheet.name}</caption>
@@ -114,9 +145,14 @@ function SheetGrid({ sheet, preview }: { sheet: OfficeTable & { name: string }; 
         : <tr key={index} className={row.strong ? 'office-grid-strong' : undefined}>
           <th scope="row" className="office-row-number">{row.number}</th>
           {Array.from({ length: width }, (_, column) => {
+            const merge = merges.get(index * width + column)
+            if (merge === null) return null
             const cell = row.cells[column]
-            if (cell?.formula) return <td key={column} className="office-formula" title="The file holds no saved result for this formula">{cell.formula}</td>
-            return <td key={column} className={typeof cell?.value === 'number' ? 'office-number' : undefined}>{cellText(cell?.value)}</td>
+            return <td key={column} rowSpan={merge?.rowSpan} colSpan={merge?.colSpan}
+              title={merge?.title ?? (cell?.formula ? 'The file holds no saved result for this formula' : undefined)}
+              className={cell?.formula ? 'office-formula' : typeof cell?.value === 'number' ? 'office-number' : undefined}>
+              {merge?.continued ?? cell?.formula ?? cellText(cell?.value)}
+            </td>
           })}
         </tr>)}</tbody>
     </table>
@@ -130,7 +166,7 @@ function WorkbookChart({ sheet }: { sheet: OfficeTable }) {
   if (data.length < 2 || data.length > 8) return null
   const entries: { label: string; value: number }[] = []
   for (const [label, value, ...rest] of data) {
-    if (typeof label !== 'string' || !label.trim() || /^(?:(?:grand |sub)?total|somme|sous-total)(?:\b|\s|$)/i.test(label.trim()) ||
+    if (typeof label !== 'string' || !label.trim() ||
         typeof value !== 'number' || !Number.isFinite(value) || value < 0 || rest.some(cell => cell != null && cell !== '') ||
         entries.some(entry => entry.label === label.trim())) return null
     entries.push({ label: label.trim(), value })
@@ -138,7 +174,7 @@ function WorkbookChart({ sheet }: { sheet: OfficeTable }) {
   const maximum = Math.max(...entries.map(entry => entry.value))
   if (maximum === 0) return null
   return <figure className="office-chart">
-    <figcaption>{headers[1]} by {headers[0]}</figcaption>
+    <figcaption>{headers[1]} · {headers[0]}</figcaption>
     <ul>{entries.map(({ label, value }) => <li key={label}>
       <span>{label}</span>
       <div className="office-chart-track" aria-hidden="true"><div style={{ width: `${100 * (value / maximum)}%` }} /></div>
@@ -148,45 +184,51 @@ function WorkbookChart({ sheet }: { sheet: OfficeTable }) {
 }
 
 /** A page of the file read again: the rows (or Word paragraphs) after `offset`, of one sheet for a workbook. */
-export type LoadOfficePage = (offset: number, sheet?: string) => Promise<OfficePreview>
-
-function PageError({ children }: { children: ReactNode }) {
-  return <p className="error-note" role="alert">{children}</p>
-}
+export type LoadOfficePage = (page: OfficePage) => Promise<OfficePreview>
 
 function WorkbookPreview({ preview, load }: { preview: OfficePreview; load?: LoadOfficePage }) {
-  const [page, setPage] = useState<{ preview: OfficePreview; offsets: number[] } | null>(null)
+  const [page, setPage] = useState<{ preview: OfficePreview; offsets: number[]; columns: number[] } | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const current = page?.preview || preview
   const offsets = page?.offsets || [0]
+  const columns = page?.columns || [current.column_offset ?? 0]
   const sheet = current.sheets?.[0]
   const names = (load && current.sheet_names?.length ? current.sheet_names : current.sheets?.map(item => item.name)) || []
   const next = current.next_offset
+  const nextColumn = current.next_column_offset
   const totals = preview.totals || []
   // The preview kept with a generated workbook holds its first rows; the file itself is read for the rest.
   const partial = !page && current.row_count !== undefined && !!sheet && sheet.rows.length < current.row_count
-  const open = async (name: string, sequence: number[]) => {
+  const open = async (name: string, rows = [0], cols = [0]) => {
     if (!load) return
     setBusy(true)
     setError('')
-    try { setPage({ preview: await load(sequence[sequence.length - 1], name), offsets: sequence }) }
+    try {
+      const result = await load({ offset: rows[rows.length - 1], column_offset: cols[cols.length - 1], sheet: name })
+      setPage({ preview: result, offsets: rows, columns: cols })
+    }
     catch (reason) { setError(reason instanceof Error ? reason.message : 'The worksheet could not be opened.') }
     finally { setBusy(false) }
   }
-  if (!sheet) return <p className="muted">No worksheet preview is available.</p>
+  if (!sheet) return <>
+    <p className="muted">No worksheet preview is available.</p>
+    <ErrorNote>{error}</ErrorNote>
+    {load && names.length > 0 && <div><button type="button" className="btn btn-small" disabled={busy}
+      onClick={() => void open(names[0])}>{busy ? 'Loading…' : 'Open worksheet'}</button></div>}
+  </>
   return <>
     {totals.length > 0 && <dl className="office-totals" aria-label="Workbook totals">{totals.map(({ label, value }, index) => (
-      <div key={index}><dt>Total · {label}</dt><dd className="office-number">{value}</dd></div>
+      <div key={index}><dt>{preview.total_label || 'Σ'} · {label}</dt><dd className="office-number">{value}</dd></div>
     ))}</dl>}
     <div className="office-sheet-head">
-      {names.length > 1 ? <label>Sheet <select disabled={busy} value={sheet.name} onChange={event => void open(event.target.value, [0])}>
+      {names.length > 1 ? <label>Sheet <select disabled={busy} value={sheet.name} onChange={event => void open(event.target.value)}>
         {names.map(name => <option key={name}>{name}</option>)}
       </select></label> : <h3>{sheet.name}</h3>}
       {sheet.range && <span className="muted small">{sheet.range}</span>}
     </div>
-    {error && <PageError>{error}</PageError>}
-    {sheet.rows.length || sheet.headers?.length ? <SheetGrid sheet={sheet} preview={current} /> : <p className="muted">This sheet has no rows here.</p>}
+    <ErrorNote>{error}</ErrorNote>
+    {sheet.rows.length || sheet.headers?.length ? <SheetGrid key={sheet.name + ':' + columns.length} sheet={sheet} preview={current} /> : <p className="muted">This sheet has no rows here.</p>}
     {!page && totals.some(total => total.formula) && <p className="muted small office-caption">
       {totals.length === 1 ? 'The total is a live formula' : 'The totals are live formulas'} in the file
       ({totals.filter(total => total.formula).map(total => `${total.cell} ${total.formula}`).join(', ')}).
@@ -199,16 +241,23 @@ function WorkbookPreview({ preview, load }: { preview: OfficePreview; load?: Loa
     {!!current.warnings?.length && <ul className="warning-note office-warnings">
       {current.warnings.map((warning, index) => <li key={index}>{warning}</li>)}
     </ul>}
-    {!partial && !page && <WorkbookChart sheet={sheet} />}
-    {(partial || offsets.length > 1 || next != null) && <div className="office-file-actions office-pager">
-      {partial ? <>
+    {current.chart && !partial && !page && <WorkbookChart sheet={sheet} />}
+    {(partial || offsets.length > 1 || next != null || columns.length > 1 || nextColumn != null) && <div className="office-file-actions office-pager">
+      {partial && <>
         <span className="muted small">Showing the first {sheet.rows.length} of {current.row_count} rows.</span>
-        {load && <button type="button" className="btn btn-quiet btn-small" disabled={busy} onClick={() => void open(sheet.name, [0])}>Show all rows</button>}
-      </> : load && <>
+        {load && <button type="button" className="btn btn-quiet btn-small" disabled={busy} onClick={() => void open(sheet.name)}>Show all rows</button>}
+      </>}
+      {load && (offsets.length > 1 || next != null) && <>
         <button type="button" className="btn btn-quiet btn-small" disabled={busy || offsets.length === 1}
-          onClick={() => void open(sheet.name, offsets.slice(0, -1))}>Previous rows</button>
+          onClick={() => void open(sheet.name, offsets.slice(0, -1), columns)}>Previous rows</button>
         <button type="button" className="btn btn-quiet btn-small" disabled={busy || next == null}
-          onClick={() => { if (next != null) void open(sheet.name, [...offsets, next]) }}>Next rows</button>
+          onClick={() => { if (next != null) void open(sheet.name, [...offsets, next], columns) }}>Next rows</button>
+      </>}
+      {load && (columns.length > 1 || nextColumn != null) && <>
+        <button type="button" className="btn btn-quiet btn-small" disabled={busy || columns.length === 1}
+          onClick={() => void open(sheet.name, offsets, columns.slice(0, -1))}>Previous columns</button>
+        <button type="button" className="btn btn-quiet btn-small" disabled={busy || nextColumn == null}
+          onClick={() => { if (nextColumn != null) void open(sheet.name, offsets, [...columns, nextColumn]) }}>Next columns</button>
       </>}
       {busy && <span className="muted small" role="status">Loading…</span>}
     </div>}
@@ -236,41 +285,54 @@ function WordParagraph({ text, style }: { text: string; style?: string }) {
 }
 
 /** Paragraphs and tables in the order of the document (each carries the number of its block). */
-function wordBlocks(preview: OfficePreview, page: number) {
+function wordBlocks(pages: OfficePreview[]) {
   const blocks: { order: number; key: string; node: ReactNode }[] = []
-  preview.paragraphs?.forEach((text, index) => {
-    if (text.trim()) blocks.push({ order: preview.paragraph_blocks?.[index] ?? index, key: `${page}p${index}`,
-      node: <WordParagraph text={text} style={preview.paragraph_styles?.[index]} /> })
+  const tables: OfficeTable[] = []
+  pages.forEach((preview, page) => {
+    preview.paragraphs?.forEach((text, index) => {
+      if (text.trim()) blocks.push({ order: preview.paragraph_blocks?.[index] ?? index, key: `${page}p${index}`,
+        node: <WordParagraph text={text} style={preview.paragraph_styles?.[index]} /> })
+    })
+    // A row boundary can cut through a vertical merge. Rejoin the parts of the same table as pages arrive.
+    for (const table of preview.tables || []) {
+      const previous = tables[tables.length - 1]
+      if (table.block != null && previous?.block === table.block) {
+        previous.rows.push(...table.rows)
+        previous.merges = [...new Set([...(previous.merges || []), ...(table.merges || [])])]
+      } else tables.push({ ...table, rows: [...table.rows] })
+    }
   })
-  preview.tables?.forEach((table, index) => blocks.push({ order: table.block ?? Number.MAX_SAFE_INTEGER, key: `${page}t${index}`,
+  tables.forEach((table, index) => blocks.push({ order: table.block ?? Number.MAX_SAFE_INTEGER, key: 't' + index,
     node: <DocumentTable table={table} label={'Document table ' + (index + 1)} /> }))
   return blocks.sort((a, b) => a.order - b.order)
 }
 
 function WordPreview({ preview, load }: { preview: OfficePreview; load?: LoadOfficePage }) {
-  const [pages, setPages] = useState<OfficePreview[]>([])
+  const [pages, setPages] = useState<OfficePreview[]>([preview])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const all = [preview, ...pages]
-  const next = all[all.length - 1].next_offset
-  const blocks = all.flatMap(wordBlocks)
+  const shortened = pages[0].preview_shortened
+  const next = shortened ? 0 : pages[pages.length - 1].next_offset
+  const blocks = wordBlocks(pages)
+  const notices = [...new Set(pages.flatMap(page => page.warnings || []))].filter(note => !preview.warnings?.includes(note))
   const fields = preview.fields || []
   const more = async () => {
     if (!load || next == null) return
     setBusy(true)
     setError('')
-    try { const page = await load(next); setPages(loaded => [...loaded, page]) }
+    try { const page = await load({ offset: next }); setPages(loaded => shortened ? [page] : [...loaded, page]) }
     catch (reason) { setError(reason instanceof Error ? reason.message : 'The rest of the document could not be opened.') }
     finally { setBusy(false) }
   }
   return <>
+    {notices.length > 0 && <ul className="warning-note office-warnings">{notices.map(note => <li key={note}>{note}</li>)}</ul>}
     {blocks.length > 0 && <div className="office-paper" aria-label="Document content">
       {blocks.map(block => <Fragment key={block.key}>{block.node}</Fragment>)}
     </div>}
-    {error && <PageError>{error}</PageError>}
+    <ErrorNote>{error}</ErrorNote>
     {next != null && <div className="office-file-actions office-pager">
-      <span className="muted small">This is the beginning of the document.</span>
-      {load ? <button type="button" className="btn btn-quiet btn-small" disabled={busy} onClick={() => void more()}>{busy ? 'Loading…' : 'Show more'}</button>
+      <span className="muted small">{shortened ? 'Some text was shortened in this preview.' : 'This is the beginning of the document.'}</span>
+      {load ? <button type="button" className="btn btn-quiet btn-small" disabled={busy} onClick={() => void more()}>{busy ? 'Loading…' : shortened ? 'Show full text' : 'Show more'}</button>
         : <span className="muted small">Download it to read the rest.</span>}
     </div>}
     {fields.length > 0 && <details className="work-fold" open={!blocks.length}>
@@ -278,8 +340,9 @@ function WordPreview({ preview, load }: { preview: OfficePreview; load?: LoadOff
     </details>}
     {!fields.length && !!preview.placeholders?.length && <details className="work-fold">
       <summary>Placeholders of this template</summary>
-      <FormValues fields={preview.placeholders.map(({ name, count, fillable }) => ({ name: `{{${name}}}`,
-        value: fillable === false ? 'Inside a link or a field: cannot be filled' : count === 1 ? 'Once' : count + ' times' }))} />
+      <FormValues fields={preview.placeholders.map(({ name, count, fillable, fillable_count }) => ({ name: `{{${name}}}`,
+        value: fillable === false ? 'Cannot be filled' : fillable_count != null && fillable_count < count
+          ? `${fillable_count} of ${count} can be filled` : count === 1 ? 'Once' : count + ' times' }))} />
     </details>}
     {!blocks.length && !fields.length && <p className="muted">This document has no text to show.</p>}
   </>
@@ -321,8 +384,13 @@ export function OfficeFilePreview({ format, name, preview, pdfUrl, pagesUrl, war
 }) {
   // A Word file opens as its pages when the server can make them: the document as it looks, not only its text.
   // A workbook opens as its table, which reads better than a printed sheet; its pages are one click away.
-  const canPage = !!pagesUrl && (format === 'docx' || format === 'xlsx') && !!useApp().status?.office_pages
+  const canPage = !!useApp().status?.office_pages && !!pagesUrl && (format === 'docx' || format === 'xlsx')
   const [chosen, setChosen] = useState<'pages' | 'text' | null>(null)
+  const [pageError, setPageError] = useState('')
+  const failed = useCallback((message: string) => {
+    setPageError(message)
+    setChosen('text')
+  }, [])
   const mode = !canPage ? 'text' : chosen || (format === 'docx' ? 'pages' : 'text')
   const pages = mode === 'pages'
   // A workbook's warnings belong to the rows shown, and change with the sheet and the page.
@@ -332,13 +400,15 @@ export function OfficeFilePreview({ format, name, preview, pdfUrl, pagesUrl, war
   const frame = pages ? pagesUrl : pdfUrl
   return <>
     {canPage && <div className="sk-views office-modes" role="group" aria-label="How the file is shown">
-      <button type="button" className="sk-view" aria-pressed={pages} onClick={() => setChosen('pages')}>Pages</button>
+      <button type="button" className="sk-view" aria-pressed={pages} onClick={() => { setPageError(''); setChosen('pages') }}>Pages</button>
       <button type="button" className="sk-view" aria-pressed={!pages} onClick={() => setChosen('text')}>{format === 'xlsx' ? 'Table' : 'Text'}</button>
     </div>}
+    {pageError && !notices.includes(pageError) && <ErrorNote>Pages unavailable. {pageError}</ErrorNote>}
     {(preview || notices.length > 0 || !!sources?.length) && <div className={'office-preview' + (frame ? ' office-preview-pdf' : '')}>
       {notices.length > 0 && <ul className="warning-note office-warnings">{notices.map(notice => <li key={notice}>{notice}</li>)}</ul>}
-      {!pages && format === 'xlsx' && preview && <WorkbookPreview preview={preview} load={load} />}
-      {!pages && format === 'docx' && preview && <WordPreview preview={preview} load={load} />}
+      {preview && format !== 'pdf' && <div className="office-structured" hidden={pages}>
+        {format === 'xlsx' ? <WorkbookPreview preview={preview} load={load} /> : <WordPreview preview={preview} load={load} />}
+      </div>}
       {pdfInformation && <>
         {fields.length > 0 && <details className="work-fold" open={!pdfUrl}>
           <summary>Filled form fields</summary><FormValues fields={fields} />
@@ -350,7 +420,7 @@ export function OfficeFilePreview({ format, name, preview, pdfUrl, pagesUrl, war
       </>}
       {!!sources?.length && <OfficeSources sources={sources} />}
     </div>}
-    {frame && <PdfView key={frame} url={frame} name={name} version={frame} />}
+    {frame && <PdfView key={frame} url={frame} name={name} version={frame} onFailure={pages ? failed : undefined} />}
     {!frame && (!preview || (format === 'pdf' && !pdfInformation)) && <p className="muted file-view-note">Preview unavailable. Download the file to open it.</p>}
   </>
 }

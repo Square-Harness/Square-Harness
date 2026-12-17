@@ -823,11 +823,19 @@ export type RecordEntry = {
 export type ResearchIndex = { revision?: string; scope: string; entries: RecordEntry[]; scopes: { key: string; count: number }[] }
 export type OfficeFormat = 'docx' | 'xlsx' | 'pdf'
 export type OfficeCell = string | number | boolean | null
-export type OfficeTable = { headers?: string[]; rows: OfficeCell[][]; range?: string; start_row?: number; block?: number }
+export type OfficeTable = {
+  headers?: string[]; rows: OfficeCell[][]; range?: string; start_row?: number; block?: number; merges?: string[]; source?: string
+}
+export type OfficePage = { sheet?: string; offset: number; column_offset?: number }
 export type OfficePreview = {
   kind?: OfficeFormat
+  preview_shortened?: boolean
   next_offset?: number | null
+  column_offset?: number
+  next_column_offset?: number | null
   row_count?: number
+  total_label?: string
+  chart?: boolean
   warnings?: string[]
   sheets?: (OfficeTable & { name: string })[]
   sheet_names?: string[]
@@ -836,7 +844,7 @@ export type OfficePreview = {
   paragraphs?: string[]
   paragraph_styles?: string[]
   paragraph_blocks?: number[]
-  placeholders?: { name: string; count: number; fillable?: boolean }[]
+  placeholders?: { name: string; count: number; fillable?: boolean; fillable_count?: number }[]
   tables?: OfficeTable[]
   fields?: { name: string; value: OfficeCell; type?: string }[]
   pages?: { number: number; text: string; method: 'native' | 'ocr' | 'missing' }[]
@@ -1082,6 +1090,10 @@ async function zip(path: string, body: unknown): Promise<Blob> {
 
 export type StartResult = { task: TaskSummary; id: string | null }
 
+function officeWindow({ sheet, offset, column_offset }: OfficePage) {
+  return { offset: String(offset), ...(sheet && { sheet }), ...(column_offset !== undefined && { column_offset: String(column_offset) }) }
+}
+
 export const api = {
   status: () => get<Status>('/api/status'),
   setThinking: (level: ThinkingLevel) => post<{ thinking: ThinkingLevel }>('/api/thinking', { level }),
@@ -1126,11 +1138,11 @@ export const api = {
     return get<DocumentCitation>('/api/documents/' + encodeURIComponent(id) + query)
   },
   documentContent: (id: string) => get<CitedDocument>('/api/documents/' + encodeURIComponent(id) + '?content=1'),
-  viewFile: (path: string, page?: { sheet?: string; offset: number }) => get<ViewedFile>(
-    '/api/files/view?' + new URLSearchParams({ path, ...(page && { offset: String(page.offset), ...(page.sheet && { sheet: page.sheet }) }) })),
+  viewFile: (path: string, page?: OfficePage) => get<ViewedFile>(
+    '/api/files/view?' + new URLSearchParams({ path, ...(page && officeWindow(page)) })),
   /** More of a Word or Excel deliverable than the preview kept with it: the rows (or paragraphs) after `offset`. */
-  officeView: (url: string, page: { sheet?: string; offset: number }) => get<{ office: OfficePreview }>(
-    url + '/view?' + new URLSearchParams({ offset: String(page.offset), ...(page.sheet && { sheet: page.sheet }) })),
+  officeView: (url: string, page: OfficePage) => get<{ office: OfficePreview }>(
+    url + '/view?' + new URLSearchParams(officeWindow(page))),
   /** A LaTeX source's line in its PDF; the saved source is compiled first when needed, unless `unsaved`. */
   /** A replacement confirmation names the exact PDF shown when the viewer asked. */
   compileFile: (path: string, pdf_sha?: string) => post<FileCompile>('/api/files/compile', { path, rebuild: !!pdf_sha, pdf_sha }),

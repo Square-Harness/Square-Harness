@@ -892,8 +892,8 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
         {file?.kind === 'image' && <div className="file-view-image"><img src={fileRawUrl(path)} alt={file.name} /></div>}
         {(file?.kind === 'docx' || file?.kind === 'xlsx') && <OfficeFilePreview format={file.kind} name={file.name}
           key={file.path + ':' + file.updated_at} preview={file.office} pagesUrl={filePagesUrl(path) + '&v=' + encodeURIComponent(file.updated_at)} warnings={file.note ? [file.note] : undefined}
-          load={async (offset, sheet) => {
-            const result = await api.viewFile(path, { sheet, offset })
+          load={async page => {
+            const result = await api.viewFile(path, page)
             if (!result.office) throw new Error(result.note || 'This part of the file could not be opened.')
             return result.office
           }} />}
