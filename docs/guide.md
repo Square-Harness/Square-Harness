@@ -20,10 +20,12 @@ the terminal. The current release is version 1.2.0.
 Self-hosting on your own computer or research GPU is the primary setup. For a
 temporary hosted-model test, `--backend openai --api-profile deepinfra`
 uses DeepSeek V4.1 Flash 1017. With `--api-profile openrouter`, choose
-**DeepSeek V4.1 Flash 1214**, **Mistral Large 4**, **Amazon Ergo 1.0** or
+**DeepSeek V4.1 Flash 1214**, **Mistral 5 Flash**, **Amazon Ergo 1.0** or
 **Kimi K3.1 Pro** from the model menu in the sidebar. A turn keeps the model
 you selected when you sent or queued it, including its routing and worker
-calls. You can choose a different model for the next turn. Each model has its
+calls. You can choose a different model for the next turn. Mistral 5 Flash
+always reasons and offers Low, High and Max. A turn or job started with
+Mistral Large 4 still uses that model when resumed. Each model has its
 own list of eligible endpoints and input/output price caps. For DeepSeek and Kimi,
 OpenRouter chooses automatically among compatible endpoints. A Proof started with the
 previous Kimi settings keeps them when you resume it. The setup commands

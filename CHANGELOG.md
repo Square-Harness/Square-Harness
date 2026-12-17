@@ -21,6 +21,8 @@
   conversation of 7 MB, for as long as the interface ran).
 - Compiling a document whose TeX code loops no longer fills the server's memory: the compiler's log is read in
   pieces and its screen output is no longer stored (a 121 MB log took 235 MB of memory).
+- Mistral 5 Flash replaces Mistral Large 4 in the OpenRouter menu. Choose Low,
+  High or Max reasoning. Saved work started with Large 4 keeps that model.
 - A mathematical note is written by Write-up even when it only states and explains a result ("a short note on the
   main theorem of this paper", "turn these slides into a written note"). Such requests were often given to
   Document, which writes general texts.
