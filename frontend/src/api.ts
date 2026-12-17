@@ -91,6 +91,8 @@ export type MemoryOverview = { enabled: boolean; projects_off: string[]; user: M
 export type Personalization = {
   instructions: string
   macros: string
+  /** The typo check's words to keep: words accepted as written, and notes (sentences) its models follow. */
+  typo_words: string
   revision: string
 }
 
@@ -739,6 +741,8 @@ export type RouteMode = 'investigate' | 'prove' | 'explore' | 'check' | 'literat
   | 'notes'
 
 export type TranscriptItem = AgentOrigin & {
+  /** Exact corrections indexed by the line of the saved Assistant reply. */
+  typo_rows?: import('./tickTables').TickRows
   /** A message of the user: the passages of earlier replies it quoted (Reply). */
   quotes?: ReplyQuote[]
   /** A message asked from Markdown notes: the notes, and the lines of the block it is about (`quoted`: that block was

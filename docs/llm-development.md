@@ -404,6 +404,10 @@ interface and verify the version in the wheel, CLI, status API and start page.
   `--allow-python`) and `office` (`python-docx`, `openpyxl`, `XlsxWriter`, `defusedxml`,
   used only for Office files in the interface). The CLI runs without any of them.
 - The web server is standard library only.
+- External programs are optional, installed on the server, and never shipped: Docker for the Python sandbox,
+  `latexmk` for write-ups, Java and LanguageTool (LGPL) for the typo check's grammar engine, `hunspell` or `aspell`
+  dictionaries for spelling. Each is reached as a separate process; code or rules under a copyleft license are never
+  copied or imported into the harness. A feature without its program still runs and says what it could not do.
 - Adding a runtime dependency needs the maintainers' agreement. Python ≥ 3.10:
   CI tests 3.10 and 3.14 on Ubuntu and 3.12 on macOS.
 - Literature sources must work without keys. Optional keys:
@@ -1259,7 +1263,13 @@ interface and verify the version in the wheel, CLI, status API and start page.
     it names, and only if the working copy changes. The model judges whether
     its correction addresses those edits. Outstanding refusals, interruption,
     a net reversal or `UNFINISHED` (including during TeX repair) leave the
-    original intact. The reply shows a bounded diff of unsaved changes and
+    original intact. A requested change the file no longer calls for (its
+    passage is gone, or already says what was asked) is not unfinished: the
+    worker names it on a `NOT NEEDED:` line, the others are saved, and
+    `_finish_revision` lists those lines under the account written from the
+    diff (`revisions.not_needed`). Before, one ticked correction of a typo
+    check whose text the user had since changed made the worker write
+    `UNFINISHED`, and the five others still valid were not saved. The reply shows a bounded diff of unsaved changes and
     flags truncation. Only a completed inspection with no edits sets `unchanged`.
     The controller preserves the source's encoding, BOM and line endings.
     `revisions.replace_file` compares the expected digest under the shared
@@ -2960,8 +2970,13 @@ duration (a live review with reasoning everywhere took 40–64 minutes; the
 input allowance of other workers (`gui/effort.py` `REVIEW_INPUT`) and up to
 64 concurrent calls (`PaperReviewRunner` caps the capacity passed by
 `Hub.review_concurrency`). All reviews share the GUI's model-request pool.
-Pool admission counts only the new call: running calls have
-already reserved their output and input in the job's counters. Extra passes go to
+During an audit, `_ask_once` waits on the review lock when another call's
+reservation temporarily prevents the current request from fitting. The same
+lock protects the counters. Each finishing call wakes the waiters, including
+on errors. A lone call can use the remaining allowance. Using the largest
+recent reservation for every call serialized small checks. Ignoring pending
+reservations stopped a 3,000-line typo check after 15 parallel calls.
+Extra passes go to
 `_near_chain()` (the main results and what they use directly:
 `PAPER['depth']`). A minor
 finding without a second opinion is checked against the paper (`_minor_check_jobs`,
@@ -2975,6 +2990,169 @@ the whole paper in view; typo remarks are checked `TYPO_BATCH` per call
 (`_typo_jobs`). In the math lane, `typocheck.near` can match an approximate
 quotation. Comparing the proposed correction uses the actual TeX, including braces.
 The mathematical check decides the merit of a located remark.
+
+The formula lane of the typo check reads parts, not the whole paper: each
+formula reading (`FIND`) gets the notation sheet (`notation_sheet`: macro
+definitions, the first lines of each numbered statement, each labelled display,
+the line where each macro is first used, all built from LaTeX without a model),
+the statements and displays its lines cite (`cited_spans`) and its lines with
+`PART_CONTEXT` around them; only the notation call keeps the whole paper.
+Remarks are judged in groups of neighbours (`triage_batches`: within
+`TRIAGE_WINDOW` lines, at most `TRIAGE_BATCH`), each group with one short excerpt
+(`TRIAGE_REACH`, the evidence lines, the first use of the macros it names). No
+formula, notation or triage call carries the conversation (`reference=False`):
+with it, the 102 triage calls of a 3,000-line paper resent 35,000 tokens each
+once the conversation held two earlier reports. Labels are the rules' (a
+referenced label on an unnumbered display), and the formula prompts say so.
+What a remark is about is never decided in code: the quick look drops a remark
+about wording. Measured on a 3,000-line paper with 13 seeded
+formula slips (Dec 2026): 9 of 13 found with 1.49 M input tokens before, 9 and
+11 of 13 with 0.52 M after. The OpenAI-compatible client records the provider's
+`cached_tokens`; DeepInfra served about 60% of the formula readings' input from
+its cache.
+
+The typo check works in the language of the paper. `typolint.languages` gives
+each line its language once (babel, polyglossia, `\selectlanguage`, the
+`otherlanguage` environment, Markdown front matter, else the frequent short words
+of a paragraph) and the job saves it as runs (`typo_lanes['languages']`). The
+rules that do not depend on the language run everywhere; the rules on words are
+English and run on the lines in English only. No other language gets rules on
+words: a French pack was tried and removed (Dec 2026), since on a seeded French
+paper the readings and LanguageTool found every place it found, and each pack is
+a linter to maintain. The language reading's prompt (`fix_prompt`) is one general instruction for
+every language (`ERRORS`, `RULES`); the English examples of slips (`EXAMPLES`)
+are added only for a unit with English lines, and no other language has any:
+keep `ERRORS` free of any language. The formula and notation lanes write their
+remarks in English.
+
+The language reading and the second look read paragraphs, never source lines:
+`typolint.paragraphs` gives the line ranges (a blank line, a display, an
+environment's opening or closing line, a heading or a list item ends one; in
+Markdown a fence, a table row or a heading does), `typocheck.units` cuts the
+paper between paragraphs only, `numbered` shows each paragraph as one row
+numbered by its first line, and `passage_edits` places each change back on its
+source line and column (`passage`, `located`). Shown as source lines, an
+agreement across a line break was corrected in 0 to 16 readings of 20 and
+rejected by half of the second looks; as one row, in 17 to 20 and never
+rejected. An answer may put several paragraphs under the number of the first (a
+whole environment under its `\begin`): `_language_job` reads its rows against
+the paragraphs that follow, as long as each row is that paragraph, corrected
+(`ROW_MATCH`).
+
+The first reading (`W0`) and the second look reason before they answer when the
+conversation's Reasoning is on and the output allowance is at least 4,096
+tokens (`_thinks`). The second reading (`W1`) answers directly.
+They ask for the model's light reasoning level where it has levels
+(`PROOFREAD_EFFORT`, passed by `_ask(effort=...)` only to a client with levels
+whose reasoning the user left on). Measured on 20 runs a level (Dec 2026,
+`probe_effort.py`), on "des constantes $c$ et $R$ tels que": the reading
+corrected it once without reasoning, 19 times at the light level, 20 at the
+highest, for 560, 4,100 and 7,000 output tokens a unit; the second look was
+right on 133, 159 and 159 proposals of 160 (without reasoning it called the
+correction wrong 16 times in 20 and accepted a wrong elision 4 times).
+Placeholders for the formulas, an "agreement only" pass and a "correct when in
+doubt" rule did not help, and LanguageTool skips an agreement as soon as a
+placeholder stands between the noun and the word. The cost is in `W0`: a
+3,000-line paper took 121 s and 69,000 output tokens with the level "none",
+266 s and 254,000 at the light level, 587 s and 415,000 at the highest. Do not
+make every reading reason, and do not add a pattern for a sentence shape: the
+model reads it right once it reasons, and a formula stands inside the sentences
+of two thirds of a paper's text, so a pattern would select most of it anyway.
+The word check reasons at the same level: replayed 20 times on a French
+paper, it called a misspelled word ("antisymmétrique") right as written or
+put it to the authors 4 times without reasoning, never with it (about 450
+more output tokens on a call made once or twice per paper); a word it judged
+hides the readings' correction of that word, so its miss is the report's.
+These calls go through `_judge`: an answer that cannot be used (a repetition
+loop, no JSON) is asked for once more without reasoning. A second look may
+answer for some proposals of its batch only (seen: one of eight): those are
+asked about once more in a call of their own (`VERDICT_TRIES`), then left for a
+resume.
+
+On a TeX or Markdown source, whichever way the
+paper is read (`_extras_on`), two steps follow:
+
+- LanguageTool (`languagetool.py`) reads `typolint.engine_view`: the source with
+  every formula as "X", every reference as "1", citations and markup left out,
+  made compact (a display is a word of its sentence, a paragraph break is a blank
+  line of the source), with the source offset of each character, so a match maps
+  back to its line. A display read as blank lines looked like a paragraph break
+  and gave false sentence starts. It is a separate LGPL program on
+  127.0.0.1, installed by `python -m mathagent.languagetool install` at a pinned
+  version and SHA-256, never shipped or imported, and none of its rules is copied
+  into the harness: keep it that way. Its corrections join the language lane as
+  the unit `E:0` and get the same second look as the readings' (only an explicit
+  verdict keeps an edit); without the lanes, `_extra_jobs` runs that look.
+  Style, typography and the rules the harness has itself are switched off
+  (`languagetool.DISABLED`), with each language's rules measured to misfire on
+  mathematics (English "the space X" read as SpaceX, German recommended
+  spellings, French typography) listed under that language only. Add an entry
+  only from a measured misfire, and only to its language; a single wrong match is
+  the second look's to reject, never a pattern here. When it cannot run, the
+  report names the languages for which system dictionaries ran. The server
+  log gives the reason. Rules, dictionaries and the grammar engine use the
+  same end of the manuscript as the reading plan (`_proofreading_lines`).
+- The word check: every word no dictionary of its language knows (LanguageTool's
+  spelling, with every variant of the language, else the system's `hunspell` or
+  `aspell`) is judged by a model with its places (the words around the first
+  `WORD_CONTEXTS` of them, and the line of each; `WORDS`, batches
+  of `WORD_BATCH_CHARS`): `error` is a correction, `ask` goes to **Spellings to
+  confirm** without a suggestion (a revision never applies it), `keep` is
+  dropped. Repetition is not evidence that a spelling is intended, and no regular
+  expression decides that a word is defined, a name or a term: the model does.
+  A language-lane correction of one word the word check judged is hidden
+  (`_hidden_presentation`). `_aggregate` keeps exact edits apart, as on the
+  readings alone; two edits that leave the same line (`applied`) are one.
+  LanguageTool's typography (including French `CAT_TYPOGRAPHIE`, where `--`
+  would become a dash) is off. The user's **Typo check: words to keep**
+  (`personalization.json` key `typo_words`, default `typolint.DEFAULT_WORDS`) is
+  captured into the job's state at its start (`typo_words`); a line of words
+  removes candidates, a sentence is a note for the models (`typolint.keep_list`).
+  `typolint.changes_kept` compares the protected terms in the affected
+  passage before and after each proposed change, including an edit within a
+  compound. A neighboring correction that preserves the term remains eligible.
+- Assistant notes are separate from that setting. The word check and second
+  look pass `_judge_notes` to `_ask`. Each attempt rebuilds its private prefix.
+  The worker checks the global and project switches and the saved revisions
+  again after waiting for capacity and before hosted HTTP attempts. If
+  permission changes, `ContextWithdrawn` releases the unaccepted reservation
+  and the check continues without the prefix. Input accounting includes
+  authorized notes. Saved request artifacts omit the prefix. Older request
+  files and model replies are unchanged. Resume discards legacy `typo_notes`.
+- One place, one row (`_hidden_presentation`): among the language corrections
+  kept on overlapping words one is shown (an error before a suggestion, a
+  reading's before LanguageTool's, then the more votes), and a rule proposal on
+  words a kept correction touches is hidden. Two corrections of different words
+  of one line stay two rows.
+- The report is the reply as written when the typo check is the whole turn,
+  selected (`@typo`) or routed as the only task (`mode_calls._document_answer`):
+  a rewrite by the Assistant dropped the tick column and changed the layout.
+- When the turn owes something beside the typo check (a recap, `chat_recap`, or
+  a deliverable the Assistant produces), the rule above does not apply: the
+  Assistant writes its own answer and the report follows it as written
+  (`orchestrator._typo_reports`, shown by `_show_reviews` like a literature
+  review, with a controller note telling the Assistant not to restate it). A
+  typo check whose corrections another task of the turn applies is not shown.
+- Selectable rows retain the exact cell values in `typo_rows` beside the
+  Markdown draft. The digest of a rendered row locates its values within
+  that report. A list per digest preserves identical rows in source order.
+  When a step commits, `store._bind_typo_rows` checks the verbatim report
+  and draft and gives each row its manuscript and line in the reply.
+  This metadata belongs to the transcript and stays out of model history.
+  A combined reply may contain reports for several files. Old reports
+  without the saved fields stay readable.
+- `numberTicks` marks the final ☐ cell with the reply line number before
+  math normalization and splitting. The React context holds the selection
+  outside the cached tree. `tickedMessage` uses the saved fields for each
+  file. Only a successful send clears the selection. Questions have no
+  controls. Only revisable text formats outside source archives get a
+  tick column. The job page hides it. Grouped locations on an assembled
+  archive use the member line map just as individual remarks do.
+- Grouping preserves case and direction. An ambiguous line retains its
+  columns. A replacement spanning several lines keeps its original source
+  excerpt, including indentation. `cell` flattens it only for display and
+  keeps literal pipes outside Markdown code spans. The summaries stay in
+  the job for `_reading_usable` and the injection note.
 
 In an Assistant conversation a request to review an attached paper starts a
 `referee` job. For an ordinary review the Assistant returns the worker's

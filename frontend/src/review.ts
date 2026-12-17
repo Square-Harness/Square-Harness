@@ -59,7 +59,7 @@ export const FIXED_EFFORT: Partial<Record<RouteMode, EffortLevel>> = { referee: 
 export const VARIANT_CAVEATS: Record<ReviewVariant, string> = {
   quick: 'Model check, not a certificate. Each objection links to the proof lines it concerns; the proof was not rewritten.',
   review: 'Model draft of a referee report. The report identifies the results examined, the objections raised and the checks still open. Links open the manuscript lines.',
-  typos: 'Model proofreading, not a referee report: typos and presentation only, each correction checked against the paper. No proof was checked. Links open the manuscript lines.',
+  typos: 'Model proofreading, not a referee report: typos and presentation only. Each correction was given a second look by a model in its context; none is verified. No proof was checked. Links open the manuscript lines.',
   journal: 'Model draft of a referee report (an earlier detailed review). The comments on proofs come from checked findings; links open the manuscript lines they cite.',
   explain: 'Model explanation written by an earlier version of Explain. Links open the source lines each step explains.',
 }

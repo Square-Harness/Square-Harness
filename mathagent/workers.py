@@ -597,7 +597,9 @@ def run_worker(host, parent, budget, action, child, save):
     if kind in ('explore', 'writeup', 'document', 'revise', 'tikz', notes.MODE) or whole_review:
         # A write-up keeps the user's Personalization (standing instructions, macros) in its saved state.
         agent.personal_context = getattr(parent.agent, 'personal_context', '')
-    if kind == 'explore' or whole_review:
+    if REVIEW_MODES.get(kind) == 'typos':
+        agent.typo_words = getattr(parent.agent, 'typo_words', None)  # Personalization's words to keep
+    if kind == 'explore' or whole_review or REVIEW_MODES.get(kind) == 'typos':
         # The Assistant's notes (memory.WORKER) for the workers whose answer the user reads as the reply: a
         # convention saved in an earlier conversation holds there too (live: an Explore ignored it). The writers,
         # the reference check and Proof build their own prompts and do not receive the notes.
@@ -607,7 +609,16 @@ def run_worker(host, parent, budget, action, child, save):
         gate = getattr(parent.agent, 'notes_gate', None)
         if kept is not None and kept.notes:
             gate = lambda base=kept.base, project=kept.project_id: memory.switched_off(base, project)
-        agent.notes_gate = gate
+        if REVIEW_MODES.get(kind) == 'typos':
+            # A user can also edit or forget a note while a job runs. Compare with the revisions of
+            # this copy, including when a delegated run rebuilt the notes on resume.
+            changed = getattr(parent.agent, 'notes_changed', None)
+            if kept is not None and kept.notes:
+                seen = dict(kept.seen)
+                changed = lambda: not seen or bool(kept.stale(seen))
+            agent.notes_gate = lambda: gate is None or changed is None or gate() or changed()
+        else:
+            agent.notes_gate = gate
         agent.notes_context = '' if gate is not None and gate() else getattr(parent.agent, 'notes_context', '')
     images.bind(agent, image_refs)
     local_files = [f for f in files if f not in docs]
@@ -1645,7 +1656,7 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
               'turn_id': child.get('turn_id'), 'path': target, 'format': fmt, 'created': _now(), 'read': read_at,
               'request': action['request'], 'before_sha': revisions.sha256(original), 'after_sha': revisions.sha256(after),
               'added': added, 'removed': removed, 'summary': None, 'reverted': None,
-              'unfinished': '',
+              'unfinished': '', 'not_needed': revisions.not_needed(note),
               'check': ({'py': 'Python syntax check passed.', 'json': 'JSON parsed successfully.',
                          'tex': 'LaTeX compilation passed.'}.get(fmt) if ok is True else None),
               'pdf': pdf_path.relative_to(agent.workspace.root).as_posix() if pdf is not None else None,
@@ -1815,7 +1826,8 @@ def _finish_revision(host, agent, action, emit, child, state_lock, save, record,
     summary = '' if slide else revisions.literal_summary(old, new)
     if not summary:
         try:
-            prompt = revisions.summary_prompt(target, action['request'], revisions.unified(old, new, name), slide)
+            prompt = revisions.summary_prompt(target, action['request'], revisions.unified(old, new, name), slide,
+                                              user_message=str(getattr(host, 'request', '') or ''))
             # no tool is offered here: a tool call the model writes as text is markup, not an account (bug 35);
             # a reply left with chat-template control marks is not an account either (revisions.readable_summary)
             summary = revisions.readable_summary(agent.run(prompt, emit, fresh=True))
@@ -1826,6 +1838,8 @@ def _finish_revision(host, agent, action, emit, child, state_lock, save, record,
         summary = summary or revisions.fallback_summary(old, new)
     if record.get('unfinished'):
         summary += '\n\nUnfinished: ' + record['unfinished']
+    if record.get('not_needed'):
+        summary += '\n\n' + revisions.not_needed_text(record['not_needed'])
     if record.get('check'):
         summary += '\n\n' + record['check']
     revisions.update(host.root, host.chat_id, record['id'], summary=summary, warnings=warnings)

@@ -13,6 +13,7 @@ A review is a model draft that needs human judgment, never a certificate.
 """
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import contextmanager
+from functools import partial
 import hashlib
 import heapq
 import json
@@ -37,7 +38,7 @@ from .jsonutil import loads as json_loads
 from .tools import decode_text
 from .reporting import usage_footer
 from .model_limits import is_ds4, output_limit, substantive_output, HOSTED_DS4, ProviderChanged
-from .deepinfra import DeepInfraGenerationError, retry_generation_call
+from .deepinfra import ContextWithdrawn, DeepInfraGenerationError, check_dispatch, dispatch_guard, retry_generation_call
 from .typocheck import CONTEXT as TYPO_CONTEXT, TypoLanes
 
 # 'review' is the referee report on a whole paper (every proof checked, one depth, no effort to choose); 'typos' is
@@ -333,7 +334,8 @@ class ReviewBase(ResearchRunner):
         super().__init__(agent, emit)
         concurrency_limit = 64 if getattr(agent.client, 'profile', 'default') in HOSTED_DS4 else 4
         self.concurrency = max(1, min(concurrency_limit, int(concurrency)))
-        self._mutex = threading.RLock()
+        self._mutex = threading.Condition()  # reentrant, also wakes calls awaiting a reservation
+        self._in_flight = 0
         self._lines_cache = {}
         self._phase_limit = None
 
@@ -575,16 +577,19 @@ class ReviewBase(ResearchRunner):
         """Checks reason before they answer (as Prove's verifier does) when the output ceiling leaves room."""
         return bool(getattr(self.agent, 'think', False)) and self._cap(cap) >= 4096
 
-    def _judge(self, role, prompt, *, cap, schema, key, direct_cap=3000, reason=True):
+    def _judge(self, role, prompt, *, cap, schema, key, direct_cap=3000, reason=True, reference=True, effort=None,
+               private_notes=None):
         """A call that reasons first when there is room, then once more without thinking if unusable.
 
         reason=False answers at once with the full allowance: for a written explanation the visible
         text already carries the derivation, and hidden reasoning repeated it at several times the cost.
+        reference, effort and private_notes are _ask's.
         """
+        ask = partial(self._ask, role, prompt, schema=schema, reference=reference, private_notes=private_notes)
         direct_cap = self._model_cap('review_direct', direct_cap) if reason else cap
         if reason and self._thinks(cap):
             try:
-                result = self._ask(role, prompt, cap=cap, schema=schema, key=key, think=True)
+                result = ask(cap=cap, key=key, think=True, effort=effort)
             except AgentError as exc:
                 if (isinstance(exc, (ResearchBudget, TokenBudgetError, DeepInfraGenerationError))
                         or getattr(self.agent.client, 'profile', None) in HOSTED_DS4):
@@ -596,11 +601,11 @@ class ReviewBase(ResearchRunner):
                 return result
             if not any('it was asked again without thinking' in w and role in w for w in self.state['warnings']):
                 self._warn(f'A {role} answer was not usable after thinking; it was asked again without thinking.')
-            return self._ask(role, prompt, cap=min(cap, direct_cap), schema=schema, key=key + ':direct')
-        result = self._ask(role, prompt, cap=min(cap, direct_cap), schema=schema, key=key)
+            return ask(cap=min(cap, direct_cap), key=key + ':direct')
+        result = ask(cap=min(cap, direct_cap), key=key)
         if result['value'] is None and result['complete'] and self._affordable(min(cap, direct_cap), 2000):
             self._warn(f'A {role} answer was not usable; it was asked again.')
-            result = self._ask(role, prompt, cap=min(cap, direct_cap), schema=schema, key=key + ':again')
+            result = ask(cap=min(cap, direct_cap), key=key + ':again')
         return result
 
     def _admit_call(self, role, cap, input_tokens):
@@ -609,9 +614,24 @@ class ReviewBase(ResearchRunner):
 
     @retry_repeated_prompt
     @retry_generation_call
-    def _ask(self, role, prompt, *, cap, schema=None, key='', think=False, minimum_output=None, reference=True,
-             repeated_provider=None):
+    def _ask(self, role, prompt, *, private_notes=None, **options):
+        """Resolve private notes afresh for every attempt, including generation and repetition retries."""
+        notes = private_notes() if private_notes else ''
+        if notes:
+            try:
+                with dispatch_guard(lambda: private_notes() == notes):
+                    return self._ask_once(role, prompt, notes=notes, **options)
+            except ContextWithdrawn:
+                # The request was never accepted. Refit without the notes under the same retry window.
+                pass
+        return self._ask_once(role, prompt, **options)
+
+    def _ask_once(self, role, prompt, *, cap, schema=None, key='', think=False, minimum_output=None, reference=True,
+                  repeated_provider=None, effort=None, notes=''):
         """One model call with a fixed prompt; thread-safe, budgeted, streamed to an artifact.
+
+        effort names a reasoning level for a call that reasons, on a client whose models have levels and whose
+        reasoning the user has not switched off; any other client keeps its own setting.
 
         reference=False leaves out the delegation context: a call that does not read the manuscript (the
         novelty comparison) would otherwise be told to referee a manuscript it is not shown."""
@@ -620,18 +640,27 @@ class ReviewBase(ResearchRunner):
             settings = self.state['settings']
             reserve = self._write_reserve() if is_ds4(self.agent) and self.state['phase'] in {
                 'audit', 'read', 'scope', 'check', 'confirm', 'literature'} else 0
+            # Audit jobs have different output limits. Wait for actual reservations to settle under
+            # the same lock that makes them. A lone call can still use the remaining allowance.
+            while self.state['phase'] == 'audit' and self._in_flight and self._cap(cap) > self._tokens_left(reserve):
+                self._mutex.wait(timeout=settings['max_seconds'] - self._elapsed())
+                self._check_time()
             cap = int(min(self._cap(cap), self._tokens_left(reserve)))
             if cap < 128:
                 raise ResearchBudget('Generated-token budget exhausted')
             payload = {'model': self.agent.model, 'stream': True, 'think': think,
                        'options': {'num_ctx': self.agent.ctx, 'num_predict': cap, 'temperature': self.agent.temperature}}
             prefer_different_upstream(payload, repeated_provider)
+            if think and effort and getattr(self.agent.client, 'reasoning_effort', None) not in (None, 'none'):
+                payload['reasoning_effort'] = effort
             if self.agent.seed is not None:
                 payload['options']['seed'] = (self.agent.seed + zlib.crc32(key.encode())) % (2 ** 31)
             if schema:
                 payload['format'] = schema
-            payload['messages'] = [{'role': 'system', 'content': self.POLICY + '\n' + self.state['skill']},
-                                   {'role': 'user', 'content': prompt + (self._reference_material() if reference else '')}]
+            system = {'role': 'system', 'content': self.POLICY + '\n' + self.state['skill']}
+            body = prompt + (self._reference_material() if reference else '')
+            check_dispatch()  # A tokenizer may receive the prompt after a wait for the review mutex.
+            payload['messages'] = [system, {'role': 'user', 'content': notes + body}]
             try:
                 payload, allocation = allocate_call(self.agent.client, payload, cap,
                     minimum=minimum_output or min(512, cap), explicit_cap=getattr(self.agent, 'document_output_cap', None))
@@ -642,7 +671,8 @@ class ReviewBase(ResearchRunner):
             self._admit_call(role, cap, estimated)
             if estimated > self._input_left():
                 raise ResearchBudget('Input-token budget exhausted')
-            request = self._artifact(role + '-request', json.dumps(payload, ensure_ascii=False, indent=2))
+            saved = dict(payload, messages=[system, {'role': 'user', 'content': body}]) if notes else payload
+            request = self._artifact(role + '-request', json.dumps(saved, ensure_ascii=False, indent=2))
             stream_name = self._artifact(role + '-stream', '')
             call = {'role': role, 'status': 'running', 'request': request, 'stream': stream_name,
                     'reserved_tokens': cap, 'reserved_input_tokens': estimated, 'key': key, 'allocation': allocation}
@@ -650,11 +680,13 @@ class ReviewBase(ResearchRunner):
             self.state['tokens_charged'] += cap
             self.state['input_tokens_charged'] += estimated
             self._save()
+            self._in_flight += 1
         text, thinking, done, stats, stream = '', '', False, {}, None
         started = self._elapsed()
         try:
             fd = os.open(self.directory / 'artifacts' / stream_name, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW)
             with os.fdopen(fd, 'w', encoding='utf-8') as output:
+                check_dispatch()
                 stream = self.agent.client.stream(payload)
                 for event in stream:
                     output.write(json.dumps(event, ensure_ascii=False) + '\n')
@@ -664,7 +696,7 @@ class ReviewBase(ResearchRunner):
                     thinking += ''.join(message.get(k) or '' for k in ('thinking', 'reasoning', 'reasoning_content'))
                     if event.get('done'):
                         done = True
-                        stats = {k: event[k] for k in ('eval_count', 'prompt_eval_count', 'done_reason') if k in event}
+                        stats = {k: event[k] for k in ('eval_count', 'prompt_eval_count', 'cached_tokens', 'done_reason') if k in event}
                     self._check_time()
             if not done:
                 raise AgentError('Model stream ended without completion; partial output saved')
@@ -686,6 +718,8 @@ class ReviewBase(ResearchRunner):
             raise
         finally:
             with self._mutex:
+                self._in_flight -= 1
+                self._mutex.notify_all()
                 call['seconds'] = max(0, self._elapsed() - started)
             if stream is not None and hasattr(stream, 'close'):
                 stream.close()
@@ -754,6 +788,7 @@ class ReviewBase(ResearchRunner):
     def _save(self):
         # Jobs run in threads: a snapshot of the state is taken under the same lock as every change.
         with self._mutex:
+            self.state.pop('typo_notes', None)  # Legacy jobs saved private context. Never re-save it on resume.
             super()._save()
 
     def _warn(self, text):
@@ -1651,11 +1686,15 @@ class ReviewBase(ResearchRunner):
         s = self.state
         return usage_footer(s) + f' Model calls: {len(s["calls"])}; concurrency: {s.get("concurrency", 1)}.'
 
+    def _draft_note(self):
+        """The line under the report's title that says it is a model's draft; empty for none."""
+        return '**Model draft — a fallible review by a language model, not a certificate.**'
+
     def _write_report(self, body, appendix):
         s = self.state
         previous_draft = s.get('draft')
-        head = [f'# {self._report_title()}', '',
-                '**Model draft — a fallible review by a language model, not a certificate.**', '']
+        note = self._draft_note()
+        head = [f'# {self._report_title()}', ''] + ([note, ''] if note else [])
         if s.get('stop_reason') and s['status'] != 'reviewed':
             head += [s['stop_reason'], '']
         if getattr(self, '_headline', ''):
@@ -2218,7 +2257,7 @@ class PaperReviewRunner(ReviewBase):
             if others:  # a bibliography file is read into the references, a package into the theorem numbering
                 self._warn(f'Only {self.state["sources"][0]["path"]} is reviewed as the manuscript; '
                            f'{", ".join(others)} {"was" if len(others) == 1 else "were"} not read.')
-            if not manuscript.checkable(self.state['map']):
+            if not self.typos_only and not manuscript.checkable(self.state['map']):  # a typo check reads no proof
                 self._warn('No proofs were recognised in the manuscript map; the overview may locate them.')
             self.state['read_parts'] = self._read_parts() if self.typos_only or not self.state.get('whole') else []
             if not self.typos_only:
@@ -2258,11 +2297,12 @@ class PaperReviewRunner(ReviewBase):
                 plans[uid] = [item for item in plan if item.get('lens') != 'weakest' or item['key'] in self.state['checks']]
 
         def admit(running):
-            # Running calls have already reserved their output and input in the job's counters: a new call needs
-            # only its own share (counting them again stopped a 16-call pool with 1% of the budget used).
-            return (self._elapsed() < self.state['settings']['max_seconds'] * .9
-                    and self._tokens_left(self._write_reserve()) >= 512
-                    and self._input_left(12000) >= estimate)
+            # The exact request size is known only inside _ask_once. Avoid estimating the next
+            # reservation from previous calls, which can serialize a whole batch of small checks.
+            with self._mutex:
+                return (self._elapsed() < self.state['settings']['max_seconds'] * .9
+                        and self._tokens_left(self._write_reserve()) >= 512
+                        and self._input_left(12000) >= estimate)
         started, left = self._pool(self._audit_jobs, admit)
         if left:
             self._warn(f'{left} planned call(s) were not started: the time or token budget ran out. '
@@ -3761,8 +3801,15 @@ class PaperReviewRunner(ReviewBase):
     def _report_title(self):
         return TITLES['typos'] if self.typos_only and not self._followup_mode() else TITLES['review']
 
+    def _draft_note(self):
+        # A typo check shows each correction with the words it changes, for the user to tick or leave: its paragraph
+        # under "What was checked" says what it is, without a banner.
+        return '' if self.typos_only and not self._followup_mode() else super()._draft_note()
+
     def _render_typos(self):
-        """The typo check's report: the paper part by part, then its typos and presentation problems."""
+        """The typo check's report: the manuscript, then its typos and presentation problems. The readings' summaries
+        of each part stay in the state (they tell a part that was read, and the injection note reads them) but are
+        not shown: a list of summaries was long and hard to read."""
         s = self.state
         sid = s['sources'][0]['id']
         unread = self._unread_parts()
@@ -3776,11 +3823,7 @@ class PaperReviewRunner(ReviewBase):
         body = []
         if s['phase'] != 'done' and s['status'] in ('running', 'paused', 'budget_exhausted', 'partial'):
             body += ['*Reading in progress; this list is rewritten as each step finishes.*', '']
-        parts = [s['reading'][f'L{a}'] for a, _ in read if s['reading'][f'L{a}'].get('summary')]
-        body += ['## The paper part by part', '']
-        body += [f'- {_lines_text(r["start_line"], r["end_line"]).capitalize()}: {r["summary"]}' for r in parts] or ['*Written once the paper is read.*']
-        body += ['']
-        body += ['## Typos and presentation', '']
+        body += [f'Manuscript: `{self._source(sid)["path"]}`', '']  # under the report's title, Typos and presentation
         body += self._presentation_section(presentation, sid, unread, bool(read))
         if self._source(sid)['path'].lower().endswith('.pdf'):
             dropped = sum(r.get('dropped', 0) for r in s.get('reading', {}).values())
@@ -3790,12 +3833,7 @@ class PaperReviewRunner(ReviewBase):
         body += ['## What was checked', '', 'A typo check reads the paper for typos and presentation only: '
                  'its proofs were not checked, and it gives no recommendation. Ask for a review (`@review`) for a '
                  'referee report that checks every proof.']
-        total = sum(b - a + 1 for a, b in self._reads())
-        appendix = ['## Scope of this review', '', f'Read for presentation: {sum(b - a + 1 for a, b in read)} of {total} lines '
-                    'before the bibliography.' + (f' Model checks of proposed remarks: {typo["checked"]}.' if typo.get('checked') else '')]
-        if s.get('packages'):
-            appendix += ['', 'Packages read for the theorem numbering and the macros: ' + ', '.join(Path(p['path']).name for p in s['packages']) + '.']
-        return body, appendix
+        return body, []  # no scope section: the paragraph says what was read, and a part left unread is a warning
 
     def _presentation_section(self, items, sid, unread, read_any):
         """List every retained presentation comment once, with errors first."""

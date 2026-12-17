@@ -1073,8 +1073,8 @@ def preferences(h, body):
 @route('POST', '/api/personalization')
 def preferences_save(h, body):
     hub = h.server.hub
-    value = personalization.save(hub.base, instructions=body.get('instructions'),
-                                 macros=body.get('macros'), revision=body.get('revision'))
+    value = personalization.save(hub.base, instructions=body.get('instructions'), macros=body.get('macros'),
+                                 revision=body.get('revision'), typo_words=body.get('typo_words'))
     hub.bus.publish('personalization')
     return value
 

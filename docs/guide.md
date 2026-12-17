@@ -1035,7 +1035,16 @@ refused with a short message and the buttons redraw to the current state.
     reduced motion, and no background is drawn when it asks for more contrast.
     All of these are remembered in this browser. It also opens **Learn my writing style** and saves standing chat
     instructions and LaTeX commands across folders under the same GUI root. New chat turns and write-ups apply
-    these preferences alongside the current request and any project notes.
+    these preferences alongside the current request and any project notes. On the **Memory** page, with your
+    instructions, **Typo check: words to keep** lists
+    the words every typo check accepts as written (names, terms of your field, your own spellings), separated by
+    spaces or commas; a sentence there ("Keep “well-posedness” with its hyphen.") is an instruction the typo
+    check follows. It starts with common terms of mathematics that dictionaries lack. When you tell the
+    Assistant that a flagged word is right, or to keep a spelling, it saves that as one of its notes (listed on
+    the same page); the typo check gives those notes (their first 6,000 characters) to the calls that judge its
+    corrections. The worker checks Memory permissions again before sending a request, including a retry.
+    If you disable Memory or change a note during a check, the worker drops its previous copy.
+    Requests already sent cannot be recalled.
   - **About** lists the skills with their `@` commands, explains which ones the
     Assistant can call itself, and warns that forcing a skill can lead to errors.
 - **On a phone**: launch with `--gui-host 0.0.0.0` and open the printed address
@@ -1995,13 +2004,61 @@ The review kinds work on a proof you paste, or on a manuscript you attach
   For an ordinary review, the agent can look up individual citations as needed.
 
 - **Typo check** (`@typo`): the typos and presentation problems of a
-  manuscript, and nothing else. The paper is proofread in parts of about 220
-  lines (each call with the whole paper in view) for typos, misprinted formulas,
-  undefined symbols, wrong cross-references and unclear sentences; every
-  suggested correction is then checked against the paper (a formula change with
-  its computation; names and bibliography entries are never "corrected"). No
-  proof is checked and there is no recommendation. About 16 calls and 2.5
-  minutes with DS4 for a 3,000-line paper.
+  manuscript, and nothing else, in the language it is written in. No proof is
+  checked and there is no recommendation.
+  - The language of each part comes from the source (babel, polyglossia,
+    `\selectlanguage`, Markdown front matter), else from its words; an abstract
+    in English in a French paper is read as English.
+  - On a TeX or Markdown source that fits in one call, three readings run:
+    rules without a model (a display that ends without its period, an undefined
+    label, two spellings of one term and, on English text only, a doubled word
+    or a wrong article), the language read twice in small units, paragraph by
+    paragraph, with each correction given a second look by a model in its
+    paragraph, and the formulas read part by part with the paper's notation in
+    view (the notation itself is compared across the whole paper), shown as
+    places to check, never "corrected". None of this verifies a correction. A PDF, or
+    a paper too long for one call, is proofread part by part, and every remark
+    is checked against the paper.
+  - When the server has **LanguageTool** (installed once by its administrator,
+    see the install guide), it also reads the parts written in a language it
+    knows (about 30) for grammar and spelling; its corrections get the same second look.
+    Without it the typo check still runs, and its report says what was not
+    checked.
+  - When the model and its output allowance support reasoning, the first
+    language reading, the second look and the word check use light reasoning
+    if available. On a test manuscript this helped with an
+    agreement that a formula separates from its noun. A 3,000-line paper took
+    about four and a half minutes. With the reasoning level of the message set
+    to "none" the check takes about two minutes and misses more of those.
+  - One place gets one row: when two corrections touch the same words, the
+    report keeps one.
+  - A word no dictionary knows goes to the **word check**: a model sees the
+    places the word is used (the words around up to 30 of them, and the line of
+    each) and decides whether it is misspelled (corrected, even
+    when the authors repeat it), right as written (a name, a term of the field,
+    a word of another language), or possibly written that way on purpose. The
+    last ones are listed under **Spellings to confirm**: questions for the
+    authors. They have no tickboxes. You can ask separately for a change.
+  - Words you want accepted as written go on the **Memory** page, under
+    **Typo check: words to keep**. This protects a term even when an edit
+    changes just its hyphen. The model is asked to preserve names. The
+    spelling check stops before a recognized bibliography.
+  - The report gives one table per kind of remark (place, text, suggested
+    correction, why): formulas to check, typos and language, spellings to
+    confirm, references and labels, and **Repeated slips**, where the same
+    correction made at several places (a word misspelled throughout, "allows
+    to" eight times) is one row listing every place. **What was checked** is
+    one paragraph: the proofs were not checked, and a language that only the
+    model could check (no LanguageTool or no dictionary for it) is named.
+  - In a conversation, tick a proposed correction to select it. The box in a
+    table header selects the whole table. A line and column distinguish
+    repeated passages on the same line. **Send the ticked corrections** asks
+    Revise to apply just those selections, grouped by manuscript. A formula
+    is sent with the instruction to correct it only if it is wrong.
+    You can review or revert the revision. If sending fails, your selection
+    stays in place. Reports on PDFs and source archives are read-only.
+    For tickboxes, check an editable text file in chat. The job page and
+    older reports without saved correction details remain read-only.
 
 - **Explain**: an explanation of a text for a mathematician from another field:
   a result and its proof, a page, a section, a whole paper, a screenshot, or a

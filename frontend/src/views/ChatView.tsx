@@ -566,11 +566,14 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       while (at >= 0 && !quoted[at].comment) at--
       if (at >= 0) { body = quoted[at].comment; quoted = quoted.map((quote, index) => index === at ? { ...quote, comment: '' } : quote) }
     }
-    if (!body.trim() || sending || resuming || projectSaving || uploading || workBlocks || (hasImages && !app.status?.image_support)) return
-    const submitted = new Set(attachments)
+    // Resolves to whether the message was sent: a button that sends for the user keeps what it holds otherwise.
+    if (!body.trim() || sending || resuming || projectSaving || uploading || workBlocks || (hasImages && !app.status?.image_support)) return false
+    // A message written for the user by a button (text given, no reply) leaves what is typed in the box and its attachments.
+    const fromBox = text === undefined
+    const submitted = new Set(fromBox || reply ? attachments : [])
     // A reply typed under a passage takes the box's quotes and attachments with it, but leaves the text typed there.
-    const sent = reply ? '' : draft
-    const uploads = attachments.flatMap(path => {
+    const sent = fromBox ? draft : ''
+    const uploads = [...submitted].flatMap(path => {
       const upload = staged.current.get(path)
       return upload ? [upload] : []
     })
@@ -578,6 +581,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     setSending(true)
     setSendError('')
     setBusyError(false)
+    let delivered = false
     try {
       let chatId = id || createdChat.current
       if (!chatId) { chatId = (await api.createChat(mode, think, newProject, model)).id; createdChat.current = chatId }
@@ -586,8 +590,8 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       const folder = app.status?.workspace_path, prefix = folder ? folder + '/' : ''
       const quotedFiles = quoted.flatMap((quote) => isFileQuote(quote) && folder != null && quote.file.startsWith(prefix)
         ? [quote.file.slice(prefix.length)] : [])
-      const message = { content: body, files: [...new Set([...attachments, ...quotedFiles])], upload_ids: uploads, reasoning_effort: thinking ?? undefined, model, button,
-        ...(quotedFiles.length ? { quote_only: quotedFiles.filter(path => !attachments.includes(path)) } : {}),
+      const message = { content: body, files: [...new Set([...submitted, ...quotedFiles])], upload_ids: uploads, reasoning_effort: thinking ?? undefined, model, button,
+        ...(quotedFiles.length ? { quote_only: quotedFiles.filter(path => !submitted.has(path)) } : {}),
         ...(quoted.length ? { quotes: quoted } : {}) }
       if (free) await api.route(chatId, message, modeCall)
       else await api.send(chatId, message)
@@ -597,13 +601,16 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       // before the draft effect runs, and takes that text to its conversation.
       saveDraft(id, !id && !departed.current ? '' : unsent(loadDraft(id), sent))
       setDraft((now) => unsent(now, sent))
-      setSelectedCall(null)
+      // The skill selected in the box belongs to the text typed there: it leaves with that text, and stays with a
+      // draft that a button's message left in the box.
+      if (fromBox) setSelectedCall(null)
       for (const path of submitted) staged.current.delete(path)
       setAttachments(items => items.filter(path => !submitted.has(path)))
       pinned.current = true
       // A view left meanwhile stays left: the start page opened since stays a start page.
       if (departed.current) window.dispatchEvent(new CustomEvent<Settled>(SETTLED, { detail: { chat: id, sent }, cancelable: true }))
       else if (!id) depart(chatId, typed)
+      delivered = true
     } catch (reason) {
       const message = (reason as Error).message
       // A reply typed under a passage is kept, as a quote with its comment, in the message box.
@@ -627,6 +634,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       if (departed.current) discardStaged()
       setSending(false)
     }
+    return delivered
   }
   const submit = (event: FormEvent) => { event.preventDefault(); send() }
   const changeProject = async (project: string | null) => {
@@ -799,8 +807,9 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
           {data && !transcript.length && !lives.length && !routing && !firstMessage && <Intro mode={mode} onPick={(text) => { setDraft(text); setSelectedCall(null) }} />}
           {id && <Transcript items={transcript} from={from} mode={mode} chatId={id} lanes={agentLanes} plan={data?.investigation} runStates={data?.run_states}
             waiting={data?.waiting_for_results} hiddenPause={pauseNotice} running={ours} office={data?.office_outputs}
-            onAnswer={free && !sending ? (text, button) => send(text, button) : undefined}
-            onOffer={free && !sending ? startOffer : undefined} liveChain={liveChain} />}
+            onAnswer={free && !sending ? async (text, button) => { await send(text, button) } : undefined}
+            onOffer={free && !sending ? startOffer : undefined} liveChain={liveChain}
+            onSend={free && !sending ? (text) => send(text) : undefined} />}
           {/* While a message is saved, the Assistant reads it (beside what its jobs write here). */}
           {routing && !lives.some((turn) => free ? turn.own : true) && (
             <div className="entry message message-model">
@@ -1030,7 +1039,7 @@ function tailStart(items: TranscriptItem[]) {
   return turn
 }
 
-function Transcript({ items, from = 0, mode, chatId, lanes, plan, runStates, waiting, hiddenPause, running, office, onAnswer, onOffer, liveChain }: {
+function Transcript({ items, from = 0, mode, chatId, lanes, plan, runStates, waiting, hiddenPause, running, office, onAnswer, onOffer, liveChain, onSend }: {
   items: TranscriptItem[]; from?: number; mode: ChatMode; chatId: string; lanes: AgentLane[]; plan?: Chat['investigation']
   runStates?: Chat['run_states']
   waiting?: Chat['waiting_for_results']; hiddenPause: number; running: boolean; office?: OfficeOutput[]
@@ -1040,6 +1049,8 @@ function Transcript({ items, from = 0, mode, chatId, lanes, plan, runStates, wai
   onOffer?: (run: string) => Promise<boolean>
   /** The chain of the Assistant's reply being written, if any: a message sent during it waits, undrawn, for it. */
   liveChain?: string | null
+  /** Sends a message for the user from any reply (a typo check's ticked corrections). Absent while a message is being sent. */
+  onSend?: (text: string) => Promise<boolean>
 }) {
   const turns = group(displayOrder(items, liveChain))
   // A write-up's verification offer goes under the last reply of the chain that started it: its result comes back in
@@ -1118,7 +1129,7 @@ function Transcript({ items, from = 0, mode, chatId, lanes, plan, runStates, wai
           <ModelSteps steps={turn.steps} mode={mode} chatId={chatId} groups={byCard} runStates={runStates}
             turnChain={turn.user?.chain} forMessage={mode === 'free' ? forMessage : undefined} reviewOffers={reviewOffers}
             hiddenPause={hiddenPause} running={running && index === turns.length - 1} office={officeByTurn.get(turn.start)}
-            onAnswer={index === turns.length - 1 ? onAnswer : undefined} onOffer={onOffer} />
+            onAnswer={index === turns.length - 1 ? onAnswer : undefined} onOffer={onOffer} onSend={onSend} />
           {unstarted.get(index)?.map(batch => <AgentGroup key={batch[0].id} lanes={batch} chatId={chatId} />)}
           {index === turns.length - 1 && <WaitingForResults tasks={waiting} />}
           {plan && index === planTurn && finalTurn < 0 && <WorkingAnswer plan={plan} chatId={chatId} />}
@@ -1256,9 +1267,10 @@ function pairTools(calls: NonNullable<TranscriptItem['tool_calls']>, results: Tr
   return { paired, unused }
 }
 
-function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, running, office, onAnswer, onOffer, turnChain, forMessage, reviewOffers }: {
+function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, running, office, onAnswer, onOffer, onSend, turnChain, forMessage, reviewOffers }: {
   steps: Step[]; mode: ChatMode; chatId: string; groups: Map<number, AgentLane[]>; runStates?: Chat['run_states']; hiddenPause: number; running: boolean; office?: OfficeOutput[]
   onAnswer?: (text: string, button: TurnButton) => Promise<void>; onOffer?: (run: string) => Promise<boolean>
+  onSend?: (text: string) => Promise<boolean>
   /** The chain of the turn's user message, and the label naming another message a card or reply answers. */
   turnChain?: string; forMessage?: (chain: string) => string
   /** The write-up jobs whose verification offer goes under the reply at a transcript index (see Transcript). */
@@ -1339,7 +1351,7 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
           </Collapse>)}
           {item.content && (() => {
             const body = item.investigation_id ? <InvestigationReport content={item.content} chatId={chatId} synthesis={item.synthesis} covered={item.synthesis_steps} />
-              : <Markdown className={final ? 'answer' : 'interim'} fromEnd>{item.content}</Markdown>
+              : <Markdown className={final ? 'answer' : 'interim'} fromEnd ticks={!!item.typo_rows} tickRows={item.typo_rows} onSendTicked={final && !item.discarded ? onSend : undefined}>{item.content}</Markdown>
             return final && mode === 'free' ? <div className="reply-quotable" data-reply={index}>{body}</div> : body
           })()}
           {index === officeIndex && officeCard}

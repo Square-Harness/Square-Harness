@@ -889,8 +889,31 @@ def instructions(name, lines, check_note='', look=False, slides=''):
             'example when there is one, before concluding. If you still cannot find its cause, say what you examined '
             'and that you did not find it. Never answer that the file already works.'
             ' When you have finished, briefly say what you changed. Only if you left a requested content change '
-            'out, add a final line "UNFINISHED: " followed by that change and its reason. The controller reports '
-            'validation and compilation separately.')
+            'out, add a final line "UNFINISHED: " followed by that change and its reason. A requested change that the '
+            'file no longer calls for (the passage it names is no longer there, or already says what was asked) is not '
+            'left out: for each, add instead a final line "NOT NEEDED: " followed by that change and why. The '
+            'controller reports validation and compilation separately.')
+
+
+def not_needed(reply):
+    """The requested changes a Revise worker found the file no longer calls for: its "NOT NEEDED:" lines (instructions).
+    The account of a revision is written from its diff, where a change not made cannot appear; these are listed beside
+    it, so that a user who asked for several changes (ticked corrections of a typo check, after the file changed) learns
+    which were not made and why."""
+    # Only the trailing status lines count. The account may itself quote a file or a code block.
+    items = []
+    for line in reversed(str(reply or '').rstrip().splitlines()):
+        if not line.lstrip().startswith('NOT NEEDED:'):
+            break
+        item = readable_summary(line.partition(':')[2])
+        if item:
+            items.append(item)
+    return items[::-1]
+
+
+def not_needed_text(items):
+    """The not-needed changes as a paragraph of the account; '' when there are none."""
+    return ('Not changed, because the file no longer calls for it:\n' + '\n'.join('- ' + item for item in items)) if items else ''
 
 
 def fix_prompt(message):
@@ -899,12 +922,15 @@ def fix_prompt(message):
             'Reply in one sentence when it is fixed.')
 
 
-def summary_prompt(name, request, diff, slide=''):
+def summary_prompt(name, request, diff, slide='', user_message=''):
     """The model call that explains a revision to the user: what the document now says, not its source lines (the
     changes view shows those). `slide` (slide_note) names the frames changed in a presentation whose frame numbers
-    and pages differ."""
+    and pages differ. `user_message`: what the user wrote, which tells the language of the reply (the request is the
+    routing's, and without the user's own words a reply came out in another language)."""
+    language = (' in the language of the user’s message ("' + ' '.join(user_message.split())[:300] + '")'
+                if user_message.strip() else ', in the user’s language')
     return ('The file ' + name + " was changed at the user's request:\n" + request.strip() + slide +
-            '\n\nDescribe the substantive edits visible in the diff, in the user’s language. Name the passages and '
+            '\n\nDescribe the substantive edits visible in the diff' + language + '. Name the passages and '
             'what changed in each. Be brief: no title or heading (the interface already names the file and counts '
             'the lines), and nothing about how you worked or what you did not check. The controller reports any '
             'unfinished work, checks and compilation separately.\n\nSAVED DIFF (- before, + after):\n' + diff)

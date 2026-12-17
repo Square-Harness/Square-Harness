@@ -2871,6 +2871,8 @@ class Hub:
             agent, _ = self._engine(task, mode=kind, source_request=goal)
             if variant == 'review':
                 agent.personal_context = personalization.context(personalization.load(self.base))
+            if variant == 'typos':
+                agent.typo_words = personalization.load(self.base)['typo_words']
             images.bind(agent, image_refs)
             self._ensure_model(agent)
             if kind == 'literature':  # a literature review written from verified records
@@ -4372,6 +4374,7 @@ class Hub:
             main.project_snapshot = project_snapshot
             main.unavailable_source_files = unavailable_sources
             main.personal_context = personal_context
+            main.typo_words = personalization.load(self.base)['typo_words']  # read by a typo check it starts
             main.proof_offer_open = proof_offer_open
             # What routing must know to leave a message about that work to the Assistant (first steps only).
             main.current_work = None if resume else self._routing_work(fresh)
@@ -5299,6 +5302,7 @@ class Hub:
         agent, _ = self._engine(handle, mode='explore', think=False, source_request=frozen.get('source_request') or '',
                                 restriction=frozen.get('web_restriction'))
         agent.personal_context = frozen.get('personal_context', '')
+        agent.typo_words = personalization.load(self.base)['typo_words']  # read by a typo check this run starts
         agent.notes_context = self._run_notes(chat_id, frozen, view, agent)
         agent.scope_chat_id = chat_id
         agent.index_view = view.get('index_view')
@@ -5355,16 +5359,18 @@ class Hub:
             return ''
         # Notes switched off since the delegation (for everything or for the chain's project, post_message's rule):
         # the worker gets none.
-        # RunContext has no live Memory. Pass only the switch check to its worker, including on resume.
+        # RunContext has no live Memory. Keep the switches and revisions checkable during the run.
         project = (view.get('project_snapshot') or {}).get('id')
         agent.notes_gate = lambda: memory.switched_off(self.base, project)
         if agent.notes_gate():
             return ''
         seen = frozen.get('notes_seen')
         current = self._memory(self.root, chat_id, view.get('project_snapshot'), conversations=False)
-        if isinstance(seen, dict) and not current.stale(seen):
-            return notes
-        return current.context(memory.context_chars(agent.workspace.result_chars), worker=True)
+        if not isinstance(seen, dict) or not seen or current.stale(seen):
+            notes = current.context(memory.context_chars(agent.workspace.result_chars), worker=True)
+            seen = dict(current.seen)
+        agent.notes_changed = lambda: not seen or bool(current.stale(seen))
+        return notes
 
     def _assistant_worker(self, task, root, chat_id, parent, budget, action, child, save, source_request, state_lock,
                           run=None):

@@ -1897,6 +1897,36 @@ def _turn_items(messages, calls, stamp, *, echo_user=True, mode=None, files=(), 
     return items
 
 
+def _bind_typo_rows(root, state, items):
+    """Attach actions only to verbatim worker reports. One reply can contain reports for several files.
+    The key is the line in that particular reply, including when two rows have identical Markdown."""
+    for child in state.get('children') or []:
+        if (child.get('action') or {}).get('mode') != 'typo_check':
+            continue
+        result = child.get('result') or {}
+        report = result.get('answer')
+        if not isinstance(report, str) or not report:
+            continue
+        for item in items:
+            text = item.get('content') or ''
+            if item.get('role') != 'assistant' or item.get('discarded') or report not in text:
+                continue
+            try:
+                job = research_state(root, result.get('job_id'), verify=False)
+            except (OSError, ValueError, LookupError):
+                continue  # Older or unavailable jobs still have a readable report.
+            rows = job.get('typo_rows')
+            if not rows or not job.get('sources') or not job.get('draft') or job['draft'].strip() not in report:
+                continue  # A resumed job may already have a different report.
+            draft = job['draft'].strip()
+            offset = text.count('\n', 0, text.index(report) + report.index(draft))
+            manuscript = job['sources'][0]['path']
+            for n, line in enumerate(draft.split('\n'), offset):
+                choices = rows.get(hashlib.sha256(line.encode()).hexdigest())
+                if choices:
+                    item.setdefault('typo_rows', {})[str(n)] = dict(choices.pop(0), manuscript=manuscript)
+
+
 @_locked_chat
 def commit_step(root, chat_id, state, calls, notices, *, commit=True, items=(), taking=(), expire_before=None,
                 live=None, stream_task=None):
@@ -1926,6 +1956,8 @@ def commit_step(root, chat_id, state, calls, notices, *, commit=True, items=(), 
         if not chat['title']:
             chat['title'] = one_line(state.get('query') or '', 80)
     new_items.extend(dict(item) for item in items)
+    if commit:
+        _bind_typo_rows(root, state, new_items)
     if notices:
         new_items.append({'role': 'notice', 'content': '\n'.join(dict.fromkeys(notices)), 'time': stamp})
     for item in new_items:
