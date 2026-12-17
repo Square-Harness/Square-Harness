@@ -227,13 +227,24 @@ simpler or equally simple, explicit about what it guarantees, and consistent
 with its surroundings. When a feature would make the code hard to reason about,
 propose a simpler version first.
 
-Version 1.2.0. At each release, also update `frontend/src/whatsNew.ts`: what is
-new in that version (major.minor), at most three items, shown under the skills on
-the start page; a version without an entry shows only its number, and an item's
-link may open a part of the interface but never call a skill.
-The source of truth for the machine-readable version is
-`mathagent/__init__.py` (`__version__`). `frontend/package.json` and
-`CITATION.cff` carry the same number.
+### Release version
+
+The current release is 1.2.1. Before deploying a new application revision,
+compare it with the last version shipped. Give each new live release a
+distinct version. Increment the patch number for fixes alone (1.2.1 to
+1.2.2). For new features, increment the minor number and reset the patch
+number (1.2.1 to 1.3.0). Retrying the same release keeps its version.
+
+Set `__version__` in `mathagent/__init__.py`. Match it in the frontend package
+and lockfile, the software `version` in `CITATION.cff`, the README and the
+guides. Keep the citation format field `cff-version` unchanged. Move the
+unreleased changes under a dated heading in `CHANGELOG.md` and leave an
+empty Unreleased section for the next change.
+
+In `frontend/src/whatsNew.ts`, key up to three highlights by the full version.
+The start page shows only the version number if it has no entry. A link may
+open part of the interface but must never call a skill. Rebuild the bundled
+interface and verify the version in the wheel, CLI, status API and start page.
 
 ## Rules
 

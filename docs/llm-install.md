@@ -273,6 +273,11 @@ restarting a backend. An in-flight generation can be interrupted by a restart;
 its unfinished output and any usage the provider has yet to report may be lost.
 Do not automatically replay a request to hide that interruption.
 
+For each new application revision going live, check that its version has
+advanced since the previous deployment. Follow the [release instructions](llm-development.md#release-version).
+After the update, compare the full version in the installed package, the
+backend status and the start page with the planned release.
+
 For a Git-backed installation, inspect local changes and the incoming release
 before updating. Use a fast-forward when available; never overwrite local
 configuration with a hard reset. Deploy the matching backend, gateway and built
@@ -337,7 +342,7 @@ Fallbacks:
 Check:
 
 ```bash
-.venv/bin/square-harness --version        # prints: Square Harness 1.2.0
+.venv/bin/square-harness --version        # prints: Square Harness 1.2.1
 ```
 
 If this fails with `ModuleNotFoundError: mathagent`, run the harness as
