@@ -682,12 +682,13 @@ class ModeOrchestrator(Orchestrator):
         return [name for name in planned if name.lower().endswith(('.pdf', '.tex')) and name not in templates] or documents
 
     def _slides_others(self, documents):
-        """The other files of a routed talk: those of its task and of the turn that its design does not read. The
-        plan says which of them only give the form of the slides."""
+        """The other files of a routed talk: those of its task and of the turn that its design does not read and
+        that a worker reads (_worker_reads). The plan says which of them only give the form of the slides."""
         planned = self._slides_task_files()
         if planned is None:
             return super()._slides_others(documents)
-        others = [name for name in dict.fromkeys([*planned, *self.state['files']]) if name not in documents]
+        others = [name for name in dict.fromkeys([*planned, *self.state['files']])
+                  if name not in documents and self._worker_reads(name)]
         templates = set(self._slides_task_files('templates') or ())
         return others, [name for name in others if name in templates]
 

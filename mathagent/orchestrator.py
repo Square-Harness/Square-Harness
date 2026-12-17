@@ -2355,10 +2355,17 @@ class Orchestrator:
         their template."""
         return [f for f in files if isinstance(f, str) and self._beamer_file(f)]
 
+    @staticmethod
+    def _worker_reads(name):
+        """Whether a worker can be given this file: a Word or Excel file is read by the Assistant only
+        (_validate_delegate refuses it)."""
+        return source_suffix(name) not in OFFICE_SUFFIXES
+
     def _slides_others(self, documents):
         """The files of a request for slides beside the documents its design reads, and those of them that only
-        give the form of the slides."""
-        others = [f for f in self.state['files'] if f not in documents]
+        give the form of the slides. A file that no worker reads (_worker_reads) is left out: the write-up of the
+        slides gets every file of the turn that it can read."""
+        others = [f for f in self.state['files'] if f not in documents and self._worker_reads(f)]
         return others, self._beamer_templates(others)
 
     def _chosen_effort(self, mode):

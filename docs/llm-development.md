@@ -3131,7 +3131,10 @@ its call before routing sees no plan); no slide is written in that turn
 show the design and ask). The controller marks the delegate calls of a talk
 with the argument `talk`: `{'step': 'design', 'request': the user's words so
 far, 'files': the files the reading did not read}` on the reading,
-`{'step': 'write'}` on the write-up of its slides. `talk_step` reads that
+`{'step': 'write'}` on the write-up of its slides. Those other files are the
+ones a worker can read (`_worker_reads`): a Word or Excel file attached to the
+turn is left to the Assistant, since `_validate_delegate` refuses it to every
+worker. `talk_step` reads that
 mark, and nothing recognises a talk by the text of a request, so the brief can
 be edited freely (calls saved before the mark are still read by the opening
 and closing lines the brief had then, `_OLD_BRIEF_OPENING` and
