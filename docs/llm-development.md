@@ -4043,7 +4043,13 @@ skips pending proposals and submits ready batches using completed children
 and the same success test.
 
 `router.evidence_ready` checks the worker's result, including the review
-verdict for Proof. The run record keeps the verdict after its full result
+verdict for Proof. A write-up that ends as a draft (status `partial`) counts
+when its document compiled (the result's `compiled`): a typo check or a
+review that waits for it reads that document. It does not count while it asks
+its author whether to review the mathematics (`review_offer` is `offered`),
+and a write-up that delivered no document never does. Document, TikZ and
+Revise are unchanged: their `partial` does not say whether the file can be
+used. The run record keeps the verdict after its full result
 has been consumed. `gui.runs.failed_requirements` and
 `store._settle_scheduled` propagate a failed requirement through dependent
 tasks, including those waiting only for an intervening task to finish.

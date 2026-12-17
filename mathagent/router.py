@@ -109,10 +109,18 @@ WORKER_SUCCESS = ('complete', 'candidate_complete', 'reviewed', 'answered', 'lis
 
 
 def evidence_ready(mode, value):
-    """Whether a task produced a successful result for a strict dependency."""
+    """Whether a task produced a successful result for a strict dependency. A write-up that ends as a draft
+    (`partial`) has still delivered its document when it compiled: what waits for it (a typo check, a review) reads
+    that document, and the draft itself says what is left to settle. It has not while it asks its author whether to
+    review the mathematics: the user answers that question before anything else starts on the document."""
     if mode == 'prove':
         return bool(reviewed_proof(value))
-    return isinstance(value, dict) and not value.get('error') and value.get('status') in WORKER_SUCCESS
+    if not isinstance(value, dict) or value.get('error'):
+        return False
+    if (mode in ('writeup', 'summarize') and value.get('status') == 'partial' and value.get('compiled') is True
+            and value.get('review_offer') != 'offered'):
+        return True
+    return value.get('status') in WORKER_SUCCESS
 
 
 # The workers that write files: which one, and where what it writes comes from. One text for the routing step and

@@ -37,6 +37,10 @@
   waits for has ended. The design used to start first and the other work was left out of the plan. You still confirm
   the design before any slide is written; with frames you gave, the slides are written after that work, without a
   design.
+- Work that waits for a write-up (a typo check of the slides, a review of the note) now starts when the write-up
+  delivers a compiled draft with points to settle. It used to stay blocked on its card, because a draft did not count
+  as a result. It still waits when no document was produced, and while the write-up asks you whether to review the
+  mathematics.
 - Slides: work asked for on the finished slides ("make the slides, then check them for typos") now starts by itself
   once the slides are written, after you have confirmed the design. It was dropped: the Assistant could only say that
   it had not started. In the terminal, which has no scheduler, it is still left to you to ask for it.
