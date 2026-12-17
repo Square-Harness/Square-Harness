@@ -3769,12 +3769,24 @@ class Hub:
                 store.apply_runs(self.root, chat_id, [], live=self.runs.live_check, take=[event['id']])
         return None
 
-    def _hold_commit(self, chat_id, chain_id, error, *, taking=()):
-        # Only the failed write needs retrying. Keep later worker events behind it.
-        store.apply_runs(self.root, chat_id, [], live=self.runs.live_check, take=taking,
-                         chains={chain_id: {'status': 'interrupted', 'held': True}},
-                         items=[{'role': 'notice', 'chain': chain_id, 'time': store._now(),
-                                 'content': f'Could not save this step. Resume retries the save. {error}'}])
+    def _hold_commit(self, chat_id, chain_id, error, *, taking=(), retried=False):
+        # Only the failed write needs retrying. Keep later worker events behind it. A conversation at the storage
+        # bound of a document (store.ChatFull) fails the same way at every retry: its notice promises no retry and
+        # is not said again (`retried`).
+        full = isinstance(error, store.ChatFull)
+        notice = (f'Could not save this step. {error}' if full else
+                  f'Could not save this step. Resume retries the save. {error}')
+        items = [] if full and retried else [{'role': 'notice', 'chain': chain_id, 'time': store._now(),
+                                              'content': notice}]
+        hold = {'live': self.runs.live_check, 'take': taking,
+                'chains': {chain_id: {'status': 'interrupted', 'held': True}}}
+        try:
+            store.apply_runs(self.root, chat_id, [], items=items, **hold)
+        except store.ChatFull:
+            if not items:
+                raise
+            # The file has no room left for the notice itself: the hold is saved without it.
+            store.apply_runs(self.root, chat_id, [], items=[], **hold)
         self.bus.publish('chat_saved', chat=chat_id)
 
     def _retry_commit(self, chat_id, chain_id, events):
@@ -3790,7 +3802,7 @@ class Hub:
                 store.commit_step(self.root, chat_id, state, pending['calls'], pending['notices'], taking=resumes,
                                   expire_before=pending['expire_before'], live=self.runs.live_check)
             except (OSError, ValueError) as exc:
-                self._hold_commit(chat_id, chain_id, exc, taking=resumes)
+                self._hold_commit(chat_id, chain_id, exc, taking=resumes, retried=True)
                 return
         self.bus.publish('chat_saved', chat=chat_id)
         # A new worker event might still be at the head. It belongs to the next step.
@@ -4219,10 +4231,13 @@ class Hub:
                 current = admission_chat()
             # Another chain or the chat itself may have moved on. Use the notebook saved with
             # this chain, or with its queued message before the first step has checkpointed.
+            queued = chat['transcript'][user_at] if not resume and chain_id and user_at < len(chat['transcript']) else {}
             if resume:
                 project_snapshot = copy.deepcopy(saved.get('project_snapshot'))
-            elif chain_id and user_at < len(chat['transcript']) and 'project_snapshot' in chat['transcript'][user_at]:
-                project_snapshot = copy.deepcopy(chat['transcript'][user_at]['project_snapshot'])
+            elif 'project_snapshot' in queued and (queued['project_snapshot'] is None or 'notes' in queued['project_snapshot']):
+                # The message's own copy, which keeps the notebook's text until this first step
+                # (store._release_notebooks).
+                project_snapshot = copy.deepcopy(queued['project_snapshot'])
             else:
                 project_snapshot = projects.snapshot(self.root, current.get('project_id'))
             self._cancel_review(chat_id)

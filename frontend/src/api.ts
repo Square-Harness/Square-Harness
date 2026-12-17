@@ -1023,6 +1023,18 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   return data as T
 }
 
+/** A GET answered with its data and the number of characters of the response: what a kept copy of it weighs. */
+async function getSized<T>(path: string): Promise<{ data: T; chars: number }> {
+  const response = await apiFetch(path, { method: 'GET', headers: {} })
+  const text = await response.text().catch(() => '')
+  let data: any = {}
+  try { data = JSON.parse(text) } catch { data = {} }
+  if (!response.ok) {
+    throw new ApiError(response.status, (data && data.error) || response.statusText, data && typeof data === 'object' ? data : null)
+  }
+  return { data: data as T, chars: text.length }
+}
+
 /** The findings record is large and mostly unchanged between two events: an unchanged revision answers 304. */
 const indexPages = new Map<string, ResearchIndex>()
 async function indexPage(path: string): Promise<ResearchIndex> {
@@ -1277,7 +1289,8 @@ export const api = {
   projectFiles: (id: string) => get<{ files: ProjectFile[]; truncated?: boolean }>(`/api/projects/${id}/files`),
   /** Deletes the project with its conversations (`kept`: those that could not be deleted, moved to no project). */
   deleteProject: (id: string) => request<{ ok: boolean; deleted: number; kept: number }>('DELETE', `/api/projects/${id}`),
-  chat: (id: string) => get<Chat>(`/api/chats/${id}`).then((chat) => ({ ...chat, title: chatTitle(chat.title) })),
+  /** A conversation, with the size of the response it was read from (chatAhead.ts bounds its copies by it). */
+  chat: (id: string) => getSized<Chat>(`/api/chats/${id}`).then(({ data, chars }) => ({ chat: { ...data, title: chatTitle(data.title) }, chars })),
   chatTitle: (id: string, title: string) => post<Chat>(`/api/chats/${id}/title`, { title }),
   chatProject: (id: string, project_id: string | null) => post<Chat>(`/api/chats/${id}/project`, { project_id }),
   deleteChat: (id: string) => request<{ deleted: string }>('DELETE', `/api/chats/${id}`),

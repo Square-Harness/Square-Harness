@@ -1294,7 +1294,13 @@ it, and what you change in it.
    keeps your message, and **Resume** answers it. When the model provider
    pauses a job (busy, rate limit), a line or the Assistant says so, and
    **Resume** continues it. A job whose progress cannot be saved (a full
-   disk) pauses the same way before its next model call. After a restart, work that was running comes
+   disk) pauses the same way before its next model call. Once a conversation
+   reaches 16 MiB, the interface refuses new messages, card starts and reviews
+   before calling the model. Your draft stays in the box so you can copy it
+   into a new chat. Work already in progress can still be saved up to the
+   64 MiB file limit. If a reply would exceed that limit, it may not appear
+   in the conversation even after you click **Resume**.
+   After a restart, work that was running comes
    back paused and nothing starts until **Resume**; work begun on another
    model endpoint waits, with a line (or, for a job, its card) saying why, until
    you resume it there. This includes a message still waiting for its first reply.

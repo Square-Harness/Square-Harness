@@ -9,8 +9,9 @@ conversation's controls (Pause all, Resume all, Stop all) read it. Only ``transi
 ``reason``, ``error`` and ``stop_requested``; the store functions call it under the chat lock.
 
 A step's delegated run keeps its worker's child in ``checkpoint`` while it is open (the chain keeps a stub, 2.4 of
-the stage-2 specification) and what it needs from its chain in ``frozen``; both leave the record when the chain
-records the run. ``summary`` never shows them. An investigation's workers keep their child in its state.
+the stage-2 specification) and what it needs from its chain in ``frozen``. The checkpoint leaves the record when the
+chain records the run; ``frozen`` leaves it when the run has ended, except ``ENDED_FROZEN``. ``summary`` never shows
+them. An investigation's workers keep their child in its state.
 """
 import collections
 import copy
@@ -32,6 +33,9 @@ STATES = ('proposed', 'scheduled', 'waiting', 'running', 'pausing', 'paused', 'f
 FINAL = ('finished', 'failed', 'stopped', 'cancelled')
 ACTIVE = ('waiting', 'running', 'pausing')          # what a process carries
 PLANNED = ('proposed', 'scheduled')                 # not started (stage 3): a proposal, or work scheduled after runs
+# What an ended run keeps of ``frozen``: its destination, which still decides who may read its result
+# (Hub._endpoint_refusal). The rest served to run or resume the worker, which a final state rules out.
+ENDED_FROZEN = ('transport',)
 # `after_turn` and `set_aside` are only read (records saved before stage 2): nothing writes them any more.
 # Planned records: `after` (waits for the runs in `after`), `due` (they have ended, or Run now: a step must start it),
 # `predecessor_stopped` (one of them was stopped or cancelled by itself: it waits for the user), `proof_not_accepted`
@@ -602,6 +606,7 @@ class RunHandle:
         self.killed = False
         self.reason = 'user'                      # reason of the pause in progress
         self.save_error = None                    # why its checkpoint could not be saved (RunContext.failed)
+        self.save_full = False                    # ... because the conversation is at its storage bound
         self.job_id = None
         self.final_card = {}                      # card fields run_worker asked for at its end
         self.done = threading.Event()
@@ -707,7 +712,9 @@ class RunContext:
         handle = self.handle
         if handle.cancel.is_set():
             return
-        handle.save_error = getattr(exc, 'strerror', None) or type(exc).__name__
+        from . import store
+        handle.save_full = isinstance(exc, store.ChatFull)
+        handle.save_error = str(exc) if handle.save_full else getattr(exc, 'strerror', None) or type(exc).__name__
         handle.cancel.set()
 
 
@@ -1244,10 +1251,12 @@ class RunExecutor:
                 handle.outcome = ('interrupt', None)
                 if handle.save_error and not handle.killed:
                     # Stopped because its checkpoint could not be saved (RunContext.failed): paused, with the reason.
+                    # A conversation at its storage bound fails the same way at each save: no promise of a resume.
                     self._end(chat_id, run_id, 'pause_by_itself', card=dict(handle.final_card) or None, error={
-                        'code': 'save_failed', 'retryable': True,
+                        'code': 'save_failed', 'retryable': not handle.save_full,
                         'message': f'Its progress could not be saved ({handle.save_error}), so it paused before its '
-                                   'next model call. Resume continues it from its last saved step.'})
+                                   'next model call.' + ('' if handle.save_full else
+                                                         ' Resume continues it from its last saved step.')})
                 else:
                     self._end(chat_id, run_id, 'interrupted', card=dict(handle.final_card) or None,
                               reason=handle.reason if handle.cancel.is_set() else 'interrupted')

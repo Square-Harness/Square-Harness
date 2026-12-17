@@ -1119,6 +1119,23 @@ def _installed(package):
         return True
 
 
+_COMPILER_PIECE = 1 << 20  # characters read at a time from a file the compiler wrote: a buffer, not a limit on it
+
+
+def _compiler_text(path):
+    """The text of a file the compiler wrote, piece by piece, as (previous piece, piece, whether it is the last): a
+    pattern is looked for in both together, so that it is found wherever the pieces are cut. TeX sets no bound on
+    its log: a looping document writes gigabytes, which must never be read into memory at once."""
+    if not path.exists():
+        return
+    with open(path, encoding='utf-8', errors='replace') as stream:
+        previous, piece = '', stream.read(_COMPILER_PIECE)
+        while piece:
+            following = stream.read(_COMPILER_PIECE)
+            yield previous, piece, not following
+            previous, piece = piece, following
+
+
 def compile_latex(tex, files=(), timeout=60, assets=(), cancel=None, synctex=False):
     """Compile with latexmk in a scratch folder: no shell escape, paranoid file access.
 
@@ -1139,38 +1156,47 @@ def compile_latex(tex, files=(), timeout=60, assets=(), cancel=None, synctex=Fal
         command = [exe, '-norc', '-pdf', '-interaction=nonstopmode', '-halt-on-error', '-file-line-error',
                    '-no-shell-escape', *(['-synctex=1'] if synctex else []), 'document.tex']
         timed_out = False
-        with tempfile.TemporaryFile() as output:
-            process = subprocess.Popen(command, cwd=folder, env=env, stdout=output, stderr=subprocess.STDOUT,
-                                       stdin=subprocess.DEVNULL, start_new_session=True)
-            try:
-                deadline = time.monotonic() + max(0.1, timeout)
-                while process.poll() is None:
-                    if cancel is not None and cancel.is_set():
-                        raise KeyboardInterrupt
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        timed_out = True
-                        break
-                    try:
-                        process.wait(timeout=min(0.1, remaining))
-                    except subprocess.TimeoutExpired:
-                        pass
-            finally:
+        # What the compiler prints is also in document.log, which is read below: it goes nowhere else.
+        process = subprocess.Popen(command, cwd=folder, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT,
+                                   stdin=subprocess.DEVNULL, start_new_session=True)
+        try:
+            deadline = time.monotonic() + max(0.1, timeout)
+            while process.poll() is None:
+                if cancel is not None and cancel.is_set():
+                    raise KeyboardInterrupt
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    timed_out = True
+                    break
                 try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
+                    process.wait(timeout=min(0.1, remaining))
+                except subprocess.TimeoutExpired:
                     pass
-                process.wait()
+        finally:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
         log_path, pdf_path = Path(folder, 'document.log'), Path(folder, 'document.pdf')
-        aux_path = Path(folder, 'document.aux')
-        aux = aux_path.read_text(encoding='utf-8', errors='replace') if aux_path.exists() else ''
-        # The page of each label (\newlabel{key}{{number}{page}...}): how long each section runs.
-        pages = {m.group(1): int(m.group(2)) for m in re.finditer(r'\\newlabel\{([^{}]*)\}\{\{[^{}]*\}\{(\d+)\}', aux)}
-        log = log_path.read_text(encoding='utf-8', errors='replace') if log_path.exists() else ''
-        # Packages are listed at the start of the log, which is cut to its end below.
-        hyperref = bool(re.search(r'[/(]hyperref\.sty\b', log))
-        written = re.search(r'Output written on document\.pdf \((\d+) pages?', log)
-        log = log[-60000:]
+        # The page of each label (\newlabel{key}{{number}{page}...}): how long each section runs. The first 500
+        # labels are returned, each with the page of its last definition.
+        pages = {}
+        for previous, piece, _ in _compiler_text(Path(folder, 'document.aux')):
+            for m in re.finditer(r'\\newlabel\{([^{}]*)\}\{\{[^{}]*\}\{(\d+)\}', previous + piece):
+                if m.group(1) in pages or len(pages) < 500:
+                    pages[m.group(1)] = int(m.group(2))
+        # Packages are listed at the start of the log, of which only the end is kept.
+        hyperref, page_count, log = False, None, ''
+        for previous, piece, last in _compiler_text(log_path):
+            window = previous + piece
+            # A match that ends with the window may go on in the next piece, where it is looked at again.
+            hyperref = hyperref or any(m.end() < len(window) or last
+                                       for m in re.finditer(r'[/(]hyperref\.sty\b', window))
+            if page_count is None:
+                written = re.search(r'Output written on document\.pdf \((\d+) pages?', window)
+                page_count = int(written.group(1)) if written else None
+            log = (log + piece)[-60000:]
         pdf = (pdf_path.read_bytes() if process.returncode == 0 and not timed_out and pdf_path.exists()
                and pdf_path.stat().st_size < 20_000_000 else None)
         sync_path = Path(folder, 'document.synctex.gz')
@@ -1195,7 +1221,7 @@ def compile_latex(tex, files=(), timeout=60, assets=(), cancel=None, synctex=Fal
         errors = [{'file': None, 'line': None, 'message': 'LaTeX produced no PDF; see the log'}]
     return {'available': True, 'ok': pdf is not None, 'errors': errors[:20], 'log': log, 'pdf': pdf,
             'references': reference_diagnostics(log) if pdf else {}, 'hyperref': hyperref,
-            'pages': dict(list(pages.items())[:500]), 'page_count': int(written.group(1)) if written else None,
+            'pages': pages, 'page_count': page_count,
             **({'synctex': sync, 'input_digests': inputs if sync else {}} if synctex else {})}
 
 
