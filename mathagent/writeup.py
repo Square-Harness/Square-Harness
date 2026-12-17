@@ -3754,7 +3754,7 @@ class WriteupRunner(ResearchRunner):
                   'reader_check': READER_SYSTEM, 'judge': JUDGE_SYSTEM, 'confirm': CONFIRM_SYSTEM,
                   'resolve_refs': RESOLVE_SYSTEM, 'skeleton': SKELETON_SYSTEM, 'abstract_check': ABSTRACT_CHECK_SYSTEM,
                   'rewrite_section': REWRITE_SYSTEM, 'judge_section': JUDGE_SECTION_SYSTEM, 'intro_parts': INTRO_PARTS_SYSTEM,
-                  'notation': NOTATION_SYSTEM, 'look': LOOK_SYSTEM}
+                  'notation': NOTATION_SYSTEM, 'look': poster.LOOK_SYSTEM if self._poster() else LOOK_SYSTEM}
         if role in checks:
             return self.POLICY + '\n' + checks[role]
         return super()._system(role)
@@ -6136,7 +6136,7 @@ class WriteupRunner(ResearchRunner):
         body = poster.bound_pictures(poster.strip_layout(body))
         text = _digest(body)
         if fitted.get('text') != text:
-            fitted.update(text=text, counts=None, trials=[], dealt=[], over=0, under=0)
+            fitted.update(text=text, counts=None, trials=[], dealt=[], over=0, under=0, short=0)
         laid, counts = poster.arrange(body, page['columns'], gap=poster.block_gap(page), counts=fitted.get('counts'))
         fitted.update(counts=counts, columns=page['columns'], scale=fitted.get('scale', 1.0))
         return laid
@@ -6160,7 +6160,7 @@ class WriteupRunner(ResearchRunner):
         action, value = poster.fit(measured, counts, scale, page['columns'], poster.block_gap(page),
                                    fitted.get('trials') or (), fitted.get('dealt') or ())
         fitted.update(pages=measured['pages'], fill=[round(used / available, 3) if available > 0 else 0 for used, available in measured['columns']],
-                      heights=measured['blocks'], over=0, under=0, compiled=self.state['body'])
+                      heights=measured['blocks'], over=0, under=0, short=0, compiled=self.state['body'])
         if action == 'columns':
             fitted.update(counts=value, dealt=(fitted.get('dealt') or []) + [list(counts)], trials=[])
             self.emit('notice', 'Balancing the columns of the poster')
@@ -6170,13 +6170,15 @@ class WriteupRunner(ResearchRunner):
             self.emit('notice', f'Setting the type of the poster {"smaller" if value < scale else "larger"} to fill its page')
             fitted['scale'] = round(value, 4)
             return True
-        short = [used for used, available in measured['columns'] if available > 0 and used < available * poster.FILL_LOW]
+        short = [used / available for used, available in measured['columns'] if available > 0 and used < available * poster.FILL_LOW]
         if (action == 'over' or short) and self._poster_balance(measured, counts, action == 'over'):
             return True
         if action == 'over':
             fitted['over'] = round(value, 3)
         elif action == 'under':
             fitted['under'] = round(value, 3)
+        elif short:
+            fitted['short'] = round(1 - min(short), 3)  # the tallest column is full, this one is not
         return False
 
     def _poster_balance(self, measured, counts, over):
@@ -6238,6 +6240,7 @@ class WriteupRunner(ResearchRunner):
                                 thinking_budget=min(self.THINK_TOKENS, cap // 2), top_p=self.WRITING_TOP_P,
                                 trailer='Output the blocks now.')
         except ResearchBudget:
+            rounds.pop()  # the call did not run: with more budget, the same page is rewritten
             return False
         finally:
             self._repairing = False
@@ -6258,7 +6261,9 @@ class WriteupRunner(ResearchRunner):
         """Look at the compiled poster. Its page is rendered whole and in four enlarged quarters; one call lists
         the blocks with a defect of layout (poster.LOOK_DEFECTS), by their headings, and where it is; each such block
         is rewritten by a call that sees the page, and the document is assembled, compiled and fitted again. At most
-        LOOK_ROUNDS looks: the last one changes nothing and records what is left (gate G7)."""
+        LOOK_ROUNDS looks: the last one changes nothing and records what is left (gate G7). A look that gives no
+        usable answer is not counted as one, and blocks rewritten after a look are 'pending' until a look has seen
+        them (gate G7)."""
         from . import images, pdf_figures
         look = self.state.setdefault('look', {'rounds': 0, 'seen': None, 'fixed': [], 'left': []})
         body, pdf = self.state['body'], self.directory / 'artifacts' / 'compiled.pdf'
@@ -6274,12 +6279,9 @@ class WriteupRunner(ResearchRunner):
         if not all(views):
             self.state['phase'] = 'check'
             return
-        look['rounds'] += 1
-        look['seen'] = _digest(body)
-        final = look['rounds'] >= LOOK_ROUNDS
-        self.emit('notice', 'Looking at the compiled poster' + (' once more' if look['rounds'] > 1 else ''))
+        self.emit('notice', 'Looking at the compiled poster' + (' once more' if look['rounds'] else ''))
         named = poster.headings(body)
-        found = []
+        found, looked = [], False
         try:
             refs = [images.snapshot_bytes(self.agent.workspace.root, f'poster-{name}.png', png)
                     for name, png in zip(('page', 'top-left', 'top-right', 'bottom-left', 'bottom-right'), views)]
@@ -6287,9 +6289,10 @@ class WriteupRunner(ResearchRunner):
                            'order:\n' + '\n'.join(f'{number}. {heading}' for number, (heading, *_) in enumerate(named, 1)))
             result = self._seen(refs, 'look', instruction, cap=4096, format_schema=POSTER_LOOK_SCHEMA, think=False,
                                 minimum_output=512, trailer='Answer with the JSON object only.')
-            reply = json_loads(result['text']) if result['complete'] else {}
+            reply = json_loads(result['text']) if result['complete'] else None
+            looked = isinstance(reply, dict)
             reported = {}
-            for item in (reply.get('blocks') or []) if isinstance(reply, dict) else []:
+            for item in (reply.get('blocks') or []) if looked else []:
                 defects = [d for d in item.get('defects') or [] if d in poster.LOOK_DEFECTS]
                 number = item.get('block')
                 if not defects or isinstance(number, bool) or not isinstance(number, int) or not 1 <= number <= len(named):
@@ -6299,7 +6302,13 @@ class WriteupRunner(ResearchRunner):
                 entry['where'].append(' '.join(str(item.get('where') or '').split())[:400])
             found = [dict(entry, where='; '.join(w for w in entry['where'] if w)) for _, entry in sorted(reported.items())]
         except (ResearchBudget, ValueError, OSError):
-            refs = []  # what was seen so far is used; a look that cannot run changes nothing
+            looked = False
+        if not looked:
+            self.state['phase'] = 'check'  # a look that could not run changes nothing, and reports nothing as seen
+            return
+        look['rounds'] += 1
+        look.update(seen=_digest(body), pending=False)
+        final = look['rounds'] >= LOOK_ROUNDS
         look['left'] = found if final else []
         if final or not found:
             self.state['phase'] = 'check'
@@ -6319,12 +6328,12 @@ class WriteupRunner(ResearchRunner):
             self._rewritten(block)
             where = '; '.join(item['where'] for item in items if item['where'])
             instruction = (poster.REWRITE % {
-                'attached': ' (attached: the whole page, then the quarter that holds the block)' if refs else '',
+                'attached': ' (the whole page is attached)',
                 'defects': ', '.join(defects), 'where': f' ({where})' if where else '',
                 'advice': ' '.join(f'For "{d}": {poster.LOOK_ADVICE[d]}.' for d in defects)}
                 + '\n\n' + self._notation() + '\n\nBLOCK:\n' + block)
             try:
-                fixed = self._block_call(instruction, block, refs[0] if refs else None, environment)
+                fixed = self._block_call(instruction, block, refs[0], environment)
             except (ResearchBudget, ValueError, OSError):
                 break
             if fixed:
@@ -6335,6 +6344,10 @@ class WriteupRunner(ResearchRunner):
             look['left'] = found
             self.state['phase'] = 'check'
             return
+        look['pending'] = True  # until a look has seen the page with these blocks
+        # The page changed by another hand than the fit's: what its rewrites measured no longer describes it.
+        for key in ('balanced', 'asked'):
+            self.state['poster'].pop(key, None)
         self.state['body'] = body
         self.state['phase'] = 'assemble'
 
@@ -7470,7 +7483,8 @@ class WriteupRunner(ResearchRunner):
                  + ('; ...' if len(held) > 3 else ''))
         look = s.get('look') or {}
         if look.get('pending'):
-            fail('G7', 'the layout changes could not be fully checked on the recompiled slides')
+            fail('G7', 'the layout changes could not be fully checked on the recompiled '
+                 + ('poster' if self._poster() else 'slides'))
         left = look.get('left') or []
         fitted = s.get('poster') or {}
         if self._poster():
@@ -7481,6 +7495,8 @@ class WriteupRunner(ResearchRunner):
                      'readable type: its columns run off the bottom')
             if fitted.get('under'):
                 fail('G7', f'about {round(100 * fitted["under"])}% of the columns of the poster stays empty at the largest type')
+            if fitted.get('short'):
+                fail('G7', f'a column of the poster stays about {round(100 * fitted["short"])}% empty beside a full one')
             if left:
                 fail('G7', f'{len(left)} block{"s still show" if len(left) > 1 else " still shows"} a defect of layout, seen on '
                      'the rendered poster: ' + '; '.join(f'{d["block"]} ({", ".join(d["defects"])})' for d in left[:6]))
@@ -7599,9 +7615,12 @@ class WriteupRunner(ResearchRunner):
             fit += f' It still holds about {round(100 * fitted["over"])}% more than fits: shorten it.'
         if fitted.get('under'):
             fit += f' About {round(100 * fitted["under"])}% of its columns stays empty at the largest type.'
+        if fitted.get('short'):
+            fit += f' One column stays about {round(100 * fitted["short"])}% empty beside a full one.'
         if look.get('rounds'):
             fixed, left = len(look.get('fixed') or []), len(look.get('left') or [])
-            seen = f' The compiled page was looked at for its layout: {fixed} block{"s" if fixed != 1 else ""} repaired, {left} still with a defect.'
+            seen = (f' The compiled page was looked at for its layout: {fixed} block{"s" if fixed != 1 else ""} repaired, '
+                    f'{left} still with a defect.' + (' The repaired blocks were not looked at again.' if look.get('pending') else ''))
         else:
             seen = ' The compiled page was not looked at.'
         return fit + seen + ' Its mathematical content was not reviewed.'

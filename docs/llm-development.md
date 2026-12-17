@@ -1416,7 +1416,13 @@ The source of truth for the machine-readable version is
     delivered poster or deck had no file for Revise, and a request to change
     it started a whole new write-up. `save_writeup` does nothing for a job
     that writes into the folder itself (`deliver='folder'`: the form, the
-    terminal), that no conversation owns, or whose export has not run. For a
+    terminal) or whose document is not a delivered one as it stands
+    (`phase` is not `done`, or its export has not run): a job paused or
+    stopped while it makes a new version holds an unfinished text, and the
+    copy of the version it delivered stays. A copy that cannot be made is
+    reported (`{'error'}`: to the Assistant in the worker's result, in the
+    job's log otherwise, `_saved_notice`), never raised into a job that
+    succeeded. For a
     write-up delivered before this (no copy yet), the viewer still makes the
     copy when the reader saves an edit, compiles or quotes a passage:
     `toFolder` calls
@@ -1427,13 +1433,19 @@ The source of truth for the machine-readable version is
     made with `writeup.create_new` (never replaces a name); a write-up whose
     bundle holds other files (`Hub._writeup_assets`: figures, class and style
     files, a bibliography) goes with them into a new folder of its name, so
-    that it compiles there. The edit is saved over the copy with
+    that it compiles there. Of the figures the job cut out of a PDF (its
+    state's `pdf_figures` and rendered pages), only those the LaTeX includes
+    are copied; every other file of the bundle is. The edit is saved over the copy with
     `store.save_text`, after the copy: the version kept for the conversation
     (`kind: 'create'`, `origin: 'writeup'`) is the write-up's own text, so
     `Versions.listing`, `file_changes` and Revise see the edit as the user's
     change. The PDF is built there through `texsync.compile_source` (so the
-    viewer owns it). `.mathagent/writeup-copies.json` records one copy per job
-    (`source_sha`, `copy_sha`; an older entry is a bare path). `outdated` is
+    viewer owns it). When that build fails, the job's own PDF stands beside
+    the source: created beside a new copy, and put in place of the PDF of the
+    earlier version beside a replaced one (only the PDF recorded as put
+    there, `pdf_sha`; never one the user put in its place).
+    `.mathagent/writeup-copies.json` records one copy per job
+    (`source_sha`, `copy_sha`, `pdf_sha`; an older entry is a bare path). `outdated` is
     the job's document differing from `source_sha`; `update` then replaces the
     copy with `revisions.replace_file` when it still has `copy_sha`, and
     writes a new file otherwise. `GET` on the same path tells the card and the
@@ -3277,15 +3289,21 @@ again in one call
 (`_poster_balance`, `poster.BALANCE`): it may shorten or complete a block,
 move a statement, split, merge or drop blocks. Such rounds have no fixed
 count: another one runs while the round before reduced what is wrong with the
-page by a tenth at least (`poster.PROGRESS`). A column filled to `SPREAD_LOW`
+page by a tenth at least (`poster.PROGRESS`); a rewrite that the budget
+stopped before its call is not a round, and blocks rewritten by the look start
+the count again. A column filled to `SPREAD_LOW`
 at least is spread to the foot of the page. A rewrite of blocks, here or in
 the look, that breaks a poster that compiled is undone: the compile step puts
 back the text that compiled (`poster['compiled']`) and spends no repair call.
 The `look` phase
 shows the model the page and its four quarters (`_look_poster`); an area left
-white inside a block (a small picture in a wide place) is one of its defects. What is left
-(more than one page, an overflow, a page largely empty, a block with a defect)
-fails gate G7. A poster is not offered the paper review (`_review_held`).
+white inside a block (a small picture in a wide place) is one of its defects.
+Its system prompt is `poster.LOOK_SYSTEM`. A look that gives no usable answer
+(no budget, an unfinished or unreadable reply) is not counted, and blocks
+rewritten after a look are `look['pending']` until a look has seen them. What is left
+(more than one page, an overflow, a page largely empty, a column partly empty
+beside a full one (`poster['short']`), a block with a defect, rewritten blocks
+that no look saw) fails gate G7. A poster is not offered the paper review (`_review_held`).
 In the Assistant, a poster about a PDF or `.tex` document takes the two steps
 of slides, by the same code, and has the same place in a plan: the routing
 step marks its write-up task `"poster": true` (and `"design_given": true`
@@ -3320,8 +3338,10 @@ write-up, not by the writer. Before the batch of the write-up runs,
 `ModeOrchestrator._plan_pending` extends) asks the model once to list every
 picture of the design (`_list_drawings`, `DRAWINGS_LISTED`: its `source`,
 where it goes, what it shows and its `context`, the point and text of its frame
-or block and what the design says of the objects drawn; its output allowance is
-the design's own length). The worker's request joins what it shows, its
+or block and what the design says of the objects drawn; it is also given the
+write-up's request, which ends with the user's answer to the design, so that
+an answer that drops, replaces or adds a picture changes the list; its output
+allowance is the length of what it is given). The worker's request joins what it shows, its
 context and its place: the worker draws from these words, so the plan's brief
 (`SLIDES_BRIEF`, `POSTER_BRIEF`) asks for each drawing what each drawn thing
 is, as the document's object, and the property the picture must show, before
@@ -3345,8 +3365,10 @@ usual (its result tells the Assistant not to describe it). The writer is told
 the drawings (`writeup.planned_drawings`) and writes `\drawing{d1}` where one
 goes (`\posterdrawing{\drawing{d1}}` on a poster). The first assembly waits
 for them (`WriteupRunner._paste_drawings`, through `receive_drawings`, which
-the worker sets to `_ChatWorkerHost.drawings`: the drawings' runs, found by
-their child, until each has ended; pause or stop interrupts the wait), then
+the worker sets to `_ChatWorkerHost.drawings` and `Hub.resume_research`, for
+a job resumed from its page, to the same `Hub.drawings` on the job's
+conversation: the drawings' runs, found by their child, until each has ended;
+pause or stop interrupts the wait), then
 pastes the body of each drawing's saved file (`tikz.picture`, from its
 revision record) in place of its `\drawing{id}`, once, in the state's body.
 A drawing that was not made, or that does not compile (its revision record
