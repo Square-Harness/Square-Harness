@@ -17,15 +17,21 @@ request’s price caps when it must estimate a charge.
 
 Each hosted profile supplies its own `default_model`. OpenRouter uses DeepSeek
 V4.1 Flash 1214. `MODEL_CHOICES` defines new selections. `SUPPORTED_MODELS`
-also includes 1017 for saved work, with its original wire ID, ordered route
-and price caps. The shared DS4 budget profile keeps its existing identifier.
+also includes DeepSeek 1017 and Mistral Large 4 for saved work, with their
+original wire IDs, ordered routes and price caps. The shared DS4 budget
+profile keeps its existing identifier.
 
 For 1214, OpenRouter chooses among Relace FP4, Inferact vLLM (precision
-unreported), Cohere FP8 and Morph FP8. The caps are $0.10 per million input
+unreported) and Cohere FP8. The caps are $0.10 per million input
 tokens and $0.50 per million output tokens. Use `only` without `order` or
 `sort` by default. An explicit `SH_OPENROUTER_PROVIDERS` sets the order.
-On a repetition retry the transport moves the repeating provider to the
-end of the eligible list for that request.
+The earlier four-provider automatic policy including Morph FP8 is recognized
+only for an exact match on a paused Proof without a DeepSeek override.
+
+Mistral 5 Flash uses only `mistral/zdr` and supports images, a 1,048,576-token
+context and up to 262,144 output tokens including reasoning. The caps of $0.21
+and $0.60 per million input and output tokens use the regular rates. OpenRouter
+reports the discounted cost when the launch discount applies.
 
 For Kimi, send the eligible endpoints in `only` and omit `order` and `sort`.
 OpenRouter chooses among endpoints that support the request and meet the
@@ -52,8 +58,8 @@ A model that cannot turn reasoning off receives its lowest level for a
 non-reasoning call, and reasons inside that call's cap. Such a call is a
 reasoning call: `OpenRouter._payload` gives it the model's own output cap, as
 for every other reasoning call, so a caller sizes a cap for its answer only
-and never for one model. Measured on the three such models of the picker, this
-reasoning takes 35 to 3,243 tokens whatever the cap, and a cap of 1,024 cut
+and never for one model. On Large 4, Ergo and Kimi, this reasoning took
+35 to 3,243 tokens across the caps tested, and a cap of 1,024 cut
 half of the answers. `call_policy.wire_output_cap` computes the total including
 reasoning. `BudgetClient` reserves this total under the pool lock, limited by
 the context, worker and tree balances. A nested review enforces its own
@@ -96,8 +102,12 @@ Before a model is added to the picker, and after a change to routing, limits
 or the transport, run `scripts/test-models-live.py`. It sends the same short
 scenarios to every model of the picker on a real server and prints one row
 per model and scenario.
-Amazon Ergo's Bedrock endpoints accept no sampling field, so none is sent and
-a launch `--seed` has no effect on that model.
+
+Set `provider_sampling=True` for endpoints that control their own sampling.
+Amazon Ergo's Bedrock endpoints reject sampling fields. Mistral 5 Flash sets
+`top_p` from its reasoning effort and rejects the client default of 0.95.
+Both receive `reasoning.effort` without client sampling fields, so a launch
+`--seed` has no effect on either model.
 
 ## Worker limits
 
@@ -105,13 +115,14 @@ An explicit `sanity.max_runs: null` allows unlimited automatic Python runs.
 The policy loader distinguishes an omitted field so existing ordinary chat
 installs keep the default of three. Retain numeric limits stored by saved jobs.
 
-Confirmed repetition carries the actual OpenRouter upstream on the generation
-exception. Only an existing recovery dispatch may attach that provider to its
-internal request. For that retry alone the serializer orders the allowed
-endpoints with the repeating provider last, even for an automatic route.
-It retains the fallback, required parameters, privacy, quantization and price filters. Proof stores
-the provider with the failed call so restarting from the checkpoint recovers
-the same routing decision. Ordinary requests use the original configuration.
+Only existing recovery paths can reorder providers. After output starts,
+an authorized replay records the identified upstream in the logical call's
+`_GenerationWindow`. Repetition also carries the provider on the exception so
+a worker can retry in a fresh window. Proof saves that provider with the
+failed call. Untried providers come first in configured order and the latest
+failure comes last. All original fallbacks, required parameters, privacy,
+quantization and price filters remain in force. Unknown providers cannot
+select a route. Ordinary requests use the original configuration.
 
 The CLI, Agent and benchmark use `model_limits.DEFAULT_TEMPERATURE` (1.0).
 Build model requests with the agent's configured temperature and pass it to nested
@@ -216,13 +227,24 @@ simpler or equally simple, explicit about what it guarantees, and consistent
 with its surroundings. When a feature would make the code hard to reason about,
 propose a simpler version first.
 
-Version 1.2.0. At each release, also update `frontend/src/whatsNew.ts`: what is
-new in that version (major.minor), at most three items, shown under the skills on
-the start page; a version without an entry shows only its number, and an item's
-link may open a part of the interface but never call a skill.
-The source of truth for the machine-readable version is
-`mathagent/__init__.py` (`__version__`). `frontend/package.json` and
-`CITATION.cff` carry the same number.
+### Release version
+
+The current release is 1.2.1. Before deploying a new application revision,
+compare it with the last version shipped. Give each new live release a
+distinct version. Increment the patch number for fixes alone (1.2.1 to
+1.2.2). For new features, increment the minor number and reset the patch
+number (1.2.1 to 1.3.0). Retrying the same release keeps its version.
+
+Set `__version__` in `mathagent/__init__.py`. Match it in the frontend package
+and lockfile, the software `version` in `CITATION.cff`, the README and the
+guides. Keep the citation format field `cff-version` unchanged. Move the
+unreleased changes under a dated heading in `CHANGELOG.md` and leave an
+empty Unreleased section for the next change.
+
+In `frontend/src/whatsNew.ts`, key up to three highlights by the full version.
+The start page shows only the version number if it has no entry. A link may
+open part of the interface but must never call a skill. Rebuild the bundled
+interface and verify the version in the wheel, CLI, status API and start page.
 
 ## Rules
 
@@ -1065,7 +1087,11 @@ The source of truth for the machine-readable version is
   (`texcheck.plain_error`). Folder delivery creates each output with
   `writeup.create_new` (link of a complete file; never replaces a name). Cancellation stops the compiler process group.
   latexmk runs with `-norc`: a user's latexmkrc must not move `document.log`,
-  which the repair call and the reference checks read.
+  which the repair call and the reference checks read. TeX sets no bound on
+  its log (a looping document wrote 40 MB a second): `compile_latex` sends the
+  compiler's own output nowhere and reads `document.log` and `document.aux` in
+  pieces (`writeup._compiler_text`), keeping the log's last 60,000 characters.
+  Never read the compiler's log or its `.aux` file into memory at once.
 - **Write-up review.** Modelled on Proof: candidates and reviews are kept
   (`state['candidates']`, `state['reviews']`, keyed by the body's digest), the
   controller derives readiness from issue severities and never uses a model
@@ -1630,8 +1656,15 @@ holds them, which would otherwise start a nested workspace.
 title, user and Assistant messages, reviews and route requests, case- and
 accent-insensitively (`store.search_fold`), and adds `match`, an excerpt ('' for
 a title match). The GUI caches one view per file and use, including the folded
-transcript for search. Reading a new file version invalidates all its old
-views. A request stops folding new transcripts after `SEARCH_BUDGET` characters
+transcript for search. The list's own view is `store._listing`: the row as shown,
+the row as the memory tool reads it, and the runs not ended reduced to what
+`chat_work` reads (`_LISTED_RUN`). Never cache the conversation itself there: the
+list is asked for at every change, and an idle interface then holds every
+conversation of the folder in memory. A row field that needs more of the
+conversation is computed in `_list_row`; a search reads the file again only when
+this version of it has no index yet. If a save overlaps the search, use the row and
+excerpt from the same read. Share the new index only while that file version is current.
+Reading a new file version invalidates all its old views. A request stops folding new transcripts after `SEARCH_BUDGET` characters
 and reports `truncated`. It can still search transcripts already indexed.
 
 Capture the selected project notebook at turn submission, including queued
@@ -1839,6 +1872,22 @@ version and addresses waiting runs by chat, run and version. Keep synthetic star
 The last checkpoint before a step is published records `pending_commit`. A failed publication
 holds only the owning chain. Resume retries the write with the saved answer or receipts, ahead
 of further events. Stop all clears this checkpoint and pending results, including the live chain's.
+
+A conversation's file has two size bounds with two jobs. `store.CHAT_BYTES` (16 MiB) is admission: `store.admit`
+refuses new work asked by a person, in the request's own handler (`server.chat_route`, `chat_message`,
+`start_route`, `chat_review`, `run_action` for Start and Start after, and `research_review_offer` for the review
+of a write-up that a conversation owns), before anything is saved, published or sent to a model. Never call it from work the conversation has accepted (a wake-up, a resume, a scheduled task
+that became due through `Hub._start_due_messages`, Run now). The read and write limit for this work is
+`ledger.MAX_FILE_BYTES` (64 MiB). A checkpoint can fit even when adding the reply to the transcript would
+exceed this limit. Near the limit, recording the hold or queuing a resume can also fail.
+The 16 MiB threshold is provisional pending measurements of peak memory per turn. The 64 MiB file limit
+does not bound process memory. A size refusal raises `store.ChatFull`. Its notices promise no retry
+(`Hub._hold_commit`, `RunExecutor._execute`). A release older than this one does not list a conversation over
+16 MiB.
+
+A user item keeps the text of its project notebook (`project_snapshot.notes`) only while its message waits for
+its first step: every save reduces the others to `store.without_notes` (`store._release_notebooks`), and
+`server._chat_view` never sends the text. The first step takes the item's copy only when it holds `notes`.
 Select the chain's own project snapshot on resume. Recheck named memory reads by stable project
 ID before sending them again. A project name can be reassigned.
 
@@ -1857,7 +1906,11 @@ Each piece of an Assistant conversation's work is a **run**, recorded in the cha
 `apply_runs`, `apply_run`, `end_run`). A run is `delegated` (a worker a step started), `card` (a card's
 **Start**), `page` (a job page's Resume of a job whose run had ended) or `investigation`. Each delegated run has
 its own `RunContext` (budget pool, lock, agent; 4.10 of the stage-2 specification): its usage is written with
-its end. `transition` is the only code that changes a run's state:
+its end. A run that has ended (a final saved state) keeps of `frozen` only `runs.ENDED_FROZEN`,
+its `transport`, which `Hub._endpoint_refusal` still reads to keep its result away from another endpoint: every save
+drops the rest (`store._release_ended`), since one frozen chain view per run made the file grow with the square of the
+number of runs. Its `checkpoint` and `value` stay until the chain records it (`store._set_chain`): the wake-up step
+reads them. A record that only reads as ended or paused keeps everything. `transition` is the only code that changes a run's state:
 
 | # | From | Event | To | Actions |
 |---|---|---|---|---|
@@ -1996,6 +2049,10 @@ its non-UUID child IDs are not durable job directories. Never follow source-file
 references or export a workspace/journal wholesale. Validate UUIDs, reject
 symlinks, redact credential fields and recognizable secret patterns, and enforce
 size limits before publication. A consent-off submission must not read the chat.
+Derive the model label and its scope from the same authorized snapshot used
+for the ZIP. Prefer running work, otherwise identify the history of submitted
+turns with replies and started jobs. Omit the label without evidence. Neither
+the server default nor a queued choice identifies a generation.
 Original native-input images are references in these JSON traces, not binary
 attachments; only screenshots explicitly attached to feedback are copied.
 The HTTP handler keeps the ordinary 1 MB JSON limit and permits up to 16 MiB
@@ -2621,6 +2678,10 @@ Each attempt starts with empty text, reasoning and tool calls. History
 updates and tool execution stay outside the loop. `fit_replay` checks
 remaining input and refits the output before fresh admission. Private
 investigation drafts retry inside their revision's share.
+Hosted streams start the first-output clock on HTTP acceptance. The GUI
+and terminal socket monitors can interrupt an unfinished line. Count new
+text, reasoning, tool names, argument fragments and the first tool ID as
+progress. Empty tool envelopes and keep-alives leave the clock unchanged.
 Keep a single recovery owner. Literature defers work and records failed
 units itself. Proof and Proof Check keep their native recovery. Optional
 `bounded_json` calls go directly to their existing fallback on a broken stream.
@@ -3932,6 +3993,22 @@ rate limits and never echo raw request content in a public error.
 The long-cycle detector retains a bounded text tail and fingerprints recurring sequences of complete passages. It distinguishes changes to numbers, symbols, and internal text. A positive signal requires consecutive matching blocks. The fingerprint path can recognize periods longer than the literal text tail.
 
 For each accepted OpenRouter stream, the service journal records the reported generation ID and upstream provider. The first eligible stream event also carries the validated metadata under `generation`. When the stream ends before both fields arrive, the journal marks any missing field unknown. Look up the recorded ID in OpenRouter to correlate an interruption with the provider's own record. The fields are scoped to one HTTP response, including when calls run concurrently.
+
+The `Hosted generation` JSON line summarizes one hosted attempt and its HTTP
+refusals. It records model, effort, confirmed upstream, first output after the
+last send, longest subsequent gap including the final wait, total elapsed
+time, channel character counts, usage, cost where available and the local
+outcome separately from the provider finish reason. Missing usage is
+estimated separately, using the same basis as the ledger. Only use the
+provider receipt to confirm a bill. A retry in the same window links to the
+previous attempt by a random ID. A repetition retry in a fresh window can
+carry the previous provider without the ID. Keep prompts, generated content,
+tool values and raw provider errors out of these lines.
+
+The shortest exact-match anchor covers 2,048 characters. A matching anchor
+at a lag of 1–32 proves at least 65 identical copies, even without words.
+For periods above one, retain the tabular-data exclusion. Tool arguments
+do not enter the text detectors.
 
 The hosted clients feed reasoning and visible text to separate instances of `repetition.RepetitionDetector`. The `exact` and `repeated_prose` checks cover verbatim cycles and recycled sentences. The `template` check looks for a recurring phrase in a highly compressible 16,384-character window with little vocabulary variation. It checks the text between occurrences so a common sentence frame can carry new mathematical data. The `whitespace` check recognizes 2,048 consecutive whitespace characters across stream boundaries. An established cycle raises `backends.RepetitionLoop` and closes that response before a completed tool batch can be returned. Admission and accounting belong to each generation attempt. Preserve provider usage when available, otherwise settle the interrupted generation using its recorded progress. Recovery starts from the saved request, evidence and completed tool results. A discarded generation is excluded from committed conversations and verifier verdicts. Precise reference recall requests compact bibliographic candidates as plain JSON text with reasoning disabled. Source verification uses its own evidence-gathering calls.
 

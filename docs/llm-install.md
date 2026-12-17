@@ -273,6 +273,11 @@ restarting a backend. An in-flight generation can be interrupted by a restart;
 its unfinished output and any usage the provider has yet to report may be lost.
 Do not automatically replay a request to hide that interruption.
 
+For each new application revision going live, check that its version has
+advanced since the previous deployment. Follow the [release instructions](llm-development.md#release-version).
+After the update, compare the full version in the installed package, the
+backend status and the start page with the planned release.
+
 For a Git-backed installation, inspect local changes and the incoming release
 before updating. Use a fast-forward when available; never overwrite local
 configuration with a hard reset. Deploy the matching backend, gateway and built
@@ -337,7 +342,7 @@ Fallbacks:
 Check:
 
 ```bash
-.venv/bin/square-harness --version        # prints: Square Harness 1.2.0
+.venv/bin/square-harness --version        # prints: Square Harness 1.2.1
 ```
 
 If this fails with `ModuleNotFoundError: mathagent`, run the harness as
@@ -383,10 +388,14 @@ The OpenRouter GUI offers a curated model menu. Each request uses the selected
 model’s endpoint allowlist, standard service tier, ZDR requirement and price caps.
 A key with model restrictions must permit the models you intend to use.
 The default model is `deepseek/deepseek-v4.1-flash-1214`. Keep access to
-`deepseek/deepseek-v4.1-flash-1017` for paused jobs. Leave
-`SH_OPENROUTER_PROVIDERS` unset for automatic selection or set it to a
-comma-separated provider order for DeepSeek. The privacy and price filters
-still apply.
+`deepseek/deepseek-v4.1-flash-1017` and `mistralai/mistral-large-4-0` for paused
+jobs that use them. The current Mistral choice uses `mistralai/mistral-5-flash`.
+Leave `SH_OPENROUTER_PROVIDERS` unset for automatic selection. New DeepSeek
+1214 work uses Relace FP4, Inferact vLLM and Cohere FP8. To restrict DeepSeek
+to a particular set of providers, set a comma-separated provider order.
+Recovery can change the order within that set. The privacy and price filters
+still apply. A paused Proof with a different policy may require restoring
+the original configuration to resume.
 Existing launch commands can omit `--gui-concurrency` and
 `--gui-model-concurrency`. The GUI uses ten job slots and 200 model-request
 slots even when an older service passes these flags.

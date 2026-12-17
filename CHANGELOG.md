@@ -60,6 +60,45 @@
   written, and sentences it follows ("Keep “well-posedness” with its hyphen."). It starts with the typo check's
   former list of mathematical terms.
 
+## 1.2.1 — 2026-12-17
+
+You can edit Markdown notes in place, reply to passages in files and switch
+between a write-up’s LaTeX source and its PDF. Independent jobs can run
+together while later steps wait for the results they need. Long conversations
+use less memory.
+
+**Compatibility.** Earlier versions cannot open conversations larger than
+16 MiB. Deleting a project now also deletes its conversations. Its files
+and job records remain. Rebuild the Python sandbox for the new libraries
+with `python -m mathagent.numerics build`.
+
+- Hosted streams stop on sustained short cycles of text or symbols. Empty
+  tool fragments and unfinished stream lines no longer prolong a stalled call.
+  When an interrupted private step can be retried, OpenRouter prefers another
+  eligible provider. New DeepSeek 1214 requests use Relace, Inferact and Cohere
+  by default.
+- Hosted diagnostics distinguish stalls, repeated output and cancellations.
+  Feedback identifies the models recorded in the shared conversation trace
+  and distinguishes running work from earlier turns.
+- Once a conversation reaches 16 MiB, new messages, card starts and reviews are refused before any model call.
+  Your message stays in the box. Work already accepted can still be saved up to the 64 MiB file limit.
+  Earlier releases cannot open conversations larger than 16 MiB.
+- A conversation in a project no longer stores a copy of the project notebook with every message (a 100 kB
+  notebook added 100 kB to the file per message), and no longer sends those copies to the browser at each
+  reload. A reply in progress keeps its own copy, so a paused reply still uses the notebook it started with. A
+  feedback report no longer carries the notebook once per message.
+- The interface now counts the full response, including tool calls and cards, when deciding which cached
+  conversations to keep.
+- Long conversations use less memory. A conversation's file kept, for every piece of work it had started, a copy of
+  the list of all earlier work, also after that work had ended: the file grew with the square of the number of
+  pieces of work (2.6 MB of a 7.2 MB conversation after 22 of them). That copy now leaves the file when the work
+  has ended. Existing conversations shrink at their next change; paused and scheduled work resumes as before.
+- The list of conversations no longer keeps every conversation of the folder in memory (about 10 MB for each
+  conversation of 7 MB, for as long as the interface ran).
+- Compiling a document whose TeX code loops no longer fills the server's memory: the compiler's log is read in
+  pieces and its screen output is no longer stored (a 121 MB log took 235 MB of memory).
+- Mistral 5 Flash replaces Mistral Large 4 in the OpenRouter menu. Choose Low,
+  High or Max reasoning. Saved work started with Large 4 keeps that model.
 - A mathematical note is written by Write-up even when it only states and explains a result ("a short note on the
   main theorem of this paper", "turn these slides into a written note"). Such requests were often given to
   Document, which writes general texts.
