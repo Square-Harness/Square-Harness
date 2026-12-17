@@ -3024,7 +3024,12 @@ placeholder stands between the noun and the word. The cost is in `W0`: a
 make every reading reason, and do not add a pattern for a sentence shape: the
 model reads it right once it reasons, and a formula stands inside the sentences
 of two thirds of a paper's text, so a pattern would select most of it anyway.
-Both calls go through `_judge`: an answer that cannot be used (a repetition
+The word check reasons at the same level: replayed 20 times on a French
+paper, it called a misspelled word ("antisymmétrique") right as written or
+put it to the authors 4 times without reasoning, never with it (about 450
+more output tokens on a call made once or twice per paper); a word it judged
+hides the readings' correction of that word, so its miss is the report's.
+These calls go through `_judge`: an answer that cannot be used (a repetition
 loop, no JSON) is asked for once more without reasoning. A second look may
 answer for some proposals of its batch only (seen: one of eight): those are
 asked about once more in a call of their own (`VERDICT_TRIES`), then left for a

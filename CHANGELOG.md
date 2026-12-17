@@ -13,8 +13,8 @@
   whatever its line breaks in the source, and a unit never ends inside a paragraph; each correction is placed back on
   its source line. Read line by line, an agreement across a line break ("…deux / à deux distincts") was missed in most
   readings and rejected by the second look half of the time.
-- The first language reading and the second look of the typo check reason before they answer, at the model's light
-  reasoning level, unless the reasoning level of the message is "none". Without reasoning the model read "des
+- The first language reading, the second look and the word check of the typo check reason before they answer, at
+  the model's light reasoning level, unless the reasoning level of the message is "none". Without reasoning the model read "des
   constantes $c$ et $R$ tels que" as correct (1 reading of 20 corrected it, 16 second looks of 20 called "telles"
   wrong) and sometimes accepted "l'hessienne"; with it, 19 readings of 20 correct it and the second look is right on
   159 proposals of 160 (133 without). On a 3,000-line paper the typo check then takes four and a half minutes and

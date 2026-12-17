@@ -956,8 +956,11 @@ class TypoLanes:
         def run():
             rows = self._word_rows()
             self.emit('notice', f'Checking {len(batch)} word(s) no dictionary knows')
-            result = self._ask('typo-check', WORDS.format(notes=self._judge_notes()) + '\n\nWORDS:\n\n' + '\n\n'.join(rows[i] for i in batch),
-                               cap=self._analysis_cap(WORD_CAP), schema=WORD_SCHEMA, key=f'S{batch[0]}', reference=False)
+            # The word check reasons too (PROOFREAD_EFFORT): without it, a misspelled word was called right as written
+            # or put to the authors in 4 replays of 20, with it in none, for about 450 more output tokens a call.
+            result = self._judge('typo-check', WORDS.format(notes=self._judge_notes()) + '\n\nWORDS:\n\n' + '\n\n'.join(rows[i] for i in batch),
+                                 cap=self._analysis_cap(WORD_CAP), schema=WORD_SCHEMA, key=f'S{batch[0]}', direct_cap=WORD_CAP,
+                                 reference=False, effort=PROOFREAD_EFFORT)
             value = result['value'] if isinstance(result['value'], dict) else {}
             verdicts = {v.get('id'): v for v in value.get('items') or [] if isinstance(v, dict)}
             with self._mutex:

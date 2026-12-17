@@ -1993,8 +1993,8 @@ The review kinds work on a proof you paste, or on a manuscript you attach
     spelling, in about 30 languages; its corrections get the same second look.
     Without it the typo check still runs, and its report says what was not
     checked.
-  - The first language reading and the second look reason before they answer,
-    at the model's light reasoning level. They then judge far better an
+  - The first language reading, the second look and the word check reason
+    before they answer, at the model's light reasoning level. They then judge far better an
     agreement that a formula separates from its noun. A 3,000-line paper takes
     about four and a half minutes. With the reasoning level of the message set
     to "none" the check takes about two minutes and misses more of those.
