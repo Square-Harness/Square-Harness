@@ -2499,9 +2499,9 @@ class Hub:
                 record = revisions.revert(self.root, chat_id, revision_id, force=bool(force))
             else:
                 record, text = revisions.revert_block(self.root, chat_id, revision_id, block, expected)
-            if record.get('reverted'):
-                store.update_item(self.root, chat_id, index,
-                                  outputs={**chat['transcript'][index]['outputs'], 'reverted': record['reverted']})
+            # Keep the action on the card even after a later edit replaces the saved version pair.
+            change = {'reverted': record['reverted']} if record.get('reverted') else {'partly_reverted': True}
+            store.update_item(self.root, chat_id, index, outputs={**chat['transcript'][index]['outputs'], **change})
         note = self._recompile_revision(chat_id, record, text) if text is not None and not record.get('reverted') else ''
         self.bus.publish('chat_saved', chat=chat_id)
         self.bus.publish('files', path=record['path'])
@@ -3500,7 +3500,7 @@ class Hub:
 
     def post_message(self, chat_id, content, files=(), *, required_mode=None, required_effort=None,
                      reasoning_effort=None, upload_ids=(), model=None, button=None, starts=None, taking=(), quotes=None,
-                     notes_anchor=None):
+                     notes_anchor=None, quote_only=None):
         """Save a user message and its `message` event in one write (W1) and poke the loop (3.2). Returns
         {'chain', 'task' (the Task of the step that will answer it), 'waiting_for_reply'}. `starts`: the planned run
         this message starts (a start message, stage 3 3.3: a card's Start, or due work with no open chain); its item
@@ -3536,6 +3536,8 @@ class Hub:
                     **({'required_effort': required_effort} if required_effort else {}),
                     **({'button': button} if button else {}),
                     **({'quotes': quotes} if quotes else {}),
+                    # The viewer gave the worker these files only to locate quoted passages.
+                    **({'quote_only': quote_only} if quotes and quote_only is not None else {}),
                     **({'notes_anchor': notes_anchor} if notes_anchor else {}),
                     **({'starts': starts, 'start_kind': 'scheduled' if taking else 'card'} if starts else {}),
                     # the memory review never keeps anything from a message sent with notes off

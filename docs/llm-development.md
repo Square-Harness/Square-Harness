@@ -1889,7 +1889,11 @@ ID before sending them again. A project name can be reassigned.
 
 Shared snapshots link replies to public user-message positions (`reply_to`). A null position means
 a standalone reply. Older copies without pointers keep their saved order. Omit internal notices,
-discarded drafts and assistant tool requests from the public transcript. In the private transcript,
+discarded drafts, assistant tool requests and raw tool results from the public transcript.
+Keep `tool_call_id` on private tool results. The order of execution can differ
+from the order of the calls. Match within a batch by unique ID and tool name.
+An older result without an ID can be paired only if the name is unique on
+both sides. In the private transcript,
 `stream_task` lets a saved answer replace its live preview in the same render. Match the task ID
 because a single chain can produce multiple answers.
 
@@ -3806,12 +3810,27 @@ On publication it selects the verified owner's backend and reads its private
 and file manifest. Project-wide indexes, raw workspace access and private model
 traces must stay out of the public reader. Older records that cannot identify
 an attachment safely should describe the omission in the snapshot.
+Filter discarded messages and their chains before collecting text, titles,
+files, definitions or results. Preserve original message positions for Office
+receipts. The viewer marks files added solely for quotations in `quote_only`.
+Export only the passage and comment for those files. `share_outputs` checks
+Office delivery receipts and Document and TikZ creation records in this
+conversation. Read the original bytes with the same anchored file checks as
+other downloads and verify saved digests. A newer workspace file cannot
+replace a missing delivery. Keep revision reversals visible even if a newer
+version replaces the stored diff. Store experiment code and output as
+separate fields and keep the reader compatible with older fenced records.
 The gateway stores the manifest and file contents together in SQLite. Publishing
 again keeps the URL, revocation removes all file access through it, and private
 chat deletion also revokes the share. The dedicated share hostname serves the
 reader and its assets. The reader loads from the snapshot alone. Its conversation
 view selects prompts, replies and explicit clarification questions. Its notebook
 displays saved results and numerical experiments from the Results section.
+The public and private readers pace the rendering of long answers with
+`MarkdownSections`. In the public reader KaTeX renders directly into each
+formula's DOM node with the shared untrusted-input settings. Preserve block
+separators for copying TeX across sections. Only public manifest IDs resolve
+to shared file contents.
 Apply these presentation rules when reading existing as well as new snapshots.
 Verify with
 separate authenticated and signed-out browser contexts, including stale-link

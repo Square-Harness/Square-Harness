@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- New and updated shared copies omit private tool results and discarded messages.
+  Update or revoke existing links to replace or withdraw older copies.
+  Shared conversations include quoted passages and comments, verified generated
+  files and revision reversals. The reader preserves mathematical text, links
+  and experiment code, and displays long conversations progressively.
+- The private conversation matches tool results to their calls even when the
+  tools finish in a different order.
+
 ## 1.2.1 — 2026-12-17
 
 You can edit Markdown notes in place, reply to passages in files and switch

@@ -170,5 +170,5 @@ def preview_matches(mime, data):
     if mime == 'image/jpeg':
         return data.startswith(b'\xff\xd8\xff')
     if mime == 'application/pdf':
-        return bool(re.match(rb'%PDF-[12]\.\d[\r\n]', data))
+        return bool(re.match(rb'%PDF-[12]\.\d[ \t]*[\r\n]', data))
     return data[:4] == b'RIFF' and data[8:12] == b'WEBP'

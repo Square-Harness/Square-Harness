@@ -1866,6 +1866,8 @@ def _turn_items(messages, calls, stamp, *, echo_user=True, mode=None, files=(), 
                 index += 1
         elif message['role'] == 'tool':
             item['tool_name'] = message.get('tool_name', '')
+            if message.get('tool_call_id'):
+                item['tool_call_id'] = message['tool_call_id']
             experiment = _tool_experiment(message)
             if experiment is not None:
                 figures.append(experiment)
@@ -4563,8 +4565,8 @@ def conversation_references(root, chat, before=None):
 
 
 def _card_answer(root, chat, card, *, include_measurements=False, include_web_sources=False):
-    from ..workers import ANSWER_MODES, _answer_path
-    if card.get('mode') not in ANSWER_MODES:
+    from ..workers import _answer_path
+    if card.get('mode') not in runs.ANSWER_MODES:
         raise NotFound('No small worker answer for this card')
     ident = card['answer_id']
     path = _answer_path(root, chat['id'], ident)
@@ -4798,7 +4800,7 @@ def set_style_choice(root, mode, style=None, domain=None):
         raise NotFound('Unknown style') from None
 
 
-def _chat_evidence(chat):
+def _chat_evidence(chat, *, plan_tasks=()):
     """Native identifiers only. Use the stored transcript, which survives history compaction."""
     jobs = set()
 
@@ -4816,7 +4818,8 @@ def _chat_evidence(chat):
             continue
         role, mode = item.get('role'), item.get('mode')
         if role == 'route':
-            link(mode, item.get('job_id'))
+            if item.get('job_id') != item.get('answer_id'):
+                link(mode, item.get('job_id'))
             link('answer', item.get('answer_id'))
             for run in item.get('experiment_ids') or []:  # an earlier turn's worker (_archive_experiments)
                 link('experiment', run)
@@ -4843,15 +4846,22 @@ def _chat_evidence(chat):
                     result = data.get('sandbox_result') or data
                     if isinstance(result, dict):
                         link('experiment', result.get('experiment_id'))
+    def worker(mode, job):
+        # A modern answer worker stores its answer ID in job_id. An older card may
+        # instead identify a native research record for the same skill.
+        if isinstance(job, str) and ('research', job) not in jobs:
+            link('answer' if mode in runs.ANSWER_MODES else mode, job)
+
     parent = chat.get('assistant_state') or {}
     for child in (parent.get('children') or []):
         action = child.get('action') or {}
-        link(action.get('mode') or child.get('mode'), child.get('job_id'))
+        worker(action.get('mode') or child.get('mode'), child.get('job_id'))
         # Sandbox runs of a worker, including one interrupted before it saved an answer.
         for run in child.get('experiment_ids') or []:
             link('experiment', run)
-    for task in ((parent.get('investigation') or {}).get('tasks') or {}).values():
-        link(task.get('mode'), task.get('job_id'))
+    current = ((parent.get('investigation') or {}).get('tasks') or {}).values()
+    for task in (*current, *plan_tasks):
+        worker(task.get('mode'), task.get('job_id'))
     return jobs
 
 

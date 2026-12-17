@@ -587,6 +587,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       const quotedFiles = quoted.flatMap((quote) => isFileQuote(quote) && folder != null && quote.file.startsWith(prefix)
         ? [quote.file.slice(prefix.length)] : [])
       const message = { content: body, files: [...new Set([...attachments, ...quotedFiles])], upload_ids: uploads, reasoning_effort: thinking ?? undefined, model, button,
+        ...(quotedFiles.length ? { quote_only: quotedFiles.filter(path => !attachments.includes(path)) } : {}),
         ...(quoted.length ? { quotes: quoted } : {}) }
       if (free) await api.route(chatId, message, modeCall)
       else await api.send(chatId, message)
@@ -1223,6 +1224,38 @@ function ProofOffer({ onStart }: { onStart: () => Promise<boolean> }) {
   </div>
 }
 
+function uniqueBy<T>(items: T[], key: (item: T) => string | undefined) {
+  const index = new Map<string, T | null>()
+  for (const item of items) {
+    const id = key(item)
+    if (id) index.set(id, index.has(id) ? null : item)
+  }
+  return index
+}
+
+// Planned tools may finish after later reads. Match within one batch only. Older saved
+// results lack IDs; a name alone is useful only when unique on both sides.
+function pairTools(calls: NonNullable<TranscriptItem['tool_calls']>, results: TranscriptItem[]) {
+  const unused = new Set(results)
+  const callIds = uniqueBy(calls, call => call.id)
+  const resultIds = uniqueBy(results, item => item.tool_call_id)
+  const callNames = uniqueBy(calls, call => call.function?.name)
+  const resultNames = uniqueBy(results, item => item.tool_name)
+  const paired = calls.map(call => {
+    const name = call.function?.name
+    if (!name || (call.id && !callIds.get(call.id))) return
+    let result = call.id ? resultIds.get(call.id) : undefined
+    if (result === undefined && callNames.get(name)) {
+      const legacy = resultNames.get(name)
+      if (legacy && !legacy.tool_call_id) result = legacy
+    }
+    if (!result || result.tool_name !== name) return
+    unused.delete(result)
+    return result
+  })
+  return { paired, unused }
+}
+
 function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, running, office, onAnswer, onOffer, turnChain, forMessage, reviewOffers }: {
   steps: Step[]; mode: ChatMode; chatId: string; groups: Map<number, AgentLane[]>; runStates?: Chat['run_states']; hiddenPause: number; running: boolean; office?: OfficeOutput[]
   onAnswer?: (text: string, button: TurnButton) => Promise<void>; onOffer?: (run: string) => Promise<boolean>
@@ -1282,22 +1315,28 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
     } else if (item.role === 'assistant') {
       if (markFor(item) !== mark) { flush(); mark = markFor(item) }
       const calls = item.tool_calls || []
-      const results: TranscriptItem[] = []
-      while (i + 1 < steps.length && steps[i + 1].item.role === 'tool' && results.length < calls.length) results.push(steps[++i].item)
+      const batch: TranscriptItem[] = []
+      while (steps[i + 1]?.item.role === 'tool' && steps[i + 1].item.chain === item.chain) batch.push(steps[++i].item)
+      const { paired: results, unused } = pairTools(calls, batch)
       // A step that only started work draws nothing (its card says it): no empty Assistant mark under the card.
       const hidden = (call: NonNullable<TranscriptItem['tool_calls']>[number]) => groups.size > 0 && call.function?.name === 'delegate'
-      if (!item.thinking && !item.content && calls.length && calls.every(hidden)
+      if (!item.thinking && !item.content && calls.length && calls.every(hidden) && !unused.size
           && !(item.run && runStates?.[item.run]?.offer)) continue
       const final = !calls.length
       blocks.push(
         <div key={index} className="step">
           <Thinking text={item.thinking || ''} />
           {calls.map((call, n) => hidden(call) ? null :
-            QUIET_TOOLS.has(call.function?.name || '') ? <p key={n} className="tool-step tool-line">{toolLine(call, results[n]?.content)}</p> : (
+            QUIET_TOOLS.has(call.function?.name || '') ? <p key={n} className="tool-step tool-line">{results[n]
+              ? toolLine(call, results[n]?.content) : (call.function.name + ' · No matching result')}</p> : (
             <Collapse key={n} className="tool-step" summary={<span className="tool-line">{toolLine(call)}</span>}>
-              <pre className="plain">{results[n]?.content ?? 'No result was recorded.'}</pre>
+              <pre className="plain">{results[n]?.content ?? 'No matching result was recorded.'}</pre>
             </Collapse>
           ))}
+          {[...unused].map((result, n) => QUIET_TOOLS.has(result.tool_name || '') ? null : <Collapse key={'unmatched' + n} className="tool-step"
+            summary={<span className="tool-line">{result.tool_name || 'Tool'} result · Unmatched</span>}>
+            <pre className="plain">{result.content}</pre>
+          </Collapse>)}
           {item.content && (() => {
             const body = item.investigation_id ? <InvestigationReport content={item.content} chatId={chatId} synthesis={item.synthesis} covered={item.synthesis_steps} />
               : <Markdown className={final ? 'answer' : 'interim'} fromEnd>{item.content}</Markdown>

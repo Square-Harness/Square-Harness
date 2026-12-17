@@ -912,6 +912,7 @@ def chat_route(h, body, id):
                                        required_effort=(body.get('mode_call') or {}).get('effort'), model=body.get('model'),
                                        reasoning_effort=body.get('reasoning_effort'), upload_ids=_files(body, 'upload_ids'),
                                        button=button, quotes=quotes.checked(body.get('quotes')),
+                                       quote_only=_files(body, 'quote_only') if 'quote_only' in body else None,
                                        notes_anchor=notes.checked_anchor(body.get('notes')))
     return {'ok': True, 'chain': posted['chain'], 'task': posted['task'].summary(),
             'waiting_for_reply': posted['waiting_for_reply']}

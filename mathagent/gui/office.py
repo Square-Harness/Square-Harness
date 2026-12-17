@@ -494,6 +494,7 @@ class OfficeTurn:
                 evidence.append({'path': source_name})
             record = {'id': artifact_id, 'name': name, 'format': kind, 'preview': preview,
                       'message_index': self.message_index, 'created_at': store._now(),
+                      'sha256': hashlib.sha256(destination.read_bytes()).hexdigest(),
                       'sources': evidence[:32],
                       'previous_id': previous['id'] if previous else None, 'template_name': source_name,
                       'version': previous.get('version', 1) + 1 if previous else 1}

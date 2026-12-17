@@ -347,6 +347,7 @@ export function toolLine(call: ToolCall, result?: string): string {
     if (receipt.status === 'paused') return `The ${runName(receipt.mode, run)} paused`
     return `Result of the ${runName(receipt.mode, run)}`
   }
+  if (receipt.error) return fn.name.replaceAll('_', ' ') + ' · Failed'
   if (fn.name === 'start_run') return `Started the ${runName(receipt.mode, args.run)}`
   if (fn.name === 'propose_run') return `Proposed a ${runName(args.skill, receipt.run)}`
   if (fn.name === 'schedule_run') return `Scheduled ${field(args.run) ? 'the proposed ' + field(args.run) : 'a ' + runName(args.skill, null)}`

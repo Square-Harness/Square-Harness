@@ -44,7 +44,7 @@ SHARE_CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-in
 STATIC_TYPES = {'.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2',
                 '.html': 'text/html; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png',
                 '.webmanifest': 'application/manifest+json'}
-PUBLIC_ASSETS = {'/icon.svg', '/apple-touch-icon.png', '/manifest.webmanifest',
+PUBLIC_ASSETS = {'/theme.js', '/icon.svg', '/apple-touch-icon.png', '/manifest.webmanifest',
                  '/icon-192.png', '/icon-512.png', '/icon-maskable-512.png'}
 REQUEST_HEADERS = {'accept', 'accept-encoding', 'content-type', 'last-event-id', 'range',
                    'if-none-match', 'if-modified-since'}
@@ -261,7 +261,8 @@ class Handler(BaseHTTPRequestHandler):
         if (target.query or self.headers.get_all('Transfer-Encoding')
                 or self.headers.get_all('Content-Length', []) not in ([], ['0'])):
             return self.refuse(400)
-        match = re.fullmatch(r'/s/(' + share_store.TOKEN + r')(?:/(snapshot\.json|files/' + share_store.FILE_ID + r'))?', target.path)
+        match = re.fullmatch(r'/s/(' + share_store.TOKEN + r')(?:/(snapshot\.json|files/'
+                             + share_store.FILE_ID + r')?)?', target.path)
         code, path = 200, target.path
         if match and match[2]:
             with self.server.shares.open(match[1], match[2]) as ((name, mime, size), chunks):

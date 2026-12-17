@@ -73,17 +73,25 @@ conversation and its files without an account. **Conversation** labels the two
 speakers **User** and **Square Harness**. In **Notebook**, select a result to read
 it, or open a numerical experiment to see its figures, output and Python code.
 Open **Files** to preview text and TeX, view figures, open a PDF or download
-a copy. Files include explicit attachments and saved outputs such as reports
-and write-ups. Starting a suggested or scheduled job leaves its workspace inputs
+a copy. Files include explicit attachments and saved outputs such as reports,
+write-ups, generated Office files, documents and TikZ figures. A quotation
+includes the selected passage and your comment. Quoting a file by itself
+does not publish the rest of that file. Starting a suggested or scheduled job leaves its workspace inputs
 private unless you also attached them. Check the visible messages and results
 for quotations from those files before sharing. Ordinary attachments reflect their contents when the owner
-creates or updates the link. The file list identifies unavailable attachments.
+creates or updates the link. Generated documents and figures come from the
+saved delivery. If that version is gone or cannot be verified, the file
+list reports the omission. The conversation marks revisions you reverted
+in whole or in part and keeps the original reply for context.
 Other conversations and project-wide findings stay private. New copies group
 answers with the questions they belong to, even when several questions arrived
-before the first answer. Server notices stay out of the copy.
+before the first answer. Discarded messages, tool calls, raw tool results
+and server notices stay out of new copies.
 
 **Update shared copy** replaces the published snapshot at the same link.
-Until then, readers see the messages and files from the last publication.
+Until then, readers see the messages and files from the last publication,
+even after a software update. Review the attachments and generated files
+before updating an older link.
 **Revoke link** withdraws the page and its downloads. Sharing again creates a
 new link. Deleting the conversation also revokes its link. Copies a reader
 has already downloaded remain on their device.

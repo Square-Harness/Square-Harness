@@ -136,6 +136,8 @@ type ChatSubmission = {
   content: string
   button?: TurnButton
   files: string[]
+  /** Files supplied to locate quotations, without permission to share the whole file. */
+  quote_only?: string[]
   upload_ids: string[]
   reasoning_effort?: ThinkingLevel | 'none'
   /** Passages of earlier replies quoted with the message (Reply, components/ReplyQuote.tsx; mathagent/quotes.py). */
@@ -761,6 +763,7 @@ export type TranscriptItem = AgentOrigin & {
   stats?: { eval_count?: number; prompt_eval_count?: number; done_reason?: string }
   tool_calls?: ToolCall[]
   tool_name?: string
+  tool_call_id?: string
   discarded?: boolean
   files?: string[]
   attached_files?: string[]
