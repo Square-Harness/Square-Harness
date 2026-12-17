@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- A conversation that has reached its 16 MB limit no longer loses replies. Before, a message was accepted, the
+  model was called and paid, and the reply could not be saved; every further message did the same. Now a new
+  message, card start or review is refused before any model is called, with the message kept in the box, and
+  what the conversation had already accepted is always saved (up to 64 MB, the limit of every other document).
+  A release older than this one does not show a conversation that has grown past 16 MB.
+- A conversation in a project no longer stores a copy of the project notebook with every message (a 100 kB
+  notebook added 100 kB to the file per message), and no longer sends those copies to the browser at each
+  reload. A reply in progress keeps its own copy, so a paused reply still uses the notebook it started with. A
+  feedback report no longer carries the notebook once per message.
+- The interface bounds the conversations it keeps in memory by their real size (it counted only the text of
+  messages).
+- Long conversations use less memory. A conversation's file kept, for every piece of work it had started, a copy of
+  the list of all earlier work, also after that work had ended: the file grew with the square of the number of
+  pieces of work (2.6 MB of a 7.2 MB conversation after 22 of them). That copy now leaves the file when the work
+  has ended. Existing conversations shrink at their next change; paused and scheduled work resumes as before.
+- The list of conversations no longer keeps every conversation of the folder in memory (about 10 MB for each
+  conversation of 7 MB, for as long as the interface ran).
+- Compiling a document whose TeX code loops no longer fills the server's memory: the compiler's log is read in
+  pieces and its screen output is no longer stored (a 121 MB log took 235 MB of memory).
 - A mathematical note is written by Write-up even when it only states and explains a result ("a short note on the
   main theorem of this paper", "turn these slides into a written note"). Such requests were often given to
   Document, which writes general texts.

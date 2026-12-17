@@ -1287,7 +1287,12 @@ it, and what you change in it.
    keeps your message, and **Resume** answers it. When the model provider
    pauses a job (busy, rate limit), a line or the Assistant says so, and
    **Resume** continues it. A job whose progress cannot be saved (a full
-   disk) pauses the same way before its next model call. After a restart, work that was running comes
+   disk) pauses the same way before its next model call. A conversation whose
+   file has reached 16 MB takes no new message, card start or review: the
+   request is refused before any model is called, your message stays in the
+   box, and the line says to start a new chat. What the conversation was
+   already doing is still saved and shown, so a reply is never paid for and
+   then lost for its size. After a restart, work that was running comes
    back paused and nothing starts until **Resume**; work begun on another
    model endpoint waits, with a line (or, for a job, its card) saying why, until
    you resume it there. This includes a message still waiting for its first reply.

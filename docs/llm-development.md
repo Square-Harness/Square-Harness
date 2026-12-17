@@ -1061,7 +1061,11 @@ The source of truth for the machine-readable version is
   (`texcheck.plain_error`). Folder delivery creates each output with
   `writeup.create_new` (link of a complete file; never replaces a name). Cancellation stops the compiler process group.
   latexmk runs with `-norc`: a user's latexmkrc must not move `document.log`,
-  which the repair call and the reference checks read.
+  which the repair call and the reference checks read. TeX sets no bound on
+  its log (a looping document wrote 40 MB a second): `compile_latex` sends the
+  compiler's own output nowhere and reads `document.log` and `document.aux` in
+  pieces (`writeup._compiler_text`), keeping the log's last 60,000 characters.
+  Never read the compiler's log or its `.aux` file into memory at once.
 - **Write-up review.** Modelled on Proof: candidates and reviews are kept
   (`state['candidates']`, `state['reviews']`, keyed by the body's digest), the
   controller derives readiness from issue severities and never uses a model
@@ -1626,7 +1630,13 @@ holds them, which would otherwise start a nested workspace.
 title, user and Assistant messages, reviews and route requests, case- and
 accent-insensitively (`store.search_fold`), and adds `match`, an excerpt ('' for
 a title match). The GUI caches one view per file and use, including the folded
-transcript for search. Reading a new file version invalidates all its old
+transcript for search. The list's own view is `store._listing`: the row as shown,
+the row as the memory tool reads it, and the runs not ended reduced to what
+`chat_work` reads (`_LISTED_RUN`). Never cache the conversation itself there: the
+list is asked for at every change, and an idle interface then holds every
+conversation of the folder in memory. A row field that needs more of the
+conversation is computed in `_list_row`; a search reads the file again only when
+this version of it has no index yet. Reading a new file version invalidates all its old
 views. A request stops folding new transcripts after `SEARCH_BUDGET` characters
 and reports `truncated`. It can still search transcripts already indexed.
 
@@ -1835,6 +1845,21 @@ version and addresses waiting runs by chat, run and version. Keep synthetic star
 The last checkpoint before a step is published records `pending_commit`. A failed publication
 holds only the owning chain. Resume retries the write with the saved answer or receipts, ahead
 of further events. Stop all clears this checkpoint and pending results, including the live chain's.
+
+A conversation's file has two size bounds with two jobs. `store.CHAT_BYTES` (16 MiB) is admission: `store.admit`
+refuses new work asked by a person, in the request's own handler (`server.chat_route`, `chat_message`,
+`start_route`, `chat_review`, and `run_action` for Start and Start after), before anything is saved, published
+or sent to a model. Never call it from work the conversation has accepted (a wake-up, a resume, a scheduled task
+that became due through `Hub._start_due_messages`, Run now): that work is saved up to `ledger.MAX_FILE_BYTES`,
+the bound of reading and writing (`_read_chat`, `_save_chat`), so that a paid reply is never refused for its
+size. The 16 MiB value is provisional and owed a derivation from the process's memory limit; 64 MiB is a storage
+bound, not a guarantee about memory. A size refusal is a `store.ChatFull`: its notices promise no retry
+(`Hub._hold_commit`, `RunExecutor._execute`). A release older than this one does not list a conversation over
+16 MiB.
+
+A user item keeps the text of its project notebook (`project_snapshot.notes`) only while its message waits for
+its first step: every save reduces the others to `store.without_notes` (`store._release_notebooks`), and
+`server._chat_view` never sends the text. The first step takes the item's copy only when it holds `notes`.
 Select the chain's own project snapshot on resume. Recheck named memory reads by stable project
 ID before sending them again. A project name can be reassigned.
 
@@ -1853,7 +1878,11 @@ Each piece of an Assistant conversation's work is a **run**, recorded in the cha
 `apply_runs`, `apply_run`, `end_run`). A run is `delegated` (a worker a step started), `card` (a card's
 **Start**), `page` (a job page's Resume of a job whose run had ended) or `investigation`. Each delegated run has
 its own `RunContext` (budget pool, lock, agent; 4.10 of the stage-2 specification): its usage is written with
-its end. `transition` is the only code that changes a run's state:
+its end. A run that has ended (a final saved state) keeps of `frozen` only `runs.ENDED_FROZEN`,
+its `transport`, which `Hub._endpoint_refusal` still reads to keep its result away from another endpoint: every save
+drops the rest (`store._release_ended`), since one frozen chain view per run made the file grow with the square of the
+number of runs. Its `checkpoint` and `value` stay until the chain records it (`store._set_chain`): the wake-up step
+reads them. A record that only reads as ended or paused keeps everything. `transition` is the only code that changes a run's state:
 
 | # | From | Event | To | Actions |
 |---|---|---|---|---|
