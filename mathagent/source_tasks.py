@@ -10,6 +10,7 @@ from functools import lru_cache
 from io import StringIO
 import hashlib
 import json
+from pathlib import Path
 import re
 import unicodedata
 
@@ -188,6 +189,20 @@ def exclude_urls(library, roles):
     library.outbound_guard = guard
 
 
+def exclude_file(workspace, name):
+    """Remember image exclusions even though image inputs bypass the text/PDF reader."""
+    from . import images
+    if images.is_image(name):
+        relative = Path(name)
+        if not relative.is_absolute() and not any(p.startswith('.') for p in relative.parts):
+            workspace.excluded_files.add(workspace.root / relative)
+        return
+    try:
+        workspace.excluded_files.add(workspace.path(name, pdf=True, office=True))
+    except ValueError:
+        pass
+
+
 def apply_source_plan(agent, state, decision, *, inspection=False):
     """Install validated restrictions before preflight, inspection or resumed work."""
     workspace = getattr(agent, 'workspace', None)
@@ -203,10 +218,7 @@ def apply_source_plan(agent, state, decision, *, inspection=False):
         if '://' in name:
             continue
         if role == 'excluded':
-            try:
-                workspace.excluded_files.add(workspace.path(name, pdf=True, office=True))
-            except ValueError:
-                pass  # Image references are not local text paths.
+            exclude_file(workspace, name)
         elif name in prior and name not in files:
             files.append(name)
     files = [name for name in files if roles.get(name) != 'excluded']

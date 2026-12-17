@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Write-ups keep the original document available if an optional review stops.
+  You can resume the review or skip it. The LaTeX, PDF, body and source ZIP
+  now share a free name in your folder and remain downloadable if saving fails.
+- Markdown conversion handles deeper lists and quotations, display equations
+  and Unicode. The checks report characters the PDF cannot print. Write-ups
+  preserve LaTeX comments when numbering equations.
+- Write-up archives include only figures the compiler opened from permitted
+  files. Downloads and new shares omit unverified graphics. If an older
+  PDF could contain them, it stays available to its owner and is left out
+  of new shares.
 - New and updated shared copies omit private tool results and discarded messages.
   Update or revoke existing links to replace or withdraw older copies.
   Shared conversations include quoted passages and comments, verified generated

@@ -34,7 +34,7 @@ from .litreview import ReviewRunner
 from .refcheck import CheckRunner, nested_checker
 from .research import ResearchRunner
 from .review import runner_class as review_runner, runner_for_state, variant_for_state
-from .writeup import WriteupRunner
+from .writeup import WriteupRunner, delivery_folder
 from . import __version__, bibcheck
 
 # Never let model/file content inject terminal escape sequences.
@@ -666,7 +666,8 @@ def main():
                     result = runner.compile_saved(rest or last_research_id, str(uuid.uuid4()))
                     ok = runner.state['compile_attempts'][-1].get('ok')
                     last_job_status = 'complete' if ok else 'error'
-                    ui.say(f"Compiled PDF: {runner.directory / 'artifacts' / 'compiled.pdf'}" if ok else result['compile_answer'])
+                    pdf = delivery_folder(runner.directory, runner.state) / 'compiled.pdf'
+                    ui.say(f"Compiled PDF: {pdf}" if ok else result['compile_answer'])
                 elif command == '/researches':
                     jobs = ResearchRunner.list(workspace.root)
                     if not jobs:

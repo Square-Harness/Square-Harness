@@ -3561,15 +3561,15 @@ class Orchestrator:
         return None
 
     def _offer_reply(self, content):
-        """The Assistant's reply after such a write-up, or the write-up's own message when the model wrote none or
-        printed a document instead of the short reply (LaTeX source, or far more than a few sentences)."""
+        """Use the delivered write-up's message only when the Assistant gave no reply."""
+        if content.strip():
+            return content
         child = self._review_offer() or self._slides_delivered()
-        if child is None:
+        answer = child['result'].get('answer') if child else None
+        if not isinstance(answer, str) or not answer.strip():
             return content
-        if content.strip() and len(content) <= 1500 and not re.search(r'\\documentclass|\\begin\{document\}|```', content):
-            return content
-        self._warning("The reply was replaced by the write-up's own short message.")
-        return child['result']['answer']
+        self._warning("The Assistant gave no reply. Showing the write-up's own message.")
+        return answer
 
     def _single_worker_answer(self):
         """The whole message went to one Explore worker (Explain is one, with its own instructions): its

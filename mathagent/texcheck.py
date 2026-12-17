@@ -39,17 +39,24 @@ POSITIONAL = re.compile(r'\b(?:the\s+(?:equation|display|formula|identity|inequa
                         r'\s*~?\(\d+(?:\.\d+)*\))', re.I)
 _HAND_NUMBER = re.compile(r'\b(?:by|in|from|see|eq\.|(?:equation|formula|identity|inequality|estimate)s?)\s*~?\(\d+(?:\.\d+)*\)', re.I)
 
-_LITERAL = re.compile(r'\\begin\{(verbatim\*?|Verbatim\*?|lstlisting\*?|minted\*?|tikzpicture|tikzcd)\}.*?\\end\{\1\}', re.S)
-_INLINE_CODE = re.compile(r'\\(?:verb|lstinline)(?![A-Za-z])\*?([^\s\w{])(?:(?!\1)[^\r\n])*\1')
-_COMMENT = re.compile(r'(?<!\\)%[^\n]*')
+CODE_BLOCK = re.compile(r'\\begin\{(verbatim\*?|Verbatim\*?|lstlisting\*?|minted\*?)\}.*?\\end\{\1\}', re.S)
+LISTING_INLINE = re.compile(r'\\lstinline\b\*?[ \t]*(?:\[[^\]\r\n]*\][ \t]*)?'
+                            r'(?:\{([^}\r\n]*)\}|([^\s{])([^\r\n]*?)\2)')
+_INLINE_CODE = re.compile(r'\\verb(?![A-Za-z])\*?([^\s])(?:(?!\1)[^\r\n])*\1')
+_DIAGRAM = re.compile(r'\\begin\{(tikzpicture|tikzcd)\}.*?\\end\{\1\}', re.S)
+_TEX_SPECIAL = re.compile(r'\\(?:begin\{|verb(?![A-Za-z])|lstinline(?![A-Za-z])|[^A-Za-z])|%[^\r\n]*')
+TODO = re.compile(r'%\s*TODO\b:?\s*(.*)')
 _BIBLIOGRAPHY = re.compile(r'\\begin\{thebibliography\}.*?\\end\{thebibliography\}', re.S)
 _MATH = re.compile(r'(?<!\\)\\\[(.*?)\\\]|\\begin\{(equation|align|gather|multline|flalign|alignat|displaymath|math)\*?\}(.*?)\\end\{\2\*?\}'
                    r'|(?<![\\$])\$(?!\$)((?:\\.|[^$\\])+?)\$|(?<!\\)\\\((.*?)\\\)', re.S)  # \\[2pt] is a line break
 _ARGUMENT = re.compile(r'\\(?:eqref|ref|cref|Cref|autoref|pageref|(?:no|paren|text|auto|foot|super)?cite[pt]?|label|input|include'
                        r'|includegraphics|url|href|begin|end|usepackage|bibliography|bibliographystyle)\*?'
                        r'(?:\s*\[[^\]]*\])*\s*\{[^{}]*\}')
-_IN_MATH_TEXT = re.compile(r'\\(?:text|mathrm|operatorname|textup|textnormal|mbox|label|tag|intertext|textit|textbf|mathbf'
-                           r'|mathsf|mathit|mathcal|mathbb|mathfrak|eqref|ref)\*?\s*\{[^{}]*\}')
+_IN_MATH_TEXT = re.compile(r'\\(?:text(?:normal|rm|sf|tt|up|it|sl|sc|md|bf)?|math(?:rm|sf|tt|it|bf|cal|bb|frak)'
+                           r'|operatorname|mbox|hbox|label|tag|intertext|eqref|ref)\*?\s*(?=\{)'
+                           r'|(?=\{\s*\\(?:rm|sf|tt|it|sl|sc|bf|cal)\b)')
+_INLINE_TIKZ = re.compile(r'\\tikz\s*(?:\[[^\]]*\]\s*)?(?=[\\{])')
+_DELIMITER = re.compile(r'\\.|[{};]')
 
 _OPERATORS = 'sin|cos|tan|cot|sinh|cosh|tanh|log|ln|exp|max|min|sup|inf|lim|liminf|limsup|det|dim|ker|arg|deg|gcd|Pr'
 _SHORTHAND = (r'wlog|w\.l\.o\.g\.?|s\.t\.|cts|pf|ptwise|w/o|w/|wrt|cv|cvg|seq|fct|fcts|thm|lem|prop|bdry|nbhd|RHS|LHS|IBP|C-S')
@@ -111,8 +118,64 @@ _LOG_REFERENCE = re.compile(r"(Reference|Citation) [`'‘]([^'’\n]+)['’] on 
 _LOG_LABEL = re.compile(r"Label [`'‘]([^'’\n]+)['’] multiply defined")
 _LOG_GLYPH = re.compile(r'Missing character: There is no (\S+)')
 _NUMBER = re.compile(r'(?<![\w.{_^\\])\d+(?:[.,]\d+)?(?![\w}])')
+
+
+def literal_spans(text, *, diagrams=False):
+    """TeX comments and literals in source order. A comment can contain a literal delimiter and vice versa.
+    Consume control symbols in pairs, so \\% is printed and \\\\% starts a comment."""
+    pos = 0
+    while match := _TEX_SPECIAL.search(text, pos):
+        pos = match.end()
+        if match[0].startswith('%'):
+            yield match
+        elif len(match[0]) > 2:
+            at = match.start()
+            literal = CODE_BLOCK.match(text, at) or _INLINE_CODE.match(text, at) or LISTING_INLINE.match(text, at)
+            if not literal and diagrams:
+                literal = _DIAGRAM.match(text, at)
+            if literal:
+                yield literal
+                pos = literal.end()
+
+
+def mask_tex(text, replace, comments=True, *, diagrams=False):
+    """Transform literal spans without interpreting their contents as commands."""
+    parts, start = [], 0
+    for match in literal_spans(text, diagrams=diagrams):
+        if not comments and match[0].startswith('%'):
+            continue
+        parts.extend((text[start:match.start()], replace(match)))
+        start = match.end()
+    return ''.join(parts) + text[start:] if parts else text
+
+
 def _blank(match):
     return re.sub(r'[^\n]', ' ', match.group(0))
+
+
+def _blank_arguments(text, commands):
+    """Mask balanced arguments without moving later diagnostics. An unbraced \\tikz path ends at a top-level semicolon."""
+    parts, start = [], 0
+    for command in commands.finditer(text):
+        if command.start() < start:
+            continue
+        closing = '}' if text.startswith('{', command.end()) else ';'
+        depth = 0
+        for token in _DELIMITER.finditer(text, command.end()):
+            if token.group() == '{':
+                depth += 1
+            elif token.group() == '}':
+                depth -= 1
+            if depth < 0:
+                break
+            if depth == 0 and token.group() == closing:
+                parts.append(text[start:command.start()])
+                parts.append(re.sub(r'[^\n]', ' ', text[command.start():token.end()]))
+                start = token.end()
+                break
+        else:
+            break  # Leave an unclosed argument visible to the checker.
+    return ''.join(parts) + text[start:]
 
 
 def finding(category, rule, message, excerpt='', line=None):
@@ -136,8 +199,16 @@ def check(document, body_line, log='', material='', kind=None, points_total=None
     end = len(document) if end == -1 else end
     # Everything outside the body is blanked; positions (and so line numbers) stay those of the document.
     text = re.sub(r'[^\n]', ' ', document[:start]) + document[start:end] + re.sub(r'[^\n]', ' ', document[end:])
-    text = _INLINE_CODE.sub(_blank, _LITERAL.sub(_blank, text))
-    body = _COMMENT.sub(_blank, text)                                   # comments blanked
+    begins, ends = [], []
+    def blank_literal(match):
+        if TODO.match(match[0]):
+            add('BLOCKER', 'todo', 'TODO comment left in the source', match[0], match.start())
+        elif re.match(r'%\s*BEGIN COMPOSED\b', match[0]):
+            begins.append(match)
+        elif re.match(r'%\s*END COMPOSED\b', match[0]):
+            ends.append(match)
+        return _blank(match)
+    body = mask_tex(text, blank_literal, diagrams=True)
     prose = _ARGUMENT.sub(_blank, _BIBLIOGRAPHY.sub(_blank, _MATH.sub(_blank, body)))
     def around(source, m, before=25, after=25):
         """The match with some context, cut at whole words."""
@@ -147,16 +218,12 @@ def check(document, body_line, log='', material='', kind=None, points_total=None
         return left + m.group(0) + right
 
     # -- blockers in the text
-    for m in re.finditer(r'(?<!\\)%\s*TODO\b[^\n]*', text):
-        add('BLOCKER', 'todo', 'TODO comment left in the source', m.group(0), m.start())
     for m in _DRAFT_NOTICE.finditer(prose):
         add('BLOCKER', 'draft-notice', 'draft notice printed in the text', around(prose, m, 0, 0), m.start())
     for m in _HAND_NUMBER.finditer(prose):
         add('BLOCKER', 'hand-number', 'equation number typed by hand (label the formula and use \\eqref)', m.group(0), m.start())
 
     # -- generated mathematics (checked by the review, not by the source checker) and an exam's points
-    begins = list(re.finditer(r'(?<!\\)%\s*BEGIN COMPOSED\b[^\n]*', text))
-    ends = list(re.finditer(r'(?<!\\)%\s*END COMPOSED\b', text))
     if len(begins) != len(ends):
         add('BLOCKER', 'composed-markers', 'unbalanced % BEGIN COMPOSED and % END COMPOSED comments', '',
             (begins or ends)[0].start())
@@ -185,11 +252,12 @@ def check(document, body_line, log='', material='', kind=None, points_total=None
             seen.add(m.group(0))
             add('MATH', 'unicode-math', f'Unicode character {m.group(0)} in the source (use its LaTeX command)',
                 around(body, m, 20, 20), m.start())
-    for m in re.finditer(r'(?<![<\-=!])(<=|>=|->|=>|!=|<->)(?![>=\-])', body):
+    relations = _blank_arguments(body, _INLINE_TIKZ)
+    for m in re.finditer(r'(?<![<\-=!])(<=|>=|->|=>|!=|<->)(?![>=\-])', relations):
         add('MATH', 'ascii-relation', f'ASCII {m.group(1)} instead of a LaTeX symbol', around(body, m, 15, 15), m.start())
     for m in _MATH.finditer(body):
         inner = next(g for g in (m.group(1), m.group(3), m.group(4), m.group(5)) if g is not None)
-        clean = _IN_MATH_TEXT.sub(' ', inner)
+        clean = _blank_arguments(inner, _IN_MATH_TEXT)
         operator = re.search(r'(?<![\\A-Za-z])(' + _OPERATORS + r')(?![A-Za-z])', clean)
         if operator:
             add('MATH', 'operator', f'"{operator.group(1)}" without a backslash is typeset as a product of letters', inner, m.start())

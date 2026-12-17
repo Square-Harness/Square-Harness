@@ -569,6 +569,8 @@ export type WriteupPlan = {
 export type CompileResult = {
   available: boolean
   ok: boolean
+  pdf_too_large?: boolean
+  figure_inputs?: Record<string, string> | null
   errors: { file: string | null; line: number | null; message: string }[]
   log: string | null
   failing_sections: number[]
@@ -656,6 +658,10 @@ export type ResearchDetail = {
   sections?: WriteupSection[]
   document?: string
   conversion_source?: string | null
+  deliver?: 'folder' | 'download'
+  review_pending?: boolean
+  review_delivered?: boolean
+  unverified_figures?: boolean
   section_lines?: [number, number][]
   compile?: CompileResult | null
   outputs?: { tex?: string; pdf?: string | boolean; download?: string; source?: string; body?: string; review?: string; bib?: string }

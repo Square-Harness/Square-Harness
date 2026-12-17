@@ -49,7 +49,7 @@ from ..workers import REVIEW_MODES, run_worker
 from ..refcheck import CheckRunner, nested_checker
 from ..review import ReviewBase, runner_class as review_runner, runner_for_state
 from ..style import StyleRunner, load_choice, style_path
-from ..source_tasks import (RESTRICTIONS, apply_source_plan, explore_sources,
+from ..source_tasks import (RESTRICTIONS, apply_source_plan, exclude_file, explore_sources,
                             named_explore_sources, restrict, source_context, stricter)
 from ..explore_samples import MAX_EXPLORE_SAMPLES, combined_reading
 from ..proof_routing import resolve_source_scope
@@ -3175,9 +3175,28 @@ class Hub:
 
     def writeup_review(self, job_id, action):
         """The author's answer to the review offered with a delivered write-up: run it now, or leave the document."""
-        WriteupRunner.decide_review(self.root, job_id, action)
-        if action != 'run':
+        if action == 'skip':
+            # A paused review has its own page run. Resolve only that run, in order with Resume all.
+            owner = self.job_run('research', job_id, scan=True)
+            with ExitStack() as locks:
+                if owner:
+                    locks.enter_context(self._control_lock(owner[0]))
+                    owner = self._latest_job_run(owner[0], job_id)
+                if owner and owner[1]['state'] in runs.ACTIVE:
+                    raise Busy('Pause the review before skipping it.')
+                WriteupRunner.decide_review(self.root, job_id, action)
+                state = store.research_state(self.root, job_id)
+                if owner and owner[1]['kind'] == 'page' and owner[1]['state'] == 'paused':
+                    chat_id, page = owner
+                    saved, _, _ = store.apply_run(self.root, chat_id, page['id'], 'reconcile', live=self.runs.live_check,
+                                                  result={'status': state['status']},
+                                                  card={'status': 'done', 'outputs': state.get('outputs') or {}})
+                    self._publish_runs(chat_id, saved)
+                    self.bus.publish('chat_saved', chat=chat_id)
+            self.bus.publish('job', job='research', id=job_id, status=state['status'], phase=state['phase'],
+                             updated_at=state['updated_at'])
             return None
+        WriteupRunner.decide_review(self.root, job_id, action)
         # The review is a second stretch of work the author asked for: it gets room of its own, at most what the
         # writing was given (and at most 15 minutes), on top of what the writing left.
         state = store.research_state(self.root, job_id)
@@ -3271,10 +3290,7 @@ class Hub:
                     projects.context(project_snapshot), agent.workspace.notes.others_context()) if part)
                 images.bind(agent, image_refs)
                 for name in excluded:
-                    try:
-                        agent.workspace.excluded_files.add(agent.workspace.path(name, pdf=True))
-                    except ValueError:
-                        pass
+                    exclude_file(agent.workspace, name)
                 agent.workspace.pin_files(text_files, selected_only=selected_documents or scope == 'given_sources_only')
                 restrict(agent.workspace.literature, scope, text_files)
                 self._show_experiments(agent.workspace, self.root, chat_id, task, persist=False)
@@ -5562,6 +5578,8 @@ class Hub:
                 return state.get('version') == 2 and (state['status'] not in PROOF_TERMINAL or budget_stop(state))
             if skill in runs.RESEARCH_MODES:
                 state = store.research_state(self.root, job)
+                if state.get('review_offer') == 'declined' and state.get('phase') == 'done':
+                    return False  # A draft kept after skipping the review is a finished delivery.
                 return state.get('status') not in ('complete', 'reviewed')
         except (ValueError, OSError, LedgerError, store.NotFound):
             return False

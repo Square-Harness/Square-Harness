@@ -539,9 +539,12 @@ interface and verify the version in the wheel, CLI, status API and start page.
   A request referring to the previous written answer can use its exact Markdown
   and the matching literature review's saved BibTeX. Write-up uses the parser
   in `markdown_tex.py` and packages the source dependencies. `writeup.typesettable`
-  then gives each character pdfLaTeX cannot print its math command or `?`
-  (U+FFFD from a broken registry title); gate G8 names them. "Compile it" on a
-  conversion saved before this compiles the same conversion made typesettable. On resume, resolve
+  maps known symbols to commands and keeps other Unicode in the source.
+  The loaded pdfLaTeX mappings decide which characters need a fallback.
+  Read the substitution notices throughout the log for G8, including those
+  outside the retained tail. Recompile a legacy conversion with the new
+  renderer only if the saved body and document match a rendering of the
+  pinned Markdown exactly. On resume, resolve
   a legacy conversation source against the original turn. Preserve its call
   ledger and any previously written parts. Requests for substantive changes
   continue through the writer.
@@ -581,7 +584,17 @@ interface and verify the version in the wheel, CLI, status API and start page.
   conversation and declared, unchanged graphics, with symlinks refused.
   Resolve recorded artifact aliases to portable names and pin the dependency
   bytes under the job's `artifacts/sources/`; compilation and the source ZIP use
-  those same hashed files. Preserve literal code during LaTeX transformations.
+  those same hashed files. Save each figure's origin and check both the saved
+  and current permissions on resume. Use `tools.implicit_images_allowed` for
+  discovery and reads of unattached images. Count each figure once per job.
+  Figure commands outside comments and literal code supply candidates.
+  Only the final successful TeX pass's `document.fls` record establishes use.
+  Save those file digests in `compile.figure_inputs` even for oversized PDFs.
+  A missing record differs from an empty set. Never infer use from SyncTeX's
+  conservative fallback. Verify ZIP members against the selected compile on
+  download and sharing. Withhold unverified figures and omit affected PDFs
+  from new shares. Leave private originals and existing snapshots intact.
+  Preserve literal code and comment boundaries during LaTeX transformations.
   Compile-only chat follow-ups reuse the saved job and its pinned assets.
   Include UTF-8 listing display rules in the exported document and preserve
   script bytes in the source ZIP. Use file and line diagnostics from the
@@ -1080,15 +1093,25 @@ interface and verify the version in the wheel, CLI, status API and start page.
   `file:line: Emergency stop.` the preceding `! LaTeX Error` message; a missing
   package or class, or an error on a template line of the preamble
   (`_preamble_problem`), skips the body repair and is said in plain words
-  (`texcheck.plain_error`). Folder delivery creates each output with
-  `writeup.create_new` (link of a complete file; never replaces a name). Cancellation stops the compiler process group.
+  (`texcheck.plain_error`). A PDF over the delivery limit keeps its sources
+  and needs no model repair. Check the output path before model calls.
+  Normalize the source suffix to the viewer's lowercase `.tex` before
+  numbering. Pick one free stem for all files and use `tools.publish_new`
+  for each. On a conflict, roll back only files still owned by this attempt.
+  Keep the downloads if the folder becomes unavailable. Cancellation stops
+  the compiler process group.
   latexmk runs with `-norc`: a user's latexmkrc must not move `document.log`,
   which the repair call and the reference checks read. TeX sets no bound on
   its log (a looping document wrote 40 MB a second): `compile_latex` sends the
   compiler's own output nowhere and reads `document.log` and `document.aux` in
   pieces (`writeup._compiler_text`), keeping the log's last 60,000 characters.
   Never read the compiler's log or its `.aux` file into memory at once.
-- **Write-up review.** Modelled on Proof: candidates and reviews are kept
+- **Write-up review.** At acceptance, snapshot the original delivery in
+  `review/state.json`. While `review_pending` is set, serve that delivery
+  and stage any new PDF, SyncTeX map and sources under `review/`. Switch
+  readers through `delivery_folder` only after a successful export. Skipping
+  restores the original with the current call ledger and budget usage.
+  As in Proof, candidates and reviews are kept
   (`state['candidates']`, `state['reviews']`, keyed by the body's digest), the
   controller derives readiness from issue severities and never uses a model
   verdict or category, drops issues whose quote is not in the body (except a
@@ -3124,7 +3147,7 @@ it came back unchanged and the turn ended on "Invalid routing plan" (2 of 20, on
 
 The reply after a write-up. The Assistant words it in a few sentences from the write-up's result, which
 says what is left to settle and, when a review is offered, asks the question (`_offer_message`; `_offer_reply`
-puts that message in place of a reply that is empty or prints the document). One case is answered with the
+uses that message only for an empty reply). One case is answered with the
 worker's message as written and no model call (`Orchestrator._document_answer`): a draft whose build failed,
 because a paraphrase can lose the compiler error or vouch for a document nothing checked; the worker's result
 says whether the document built (`compiled`). Until 2026-12-16 that rule took every draft of a turn whose only

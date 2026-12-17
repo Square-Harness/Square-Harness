@@ -5,6 +5,7 @@
 from bisect import bisect_right
 import codecs
 import difflib
+import errno
 import hashlib
 import json
 import os
@@ -26,7 +27,7 @@ CODE = {'.jl', '.rs', '.c', '.h', '.cpp', '.cc', '.cxx', '.hpp', '.hh', '.hxx', 
         '.r', '.m', '.js', '.sh', '.ini', '.cfg', '.mk', '.cmake', '.dockerfile'}
 # Build files known by their whole name, without an extension (a closed list, compared without case), read under the
 # suffix of their kind. Besides the exact names, only `Makefile-2`, the name an upload gets beside an existing
-# `Makefile` (`upload_names`); another copy's name (`Makefile (1)`, `Makefile-v2`) is not guessed.
+# `Makefile` (`numbered_names`); another copy's name (`Makefile (1)`, `Makefile-v2`) is not guessed.
 NAMED_FILES = {'makefile': '.mk', 'gnumakefile': '.mk', 'dockerfile': '.dockerfile', 'containerfile': '.dockerfile'}
 _COPY_NUMBER = re.compile(r'-\d+$')
 # Logs are readable when explicitly attached. Build directories often contain
@@ -86,6 +87,73 @@ def numbered_name(name, number):
     suffix = ''.join(path.suffixes[-2:]) if name.lower().endswith('.tar.gz') else path.suffix
     stem = name[:-len(suffix)] if suffix else name
     return f'{stem}-{number}{suffix}'
+
+
+def numbered_names(base):
+    """Try the requested name, then numbered alternatives."""
+    yield base
+    number = 2
+    while True:
+        yield numbered_name(base, number)
+        number += 1
+
+
+def publish_new(workspace, base, data, *, exact=False, sync=False):
+    """Link a complete file or use exclusive creation if links are unavailable. Never overwrite."""
+    workspace = Path(workspace).resolve(strict=True)
+    names = numbered_names(base)
+    target = workspace / next(names)
+    fd, temporary = tempfile.mkstemp(prefix='.new-', dir=workspace)
+    try:
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(data)
+            stream.flush()
+            if sync:
+                os.fsync(stream.fileno())
+            identity = os.fstat(stream.fileno())
+        while True:
+            try:
+                os.link(temporary, target)  # link() never replaces an existing name
+                break
+            except OSError as exc:
+                if exc.errno != errno.EEXIST:
+                    if exc.errno not in (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EXDEV, errno.ENOSYS):
+                        raise
+                    try:
+                        exclusive = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                    except FileExistsError:
+                        if exact:
+                            raise
+                        target = workspace / next(names)
+                        continue
+                    with os.fdopen(exclusive, 'wb') as stream:
+                        try:
+                            stream.write(data)
+                            stream.flush()
+                            if sync:
+                                os.fsync(stream.fileno())
+                            identity = os.fstat(stream.fileno())
+                        except BaseException:
+                            unlink_if_unchanged(target, os.fstat(stream.fileno()))
+                            raise
+                    break
+                if exact:
+                    raise
+                target = workspace / next(names)
+    finally:
+        os.unlink(temporary)
+    return target.name, identity
+
+
+def unlink_if_unchanged(path, identity):
+    """Roll back our own publication only while its inode and contents are unchanged."""
+    try:
+        current = path.lstat()
+        if (os.path.samestat(current, identity) and current.st_size == identity.st_size
+                and current.st_mtime_ns == identity.st_mtime_ns):
+            path.unlink()
+    except FileNotFoundError:
+        pass
 
 
 def is_project_notebook(path):
@@ -230,12 +298,19 @@ def _file_title(path, deadline):
     return (label, words) if words else ('', '')
 
 
+def implicit_images_allowed(workspace):
+    """Images have no read group. Only an unrestricted folder can supply them without an attachment."""
+    return not workspace.selected_files_only and all(group <= workspace.allowed_types for group in READ_GROUPS.values())
+
+
 def workspace_overview(workspace, max_files=None, max_chars=None, title_seconds=2.0):
     """What the open folder holds, for the planners (the routing step and the main agent): one line per file the
     model may be given (the kinds its workspace allows, plus the attachments), with its kind, size, date and a
     title when cheap. Files from earlier conversations are there too. With more files than fit, the most
     recently modified are kept. Returns (text, paths)."""
-    root, allowed = workspace.root, workspace.allowed_types | {'.png', '.jpg', '.jpeg', '.webp'}
+    root, allowed = workspace.root, workspace.allowed_types
+    if implicit_images_allowed(workspace):
+        allowed = allowed | {'.png', '.jpg', '.jpeg', '.webp'}
     max_chars = workspace.result_chars if max_chars is None else max_chars
     found = []
     for folder, dirs, names in os.walk(root, followlinks=False):

@@ -11,7 +11,6 @@ import codecs
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import copy
-import errno
 import fcntl
 import hashlib
 from graphlib import TopologicalSorter
@@ -23,7 +22,6 @@ import re
 import shutil
 import stat
 import sys
-import tempfile
 import threading
 import time
 import unicodedata
@@ -44,10 +42,12 @@ from ..review import READINGS_PIPELINE, variant_for_state
 from ..review_position import manuscript_has_title
 from ..review_export import review_bibtex, review_markdown
 from ..tools import (FALLBACK, OFFICE_SUFFIXES, READ_GROUPS, SKIP, TEXT, Workspace, decode_text, is_project_notebook,
-                     is_source_archive, numbered_name, source_suffix)
+                     is_source_archive, numbered_name, numbered_names as upload_names, publish_new as publish_upload,
+                     source_suffix, unlink_if_unchanged as unlink_upload)
 from ..style import (delete_profile, edit_profile, list_profiles, load_choice, macro_definitions, public_profile, read_template,
                      rename_profile, save_choice, scan, set_template)
-from ..writeup import SOURCE_BUNDLE_BYTES, TEMPLATE_SUFFIXES, download_name, entry_identifiers
+from ..writeup import (SOURCE_BUNDLE_BYTES, TEMPLATE_SUFFIXES, before_review, delivered_bundle, delivery_folder,
+                       download_name, entry_identifiers, review_pending, unverified_figures)
 from .. import images, memory
 from .source_lines import PaperSourceLines
 from . import agent_views, personalization, projects, runs
@@ -509,7 +509,15 @@ def research_state(root, job_id, *, verify=True):
         raise ValueError('Invalid research ID')
     if not (Path(root) / '.mathagent' / 'research' / job_id).exists():
         raise NotFound('Unknown research job')
-    return _read_research(_job_directory(root, job_id), job_id, verify=verify)
+    directory = _job_directory(root, job_id)
+    state = _read_research(directory, job_id, verify=verify)
+    if state['kind'] == 'writeup' and review_pending(state):
+        # Show the delivery with the review's current progress and cost.
+        original = before_review(directory, state)
+        for key in ('document', 'draft', 'title', 'outputs', 'compile', 'readiness', 'gates', 'selected', 'source_files'):
+            state[key] = original.get(key)
+        state['review_pending'] = True
+    return state
 
 
 def _variant(state):
@@ -533,6 +541,9 @@ def list_research(root, active=None):
         running = state['status'] == 'running' and (path.name == active or locked(path))
         # A style is listed under its name: its goal is a note about the articles, or a default sentence.
         title = state.get('style_name') if state['kind'] == 'style' else None
+        if state['kind'] == 'writeup' and state.get('conversion_source'):
+            source = next((s for s in state['sources'] if s['id'] == state['conversion_source']), {})
+            title = one_line(state.get('title') or Path(source.get('path', '')).stem, 140)
         job = {'id': state['id'], 'kind': state['kind'], 'status': state['status'],
                'phase': state['phase'], 'title': title or one_line(proof_request_text(state), 140),
                'updated_at': state['updated_at'], 'created_at': state['created_at'],
@@ -556,6 +567,7 @@ def list_research(root, active=None):
 
 def research_detail(root, job_id, active=None):
     s = research_state(root, job_id)
+    withheld = s['kind'] == 'writeup' and bool(s.get('outputs')) and unverified_figures(s)
     ReviewRunner.refresh_screening_preview(s)
     directory = _job_directory(root, job_id)
     running = s['status'] == 'running' and (job_id == active or locked(directory))
@@ -594,10 +606,12 @@ def research_detail(root, job_id, active=None):
         **({key: s.get(key) for key in ('outline', 'sections', 'document', 'section_lines', 'compile',
                                         'outputs', 'macros', 'theorems', 'output_name', 'style', 'scoped', 'deliver',
                                         'title', 'style_checked', 'readiness', 'gates', 'checks', 'needs', 'document_kind',
-                                        'reviews', 'review_round', 'conversion_source', 'review_offer')}
+                                        'reviews', 'review_round', 'conversion_source', 'review_offer', 'review_pending',
+                                        'review_delivered')}
            if s['kind'] == 'writeup' else {}),
         # Candidates without their texts: the page shows each version's round, score and readiness.
-        **({'candidates': [{key: c.get(key) for key in ('round', 'score', 'readiness', 'compile_ok')} | {'selected': c.get('id') == s.get('selected')}
+        **({'unverified_figures': withheld,
+            'candidates': [{key: c.get(key) for key in ('round', 'score', 'readiness', 'compile_ok')} | {'selected': c.get('id') == s.get('selected')}
                            for c in s.get('candidates') or []]} if s['kind'] == 'writeup' else {}),
         # The parts hold the material itself: the page needs only how far the writing is.
         **({'parts': [{'complete': bool(part.get('complete')), 'characters': len(part.get('text', ''))} for part in s['parts']]}
@@ -612,9 +626,9 @@ def research_detail(root, job_id, active=None):
     }
 
 
-def research_pdf(root, job_id):
-    research_state(root, job_id)
-    path = _job_directory(root, job_id) / 'artifacts' / 'compiled.pdf'
+def research_pdf(root, job_id, *, state=None):
+    state = state or research_state(root, job_id)
+    path = delivery_folder(_job_directory(root, job_id), state) / 'compiled.pdf'
     if not path.exists():
         raise NotFound('This write-up has no compiled PDF')
     _regular(path)
@@ -635,23 +649,31 @@ def research_tex(root, job_id):
     return name, state['document'].encode('utf-8')
 
 
+def _writeup_download(state, key, suffix):
+    """Folder outputs are workspace paths. Only a safe basename goes in Content-Disposition."""
+    saved = (state.get('outputs') or {}).get(key)
+    if state['kind'] != 'writeup' or not isinstance(saved, str) or not saved.endswith(Path(suffix).suffix):
+        raise NotFound('This write-up has no ' + ('source bundle' if key == 'source' else 'body file'))
+    name = Path(saved).name
+    return name if re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', name) else download_name(state)[:-4] + suffix
+
+
 def research_source(root, job_id):
     state = research_state(root, job_id)
-    name = (state.get('outputs') or {}).get('source')
-    if state['kind'] != 'writeup' or not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*\.zip', name):
-        raise NotFound('This write-up has no source bundle')
-    path = _job_directory(root, job_id) / 'artifacts' / 'source.zip'
+    name = _writeup_download(state, 'source', '-source.zip')
+    path = delivery_folder(_job_directory(root, job_id), state) / 'source.zip'
     _regular(path)
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     with os.fdopen(fd, 'rb') as stream:
         data = stream.read(SOURCE_BUNDLE_BYTES + 1)
     if len(data) > SOURCE_BUNDLE_BYTES:
         raise ValueError('Source bundle exceeds the download limit')
+    data = delivered_bundle(data, state.get('compile'))
     # The compiled PDF goes in beside document.tex, as document.pdf, when there is one: added on download, so the
     # archive always carries the latest compile, even for a write-up whose bundle was made before this.
-    pdf = _job_directory(root, job_id) / 'artifacts' / 'compiled.pdf'
-    if (state.get('outputs') or {}).get('pdf') and pdf.is_file():
-        compiled = research_pdf(root, job_id)
+    pdf = path.with_name('compiled.pdf')
+    if (state.get('outputs') or {}).get('pdf') and pdf.is_file() and not unverified_figures(state):
+        compiled = research_pdf(root, job_id, state=state)
         archive = io.BytesIO(data)
         with zipfile.ZipFile(archive, 'a', compression=zipfile.ZIP_DEFLATED) as bundle:
             if 'document.pdf' not in bundle.namelist():
@@ -663,10 +685,8 @@ def research_source(root, job_id):
 def research_body(root, job_id):
     """A write-up's body alone (to paste into a paper) and the file name to save it under."""
     state = research_state(root, job_id)
-    name = Path(str((state.get('outputs') or {}).get('body') or '')).name
-    if state['kind'] != 'writeup' or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*\.tex', name):
-        raise NotFound('This write-up has no body file')
-    path = _job_directory(root, job_id) / 'artifacts' / 'body.tex'
+    name = _writeup_download(state, 'body', '-body.tex')
+    path = delivery_folder(_job_directory(root, job_id), state) / 'body.tex'
     _regular(path)
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     with os.fdopen(fd, 'rb') as stream:
@@ -3860,72 +3880,9 @@ def upload_name(name, data):
     return base
 
 
-def upload_names(base):
-    """Offer collision-free alternatives consistently for staged and immediate uploads."""
-    yield base
-    number = 2
-    while True:
-        yield numbered_name(base, number)
-        number += 1
-
-
 def save_upload(workspace, name, data):
     """Save a dropped file in the workspace; never replaces an existing file."""
     return publish_upload(workspace, upload_name(name, data), data)[0]
-
-
-def publish_upload(workspace, base, data, *, exact=False):
-    """Atomically install validated bytes under the first available name."""
-    workspace = Path(workspace).resolve(strict=True)
-    names = upload_names(base)
-    target = workspace / next(names)
-    fd, temporary = tempfile.mkstemp(prefix='.upload-', dir=workspace)
-    try:
-        with os.fdopen(fd, 'wb') as stream:
-            stream.write(data)
-            stream.flush()
-            identity = os.fstat(stream.fileno())
-        while True:
-            try:
-                os.link(temporary, target)  # link() never replaces an existing name
-                break
-            except OSError as exc:
-                if exc.errno != errno.EEXIST:
-                    if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.EXDEV, errno.ENOSYS):
-                        raise
-                    try:
-                        exclusive = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-                    except FileExistsError:
-                        if exact:
-                            raise
-                        target = workspace / next(names)
-                        continue
-                    with os.fdopen(exclusive, 'wb') as stream:
-                        try:
-                            stream.write(data)
-                            stream.flush()
-                            identity = os.fstat(stream.fileno())
-                        except BaseException:
-                            unlink_upload(target, os.fstat(stream.fileno()))
-                            raise
-                    break
-                if exact:
-                    raise
-                target = workspace / next(names)
-    finally:
-        os.unlink(temporary)
-    return target.name, identity
-
-
-def unlink_upload(path, identity):
-    """Roll back our own publication only while its inode and contents are unchanged."""
-    try:
-        current = path.lstat()
-        if (os.path.samestat(current, identity) and current.st_size == identity.st_size
-                and current.st_mtime_ns == identity.st_mtime_ns):
-            path.unlink()
-    except FileNotFoundError:
-        pass
 
 
 # -- the file viewer and editor -------------------------------------------------------------------------

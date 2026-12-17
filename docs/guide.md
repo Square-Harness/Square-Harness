@@ -2014,6 +2014,7 @@ In the web app, use `/convert-markdown` with a selected Markdown file,
 `/convert-previous` for the preceding answer, or `/compile` for the saved
 write-up. These local operations can run without a model call. The terminal
 also accepts `/convert-markdown` and `/compile` with a job ID.
+In the job list, a Markdown conversion appears under its title or source filename.
 
 Turns rough notes, a draft, a PDF or the results of a conversation into a LaTeX
 document in your own style: an article, cleaned-up notes, lecture notes, an
@@ -2043,10 +2044,11 @@ To convert a finished review, ask “Write it in a LaTeX document please” dire
 after the review in the same conversation. You can also ask this after a written
 Markdown answer, or attach a Markdown file and ask to convert it. Write-up uses
 the saved text directly, including any coverage warnings in a partial review,
-and keeps its equations, headings and references in source order. A character
-pdfLaTeX cannot print becomes its math command (≤, α) or else `?` (such as the
-replacement character a broken encoding leaves in a retrieved title); the reply
-names it. The card
+and keeps its equations, headings and references in source order. Deep lists
+and quotations continue with indentation when LaTeX reaches its nesting limit.
+The source keeps Unicode or uses an equivalent LaTeX command for symbols such
+as ≤ and α. If pdfLaTeX has no mapping for a character, the PDF shows `?`
+and the checks give its Unicode number. The card
 provides the LaTeX source and a PDF when compilation succeeds. When the review
 has a matching saved BibTeX file, the source ZIP includes it.
 The PDF preview recognizes standard LaTeX and AMS mathematical notation,
@@ -2109,9 +2111,22 @@ What it uses:
   conversation are passed as a pinned bibliography with fixed keys; the writer
   does not need to recreate their metadata. Your own `.bib` takes precedence.
   A work the literature search could not confirm is never cited.
-- **Figures** the text includes are taken from the folders of the attached files
-  or from your folder (`.pdf`, `.png`, `.jpg`). A missing figure is drawn as a
-  placeholder.
+- **Figures** come from your attachments, the conversation's experiments
+  or your folder, subject to your file selection. If you limit folder access,
+  attach any PNG or JPEG files you want to use. The source ZIP includes
+  only figures the compiler opened. A commented line, an unused macro or a
+  skipped branch does not add a figure. When you use a PDF as a figure,
+  the ZIP can include the entire file even if the document shows only
+  one page. Check the sources before sharing. A figure can take up to
+  20 MB, and all figures together up to 60 MB. Repeated uses count once.
+  A missing figure or one that exceeds the allowance gets a placeholder in
+  a generated document. The PDF itself must be smaller than 20 MB to download.
+  If it is larger, you can still download the sources and compile them locally.
+  If compilation fails or an older job lacks a record of the figures used,
+  the ZIP omits unverified figures. New shares also omit any PDF that could
+  contain them. You can still download your saved PDF separately. Existing
+  files and previously shared copies stay unchanged. Update or revoke an
+  older share if it might include a private file.
 
 With one complete LaTeX manuscript selected, an explicit request such as
 “add the proof steps to the end of my document” keeps the manuscript and inserts
@@ -2257,8 +2272,11 @@ How it works:
    it** under that reply (or **Yes** on the write-up's page) reopens the job
    for the review, with time and output tokens of its own on top of what the
    writing was given, and delivers the reviewed version; **No** leaves the
-   document as it is. Until then its page says **Written, not reviewed**, and
-   generated mathematics, which only the review checks, keeps it a draft. A
+   document as it is. If the review stops, you can still read and download
+   the original document. Resume the review to continue from where it stopped,
+   or choose **Skip review** to keep the original. Until a review finishes,
+   the page says **Written, not reviewed**. Generated mathematics, which only
+   the review checks, keeps the document a draft. A
    summary, the terminal and `POST /api/writeup` without `ask_review` run the
    review directly. Slides are not reviewed this way and the question is not
    asked. With Poppler and a model that reads images, the writer checks the
@@ -2368,7 +2386,11 @@ comments it still holds.
 The saved copy is deleted with the conversation. From the New write-up
 form or the terminal, the `.tex`, the PDF and the body alone (`-body.tex`) are
 written in your folder, and an existing file is never replaced. A sources ZIP,
-which also holds the body as `document-body.tex`, is saved alongside them. Code
+which also holds the body as `document-body.tex`, is saved alongside them.
+The source extension is always lowercase `.tex` so the PDF viewer can find it.
+If any name is taken, the whole set gets the same new number. If the folder
+becomes unavailable, use the downloads on the write-up page. **Body .tex**
+downloads the text alone, even for a document saved in your folder. Code
 listings use the executed sandbox source rather than a model's reconstruction.
 Compilation failures are reported as unfinished drafts, with the compiler error
 in plain words. When your template itself fails (a package or class that is not

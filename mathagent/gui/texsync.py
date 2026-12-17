@@ -396,11 +396,14 @@ def _moved(line, before, after):
 def _job_map(root, job_id):
     """A write-up's LaTeX as its job keeps it now, and the SyncTeX map of its compiled PDF when that map describes the
     PDF kept: (text, the text that was compiled, the map's data), the last two None without such a map."""
-    text = store.research_tex(root, job_id)[1].decode('utf-8')
-    folder = store._job_directory(root, job_id) / 'artifacts'
+    state = store.research_state(root, job_id)
+    text = state.get('document')
+    if state['kind'] != 'writeup' or not text:
+        raise store.NotFound('This write-up has no document yet')
+    folder = store.delivery_folder(store._job_directory(root, job_id), state)
     try:
         meta = json.loads(_read(folder / 'compiled.synctex.json'))
-        pdf = store.research_pdf(root, job_id)
+        pdf = store.research_pdf(root, job_id, state=state)
         with os.fdopen(os.open(folder / 'compiled.synctex.gz', os.O_RDONLY | os.O_NOFOLLOW), 'rb') as stream:
             data = stream.read()
     except (OSError, ValueError, LedgerError, LookupError):
