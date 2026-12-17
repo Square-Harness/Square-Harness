@@ -1588,8 +1588,12 @@ class ModeOrchestrator(Orchestrator):
                     self._save()
                     return
             if decision['route'] == 'workers' and self._slides_documents():
-                # Slides about an attached document are not routed to a worker here: the controller starts their
-                # reading (_slides_steps), and a design that awaits the user's answer is carried out by the Assistant.
+                # Slides about an attached document are not routed to a worker here. The plan has just said that the
+                # turn asks for them (the call of _slides_steps above ran before it and saw none), so the controller
+                # starts their reading now, before the Assistant's first call. A design that awaits the user's answer
+                # starts nothing: the Assistant carries that answer out.
+                if self._slides_steps(allow_tools):
+                    super()._complete_pending(allow_tools=allow_tools)
                 return
             # A plan chosen before the Assistant's first call can name a worker that cannot run as planned (a
             # source it does not read, a file that is not there). That is never the end of the turn: the

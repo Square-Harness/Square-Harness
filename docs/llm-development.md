@@ -3124,7 +3124,9 @@ user selected (`@writeup`), a routing step that failed, and the terminal;
 its answer is saved in the turn's `slides_asked`, and a call that fails
 counts as no. No list of words decides it. For such a request
 with no selected skill, `Orchestrator._slides_steps` starts an Explore worker
-with `SLIDES_BRIEF` and the user's request; no slide is written in that turn
+with `SLIDES_BRIEF` and the user's request, as soon as the plan is saved and
+before the Assistant's first call (`_complete_routing` calls it again there:
+its call before routing sees no plan); no slide is written in that turn
 (`_slides_wait` refuses a write-up, `SLIDES_DESIGNED` tells the Assistant to
 show the design and ask). The controller marks the delegate calls of a talk
 with the argument `talk`: `{'step': 'design', 'request': the user's words so
