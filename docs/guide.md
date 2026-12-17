@@ -536,6 +536,11 @@ the interface token and the Slack delivery credentials) are redacted. You can in
 the bundle before sharing unpublished material. An oversized trace is refused
 rather than silently shortened.
 
+With a trace, feedback identifies the models recorded as running at capture
+time. If nothing is running, it labels models from saved turns and started
+jobs as historical. The report can list multiple models. With no trace or
+no recorded model, the report omits the model label.
+
 Reports are saved privately before delivery. With Slack file delivery configured,
 the private feedback channel receives the formatted report text, screenshots as
 native image attachments, and the complete report ZIP in its thread. The ZIP
@@ -1289,12 +1294,13 @@ it, and what you change in it.
    keeps your message, and **Resume** answers it. When the model provider
    pauses a job (busy, rate limit), a line or the Assistant says so, and
    **Resume** continues it. A job whose progress cannot be saved (a full
-   disk) pauses the same way before its next model call. A conversation whose
-   file has reached 16 MB takes no new message, card start or review: the
-   request is refused before any model is called, your message stays in the
-   box, and the line says to start a new chat. What the conversation was
-   already doing is still saved and shown, so a reply is never paid for and
-   then lost for its size. After a restart, work that was running comes
+   disk) pauses the same way before its next model call. Once a conversation
+   reaches 16 MiB, the interface refuses new messages, card starts and reviews
+   before calling the model. Your draft stays in the box so you can copy it
+   into a new chat. Work already in progress can still be saved up to the
+   64 MiB file limit. If a reply would exceed that limit, it may not appear
+   in the conversation even after you click **Resume**.
+   After a restart, work that was running comes
    back paused and nothing starts until **Resume**; work begun on another
    model endpoint waits, with a line (or, for a job, its card) saying why, until
    you resume it there. This includes a message still waiting for its first reply.
@@ -1707,10 +1713,15 @@ input omits the previous task’s reasoning.
 
 When the hosted service detects sustained repetition, a worker with an
 existing recovery attempt repeats the affected step with its saved evidence.
-On OpenRouter that attempt prefers a different configured provider when the
-service identified the original one. The original provider remains eligible
-if the others cannot serve the request. A single-provider configuration
-continues to use its selected provider.
+This includes long runs of a single symbol or a short repeating sequence in
+the answer or reasoning. A deliberately repetitive answer can trigger the
+same safeguard. The check leaves tool arguments alone so tools can receive
+repetitive data.
+
+On OpenRouter, recovery from repetition or an interrupted private generation
+prefers a different eligible provider if the service identified the original
+one. The original provider remains available as a fallback. A single-provider
+configuration continues to use its selected provider.
 
 With `@explore`, attached text, BibTeX and extracted PDF text stay with that worker.
 When the complete set fits the model request and the remaining job allowance, Explore
@@ -1867,7 +1878,13 @@ requests to arXiv.
 
 ### When the model provider is busy
 
-A hosted DeepSeek response can repeat a passage while the connection stays active. Square Harness stops a generation when its answer or reasoning shows sustained repetition, including a series of repeated labels or checks that cycles through the same text. It also stops a stream that produces a long uninterrupted run of whitespace. Proof retains the candidate and completed checks. It makes a fresh attempt at the affected step. A second repetition leaves the job available to resume. For a precise citation check, the first call proposes bibliographic details. The reference worker then checks the publication and the cited result against source evidence.
+A hosted response can repeat a passage while the connection stays active.
+Square Harness stops sustained repetition in the answer or reasoning,
+including repeated labels, symbols and uninterrupted whitespace. Proof
+retains the candidate and completed checks and retries the affected step.
+A second repetition leaves the job available to resume. For a precise
+citation check, the first call proposes bibliographic details. The reference
+worker then checks the publication and the cited result against source evidence.
 
 A repeated sequence can span several pages. Square Harness compares the actual intervening passages, including their mathematical values. This lets a verifier continue working through different cases that use the same wording. A model that paraphrases an earlier argument can still escape detection.
 
@@ -1896,6 +1913,9 @@ sent again by a background job (Proof, the reviews, write-ups, literature checks
 most twice; in a conversation, where the answer was already shown, it is not. These
 replacements are at most four per logical call within its time allowance; refusals do not
 count against them.
+
+The start and inactivity limits apply even when the server sends only part
+of a line. Keep-alives and empty tool fragments do not extend those limits.
 
 ### Quick review, Review, Typo check, Explain
 

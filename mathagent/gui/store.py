@@ -117,9 +117,8 @@ _chat_lock = threading.RLock()
 # CHAT_BYTES: from this size a conversation takes no new work (admit), refused before anything is saved or sent to a
 # model. Provisional value: it is owed a derivation from the process's memory limit and the measured memory per
 # megabyte of a turn, once a whole turn has been measured.
-# MAX_FILE_BYTES (the storage bound of every document of the workspace): what is read and what is written. Work a
-# conversation has accepted is saved up to it, so that a reply already paid for is never refused: the file passes
-# CHAT_BYTES by the work of the turns in flight. It is a storage bound, not a guarantee about memory.
+# MAX_FILE_BYTES limits reads and writes. Turns already in flight can take the file past CHAT_BYTES
+# up to this limit. Neither bound limits the memory used while processing a turn.
 CHAT_BYTES = 16 * 1024 * 1024
 STREAM_BYTES = 4 * 1024 * 1024
 _RESEARCH_ARTIFACT = re.compile(r'[0-9]{4,}-[A-Za-z0-9_-]+\.md\Z')
@@ -1552,9 +1551,9 @@ def _excerpt(text, folded, query):
     return ' '.join(excerpt.split())
 
 
-def _chat_match(path, title, texts, file_version, query, search):
-    """'' for a title match, an excerpt for a message match, None for no match. `texts()` gives the conversation's
-    searched texts; it is called only when this version of the file has no search index yet."""
+def _chat_match(path, title, read_texts, file_version, query, search):
+    """'' for a title match, an excerpt for a message match, None for no match. On an index miss,
+    `read_texts()` returns the title and searchable texts from the same read as the row."""
     if query in search_fold(title):
         return ''
     remaining = SEARCH_BUDGET - search.get('folded', 0)
@@ -1565,22 +1564,29 @@ def _chat_match(path, title, texts, file_version, query, search):
         search['truncated'] = True
         return None
     # A save between listing and search must not index the old transcript as the new one.
-    if view is None or view.file_version != file_version:
-        view = _CachedView(file_version, None)
-    if view.value is _UNREAD:
+    if view is not None and view.file_version != file_version:
+        view = None
+    index = view.value if view is not None else _UNREAD
+    if index is _UNREAD:
         if not within_budget:
             # The allowance is spent: nothing more is read for this request.
             search['truncated'] = True
             return None
-        # A saved chat fits the global allowance on its own. Never cache an incomplete index.
-        texts = texts()
+        current_title, texts = read_texts()
+        if current_title != title and query in search_fold(current_title):
+            return ''
+        # Never cache an incomplete index.
         size = sum(map(len, texts))
         if size > remaining:
             search['truncated'] = True
             return None
         search['folded'] = search.get('folded', 0) + size
-        view.read(lambda: [(text, search_fold(text)) for text in texts])
-    for text, folded in view.value:
+        # Another search can fill the old view while we read a newer file. Use our own index
+        # for this row, and share it only if the file still has the version we started with.
+        index = [(text, search_fold(text)) for text in texts]
+        if view is not None and _cache_view(path, 'search', create=False) is view:
+            view.value = index
+    for text, folded in index:
         if query in folded:
             return _excerpt(text, folded, query)
     return None
@@ -1654,6 +1660,7 @@ def list_chats(root, templates_root=None, *, query=None, search=None, live=None,
     chats = []
     preferences = personalization.load(templates_root or root)
     folded_query = search_fold(query) if query else None
+    shown = 'delivered' if for_memory else 'shown'
     if search is None:
         search = {}
     def changed(path):
@@ -1673,15 +1680,17 @@ def list_chats(root, templates_root=None, *, query=None, search=None, live=None,
             read[:] = [chat, _listing(chat)]
             return read[1]
 
-        def texts(load=load, read=read):
+        def read_texts(load=load, read=read):
             if not read:
                 load()
-            return _search_texts(_delivered(read[0]) if for_memory else read[0])
+            return read[1][shown]['title'], _search_texts(_delivered(read[0]) if for_memory else read[0])
         try:
             view = _cache_view(path, 'chat-list', preferences['revision'])
-            listing = view.read(load)
-            shown = 'delivered' if for_memory else 'shown'
-            match = (_chat_match(path, listing[shown]['title'], texts, view.file_version, folded_query, search)
+            listing = view.value
+            if listing is _UNREAD:
+                listing = load()
+                view.value = listing
+            match = (_chat_match(path, listing[shown]['title'], read_texts, view.file_version, folded_query, search)
                      if folded_query else None)
             if read:
                 # What this call read gives the row too: a save between a kept row and the search's read of the
