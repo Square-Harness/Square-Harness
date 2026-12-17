@@ -32,8 +32,7 @@ import zipfile
 from urllib.parse import unquote, urlsplit
 
 from ..reporting import one_line
-from ..ledger import (MAX_FILE_BYTES, LedgerError, ProofStore, _ID, _ARTIFACT, _atomic_write, _directory, _read, _regular, _now,
-                      _sync_directory)
+from ..ledger import MAX_FILE_BYTES, ProofStore, _ID, _ARTIFACT, _atomic_write, _directory, _read, _regular, _now, _sync_directory
 from ..format_request import (can_recover_previous_markdown, compile_followup_request, markdown_conversion_request,
                               pdf_location_request, previous_markdown_request)
 from ..worker_errors import WorkerInputError
@@ -963,7 +962,7 @@ def admit(root, chat_id):
     """Refuse new work asked by a person (a message, a card's Start, a review) in a conversation whose file has
     reached CHAT_BYTES. Called by the request that asks, before anything is saved, published or sent to a model;
     never by work the conversation has already accepted (a wake-up, a resume, a scheduled task that became due),
-    which is saved whatever the size (_save_chat). The size is the file's as it is: it includes the working copies
+    which is saved up to MAX_FILE_BYTES (_save_chat). The size is the file's as it is: it includes the working copies
     of the last chain, which the next chain's first save releases, so a conversation can read as full one turn
     early, and can accept again after a save that made it smaller."""
     base = _chats(root)
@@ -1039,32 +1038,27 @@ def _save_chat(root, chat, touch=True):
 
 
 def _write_chat(path, chat):
-    """Replace a conversation's file by `chat`, as ledger._atomic_write does for bytes, but written piece by piece:
-    the same bytes as `json.dumps(chat, ensure_ascii=False, indent=1)`, without the whole file as one string and
-    then as bytes in memory (78 MB of peak for a file of 17 MB). The size is checked on what was written, before
-    the new file takes the place of the old one."""
-    _regular(path, optional=True)
-    fd, temporary = tempfile.mkstemp(prefix=f'.{path.name}.', dir=path.parent)
-    try:
-        with os.fdopen(fd, 'wb') as raw:
-            with io.TextIOWrapper(raw, encoding='utf-8', newline='') as stream:
-                for piece in json.JSONEncoder(ensure_ascii=False, indent=1).iterencode(chat):
-                    stream.write(piece)
-                stream.flush()
-                if raw.tell() > MAX_FILE_BYTES:
-                    raise ChatFull(f'This chat reached the storage limit of a document '
-                                   f'({MAX_FILE_BYTES // (1024 * 1024)} MB) and cannot be saved any more')
-                os.fsync(raw.fileno())
-        _regular(path, optional=True)
-        os.replace(temporary, path)
-        _sync_directory(path.parent)
-    except OSError as exc:
-        raise LedgerError(f'Cannot atomically write proof file {path.name}: {exc}') from exc
-    finally:
+    """Replace a conversation's file by `chat`: the bytes of `json.dumps(chat, ensure_ascii=False, indent=1)`, written
+    piece by piece, so that the file is never whole in memory as one string and then as bytes. Nothing past
+    MAX_FILE_BYTES is written, and the old file stays when the new one would pass it."""
+    full = ChatFull(f'This chat reached the storage limit of a document ({MAX_FILE_BYTES // (1024 * 1024)} MB) '
+                    'and cannot be saved any more')
+
+    def write(raw):
+        stream = io.TextIOWrapper(raw, encoding='utf-8', newline='')
         try:
-            os.unlink(temporary)
-        except FileNotFoundError:
-            pass
+            characters = 0
+            for piece in json.JSONEncoder(ensure_ascii=False, indent=1).iterencode(chat):
+                characters += len(piece)
+                if characters > MAX_FILE_BYTES:  # a character is at least one byte
+                    raise full
+                stream.write(piece)
+            stream.flush()
+            if raw.tell() > MAX_FILE_BYTES:
+                raise full
+        finally:
+            stream.detach()  # the file stays open for its caller
+    _atomic_write(path, write)
 
 
 def create_chat(root, mode, think=True, model='', *, project_id=None, notes=None):
@@ -1671,23 +1665,29 @@ def list_chats(root, templates_root=None, *, query=None, search=None, live=None,
     for path in sorted(base.iterdir(), key=changed, reverse=True):
         if not path.name.endswith('.json') or not _ID.fullmatch(path.name[:-5]) or path.is_symlink():
             continue
-        read = []  # the conversation, when this call had to read it: a search then needs no second read
+        read = []  # the conversation and its listing, when this call had to read the file
 
         def load(path=path, read=read):
             chat = load_chat(root, path.name[:-5])
             chat['_display_macros'] = chat_macros(root, chat, templates_root, preferences=preferences)
-            read.append(chat)
-            return _listing(chat)
+            read[:] = [chat, _listing(chat)]
+            return read[1]
 
-        def texts(path=path, read=read):
-            chat = read[0] if read else load_chat(root, path.name[:-5])
-            return _search_texts(_delivered(chat) if for_memory else chat)
+        def texts(load=load, read=read):
+            if not read:
+                load()
+            return _search_texts(_delivered(read[0]) if for_memory else read[0])
         try:
             view = _cache_view(path, 'chat-list', preferences['revision'])
             listing = view.read(load)
-            row = listing['delivered' if for_memory else 'shown']
-            match = (_chat_match(path, row['title'], texts, view.file_version, folded_query, search)
+            shown = 'delivered' if for_memory else 'shown'
+            match = (_chat_match(path, listing[shown]['title'], texts, view.file_version, folded_query, search)
                      if folded_query else None)
+            if read:
+                # What this call read gives the row too: a save between a kept row and the search's read of the
+                # file cannot pair the old row with an excerpt of the new text.
+                listing = read[1]
+            row = listing[shown]
         except (OSError, ValueError, NotFound):
             continue
         if folded_query and match is None:

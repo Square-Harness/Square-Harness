@@ -3658,10 +3658,17 @@ class Hub:
         full = isinstance(error, store.ChatFull)
         notice = (f'Could not save this step. {error}' if full else
                   f'Could not save this step. Resume retries the save. {error}')
-        store.apply_runs(self.root, chat_id, [], live=self.runs.live_check, take=taking,
-                         chains={chain_id: {'status': 'interrupted', 'held': True}},
-                         items=[] if full and retried else [{'role': 'notice', 'chain': chain_id,
-                                                             'time': store._now(), 'content': notice}])
+        items = [] if full and retried else [{'role': 'notice', 'chain': chain_id, 'time': store._now(),
+                                              'content': notice}]
+        hold = {'live': self.runs.live_check, 'take': taking,
+                'chains': {chain_id: {'status': 'interrupted', 'held': True}}}
+        try:
+            store.apply_runs(self.root, chat_id, [], items=items, **hold)
+        except store.ChatFull:
+            if not items:
+                raise
+            # The file has no room left for the notice itself: the hold is saved without it.
+            store.apply_runs(self.root, chat_id, [], items=[], **hold)
         self.bus.publish('chat_saved', chat=chat_id)
 
     def _retry_commit(self, chat_id, chain_id, events):
