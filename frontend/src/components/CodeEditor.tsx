@@ -1,17 +1,41 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { useEffect, useLayoutEffect, useMemo, useRef, type CSSProperties } from 'react'
+import { createContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { colour, languageOf, MAX_COLOURED, numberedLines, type Language } from '../highlight'
 import { REVEAL_LINES, type LineRange } from '../router'
 import { ErrorNote } from './common'
 import { useInFront } from '../keptTabs'
 import './CodeEditor.css'
 
-function useNumbered(name: string, text: string, lines?: LineRange, syntax?: Language, editable = false, errors?: ReadonlySet<number>) {
-  const language = syntax ?? languageOf(name)
+/** The editor's right margin (CodeEditor's `margin`), for comments on passages (FileQuote.tsx): `wide` holds them
+ * written out, `narrow` only a marker each; null, no margin. */
+export type MarginMode = 'wide' | 'narrow' | null
+export const EditorMargin = createContext<MarginMode>(null)
+/** The editor width from which the margin is wide: the wide margin (--quote-margin in CodeEditor.css, 232px) then
+ * leaves about 70 characters of the editor's 14px monospace text beside it. */
+const WIDE_FROM = 760
+
+/** The margin an editor box of this width has, measured as it is resized. */
+function useMarginMode(box: RefObject<HTMLDivElement | null>, enabled: boolean): MarginMode {
+  const [wide, setWide] = useState(false)
+  useLayoutEffect(() => {
+    const element = box.current
+    if (!enabled || !element) return
+    const measure = () => setWide(element.clientWidth >= WIDE_FROM)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [box, enabled])
+  return enabled ? wide ? 'wide' : 'narrow' : null
+}
+
+function useNumbered(name: string, text: string, lines?: LineRange, syntax?: Language, editable = false, always = false, errors?: ReadonlySet<number>) {
   const start = lines?.start, end = lines?.end
-  const enabled = !!lines || !!syntax || text.length <= MAX_COLOURED
+  // `always`: numbered whatever its size (passages are selected on the numbered lines); a large file then stays plain.
+  const language = always && !lines && !syntax && text.length > MAX_COLOURED ? null : syntax ?? languageOf(name)
+  const enabled = !!lines || !!syntax || text.length <= MAX_COLOURED || always
   // The editable overlay is rebuilt on each keystroke. For a large source, tokenize only the cited passage.
   const rangeOnly = editable && text.length > MAX_COLOURED && language
   const from = rangeOnly && start, to = rangeOnly && end
@@ -101,19 +125,37 @@ export function CodeView({ name, text, lines, syntax }: { name: string; text: st
  * textarea grows with the text and the box around both scrolls, so the two always line up and typing, selection
  * and undo stay the browser's own. The line numbers sit in the copy's left margin, outside the text.
  */
-export function CodeEditor({ name, value, onChange, autoFocus = false, lines, onSyncClick, errorLines }: {
+export function CodeEditor({ name, value, onChange, autoFocus = false, lines, onSyncClick, errorLines, caret, overlay, margin = false }: {
   name: string; value: string; onChange: (value: string) => void; autoFocus?: boolean; lines?: LineRange
   /** Lines the last compile of this source stopped at, marked in red. */
   errorLines?: ReadonlySet<number>
   /** Cmd+click (Ctrl+click) on a line: the switch to the PDF at that line (a LaTeX source with its PDF). */
   onSyncClick?: (line: number) => void
+  /** Put the caret at the start of this line, a third of the way down (a double-click in rendered notes). */
+  caret?: { line: number }
+  /** Drawn over the text, in its coordinates (the quoted passages and their Reply bubble). */
+  overlay?: ReactNode
+  /** A margin right of the text, for the overlay's comments (EditorMargin says how wide). */
+  margin?: boolean
 }) {
-  const numbered = useNumbered(name, value, lines, undefined, true, errorLines)
+  const numbered = useNumbered(name, value, lines, undefined, true, !!overlay || margin, errorLines)
   const box = useRevealLines(lines)
+  const marginMode = useMarginMode(box, margin && !!numbered)
   const input = useRef<HTMLTextAreaElement>(null)
   useEffect(() => { if (autoFocus) input.current?.focus() }, [autoFocus])
+  useLayoutEffect(() => {
+    const area = input.current
+    if (!caret || !area) return
+    const offset = area.value.split('\n').slice(0, caret.line - 1).reduce((total, line) => total + line.length + 1, 0)
+    area.focus({ preventScroll: true })
+    area.setSelectionRange(offset, offset)
+    const scroller = box.current
+    const row = scroller?.querySelector<HTMLElement>(`.code-line[data-line="${caret.line}"]`)
+    if (scroller && row) scroller.scrollTop += row.getBoundingClientRect().top - scroller.getBoundingClientRect().top - scroller.clientHeight / 3
+  }, [caret])  // once per double-click: `caret` is a new object each time
   const textarea = <textarea ref={input} className={numbered ? 'code-editor-input' : 'file-view-editor'} value={value} spellCheck={false}
-    autoCapitalize="off" autoCorrect="off" aria-label={`Edit ${name}`} onChange={(event) => onChange(event.target.value)}
+    autoCapitalize="off" autoCorrect="off" aria-label={`Edit ${name}`}
+    onChange={(event) => onChange(event.target.value)}
     onClick={onSyncClick && ((event) => {
       if (!(event.metaKey || event.ctrlKey)) return
       const area = event.currentTarget  // the click has put the caret where it landed
@@ -122,10 +164,12 @@ export function CodeEditor({ name, value, onChange, autoFocus = false, lines, on
   if (!numbered) return textarea
   return <>
     {lines && lines.end > numbered.count && <ErrorNote>The citation extends past the end of this file.</ErrorNote>}
-    <div ref={box} className="code-editor" style={numbered.style}>
+    <div ref={box} className={'code-editor' + (marginMode ? ' code-editor-margin-' + marginMode : '')}
+      style={numbered.style}>
       <div className="code-editor-layer">
         <pre className="code-editor-highlight code-numbered" aria-hidden="true" dangerouslySetInnerHTML={{ __html: numbered.html }} />
         {textarea}
+        <EditorMargin.Provider value={marginMode}>{overlay}</EditorMargin.Provider>
       </div>
     </div>
   </>

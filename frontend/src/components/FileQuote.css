@@ -1,0 +1,23 @@
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors */
+
+/* Passages of a text file quoted in the next message (FileQuote.tsx): marked over the editor's text, their comments in
+   the margin the editor leaves on its right (--quote-margin, CodeEditor.css). */
+.quote-layer { position: absolute; inset: 0; z-index: 1; pointer-events: none; }
+.quote-mark { position: absolute; border-radius: 2px; background: color-mix(in srgb, var(--ink) 12%, transparent); }
+.quote-mark-open { background: transparent; }  /* the bubble's own highlight marks it then */
+
+/* A comment in the margin, beside its passage's first line: a chip like those above the message box. Written out in a
+   wide margin (three lines at most), a marker in a narrow one; a click opens it in the Reply bubble. */
+.quote-margin-note { position: absolute; right: 6px; display: flex; align-items: flex-start; gap: 6px; padding: 4px 6px;
+  border: 1px solid var(--line); border-radius: var(--r-control); background: color-mix(in srgb, var(--ink) 6%, var(--sheet));
+  color: var(--text); font: var(--small); text-align: left; cursor: pointer; pointer-events: auto; }
+.quote-margin-note:hover { border-color: var(--line-strong); }
+.quote-margin-note > svg { flex: none; margin-top: 2px; color: var(--text-2); }
+.quote-margin-wide { width: calc(var(--quote-margin) - 18px); }
+.quote-margin-narrow { padding: 3px; }
+.quote-margin-words { display: -webkit-box; min-width: 0; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3;
+  line-clamp: 3; overflow-wrap: anywhere; }
+.quote-margin-passage .quote-margin-words { color: var(--text-2); font-style: italic; }
+.quote-margin-open { border-color: var(--ink); background: color-mix(in srgb, var(--ink) 14%, var(--sheet)); }
+.quote-margin-lost { opacity: 0.6; border-style: dashed; }

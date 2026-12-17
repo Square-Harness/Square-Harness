@@ -352,9 +352,15 @@
 .copy-btn { gap: 5px; min-height: 26px; padding: 0 8px; font-size: 12px; color: var(--text-3); }
 .copy-btn:hover { color: var(--ink); }
 .md-code { position: relative; }
-.md-code > .code-copy { position: absolute; top: 6px; right: 6px; background: var(--sheet); border: 1px solid var(--line); opacity: 0; }
-.md-code:hover > .code-copy, .code-copy:focus-visible { opacity: 1; }
-@media (hover: none) { .md-code > .code-copy { opacity: 1; } }
+/* Copy, and in a reply Create file (BlockFile.tsx), at the block's top right, shown on hover; the name field of
+   Create file stays shown while it is open. */
+.md-code > .code-actions { position: absolute; top: 6px; right: 6px; display: flex; align-items: center; gap: 4px; flex-wrap: wrap; justify-content: flex-end; max-width: calc(100% - 12px); opacity: 0; }
+.md-code > .code-actions > .btn-quiet { background: var(--sheet); border: 1px solid var(--line); }
+.md-code:hover > .code-actions, .code-actions:focus-within, .code-actions:has(.code-create-form) { opacity: 1; }
+@media (hover: none) { .md-code > .code-actions { opacity: 1; } }
+.code-create-form { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; justify-content: flex-end; padding: 3px; background: var(--sheet); border: 1px solid var(--line); border-radius: 6px; }
+.code-create-name { width: 22ch; max-width: 100%; height: 26px; padding: 0 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--sheet); color: var(--text); font: 12.5px/1 var(--font-mono); }
+.code-create-error { flex-basis: 100%; text-align: right; font: 12px/16px var(--font-ui); color: var(--red); }
 /* The skill the person picked with @, kept on their message as in the composer. */
 .message-call { display: inline-flex; align-items: center; gap: 6px; margin: 0 0 4px; padding: 2px 8px 2px 3px; border: 1px solid var(--line); border-radius: 6px; font: 12px/16px var(--font-ui); color: var(--text-2); }
 .message-call .route-cover { width: 20px; height: 20px; }
@@ -435,13 +441,16 @@
 .outputs { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-top: 12px; padding: 8px 12px; background: var(--green-soft); border-left: 2px solid var(--green); border-radius: 0 6px 6px 0; font-size: 14px; }
 .literature-review > .outputs { margin: 0 0 14px; }
 .tex .source-text { white-space: pre-wrap; }
-.tex-command { color: var(--ink); }
-.tex-comment { color: var(--text-3); }
-.tex-todo { color: var(--ochre); font-weight: 700; background: var(--ochre-soft); }
+/* A write-up's LaTeX has the editor's colours (highlight.ts, the tok- classes of CodeEditor.css); a TODO left for the
+   author stands out. */
+.source-todo .tok-comment { color: var(--ochre); font-weight: 700; background: var(--ochre-soft); }
 .source-provenance { background: var(--ink-soft); }
 .source-provenance .cite { margin-right: 4px; }
 .source-error { background: var(--red-soft); }
 .source-error .source-number { color: var(--red); border-right-color: var(--red); }
+/* The line a click in the PDF opened (Write-Up). */
+.source-target { background: var(--ochre-soft); }
+.source-target .source-number { color: var(--ochre); border-right-color: var(--ochre); }
 .live-tex { max-height: 320px; overflow: auto; padding: 8px 12px; white-space: pre-wrap; }
 .macro-list { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0; }
 .macro-list code { padding: 1px 5px; font-size: 12px; background: var(--code-bg); border-radius: 4px; }
@@ -698,3 +707,7 @@ div.queued-note > span > span { margin-left: 0.3em; }
 /* A long conversation's last turns, drawn first (ChatView): held at the bottom, where they stay once the earlier
    turns are drawn above them. */
 .chat-scroll .sheet-inner.chat-inner.chat-inner-tail { justify-content: flex-end; }
+/* A file a worker wrote, offered again under the final answer. */
+.message-actions.delivered-file { flex-wrap: wrap; align-items: center; gap: 8px; margin: 14px 0 4px; padding: 8px 12px;
+  border: 1px solid var(--line); border-radius: 10px; width: fit-content; max-width: 100%; }
+.message-actions.delivered-file > .muted { font-weight: 600; margin-right: 6px; overflow-wrap: anywhere; }

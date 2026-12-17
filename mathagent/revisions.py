@@ -6,10 +6,14 @@ workers wrote.
 
 The worker edits a working copy of the file (Draft); the controller checks the result (a LaTeX document is compiled
 with the files beside it, Python and JSON are parsed), saves it in place and keeps the version before and the version
-after in the conversation's private storage, .mathagent/revisions/<chat>/<revision>/. From those the interface shows
-the changes line by line and can revert them right after the turn, and the main agent sees what the user changed in a
-file since a worker last wrote it (Versions). The folder only ever holds the latest version of a file; deleting the
-conversation deletes the earlier ones.
+after in the conversation's private storage, .mathagent/revisions/<chat>/<revision>/. A conversation keeps one such
+pair per file: saving a new one deletes the earlier ones with their PDFs (prune). The first version of a file is the
+one a Document worker created, or the one the user attached to a sent message (keep_attached). From the pair the
+interface shows the changes since the version before, against the file as it is now (the user's edits included), and
+can revert them right after the turn; the main agent and the next Revise worker see what changed in the file since the
+conversation last had it (Versions, changes_since): the user's edits. Edits made to the file while a revision ran are
+merged into it line by line when it is saved (merge). The folder only ever holds the latest version of a file;
+deleting the conversation deletes the pairs.
 """
 import ast
 import codecs
@@ -50,6 +54,15 @@ DIFF_ROWS = 20000
 EXPANDABLE_CHARS = 1_500_000  # unchanged lines sent with a diff, so that the viewer can unfold them
 CONTEXT = 3
 CHANGED_SINCE = 'changed since these changes were made'
+KEEP_ENV = 'SQUARE_KEEP_INTERMEDIATE'  # set (1): every version is kept, to debug or test (prune deletes none)
+ATTACHED = 'attach'  # the kind of a user's file as it was attached to a sent message: the conversation's first version
+SUPERSEDED = ('The file was modified again later in this conversation: only the latest changes to it are kept, '
+              'on the later card.')
+
+
+def keep_versions():
+    """Whether every version is kept instead of the latest pair of each file (the debugging switch)."""
+    return os.environ.get(KEEP_ENV, '').strip().lower() not in ('', '0', 'false', 'no', 'off')
 
 
 def shows_diff(path):
@@ -840,6 +853,15 @@ class Checker:
 
 # -- what the worker is asked, and the list of changes ------------------------------------------------------------
 
+# How a source the objective gives is added to a LaTeX file: cited where it supports a sentence and listed in the file's
+# own bibliography. The worker changes no other file, so it cannot start a .bib; a list of links is not a bibliography.
+LATEX_SOURCES = ('SOURCES IN LATEX: cite a source the objective gives with \\cite{key} in the sentence it supports, and '
+                 'list it in a thebibliography environment before \\end{document}: one \\bibitem{key} with the authors, '
+                 'the title, the year and, when given, the address as \\url{...} (add \\usepackage{url} if the file does '
+                 'not load it or hyperref). If the file already has a bibliography, add to it in its own form. Never '
+                 'list sources in an itemize or enumerate list.')
+
+
 def instructions(name, lines, check_note='', look=False, slides=''):
     """What the Revise worker is asked to do, appended to its goal: first the table of the frames of a presentation
     (`slides`, from frame_table), then the rules."""
@@ -849,7 +871,7 @@ def instructions(name, lines, check_note='', look=False, slides=''):
         check += (' When the change is visual (a figure, the layout of a page or a slide, a table), call look_document on '
                   'a line of it before you change it, and again after your change: judge the result from the image, and '
                   'do not work a drawing out in your head when you can look at it.')
-    return (('\n\n' + slides if slides else '') +
+    return (('\n\n' + slides if slides else '') + ('\n\n' + LATEX_SOURCES if name.lower().endswith('.tex') else '') +
             '\n\nFILE TO MODIFY: ' + name + f' ({lines} lines). The user asked for a modification of this existing file. '
             'You work on a copy of it: read_document and search_document read your copy, edit_document and '
             'write_document change it; the harness saves it in place when you finish and shows the user every change. '
@@ -949,6 +971,57 @@ def unified(before, after, name, limit=40000, labels=('before', 'after')):
         shown.append(line)
         size += len(line) + 1
     return '\n'.join(shown)
+
+
+def _hunks(base, other):
+    """The changes from `base` to `other` (lists of lines) as blocks: (start, end, lines, first, last), the base lines
+    [start, end) replaced by `lines`, which are other[first:last]; an insertion has start == end. Adjacent changes
+    form one block: what the user changed in one place (a formula over several lines) is kept or dropped as a whole."""
+    blocks = []
+    for tag, i1, i2, j1, j2 in _ops('\n'.join(base), '\n'.join(other))[2]:
+        if tag == 'equal':
+            continue
+        if blocks and blocks[-1][1] == i1 and blocks[-1][4] == j1:
+            start, _, lines, first, _ = blocks.pop()
+            blocks.append((start, i2, lines + other[j1:j2], first, j2))
+        else:
+            blocks.append((i1, i2, other[j1:j2], j1, j2))
+    return blocks
+
+
+def merge(base, ours, theirs):
+    """Three-way merge, line by line, of a revision (`ours`, the worker's version of `base`) with the changes made to
+    the file meanwhile (`theirs`, by the user or another program). Changes in different places are all kept; when both
+    add lines at the same place, theirs come below ours. A block of theirs that touches lines the revision changed,
+    or that a change of the revision falls inside, is dropped whole. Returns (text, dropped): the lines of `theirs`,
+    as (first, last) numbers from 1, whose changes were dropped."""
+    a, w, u = base.split('\n'), ours.split('\n'), theirs.split('\n')
+    kept, dropped = [(start, end, lines, 0) for start, end, lines, _, _ in _hunks(a, w)], []
+    mine = list(kept)
+    for start, end, lines, first, last in _hunks(a, u):
+        if any(start == s and end == e and lines == l for s, e, l, _ in mine):
+            continue  # the same change on both sides
+        clash = False
+        for s, e, _, _ in mine:
+            if s < e and start < end:
+                clash = start < e and s < end  # both change some of the same lines
+            elif s < e:
+                clash = s < start < e  # theirs inserted inside lines the revision changed
+            elif start < end:
+                clash = start < s < end  # the revision inserted inside lines they changed
+            if clash:
+                break
+        if clash:
+            dropped.append((first + 1, max(first + 1, last)))
+        else:
+            kept.append((start, end, lines, 1))
+    out, at = [], 0
+    # In base order; at one place an insertion comes before a replacement, and ours before theirs.
+    for start, end, lines, owner in sorted(kept, key=lambda k: (k[0], k[1] > k[0], k[3])):
+        out += a[at:start] + lines
+        at = max(at, end)
+    out += a[at:]
+    return '\n'.join(out), dropped
 
 
 def counts(before, after):
@@ -1190,7 +1263,9 @@ def update(root, chat_id, rev_id, **fields):
 
 
 def blob(root, chat_id, rev_id, name):
-    """A kept version's bytes (before, after, associated PDFs, first draft or partial revert), or None."""
+    """A kept version's bytes ('before', 'after', 'before.pdf', 'after.pdf', 'draft' the first draft; 'partial', the
+    file after some blocks were put back, only in versions saved before block reverts counted as the user's edits), or
+    None."""
     path = _folder(root, chat_id, rev_id) / name
     _regular(path, optional=True)
     if not path.exists():
@@ -1213,7 +1288,7 @@ def records(root, chat_id):
         if _ID.fullmatch(entry.name) and entry.is_dir() and not entry.is_symlink():
             try:
                 record = load(root, chat_id, entry.name)
-                if record.get('kind') in ('create', 'revise'):
+                if record.get('kind') in ('create', 'revise', ATTACHED):
                     found.append(record)
             except (OSError, ValueError):
                 continue
@@ -1228,22 +1303,115 @@ def discard(root, chat_id, rev_id):
         shutil.rmtree(folder)
 
 
-def earlier_changes(root, chat_id, path, limit=8000):
-    """This conversation's earlier changes to a file, newest last, for the worker that changes it again: with them
-    it can undo or redo one exactly. '' when there is none."""
-    parts = []
-    for record in [r for r in records(root, chat_id) if r['path'] == path and r.get('kind') == 'revise'][-3:]:
-        name = Path(path).name
-        before = decode_text(blob(root, chat_id, record['id'], 'before') or b'', name)[0].replace('\r\n', '\n')
-        after = decode_text(blob(root, chat_id, record['id'], 'after') or b'', name)[0].replace('\r\n', '\n')
-        head = (f"Change of {record.get('created', '')[:16].replace('T', ' ')} UTC, asked as: {record.get('request', '')}"
-                + (' (the user reverted it afterwards)' if record.get('reverted') else ''))
-        parts.append(head + '\n' + unified(before, after, name, limit=max(500, limit // 3)))
-    if not parts:
+def prune(root, chat_id, keep):
+    """Once the version `keep` of a file is published, delete the conversation's earlier versions of the same file
+    with their PDFs: a conversation keeps one pair per file (the version before its latest change, and after it). A
+    save that did not finish is not a version yet (records) and stays for its resume. With the debugging switch
+    (KEEP_ENV), every version is kept."""
+    if keep_versions():
+        return
+    current = load(root, chat_id, keep)
+    for record in records(root, chat_id):
+        if record['id'] != keep and record['path'] == current['path']:
+            try:
+                discard(root, chat_id, record['id'])
+            except (OSError, ValueError):
+                continue
+
+
+def saved_since(root, path, since, exclude):
+    """Whether a version of `path` was published by another revision or document (in any conversation) after
+    `since` (an ISO time): a revision of a file another one changed meanwhile is not merged but refused."""
+    base = Path(root) / '.mathagent' / 'revisions'
+    if not since or not base.is_dir():
+        return False
+    try:
+        cutoff = datetime.fromisoformat(since).timestamp() - 1
+    except ValueError:
+        cutoff = 0
+    for meta in base.glob('*/*/meta.json'):
+        try:
+            if meta.is_symlink() or meta.stat().st_mtime < cutoff:
+                continue  # unchanged since: published before
+            record = json.loads(meta.read_text('utf-8'))
+        except (OSError, ValueError):
+            continue
+        if (isinstance(record, dict) and record.get('id') != exclude and record.get('path') == path
+                and record.get('kind') in ('create', 'revise')
+                and (record.get('published_at') or record.get('created') or '') > since):
+            return True
+    return False
+
+
+def keep_attached(root, chat_id, paths):
+    """Keep, as the conversation's first version of it, each text file the user gave it (attached to a message it
+    was sent, or the notes of a notes conversation) that it has no version of yet. From that version the first Revise
+    of the file sees the edits the user made since (changes_since), as for a file a worker wrote, and the main agent
+    can show them (Versions). A later version of the file replaces it (prune). Returns the paths kept; a file that is
+    not a revisable text file, or cannot be read, is skipped."""
+    from .tools import Workspace
+    try:
+        workspace = Workspace(root)
+        known = {record['path'] for record in records(root, chat_id)}
+    except (OSError, ValueError):
+        return []
+    kept = []
+    for name in dict.fromkeys(paths):
+        try:
+            path = workspace.path(name)
+            relative = path.relative_to(workspace.root).as_posix()
+            if relative in known or not is_revisable(path):
+                continue
+            data = path.read_bytes()
+            if len(data) > MAX_BYTES:
+                continue
+            save_version(root, chat_id, {'id': new_id(), 'kind': ATTACHED, 'chat_id': chat_id, 'path': relative,
+                                         'format': path.suffix.lower().lstrip('.'), 'created': _now(),
+                                         'after_sha': sha256(data)}, after=data)
+        except (OSError, ValueError):
+            continue
+        known.add(relative)
+        kept.append(relative)
+    return kept
+
+
+def changes_since(root, chat_id, path, current, limit=8000):
+    """For the Revise worker about to change `path`: what changed in the file since this conversation last had it,
+    as a diff from that version to `current`, the text it edits. That version is the one its workers left (a document
+    created, a file revised) or the one the user attached (keep_attached); what changed since is the user's edits (or
+    a revert). Then the last change the conversation made (the kept pair, before to after), to undo or adjust it. ''
+    when the conversation has no version of the file."""
+    record = next((r for r in reversed(records(root, chat_id)) if r['path'] == path), None)
+    if record is None:
         return ''
-    return ('\n\nEARLIER CHANGES TO THIS FILE IN THIS CONVERSATION (oldest first; - the version before a change, + after '
-            'it). Use them when the objective is to undo, redo or adjust one of them; the file may have changed since:\n'
-            + '\n\n'.join(parts))
+    name = Path(path).name
+    left = decode_text(blob(root, chat_id, record['id'], 'after') or b'', name)[0].replace('\r\n', '\n')
+    when = record.get('created', '')[:16].replace('T', ' ')
+    if record.get('kind') == ATTACHED:
+        had, side = f'The user attached this file to this conversation ({when} UTC)', 'the file as the user attached it'
+        heading = f'CHANGES THE USER MADE TO THIS FILE SINCE ATTACHING IT TO THIS CONVERSATION ({when} UTC)'
+    else:
+        made = 'created' if record.get('kind') == 'create' else 'last modified'
+        asked = f", asked as: {record['request']}" if record.get('request') else ''
+        had, side = f'This conversation {made} this file ({when} UTC{asked})', 'the version this conversation left'
+        heading = f'CHANGES SINCE THIS CONVERSATION {made.upper()} THIS FILE ({when} UTC{asked})'
+    # The change itself, from the kept pair: without it a request to undo or adjust it has no version to go back to.
+    last = ''
+    if record.get('kind') == 'revise':
+        before = decode_text(blob(root, chat_id, record['id'], 'before') or b'', name)[0].replace('\r\n', '\n')
+        shown = unified(before, left, name, limit=max(500, limit // 2), labels=('before that change', 'as it left the file'))
+        if shown:
+            last = ('\n\nTHE LAST CHANGE THIS CONVERSATION MADE TO THIS FILE'
+                    + (' (the user reverted it afterwards)' if record.get('reverted') else '')
+                    + ': lines starting with - are the version before it, + the version it left. Use it when the '
+                    'objective is to undo, redo or adjust that change; earlier changes are no longer kept.\n' + shown)
+            limit = max(500, limit // 2)
+    if left == current:
+        return f'\n\n{had}; it has not changed since.' + last
+    return (f'\n\n{heading}: lines starting with - are {side}, + the file now. They are the user\'s own edits (or a '
+            'revert): keep them unless the objective asks otherwise. When the objective refers to what the user added '
+            'or asked in the file, it is in these lines.\n'
+            + unified(left, current, name, limit=limit, labels=(side, 'now')) + last)
 
 
 def delete_chat(root, chat_id):
@@ -1325,29 +1493,47 @@ def _workspace_file(root, relative, pdf=False):
     return Workspace(root).path(relative, pdf=pdf)
 
 
+def _now_of(root, record):
+    """The file as it is now (bytes), or None when it is gone or too large to compare."""
+    try:
+        with _workspace_file(root, record['path']).open('rb') as stream:
+            data = stream.read(MAX_BYTES + 1)
+    except (OSError, ValueError):
+        return None
+    return data if len(data) <= MAX_BYTES else None
+
+
 def view(root, chat_id, rev_id):
     """A revision as the interface shows it: its file, request and list of changes, the diff (for a file whose
-    changes are shown line by line), and where the file stands now."""
+    changes are shown line by line), and where the file stands now. The diff goes from the version before the
+    revision to the file as it is now, the user's later edits and block reverts included (`compared` 'now', with
+    `digest`, the digest of the file it was computed from, which a block revert must name). When the file is gone
+    or back to the version before, it is the change as the revision saved it (`compared` 'saved'). FileNotFoundError
+    (SUPERSEDED) when a later version of the file in the conversation replaced its pair (prune)."""
+    if not (_folder(root, chat_id, rev_id) / 'meta.json').exists():
+        raise FileNotFoundError(SUPERSEDED)
     record = load(root, chat_id, rev_id)
     if record.get('kind') != 'revise':
         raise ValueError('This version is not a revision')
-    path = _workspace_file(root, record['path'])
-    try:
-        current = sha256(path.read_bytes())
-    except FileNotFoundError:
-        current = None
-    expected = record.get('partial_sha') if record.get('reverted_blocks') else record['after_sha']
+    data = _now_of(root, record)
+    current = None if data is None else sha256(data)
+    # A block put back is an edit like the user's own: the file is then 'changed'.
     state = ('missing' if current is None else 'before' if current == record['before_sha'] else
-             'after' if current == expected else 'changed')
+             'after' if current == record['after_sha'] else 'changed')
     result = {key: record.get(key) for key in ('id', 'path', 'format', 'created', 'request', 'summary', 'added',
                                                  'removed', 'reverted', 'pdf')}
-    result.update(diff=shows_diff(record['path']), current=state, reverted_blocks=record.get('reverted_blocks') or [])
-    name = Path(record['path']).name
-    before, after = version_texts(blob(root, chat_id, rev_id, 'before') or b'',
-                                  blob(root, chat_id, rev_id, 'after') or b'', name,
-                                  legacy=not record.get('diff_version'))
+    result.update(diff=shows_diff(record['path']), current=state)
+    name, legacy = Path(record['path']).name, not record.get('diff_version')
+    original = blob(root, chat_id, rev_id, 'before') or b''
+    saved = state in ('missing', 'before')
+    before, after = version_texts(original, blob(root, chat_id, rev_id, 'after') or b'' if saved else data, name,
+                                  legacy=legacy)
+    if not saved:
+        result['added'], result['removed'] = counts(before, after)
+        result['digest'] = current
+    result['compared'] = 'saved' if saved else 'now'
     # Long unchanged runs are always folded, with their lines while they fit so that the viewer can unfold them.
-    result['rows'], result['truncated'] = rows(before, after, legacy=not record.get('diff_version'))
+    result['rows'], result['truncated'] = rows(before, after, legacy=legacy)
     return result
 
 
@@ -1363,8 +1549,7 @@ def revert(root, chat_id, rev_id, *, force=False):
     if not path.is_file():
         raise ValueError(f'{path.name} no longer exists in the folder: nothing was reverted')
     current = sha256(path.read_bytes())
-    expected = record.get('partial_sha') if record.get('reverted_blocks') else record['after_sha']
-    if current not in (expected, record['before_sha']) and not force:
+    if current not in (record['after_sha'], record['before_sha']) and not force:
         raise FileExistsError(f'{path.name} {CHANGED_SINCE}: reverting would also discard those later changes')
     before = blob(root, chat_id, rev_id, 'before')
     if before is None or sha256(before) != record['before_sha']:
@@ -1374,54 +1559,58 @@ def revert(root, chat_id, rev_id, *, force=False):
     if record.get('pdf'):
         pdf = _workspace_file(root, record['pdf'], pdf=True)
         now = sha256(pdf.read_bytes()) if pdf.is_file() else None
-        if now is not None and (now in (record.get('after_pdf_sha'), record.get('partial_pdf_sha')) or force):
+        ours = (record.get('after_pdf_sha'), record.get('partial_pdf_sha'), record.get('merged_pdf_sha'))
+        if now is not None and (now in ours or force):
             previous = blob(root, chat_id, rev_id, 'before.pdf')
             if previous is not None:
                 replace_file(pdf, previous, now)
-            elif now in (record.get('after_pdf_sha'), record.get('partial_pdf_sha')):
+            elif now in ours:
                 replace_file(pdf, None, now)
     return update(root, chat_id, rev_id, reverted=_now())
 
 
-def revert_block(root, chat_id, rev_id, block):
-    """Put back one changed block of a revision (numbered as `rows` numbers them), leaving the others: only while the
-    file is as the revision, or its earlier block reverts, left it. Putting back the last block reverts the whole
-    revision (with the PDF before it). Returns (record, text): the file's text now, for a LaTeX file to recompile."""
+def revert_block(root, chat_id, rev_id, block, expected):
+    """Put back one changed block of the diff `view` shows (the version before the revision against the file now,
+    numbered as `rows` numbers them), leaving the others. `expected` is the digest of the file that diff was read
+    from: a file changed since is refused, its blocks are numbered differently. Nothing is kept of the result: like
+    the user's own edits, it is a change to the file, and Revert all asks before discarding it. Only its digest is
+    noted (`partial_sha`), for the PDF compiled after it (Hub._recompile_revision). Putting back the last block that
+    differs reverts the whole revision, with the PDF before it. Returns (record, text): the file's text now, for a
+    LaTeX file to recompile."""
     record = load(root, chat_id, rev_id)
     if record.get('kind') != 'revise':
         raise ValueError('This version is not a revision')
     if record.get('reverted'):
         raise ValueError('These changes were already reverted')
-    path = _workspace_file(root, record['path'])
-    if not path.is_file():
-        raise ValueError(f'{path.name} no longer exists in the folder: nothing was reverted')
-    name = path.name
-    original, written = blob(root, chat_id, rev_id, 'before'), blob(root, chat_id, rev_id, 'after')
-    if original is None or written is None:
-        raise ValueError('The versions of these changes are missing')
-    before, after = version_texts(original, written, name, legacy=not record.get('diff_version'))
-    done = set(record.get('reverted_blocks') or [])
-    a, b, ops = _ops(before, after, legacy=not record.get('diff_version'))
-    blocks = sum(tag != 'equal' for tag, *_ in ops)
-    if type(block) is not int or not 0 <= block < blocks or block in done:
+    name = Path(record['path']).name
+    data = _now_of(root, record)
+    if data is None:
+        raise ValueError(f'{name} no longer exists in the folder: nothing was reverted')
+    current = sha256(data)
+    if current != expected:
+        raise FileExistsError(f'{name} changed after these changes were shown: they were read again. Revert the change '
+                              'once more if it is still there.')
+    original = blob(root, chat_id, rev_id, 'before')
+    if original is None or sha256(original) != record['before_sha']:
+        raise ValueError('The version before these changes is missing')
+    legacy = not record.get('diff_version')
+    before, now = version_texts(original, data, name, legacy=legacy)
+    a, b, ops = _ops(before, now, legacy=legacy)
+    if type(block) is not int or not 0 <= block < sum(tag != 'equal' for tag, *_ in ops):
         raise ValueError('This change cannot be reverted')
-    current = sha256(path.read_bytes())
-    if current != (record.get('partial_sha') if done else record['after_sha']):
-        raise FileExistsError(f'{name} {CHANGED_SINCE}: revert the whole revision instead, or edit the file')
-    done.add(block)
-    if len(done) == blocks:
-        record = revert(root, chat_id, rev_id, force=False)
-        return update(root, chat_id, rev_id, reverted_blocks=sorted(done)), before
-    text = compose(before, after, done, comparison=(a, b, ops))
-    data = encode_as(text, original, name)
-    replace_file(path, data, current)
-    _atomic_write(_folder(root, chat_id, rev_id) / 'partial', data)
-    return update(root, chat_id, rev_id, reverted_blocks=sorted(done), partial_sha=sha256(data)), text
+    text = compose(before, now, {block}, comparison=(a, b, ops))
+    if text == before:
+        # The last difference: the file is the version before again, and so is its PDF.
+        return revert(root, chat_id, rev_id, force=True), before
+    written = encode_as(text, original, name)
+    replace_file(_workspace_file(root, record['path']), written, current)
+    return update(root, chat_id, rev_id, partial_sha=sha256(written)), text
 
 
 class Versions:
-    """What the main agent sees of the files its conversation wrote: for each, whether it changed since the version
-    a worker last wrote (the user's edits, a revert), and the diff on request (the file_changes tool)."""
+    """What the main agent sees of the files of its conversation (written by its workers, or attached by the user:
+    keep_attached): for each, whether it changed since the version the conversation last had (the user's edits, a
+    revert), and the diff on request (the file_changes tool)."""
 
     def __init__(self, root, chat_id, workspace=None):
         self.root, self.chat_id, self.workspace = root, chat_id, workspace
@@ -1439,10 +1628,9 @@ class Versions:
         return sorted(found.values(), key=lambda record: record.get('created', ''), reverse=True)
 
     def _baseline(self, record):
-        """The version the file had when the conversation left it: after the change, or before it once reverted."""
+        """The version the file had when the conversation left it: after the change, or before it once reverted. A
+        block put back is the user's own change to that version."""
         reverted = record.get('kind') == 'revise' and record.get('reverted')
-        if not reverted and record.get('partial_sha'):
-            return 'partial', record['partial_sha']  # some of its changes were put back
         return ('before' if reverted else 'after'), record['before_sha' if reverted else 'after_sha']
 
     def _current(self, record):
@@ -1452,23 +1640,31 @@ class Versions:
         except (OSError, ValueError):
             return None
 
-    def context(self, limit=20):
-        """A short account of the conversation's files for the main agent's instructions; '' when there is none."""
+    def listing(self, limit=20):
+        """One line for each file the conversation wrote, newest first: how it was written and whether the user
+        changed it since; [] when there is none."""
         lines = []
         for record in self.latest()[:limit]:
             which, digest = self._baseline(record)
             current = self._current(record)
-            made = ('created by a worker' if record.get('kind') == 'create' else 'modified by a worker')
+            made = ('copied by the user from a write-up of the conversation' if record.get('origin') == 'writeup'
+                    else 'created by the user from a code block of a reply' if record.get('origin') == 'block'
+                    else {'create': 'created by a worker', ATTACHED: 'attached by the user'}.get(record.get('kind'),
+                                                                                               'modified by a worker'))
             if record.get('kind') == 'revise' and record.get('reverted'):
                 made += ', and the user reverted that change'
-            elif record.get('kind') == 'revise' and record.get('reverted_blocks'):
-                made += ', and the user reverted part of that change'
             state = ('it no longer exists' if current is None else 'unchanged since' if sha256(current) == digest
                      else 'the user changed it since: file_changes shows how')
             lines.append(f"- {record['path']}: {made} ({record.get('created', '')[:16].replace('T', ' ')} UTC); {state}.")
+        return lines
+
+    def context(self, limit=20):
+        """A short account of the conversation's files for the main agent's instructions; '' when there is none."""
+        lines = self.listing(limit)
         if not lines:
             return ''
-        return ('\nFILES THIS CONVERSATION WROTE (paths in the open folder; the latest version of each):\n'
+        return ('\nFILES OF THIS CONVERSATION (its workers wrote them or the user attached them; paths in the open '
+                'folder, the latest version of each):\n'
                 + '\n'.join(lines) + '\nWhen the user asks about changes they made to one of these files, call '
                 'file_changes before answering.\n')
 
@@ -1476,7 +1672,8 @@ class Versions:
         """The changes to a file since the version the conversation left it in, as a unified diff."""
         record = next((r for r in self.latest() if r['path'] == path.strip().lstrip('./')), None)
         if record is None:
-            return (f'No version of {path} was kept in this conversation: its workers did not write it. Read the file '
+            return (f'No version of {path} was kept in this conversation: its workers did not write it and it was not '
+                    'attached to a message. Read the file '
                     'with read_file.')
         which, digest = self._baseline(record)
         current = self._current(record)
@@ -1490,7 +1687,8 @@ class Versions:
         old = decode_text(blob(self.root, self.chat_id, record['id'], which) or b'', name)[0].replace('\r\n', '\n')
         new = decode_text(current, name)[0].replace('\r\n', '\n')
         added, removed = counts(old, new)
-        left = {'before': 'after the revert', 'partial': 'after the user reverted part of it'}.get(which, 'written by a worker')
+        left = ('after the revert' if which == 'before' else
+                'as the user attached it' if record.get('kind') == ATTACHED else 'written by a worker')
         head = (f'{path} changed since the version this conversation left it in ({left}): '
                 f'{added} lines added, {removed} removed. Lines starting with - are that version, + the file now.\n')
         return head + unified(old, new, name, limit=max(1000, room - len(head)),

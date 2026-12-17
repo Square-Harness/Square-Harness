@@ -20,7 +20,7 @@ import time
 import unicodedata
 from pathlib import Path
 
-from . import texcheck
+from . import notes, texcheck
 from .tools import CODE, TEXT, numbered_name, schema, source_suffix
 from .writeup import compile_latex, renewing
 
@@ -59,11 +59,15 @@ def instructions(fmt):
               'removes that line. ')
     latex = ('For LaTeX, write a complete document that compiles on its own, from \\documentclass to \\end{document}, '
              'with standard packages (amsmath, amssymb, amsthm, ...) and a definition for every command you use; '
-             'the harness compiles it and repairs reported errors. ') if fmt in (None, 'tex') else ''
+             'the harness compiles it and repairs reported errors. Cite a source the objective gives with \\cite{key} '
+             'where it supports a sentence and list it in a thebibliography environment before \\end{document} '
+             '(one \\bibitem{key} with the authors, the title, the year and the address as \\url{...} when given, '
+             'with \\usepackage{url}); never list sources in an itemize or enumerate list. ') if fmt in (None, 'tex') else ''
+    markdown = ('Write Markdown ' + notes.STRUCTURE) if fmt in (None, 'md') else ''
     return ('\n\nDOCUMENT TO WRITE: the user asked for a document. Write it as a file that the harness saves in their '
             'folder. The controller handles names and preserves existing files by numbering new ones. An existing output '
             'filename is not an input source or an obstacle. Never put file-management notes in the file. '
-            + chosen + latex +
+            + chosen + latex + markdown +
             'It is the detailed version of the answer: give everything the objective asks for, in full (every point, '
             'every remark, the whole code), never "etc." or a reference to the conversation for the details. Read the '
             'files that the objective or the conversation gives you before you write; when they give none, write from '

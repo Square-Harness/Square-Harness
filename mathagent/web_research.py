@@ -8,7 +8,10 @@ import re
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
-from .assistant_budget import BudgetClient
+from .assistant_budget import AssistantBudget, BudgetClient
+from .backends import RepetitionLoop, ToolStreamError
+from .call_policy import CallContextError
+from .deepinfra import DeepInfraGenerationError, rejected_before_inference
 from .orchestrator import Orchestrator
 from .web import INPUT_KINDS
 from .source_tasks import excluded_url, excludes_outside
@@ -20,6 +23,7 @@ WEB_RESULT_CHARS = 10_000
 PAGE_TOOLS = {'read_page', 'search_page'}
 NAMES = {'search_web', 'open_url'} | PAGE_TOOLS
 URL = re.compile(r'https?://[^\s<>\x22\x27\x60]+', re.I)
+SOURCE_LABEL = re.compile(r'\[(S[1-9]\d*(?::link-\d+)?)\](?!\()')
 POLICY = """You answer a working mathematician's public-web question. Work in the user's language.
 If previous_public_topic is supplied, use it only to resolve the subject of the current follow-up.
 Previously opened pages are navigation leads. Reopen the relevant primary sources (including their
@@ -83,7 +87,7 @@ def same_turn_leads(state):
     runs.extend(state.get('web_lookups', {}).values())
     attempted, discovered = {}, {}
     for run in runs:
-        if not run or run.get('status') != 'complete':
+        if not run or run.get('status') not in ('complete', 'failed'):
             continue
         calls = {}
         for msg in run['messages']:
@@ -213,6 +217,15 @@ def data_sources(receipts):
 
     return [*sorted(cited.values(), key=by_kind),
             *sorted((item for key, item in opened.items() if key not in preferred), key=by_kind)]
+
+
+def usable_partial_input(result, *, allow_sources=True):
+    """A written report can supply values from a paper. A limitation alone needs sandbox-readable data."""
+    text = result.get('answer') or result.get('text')
+    if not result.get('web_sources_only') and isinstance(text, str) and text.strip():
+        # Older checked reports predate the explicit distinction.
+        return bool(result.get('web_sources'))
+    return allow_sources and bool(data_sources([{'mode': 'web_research', 'result': result}]))
 
 
 def _resource_link(item):
@@ -412,32 +425,19 @@ class WebResearch(Orchestrator):
         if name in PAGE_TOOLS and (not isinstance(args.get('page_id'), str) or args['page_id'] not in pages):
             return {'error': 'Open this page in this request before reading it.'}
         row = super()._execute(pending, emit_tool)
+        error = row.get('error')
+        if (name == 'open_url' and isinstance(error, dict)
+                and error.get('code') in ('retrieval_failed', 'retrieval_timeout', 'rate_limited')):
+            hint = ('Check the opened pages with read_page or search_page first. ' if pages else '')
+            row = {**row, 'next_action': hint + 'Try a different source or access method if needed. '
+                   'Avoid equivalent requests that repeat this failure.'}
         if name in ('open_url', 'read_page', 'search_page') and row.get('source_url') and row.get('page_id'):
             page = row['page_id']
             number = list(pages).index(page) + 1 if page in pages else len(pages) + 1
             row = {**row, 'cite_as': f'[S{number}]'}
         return row
 
-    def _stream(self, payload):
-        message, warning = super()._stream(payload)
-        if message.get('tool_calls'):
-            return message, warning
-        pages, evidence, errors = self._sources()
-        labels = {f'S{i}': p['source_url'] for i, p in enumerate(pages.values(), 1)}
-        resources = {f'S{i}:{key}': link for i, page in enumerate(pages.values(), 1)
-                     for key, link in page.get('resource_links', {}).items()}
-        label = re.compile(r'\[(S[1-9]\d*(?::link-\d+)?)\](?!\()')
-
-        def render(match):
-            if match[1] in resources:
-                return _resource_link(resources[match[1]])
-            url = labels.get(match[1])
-            if not url:
-                return match[0]
-            host = (urlsplit(url).hostname or 'source').removeprefix('www.')
-            return f'[{host}](<{url}>)'
-
-        answer = label.sub(render, message.get('content', ''))
+    def _grounding(self, pages, evidence):
         # An observed destination verifies a link, never what that document says.
         # A broad report needs actual passages for each cited page. Semantic support
         # is evaluated by the writer with those passages, including on correction.
@@ -450,7 +450,7 @@ class WebResearch(Orchestrator):
             supported -= {_identity(u) for u in self.state['previous_source_urls']} - opened
 
         def grounded(text):
-            if label.search(text):
+            if SOURCE_LABEL.search(text):
                 return False
             try:
                 cited = {_identity(u) for u in _urls(text)}
@@ -461,9 +461,34 @@ class WebResearch(Orchestrator):
             sources = cited & opened
             return not self.broad or bool(sources) and sources <= passages
 
+        return grounded
+
+    def _saved_paragraphs(self, grounded):
+        return [part for part in self.state.get('web_partial', []) if grounded(part)]
+
+    def _stream(self, payload):
+        message, warning = super()._stream(payload)
+        if message.get('tool_calls'):
+            return message, warning
+        pages, evidence, errors = self._sources()
+        labels = {f'S{i}': p['source_url'] for i, p in enumerate(pages.values(), 1)}
+        resources = {f'S{i}:{key}': link for i, page in enumerate(pages.values(), 1)
+                     for key, link in page.get('resource_links', {}).items()}
+        grounded = self._grounding(pages, evidence)
+
+        def render(match):
+            if match[1] in resources:
+                return _resource_link(resources[match[1]])
+            url = labels.get(match[1])
+            if not url:
+                return match[0]
+            host = (urlsplit(url).hostname or 'source').removeprefix('www.')
+            return f'[{host}](<{url}>)'
+
+        answer = SOURCE_LABEL.sub(render, message.get('content', ''))
         if grounded(answer) and not warning:
             return {**message, 'content': answer}, ''
-        kept = [part for part in re.split(r'\n\s*\n', answer) if grounded(part)]
+        kept = [] if warning else [part for part in re.split(r'\n\s*\n', answer) if grounded(part)]
         if not self.state.get('web_correction'):
             self.state['web_partial'] = kept
             ranges = re.findall(r'\b(\d{4}-\d{2}-\d{2})\s*(?:to|through|–|—|au|→)\s*(\d{4}-\d{2}-\d{2})\b',
@@ -489,13 +514,14 @@ class WebResearch(Orchestrator):
             return self._stream(followup)
         # Keep independently sourced paragraphs when an otherwise useful answer includes a fabricated
         # URL. Uncited surrounding conclusions cannot safely be carried over once their context is cut.
-        kept = kept or [part for part in self.state.get('web_partial', []) if grounded(part)]
+        kept = kept or self._saved_paragraphs(grounded)
         self.state['web_incomplete'] = True
         if kept:
             dates = ' to '.join(self.state.get('web_window') or [])
             intro = f'Coverage: {dates}.' if dates else f'Public sources checked as of {self.as_of} (UTC).'
             return {'role': 'assistant', 'content': intro + '\n\n' + '\n\n'.join(kept) +
                     '\n\nI could verify only the items above from the pages consulted.'}, ''
+        self.state['web_sources_only'] = True
         answer = 'I could not verify the requested information from the public sources available for this search.'
         if errors:
             answer += '\n\n' + errors[-1]
@@ -515,11 +541,36 @@ def run_public_web(agent, request, *, as_of, broad, state, save, emit, previous_
     if previous_topic:
         request = json.dumps({'current_public_question': request, 'previous_public_topic': previous_topic},
                              ensure_ascii=False)
-    result = runner.run(request, state=state)
+    try:
+        result = runner.run(request, state=state)
+    except (DeepInfraGenerationError, ToolStreamError, RepetitionLoop, AssistantBudget, CallContextError) as exc:
+        # Keep a resumable interruption open. On terminal generation failure, preserve only
+        # completed reads. A failed checkpoint is replayable without another provider call.
+        if isinstance(exc, DeepInfraGenerationError) and (exc.retryable or rejected_before_inference(exc)):
+            raise
+        if not runner.state or not runner._sources()[0]:
+            raise
+        result = runner._finish('failed', warning=str(exc))
     if broad:
         agent.history = runner.conversation_history()  # Native child answer trails include the public source reads.
-    pages, _, _ = runner._sources()
+    pages, evidence, _ = runner._sources()
+    answer = result['answer']
     complete = result['status'] == 'complete' and not runner.state.get('web_incomplete')
-    return {'answer': result['answer'], 'status': 'complete' if complete else 'incomplete',
-            'warnings': result['warnings'],
+    sources_only = runner.state.get('web_sources_only', False)
+    if result['status'] != 'complete':
+        # The controller can also return a failure directly (including on restore).
+        # Only a previously completed draft can supply text, never an interrupted response.
+        kept = runner._saved_paragraphs(runner._grounding(pages, evidence))
+        sources_only = not kept
+        answer = ''
+        if pages:
+            limitation = 'The web report could not be completed. ' + (
+                'Only the sourced paragraphs above were retained.' if kept else
+                'Pages were opened, but their relevance and coverage still need checking.')
+            answer = '\n\n'.join([*kept, limitation])
+    if not answer.strip():
+        sources_only = True
+        answer, complete = 'The web search ended without a verified report.', False
+    return {'answer': answer, 'status': 'complete' if complete else 'incomplete',
+            'warnings': result['warnings'], **({'web_sources_only': True} if sources_only else {}),
             'web_sources': [{k: v for k, v in page.items() if k != 'resource_links'} for page in pages.values()]}

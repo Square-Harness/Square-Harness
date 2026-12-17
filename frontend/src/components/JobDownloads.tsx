@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import type { ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { api, fileDownloadUrl, type TranscriptItem } from '../api'
-import { openFile, openResult } from '../router'
-import { useApp } from '../store'
+import { citationChat, openFile, openResult, useRoute } from '../router'
+import { useApp, useTick } from '../store'
 import { DownloadIcon } from './Icons'
 
 type Outputs = NonNullable<TranscriptItem['outputs']>
@@ -15,9 +15,10 @@ export const writeupFiles = (outputs?: TranscriptItem['outputs'] | null) =>
 
 /** A write-up's, summary's or review's actions on its card. A write-up or a summary has three, each shown when it has
  * something to open: View the PDF (its compiled PDF), .tex (its main LaTeX file) and Download all (.zip) (its sources
- * archive), the first two in notebook tabs. Its files are kept with the job, not in the folder, so the .tex is shown
- * read-only. A review keeps its own downloads after View. `lead`: the first action is the card's filled button; while
- * the work runs it is not (Open in notebook is). */
+ * archive), the first two in the file viewer, where the .tex is edited, compiled and quoted like a file of the folder
+ * (it is copied into the folder at the first of these: FileView's WriteupSource). A review keeps its own downloads
+ * after View. `lead`: the first action is the card's filled button; while the work runs it is not (Open in notebook
+ * is). */
 export function JobDownloads({ job, outputs, partial = false, view, lead = true }: {
   job: string; outputs: Outputs
   /** A review stopped before the end: its download says it is partial. */
@@ -32,7 +33,8 @@ export function JobDownloads({ job, outputs, partial = false, view, lead = true 
     return <>
       {outputs.pdf && <button type="button" className={button(true)} onClick={() => openResult(job)} title="Open the compiled PDF">View the PDF</button>}
       {outputs.download && <button type="button" className={button(!outputs.pdf)} onClick={() => openResult(job + ':tex')}
-        title={'Open ' + outputs.download} aria-label={'Open ' + outputs.download}>.tex</button>}
+        title={'Open ' + outputs.download + ', to read, edit and compile it'} aria-label={'Open ' + outputs.download}>.tex</button>}
+      {outputs.download && <NewerVersion job={job} />}
       {outputs.source && <a className={button(!outputs.pdf && !outputs.download)} href={api.researchSourceUrl(job)} download={outputs.source}
         title={(outputs.pdf ? 'The PDF, the LaTeX' : 'The LaTeX') + ' and the code, figures and template files it needs, to compile it yourself'}>Download all (.zip)</a>}
     </>
@@ -41,6 +43,46 @@ export function JobDownloads({ job, outputs, partial = false, view, lead = true 
     {view && <button type="button" className={button(true)} onClick={() => openResult(view)}>View</button>}
     {outputs.review && <a className={button(!view)} href={api.reviewMarkdownUrl(job)} download>{partial ? 'Download partial review (.md)' : 'Download review (.md)'}</a>}
     {outputs.bib && <a className={button(!view && !outputs.review)} href={outputs.review ? api.reviewBibtexUrl(job) : api.researchBibDownloadUrl(job)} download>BibTeX (.bib)</a>}
+  </>
+}
+
+/** A write-up's files are kept with its job until the user edits its LaTeX in the viewer, compiles it or replies to a
+ * passage of it: it is then copied into the folder (FileView's WriteupSource), and View the PDF and .tex open that
+ * copy. When the write-up has a newer version than the copy (its review or its resumed writing finished after the
+ * copy), Copy the new version puts it in the folder: in place of a copy left unchanged, in a new file beside an
+ * edited one. */
+function NewerVersion({ job }: { job: string }) {
+  const chat = citationChat(useRoute())
+  const files = useTick('files')
+  const [copy, setCopy] = useState<{ tex: string | null; outdated: boolean }>({ tex: null, outdated: false })
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [note, setNote] = useState('')
+  useEffect(() => {
+    let live = true
+    api.writeupCopy(job).then((value) => { if (live) setCopy(value) }, () => {})
+    return () => { live = false }
+  }, [job, files])
+  const update = async () => {
+    setBusy(true); setError(''); setNote('')
+    try {
+      const result = await api.writeupToFolder(job, chat, { update: true })
+      setCopy({ tex: result.tex, outdated: false })
+      if (result.kept) setNote(`Your changes stay in ${result.kept.split('/').pop()}; the new version is ${result.tex.split('/').pop()}.`)
+      openFile(result.tex)
+    } catch (reason) {
+      setError((reason as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  const name = copy.tex?.split('/').pop()
+  return <>
+    {copy.tex && copy.outdated && <button type="button" className="btn btn-small" disabled={busy} onClick={() => void update()}
+      title={`The write-up changed after ${name} was copied into your folder: put its new version there (your changes, if any, are kept)`}>
+      {busy ? 'Copying…' : 'Copy the new version'}</button>}
+    {note && <span className="muted small" role="status">{note}</span>}
+    {error && <span className="small" style={{ color: 'var(--red)' }} role="alert">{error}</span>}
   </>
 }
 

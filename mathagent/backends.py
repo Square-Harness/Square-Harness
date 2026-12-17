@@ -18,6 +18,9 @@ from .agent import AgentError, Ollama, _NoModelRedirects
 from .jsonutil import loads_strict
 
 
+MAX_SSE_BYTES = 4 * 1024 * 1024
+
+
 def openai_thinking_budget_policy():
     """Opt-in vLLM extension, inherited by isolated workers and frozen in plans."""
     policy = {}
@@ -58,6 +61,10 @@ class RepetitionLoop(AgentError):
         self.stats = dict(stats or {})
         label = 'reasoning' if channel == 'thinking' else 'answer'
         super().__init__(f'The model repeated a passage in its {label}. This generation was stopped.')
+
+
+class ToolStreamError(AgentError):
+    """Only static protocol diagnostics, safe to show without any untrusted fragments."""
 
 
 class ToolCallError(AgentError):
@@ -368,7 +375,7 @@ class OpenAICompatible:
                 value = line[5:]
                 lines.append(value[1:] if value.startswith(' ') else value)
                 size += len(raw)
-                if size > 4 * 1024 * 1024:
+                if size > MAX_SSE_BYTES:
                     raise AgentError('Model server SSE event exceeds 4 MiB')
             # Comments and event/id/retry fields do not carry model output.
         if lines:
@@ -405,7 +412,7 @@ class OpenAICompatible:
         if self.detect_repetition:
             from .repetition import RepetitionDetector
             detectors = {field: RepetitionDetector() for field in ('content', 'thinking')}
-        generated_chars = 0
+        generated_chars = tool_bytes = 0
         requested_cap = data.get('max_completion_tokens', data.get('max_tokens', float('inf')))
         deadline = self._stream_deadline()
         # The hosted tester ledger checks each HTTP send and charges each accepted response exactly once.
@@ -430,6 +437,9 @@ class OpenAICompatible:
                         if finish is None or usage is None or (getattr(self, 'require_terminal_usage', False) and final_usage is None):
                             raise AgentError('Model stream ended without finish reason and token usage')
                         complete_calls, ids = [], set()
+                        # Fragments can arrive out of order. Never execute a batch with a missing call.
+                        if finish != 'length' and calls and max(calls) != len(calls) - 1:
+                            raise ToolStreamError('Missing streamed tool call index')
                         raw_calls = [calls[index] for index in sorted(calls)]
                         stats = {'done_reason': finish, **usage}
                         # A capped tool request can end inside JSON arguments.
@@ -437,8 +447,8 @@ class OpenAICompatible:
                         # but never expose unfinished calls to a tool executor.
                         for index in sorted(calls) if finish != 'length' else []:
                             call = calls[index]
-                            if not call['id'] or not call['function']['name'] or call['id'] in ids:
-                                raise AgentError('Malformed or duplicate streamed tool call')
+                            if not call['id'].strip() or not call['function']['name'].strip() or call['id'] in ids:
+                                raise ToolStreamError('Malformed or duplicate streamed tool call')
                             ids.add(call['id'])
                             try:
                                 arguments = _arguments(call['function']['arguments'])
@@ -448,7 +458,7 @@ class OpenAICompatible:
                             call['function']['arguments'] = arguments
                             complete_calls.append(call)
                         if finish == 'tool_calls' and not complete_calls:
-                            raise AgentError('Model finished with tool_calls but supplied no calls')
+                            raise ToolStreamError('Model finished with tool_calls but supplied no calls')
                         event = {'message': {'tool_calls': complete_calls} if complete_calls else {},
                                  'done': True, **stats}
                         if observe is not None:
@@ -538,28 +548,42 @@ class OpenAICompatible:
                                 if output_char_limit is not None and generated_chars > output_char_limit:
                                     raise AgentError('Proof preparation exceeded its short text allowance')
                                 message[target] = value
-                        for part in delta.get('tool_calls') or []:
-                            index = part.get('index')
-                            if type(index) is not int or not 0 <= index < 16:
-                                raise AgentError('Invalid streamed tool call index')
-                            call = calls.setdefault(index, {'id': '', 'type': 'function', 'function': {'name': '', 'arguments': ''}})
+                        parts = delta.get('tool_calls')
+                        if parts is not None and not isinstance(parts, list):
+                            raise ToolStreamError('Malformed streamed tool call list')
+                        for part in parts or ():
+                            index = part.get('index') if isinstance(part, dict) else None
+                            # Each call needs output tokens. Use the actual request allowance, not a batch count.
+                            if type(index) is not int or not 0 <= index < requested_cap:
+                                raise ToolStreamError('Invalid streamed tool call index')
+                            if index not in calls:
+                                calls[index] = {'id': '', 'type': 'function', 'function': {'name': '', 'arguments': ''}}
+                                # The whole batch is retained and emitted in one event. Count its framing once
+                                # per call, then its actual fields, regardless of provider fragmentation.
+                                tool_bytes += len(json.dumps(calls[index]))
+                            call = calls[index]
                             # OpenAI-compatible providers may send null in later
                             # fragments instead of repeating the tool's type.
-                            if part.get('type') not in {None, 'function'}:
-                                raise AgentError('Unsupported streamed tool type')
+                            if part.get('type') not in (None, 'function'):
+                                raise ToolStreamError('Unsupported streamed tool type')
+                            if part.get('function') is not None and not isinstance(part['function'], dict):
+                                raise ToolStreamError('Malformed streamed tool call function')
                             function = part.get('function') or {}
                             for container, key, value in [(call, 'id', part.get('id')),
                                                           (call['function'], 'name', function.get('name')),
                                                           (call['function'], 'arguments', function.get('arguments'))]:
                                 if value is not None:
                                     if not isinstance(value, str):
-                                        raise AgentError('Malformed streamed tool call fragment')
+                                        raise ToolStreamError('Malformed streamed tool call fragment')
+                                    tool_bytes += len(value.encode('utf-8'))
                                     if key != 'id':
                                         progress['tool_chars'] += len(value)
                                         generated_chars += len(value)
                                         if output_char_limit is not None and generated_chars > output_char_limit:
                                             raise AgentError('Proof preparation exceeded its short tool-argument allowance')
                                     container[key] += value
+                            if tool_bytes > MAX_SSE_BYTES:
+                                raise ToolStreamError('Streamed tool batch exceeds 4 MiB')
                         reason = choice.get('finish_reason')
                         if reason is not None:
                             if reason == 'error':

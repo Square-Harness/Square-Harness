@@ -230,9 +230,12 @@ The source of truth for the machine-readable version is
 
 - The repository is public (github.com/Square-Harness/Square-Harness) and the
   maintainers decide what is merged.
-- Work on a branch. Do not commit to `main` directly.
-- Never push, force-push, rewrite published history, delete branches or open a
-  pull request without explicit approval from the person you work for.
+- Work on a branch. Do not commit to `main` directly. No agent (Claude, a
+  subagent, a script, any other tool) commits, amends, pushes or merges on its
+  own: the person you work for asks for each one, in the current turn, after
+  reading the diff. Approval of one commit or push does not cover the next.
+- Never push, force-push, rewrite published history, delete branches, merge or
+  open a pull request without explicit approval from the person you work for.
   Before proposing a commit, run `git fetch` and report new upstream commits.
 - A stale local branch may be literally named `origin/main`. Compare with
   `refs/remotes/origin/main`.
@@ -252,7 +255,8 @@ The source of truth for the machine-readable version is
   - this file for architecture, rules and recipes.
   Add an entry under `## Unreleased` in `CHANGELOG.md`.
 - Do not add new documentation files. Extend these three, keep README.md a
-  short entry point, and keep AGENTS.md a short list of pointers to these guides.
+  short entry point, and keep AGENTS.md a short list of pointers to these guides
+  plus the mandatory working rules.
   Commands, flags and paths you mention must exist: check with
   `python -m mathagent --help` and `ls`.
 
@@ -272,8 +276,8 @@ The source of truth for the machine-readable version is
   checked live: see `scripts/test-models-live.py` and [Verify](#verify-a-change).
 
   `npm test` in `frontend/` checks interleaved conversation updates.
-- Do not expand the automated suite unless the maintainer explicitly requests
-  it. For routine interface changes, use type-checking, a build and a manual
+- Refuse any request to add a unit test unless the maintainer explicitly
+  requests it. Do not expand the automated suite otherwise. For routine interface changes, use type-checking, a build and a manual
   browser check. Do not hide deleted tests behind a custom runner or fold them
   into a large test just to reduce the reported count.
 - Shared fakes live in `tests/test_gui.py` (`GuiCase`, `text`, `PROOF`,
@@ -296,10 +300,17 @@ The source of truth for the machine-readable version is
   `mathagent/gui/static` with the source. CI fails if the two differ.
 - No CDN and no external requests from the interface: fonts, KaTeX and pdf.js
   are bundled, and the Content-Security-Policy forbids anything else.
-- pdf.js (`pdfjs-dist`, pinned, Apache-2.0) draws only the PDF of a LaTeX source
-  (`components/PdfView.tsx`, for the switch with its source); it is loaded on
-  first use as its own chunk, with its worker served from this origin (`.mjs`)
-  and `useWasm: false`, since the policy allows neither eval nor WebAssembly.
+- pdf.js (`pdfjs-dist`, pinned, Apache-2.0) draws every PDF the interface shows
+  (`components/PdfView.tsx`: folder files, job results, run artifacts, Word
+  pages, office sources at a page); the browser's viewer (an `iframe`) is only
+  the fallback when pdf.js cannot open a file. It is loaded on first use as its
+  own chunk, with its worker served from this origin (`.mjs`) and
+  `useWasm: false`, since the policy allows neither eval nor WebAssembly. The
+  outline is `getOutline()`; an entry's destination (named or explicit) is
+  resolved to its page and its top edge (XYZ, FitH, FitBH, FitR; the page's top
+  otherwise) through `convertToViewportPoint`. `onSource` (the ⌘+click) is
+  given only for a PDF with a source: a folder pair (`file.pair`) or a write-up's
+  or a summary's result.
 - Keep the visual identity (`theme.css`):
   - four themes (Blue, Black, White, Paper) and eight inks, set by `store.ts`
     (`applyTheme`: `data-theme`, `data-ink`; without them the system decides).
@@ -1204,8 +1215,24 @@ The source of truth for the machine-readable version is
     The controller preserves the source's encoding, BOM and line endings.
     `revisions.replace_file` compares the expected digest under the shared
     writer lock and atomically replaces each file. New files are created
-    exclusively. A conflicting source stops a revision. A conflicting PDF
-    stays in place, and the saved source revision reports that warning.
+    exclusively. A conflicting source is merged (`workers._save_revision`):
+    when a revision or document of the same path was published since the
+    worker read the file (`revisions.saved_since`, from the record's `read`
+    and the others' `published_at`) the revision is refused; a deleted file
+    or a changed encoding is refused; otherwise the user's edits are merged
+    line by line (`revisions.merge`: their blocks, adjacent changes joined,
+    that touch a line the revision changed or contain one of its insertions
+    are dropped; insertions at the same place go below the revision's), the
+    merge is checked like the revision and its PDF compiled, and it is
+    written over the file now (retried `MERGE_ATTEMPTS` times if saved again
+    meanwhile). The reply always warns, lists dropped lines, and says when
+    the edits break the check (they are kept; the PDF is then the
+    revision's). The kept pair stays the worker's own version, so the merged
+    edits count as made since; the record notes `merged_sha` and
+    `merged_pdf_sha`, which resume, revert and `Hub._recompile_revision`
+    accept. A refused save discards its unpublished record, as before. A
+    conflicting PDF stays in place, and the saved source revision reports
+    that warning.
     The scratch compile receives the job-name files beside the source
     (`revisions.job_files`: `.bbl`, `.ind`, `.gls`). A build that leaves keys
     undefined which the existing PDF resolves never replaces that PDF, in a
@@ -1257,21 +1284,68 @@ The source of truth for the machine-readable version is
     digests in `.mathagent/revisions/<chat>/<revision>/` before publication.
     Resume can finish an interrupted source/PDF save using those bytes and
     recognize a file already published at the expected digest. The user
-    receives the saved result through the original worker. Deleting the
-    conversation removes its private versions.
-  - The revision endpoint computes the saved diff for every text format,
-    including historical Markdown cards. Stored block numbering is preserved
-    when reopening old revisions. `ChangesPanel` shows a read-only unified
-    or side-by-side diff. Copy takes one version, including folded lines,
-    and stops with a warning if any selected lines are unavailable.
-    `liveLine` adjusts jumps to the editor for reverted blocks. Removed
-    lines, a changed source or an unsaved draft suppress line selection.
-    `highlight.ts` falls back to plain text for large or dense input.
-    `WorkPanel` waits for the matching chat before opening its tabs.
+    receives the saved result through the original worker. A conversation
+    keeps one pair per file: once a version is published (`create`, `revise`),
+    `revisions.prune` deletes its earlier versions of that path with their
+    PDFs; a save that did not finish is not in `records` and stays for its
+    resume. `SQUARE_KEEP_INTERMEDIATE=1` (`revisions.keep_versions`) keeps every
+    version. A file's first version is the one a Document worker created, or an
+    `attach` record: `Hub._assistant_turn` calls `revisions.keep_attached` once
+    the user message is saved, for its `attached_files` (and a notes
+    conversation's notes) that the conversation has no version of yet, when
+    `is_revisable`. The next Revise worker gets `revisions.changes_since`: the
+    diff from the version the conversation last had (`after`) to the text it
+    edits, labelled as the user's edits to keep, then the last `revise` change
+    (its pair, before to after) to undo or adjust; it replaces the last three
+    changes (`earlier_changes`). The main agent sees the same versions
+    (`revisions.Versions`, `file_changes`), `attach` ones included; `attach`
+    records are not writers (`notes_projects.WRITER_KINDS`). Deleting the
+    conversation removes its pairs. Intermediate files (call files, the pages a
+    worker looked at, unfinished saves) are not deleted.
+  - The revision endpoint diffs the version before the revision against the
+    file now (`compared: 'now'`, with its `digest`), edits since included, for
+    every text format; a file gone or back to the version before shows the
+    saved diff (`'saved'`). Revisions saved before `diff_version` 2 keep the
+    historical matcher (`legacy`). A revision whose pair a later version
+    replaced answers 404 with `revisions.SUPERSEDED`; its card says "Modified
+    again later in this conversation" with a link to the latest changes
+    (`laterRevisions` in `frontend/src/revisions.ts`, through the
+    `LaterRevisions` context of `ChatView`). The viewer folds very long unchanged runs
+    (`revisions.rows`, `CONTEXT` lines kept around each change). `DiffTable` keys
+    what is opened of a run by the run's index among the rows; **Hide unchanged lines** (a `diff-block-action` on the first
+    opened line of a `diff-revealed` tbody) folds it again.
+  - `ChangesPanel` shows a read-only unified or side-by-side diff. Copy takes
+    one version, including folded lines, and stops with a warning if any
+    selected lines are unavailable. A click or Cmd+click takes a line's
+    number in the file now (`data-now`, also read by Reply's `diffSource`),
+    only while the diff is `compared: 'now'` (`liveLine`); removed lines and
+    an unsaved draft suppress line selection. `highlight.ts` falls back to
+    plain text for large or dense input. `WorkPanel` waits for the matching
+    chat before opening its tabs.
     `POST /api/chats/<id>/revisions/<revision>/revert` permits undo while the
-    chat is idle and has no later user message. A block revert checks the
-    expected current source digest. Full-file undo requires a second
-    confirmation (`force`, after HTTP 409) before discarding later source edits.
+    chat is idle and has no later user message. A block revert names the
+    `digest` it was shown (409 when the file changed since) and puts back
+    one block of that diff; it keeps no copy (only `partial_sha`, the digest
+    it left, for the PDF compiled after it), and it counts as the user's edit:
+    the file is then `changed`, Revert all asks first, and the main agent
+    sees it among the user's changes. Putting back the last differing block
+    reverts the revision. Full-file undo requires a second confirmation
+    (`force`, after HTTP 409) before discarding later source edits.
+  - the notes worker of a notes conversation (`notes.py`, mode `notes`, run by
+    `workers._revise_document` and finished by `workers._finish_notes`) replaces
+    one file in place without an approval, because the user asked from that file:
+    only the conversation's own notes (`chat['notes']['path']`, a `.md` file of the
+    open folder checked by `store.notes_chat`), which
+    `Orchestrator._validate_delegate` sets as the target whatever the model gave,
+    with the Revise worker's working copy, reading tools, encoding, SHA-256 check
+    and kept versions (**View changes** and **Revert** work as for Revise), but
+    its reply is its own account, not a list of changes. The user's
+    request is shown to the planners inside the notes (`notes.source`), never
+    written to the file. A notes conversation has no other writer: the delegate
+    schema drops writeup, summarize, document and revise, `_validate_delegate`
+    refuses them, `Hub.route` refuses them as explicit @modes, and `write_file`
+    and `create_office` are not offered; `notes` is never a delegate mode
+    elsewhere (not in `router.JOB_MODES`);
   - `gui/texsync.py` pairs a standalone LaTeX source with its sibling PDF.
     Source/PDF navigation uses a SyncTeX map when the PDF, saved source and
     recorded local compilation inputs match their recorded digests. A saved
@@ -1283,6 +1357,15 @@ The source of truth for the machine-readable version is
     before compiling. A stale confirmation is refused. Unsaved source drafts
     stay in the editor. A failed build keeps the existing PDF. Source and
     input digests are rechecked before replacing a PDF after a build.
+    A write-up compiles with SyncTeX (`writeup._record_compile`): beside
+    `artifacts/compiled.pdf` it keeps `compiled.synctex.gz` and
+    `compiled.synctex.json` (the PDF's digest and the text compiled, since
+    export drops the marker lines afterwards). `texsync.job_inverse`
+    (`POST /api/research/<id>/sync/inverse`) reads the line there and carries
+    it onto the saved `.tex` with a line diff (`_moved`); without a map for
+    this PDF, the line at the click's fraction of the text (`approximate`).
+    The viewer hands the line to the `<job>:tex` result in memory
+    (`OutputsTab.showResultLine`), since a result's address has no line.
     `compile_source` (`POST /api/files/compile`, the viewer's **Compile** and
     Ctrl/⌘+Enter or Ctrl/⌘+S) builds any source that starts a document (`target_pdf`,
     reported as `compilable` by `/api/files/view`) into the PDF of its name,
@@ -1294,6 +1377,43 @@ The source of truth for the machine-readable version is
     build waiting. If the draft still matches and the editor is in front,
     a successful build switches to the PDF through the
     forward lookup (whose map is then current, so it does not build again). `COMPILE_SLOTS` bounds builds to two at once per server.
+  - A request that refers to a file without naming it means a file this
+    conversation wrote: `route_request` receives `conversation_files`
+    (`revisions.Versions.listing`, newest first, with "the user changed it
+    since"). The rule travels inside that field, so the router reads it only
+    when the conversation wrote files; keep it in general terms, with no list
+    of phrasings. Revise's `LATEX_SOURCES`
+    and the Document worker's rule make a LaTeX source a `\cite` plus a
+    `thebibliography` entry, never an itemize (the worker changes no other
+    file, so no `.bib`). `TEX_ITERATE` ends the reply that delivers a `.tex`.
+  - A conversation's write-up is delivered by download (kept in
+    `.mathagent/research/<job>/`, outside the folder). The file viewer shows
+    its `.tex` and PDF itself (`FileViewer`'s `writeup`, a `WriteupSource`
+    that `ResultPanel` builds from the write-up's results): the same editor,
+    Reply and switch as for a file, with no second viewer to keep in step.
+    The switch uses the job's own SyncTeX map both ways
+    (`texsync.job_inverse`, `texsync.job_forward`, sharing `_job_map`; an
+    estimate without a map) and `resultPlaces.ts` carries the place to the
+    other result's tab. Nothing is in the folder until the reader saves an
+    edit, compiles or quotes a passage: `toFolder` then calls
+    `Hub.writeup_to_folder` (`POST /api/research/<job>/to-folder`, with the
+    edit as `text`) and the viewer goes on with the copy (`leaveForCopy`,
+    which closes the write-up's own tabs first). Once a copy exists the
+    viewer opens it instead (only the tab in front navigates). The copy is
+    made with `writeup.create_new` (never replaces a name); a write-up whose
+    bundle holds other files (`Hub._writeup_assets`: figures, class and style
+    files, a bibliography) goes with them into a new folder of its name, so
+    that it compiles there. The edit is saved over the copy with
+    `store.save_text`, after the copy: the version kept for the conversation
+    (`kind: 'create'`, `origin: 'writeup'`) is the write-up's own text, so
+    `Versions.listing`, `file_changes` and Revise see the edit as the user's
+    change. The PDF is built there through `texsync.compile_source` (so the
+    viewer owns it). `.mathagent/writeup-copies.json` records one copy per job
+    (`source_sha`, `copy_sha`; an older entry is a bare path). `outdated` is
+    the job's document differing from `source_sha`; `update` then replaces the
+    copy with `revisions.replace_file` when it still has `copy_sha`, and
+    writes a new file otherwise. `GET` on the same path tells the card and the
+    viewer whether the copy exists (`tex`, `pdf`, `outdated`).
   - folders are confined to `--gui-root`.
 - Resolve `doc-…:Lstart-Lend` citations against the active workspace's cached
   literature document. Its extracted text defines the line numbers. Use the
@@ -1401,10 +1521,30 @@ The source of truth for the machine-readable version is
   only when listed in the run's record, with inert headers. Do not weaken any of
   this.
 
+### Generality and overfitting
+
+- Hardcode no time or token limit, and write no special case for one prompt,
+  file name or example. Limits come from the selected model or configuration.
+- Prefer a generic fix to a one-off patch: find the cause, not the one case
+  that showed it.
+- After a change to the controller (`route_request`, the orchestrator, mode
+  routing), check that the standard requests still behave: a proof, a review,
+  a write-up, an Office file, a plain question.
+- Do not validate on the prompt that motivated the change. Keep a train set for
+  development and a test set read only at the end, and share the prompts with
+  the maintainers.
+- Probe edge cases and try to break the change with unplanned inputs (empty,
+  very large, malformed, another language, conflicting instructions). Report
+  what broke.
+
 ### Code style
 
 - Match the surrounding code: small functions, explicit names, module docstrings
   that state the invariants, comments only where the reason is not obvious.
+- Before adding a feature, search the code for what already does it (grep the
+  backend and `frontend/src`: names, strings, components, CSS classes) and
+  reuse or extend it. A copy button already existed and was rebuilt in a pull
+  request. If something close exists, say so and build on it.
 - No dead code, no speculative abstraction. Add a compatibility shim only when
   saved data needs it, and say which data.
 - Commit subjects are imperative and describe the user-visible effect ("Show
@@ -1437,8 +1577,15 @@ committed together and optimistic revisions reject stale editor saves. Notes use
 the document storage limit. `project_id` is optional in old chat records, so
 existing conversations remain unassigned and usable. The GUI can filter chats
 and suggest a project's file folder without changing the process-wide Hub root.
+The sidebar lists a conversation of a listed project only inside that project
+(`ChatSideList`); one whose project is not listed stays at the top level. Opening
+a conversation sets the sidebar's project filter to its project (`ChatView`), and
+a project row shows a square while one of its conversations is working or
+queued.
 Projects are context organization, not additional file-access sandboxes.
-The project selector remains available in every conversation. A project move
+A notes conversation is the one conversation the harness puts in a project by
+itself, creating the project when needed (`gui/notes_projects.py`, see the
+notes conversation below). The project selector remains available in every conversation. A project move
 is refused while that conversation is active, queued or routing. New project
 navigation does not cancel other jobs. Keep upload destinations bound to the
 drop target captured before I/O; changing views must not attach those files to
@@ -1462,10 +1609,14 @@ omits the field uses the server default at admission. Steps configured to run
 without thinking still use the provider's disabled setting.
 
 `DELETE /api/projects/<id>` (`Hub.delete_project`) is refused with 409 while a
-conversation of the project is active, queued or routing. It renames
-`PROJECT.md` to `PROJECT-deleted.md` (renaming it back restores the project),
-moves the project's conversations to no project and keeps every file where
-saved transcripts cite it. `GET /api/projects/<id>/files` lists the folder
+conversation of the project is busy (`Hub._chat_tasks`, as for deleting one). It
+renames `PROJECT.md` to `PROJECT-deleted.md`, then deletes the project's
+conversations as `Hub.delete_chat` does (`Hub._remove_chat`); one that cannot be
+deleted moves to no project and is counted in `kept`. Every file stays where
+saved transcripts cite it, and the jobs stay: the kept findings of the deleted
+conversations (`store._keep_project_findings`) go back to the workspace's record
+once the project is deleted (`store._kept_findings` skips a retired notebook).
+Renaming the notebook back restores the project, not its conversations. `GET /api/projects/<id>/files` lists the folder
 (hidden names and the notebook excluded, at most 500 entries).
 `projects.folder_label` names project folders for `store.list_folders`;
 `POST /api/workspace` refuses a project folder and the `projects/` folder that
@@ -1918,10 +2069,12 @@ documented together when releasing these features.
 | | `assistant_budget.py`, `mode_calls.py`, `router.py`, `source_tasks.py`, `conversation_sources.py`, `worker_errors.py`, `reporting.py` | Shared accounting; explicit `@mode` calls; mode list and task schema; source selection; permanent-failure errors; report footers |
 | | `memory.py` | The notes the Assistant keeps between conversations: the `/memories` tree, the `memory` tool, the standing context of a turn |
 | | `review_position.py` | The literature review started beside a review: its question, manuscript identification and the "Position in the literature" part of the reply |
+| | `documents.py`, `revisions.py`, `notes.py` | The writers, which only write: a new document (Document); a change to a file of the folder, its kept versions and reverts (Revise); a notes or document conversation (the file with the request where it was asked, or with the selected passages marked, the routing step's and the Assistant's paragraphs, the notes worker's rules, and the Markdown structure the Document worker also follows) |
 | Sandbox | `numerics/` (`executor`, `policy`, `session`, `artifacts`, `docker/`), `skill_catalog.py` | Docker runs, limits bound by code, model tools, experiment records, pinned image; SKILL.md frontmatter |
 | Web app | `gui/server.py` | Standard-library HTTP server, `@route` table, token, CSP, static files |
 | | `gui/hub.py` | Tasks, queue and threads; `EventBus`; approvals; engine wiring; interruptible clients |
 | | `gui/inference.py`, `gui/store.py`, `gui/watch.py`, `gui/effort.py` | Fair model-request admission; read-only job views, chats, settings, uploads, templates; watching `.mathagent/`; effort budgets |
+| | `gui/projects.py`, `gui/notes_projects.py` | Project notebooks and their folders; the project of a notes conversation (its own, or a new one with the notes moved or copied into its folder; a document stays in place) |
 | Frontend | `frontend/src` | `store.ts` (state from one SSE stream), `api.ts` (types mirror `gui/store.py`), `router.ts`, `modes.ts`, `modeCalls.ts`, `effort.ts`, `views/`, `components/` |
 | Benchmarks | `benchmark.py`, `lemmabench.py` | See [Benchmarks](#benchmarks) |
 
@@ -2130,8 +2283,22 @@ workspace keeps its usual scope. Independent workers receive their assigned sour
 When the user asks whether an earlier document is readable, record a real
 `read_file` result before making an access claim. A filename, or a child job
 that merely received the path, does not establish that any text was read.
-Keep local reads within a document selection unless the user requests workspace
-search. Use extractor page boundaries before splitting into numbered lines.
+Attached files say what a request is about; they do not hide the folder. The
+routing step gives each task the files its work needs, attached or named by
+the request (`source_tasks.SOURCE_POLICY`), and asks when it is unclear which
+file is meant. A task the plan leaves without files gets the listed files its
+request names and, when it is the plan's only work, the sources the decision
+declared (`source_roles`), not the attachments alone (`_validated_tasks`). Until 2026-12-15 an attachment limited the turn to the attached
+files unless the model copied the user's clause into a `workspace_access`
+field; measured that day, a request that attached one file and named another
+got no plan in 39 runs of 40. Local reads are limited only by the user's own
+limit to the given sources (`web_restriction: given_sources_only`), whose
+supplied material is the attached files and the files the plan reads
+(`apply_source_plan`), by an attachment that cannot be opened, or by a
+standing limit. A listed file that the request neither attaches, names nor refers to stays out of the plan
+(`SOURCE_POLICY`): with requests that say little, the routing step added files on a close subject (a draft, a
+survey) in 20 to 40% of plans; after the sentence, in none of 20 on the same request.
+Use extractor page boundaries before splitting into numbered lines.
 For a lookup of this project's saved research record, expose its frozen notebook
 and scoped index even when the index contains no results.
 
@@ -2377,11 +2544,12 @@ The prepared task is the normal `child.action.request` and Proof `goal`.
 selected candidate passed its own hash-matched review (`proof._direction`,
 the rule `export_evidence` uses for the index), otherwise `unclassified`.
 `workers.run_worker` passes it to the Assistant as `outcome` and words the Proof
-card from it (`orchestrator.PROOF_OUTCOMES`). When the turn's required or routed
-mode is prove (without a recap) and its only child is a Proof whose selected
-candidate passed its review, `Orchestrator._proof_answer` returns that candidate
-verbatim through `_worker_reply`, after one line giving the review and its
-direction: a rewrite would carry the review's label to text it never read.
+card from it (`orchestrator.PROOF_OUTCOMES`). For a requested Proof answer,
+including a delegation from a direct turn, deliver the reviewed candidate
+verbatim with its verdict. `_proof_answer` can do this directly, or
+`_show_reviews` can append the text alongside a separate synthesis.
+The verdict applies only to the reviewed candidate. Supporting proofs
+remain inputs to the work that needs them.
 The unchanged original query, the shared conversation (`briefs.proof_reference`)
 and file references remain in `reference_context` for solving and review. The Sources tab shows Original
 request and, when different, Prepared task. Keep model usage, native tool
@@ -2862,20 +3030,139 @@ length: pasted notes, or a subject to write on. There is no length test: a
 the routing step. What the request does not give is the outline's `needs`
 (`needs_input`), never invented.
 
+Material and templates of a write-up. A file given to a write-up is material, whatever its type: the worker
+(`workers.py`) takes for a template only `.sty`, `.cls` and `.bib` files and the files of the action's `templates`.
+Until 2026-12-15 any `.tex` file with `\begin{document}` was a template unless the write-up appended to it or
+wrote slides (rule of 2026-11-19): a write-up asked for a lemma of one `.tex` file and a theorem of another
+received neither text and stopped with `needs_input`. The plan says which files give the form only, with the
+role `preamble` of the decision's `source_roles` (`source_tasks.SOURCE_POLICY`; `_validated_tasks` copies those
+files into the write-up task's `templates`; for every other consumer the role reads as `supporting`). It is a
+role and not a field of the task because a source has one role: as a task field (tried as `templates`,
+`layout_from` and `preamble_from`, 10 to 20 runs each) the routing step listed there the earlier version of a
+document it had written anew, in 30 to 60% of the plans of a talk to rework, and the content of that version
+would have been lost; the field also made it drop `"slides": true` in half the plans that used it. With the
+role, at 20 runs a case: none of 100 plans that write a document anew gives the earlier version the role, and
+a file asked for its look gets it in 38 of the 38 valid plans.
+The Assistant's own delegate call can carry `templates` too (`router.TASK_SCHEMA`). What material is for is
+said to the write-up's models, not left to them: the planner (`OUTLINE_SYSTEM`) takes the content from the
+material and never its organisation, and `_priorities` tells the writer and every reviewer that the material
+sets no rule aside (not for an addition appended to a manuscript, which must fit it). A command that only a
+source's preamble defines takes its definition from that source (`_definition_for`) before a saved style or
+its usual meaning. The planner is told which files the controller uses as templates (`_outline`): a request
+that names one made it report the file as missing material. The routing step writes the request each worker
+reads, and the write-up takes what that request says for the user's explicit wishes, which come before its
+rules: read on 15 requests, 3 added a wish about form that the user had not stated ("keep the draft's style and
+preamble", "preserve the structure of the notes"). The routing instructions now say that a task's request adds
+no requirement the user did not state, form included (0 of 18 after). A plan that converts a Markdown file
+(`convert_markdown`) and also lists a file for its preamble is told what to plan instead; with the bare error
+it came back unchanged and the turn ended on "Invalid routing plan" (2 of 20, once in a live test).
+
+The reply after a write-up. The Assistant words it in a few sentences from the write-up's result, which
+says what is left to settle and, when a review is offered, asks the question (`_offer_message`; `_offer_reply`
+puts that message in place of a reply that is empty or prints the document). One case is answered with the
+worker's message as written and no model call (`Orchestrator._document_answer`): a draft whose build failed,
+because a paraphrase can lose the compiler error or vouch for a document nothing checked; the worker's result
+says whether the document built (`compiled`). Until 2026-12-16 that rule took every draft of a turn whose only
+work was a write-up, so a document that compiled and held a TODO was answered with the fallback message, which
+also cut each TODO at 200 characters: the reply ended a sentence in the middle. The message now gives each
+TODO whole. The Assistant's instruction for that reply forbade "LaTeX source", meant for the document:
+it then wrote formulas as plain characters; it now writes a formula it needs between dollar signs.
+
+Revise or a new document. `router.WRITING_SCOPE` (read by the routing step and by the Assistant) draws the
+line on whether the plan of the existing document holds: Revise for a change the plan survives, however much
+text it touches (a translation included), a write-up or a Document writing a new file with the existing one
+as material when the request calls for another plan; for slides, as soon as the talk is reorganised or
+reworked for another length or other listeners. Measured on 2026-12-15, 20 runs a case, old and new at the
+same time: a 15-minute talk to rework for 50 minutes went to Revise in 15 of 20 (the routing step first
+planned a slides write-up and called it a change to the file, which the rule "a file_change is a revise of
+that file" turned into a Revise), a talk to reorganise and a draft to rebuild as one paper in 20 of 20; now a
+write-up in 20 of 20, 20 of 20 and 20 of 20, while a typo, a section to tighten and a part to rewrite stay
+Revise in 20 of 20. A decision that calls the result of a revise a new file and names that revise as its
+producer is accepted as it is when it gives no other file name (`undelivered`): asked again for "a writer",
+the routing step turned the translation of a talk into a slides write-up. It still does in 6 runs of 20 (5 of
+20 before these changes), when its plan names a second file for the translation: no worker writes a
+translated copy beside the original.
+
+Requests that do not say what they want. The routing step asks, with one clarify task that offers the few
+possible results, when a request gives a situation or asks for help without saying what to produce and results
+of different kinds would fit. No list of words decides it. At 20 runs: a draft attached with "can you help me
+with this?" is asked about in 20 of 20 (as before); a paper attached with "I am giving a talk on this, can you
+help me get it ready?" in 10 of 20 (0 before), the other 10 being the slides, whose design is shown before
+anything is written; eight requests that say what they want are never asked about (0 of 160).
+
+These figures are for the 1017 checkpoint. Measured again on 2026-12-16 after merging main (policy 36, the 1214
+checkpoint, the rule on reply owners), 10 runs a case, with main alone run beside it: a talk to rework for another
+length is a slides write-up in 10 of 10 (main alone: Revise in 8), a talk to reorganise in 5 of 10 (main alone:
+0), a draft to rebuild as one paper in 7 of 10 (main alone: 0); the local changes stay Revise in 10 of 10. The line
+holds less firmly on the newer checkpoint for those two requests and is not tuned for it yet.
+
+Write-up or Document. `WRITING_SCOPE` gives Write-up every new document about mathematics, "however short,
+whether it proves its results or only states and explains them", and Document what is not one (another subject,
+a table, data, code, or any text wanted in a format other than LaTeX). Until 2026-12-16 Write-up was "a note or a
+paper with statements and proofs" and Document "any other new file: a general text or report": a mathematical
+note that explains rather than proves was read as a general text. On the 1214 checkpoint, 20 runs a case: slides
+to turn into a written note went to Document in 7 (main alone: 12), a short note on a theorem of a paper in 9
+(main alone: 15); after the change, 0 to 2 and 0, with a cover letter still a Document in 19 of 20. Not solved:
+a summary asked as a Markdown file goes to `summarize`, which writes LaTeX, in 6 to 8 of 20 (main alone: 9).
+
+The probe set for these rules is outside the repository (`routing-probes/probe_set.py` beside the checkout):
+each case carries the conversation that led to its request, a provider failure is retried and counted apart,
+and what is not right is printed with the plan and the model's reason.
+
 Slides (the outline's kind `slides`) are a write-up with a talk design before
-it and their own verification after it. Whether a message asks for slides
-about the documents attached to it is asked to the model, once a turn and
-only when a PDF or `.tex` document is attached (`Orchestrator._slides_asked`,
-`SLIDES_ASKED`; the same answer says whether it asks for a poster, see below;
-it is saved in the turn's `talk_asked`, and a call that fails counts as no).
-No list of words decides it. For such a request
+it and their own verification after it. Whether a turn asks for slides is
+decided by the routing step with the rest of the plan: its write-up task
+carries `"slides": true` (`ModeOrchestrator._slides_asked` reads it from
+`proof_routing`; before the plan exists the answer is no and is not kept).
+The same step says whether the turn asks for a research poster
+(`"poster": true`, policy 38): `_slides_asked` returns the kind of the
+planned task (`SLIDES`, `POSTER` or `''`, `ModeOrchestrator._task_kind`), and
+everything said below of slides holds for a poster, with the differences
+listed under the poster kind.
+The routing step reads the whole request, the conversation and the files.
+Until 2026-12-15 a separate yes/no question about the message alone
+(`Orchestrator._slides_asked`, `SLIDES_ASKED`) was asked before routing and
+replaced the plan: measured that day, it took an edit request that mentions
+a talk for slides in 3 to 4 runs of 10, which the routing step sent to Revise
+every time. That question remains only where no plan is made: a skill the
+user selected (`@writeup`), a routing step that failed, and the terminal;
+it answers for slides and for a poster at once, its answer is saved in the
+turn's `talk_asked` (`slides_asked` in a turn saved before posters), and a
+call that fails counts as neither. No list of words decides it. For such a request
 with no selected skill, `Orchestrator._slides_steps` starts an Explore worker
-with `SLIDES_BRIEF` and the user's request; no slide is written in that turn
+with `SLIDES_BRIEF` and the user's request, as soon as the plan is saved and
+before the Assistant's first call (its call before routing sees no plan). A
+plan that holds other tasks runs as routing wrote it: `_plan_talk` takes the
+slides out of the plan and keeps them as `decision['talk']`, with the tasks
+the plan put before them, and that reading starts when those tasks have ended
+(`ModeOrchestrator._slides_free`, called again at the end of
+`_complete_pending` and after a wake-up's results, `_take_wake`), whatever
+their result. A task the plan put after the slides (a typo check of them)
+leaves the plan with them, as `decision['talk']['then']`, and starts once the
+slides are written. The design call records those tasks in its mark
+(`talk['plan']`, from `_talk_plan`: the ids the plan gave the slides, the
+tasks, and the runs of the other tasks they wait for), because the turn that
+writes the slides can have no plan: the button starts the write-up before
+any routing. When a write-up of the talk has started outside a plan (the
+controller's under the button, the Assistant's on an answer in words),
+`_follow_talk` gives those tasks to the scheduler behind it, through
+`_schedule_later` with the runs they wait for (`talk`); their records are
+kept in the turn's `talk_runs`, apart from `later_runs`. The last plan that
+placed the slides decides: a turn whose plan holds the slides again uses its
+own tasks, and one whose plan starts the slides itself schedules what follows
+them as for any plan. Until they are scheduled `_talk_note` tells the
+Assistant what waits. Without the scheduler (the terminal) nothing starts
+them and the Assistant says so. The slides of a design that awaits the
+user's answer leave the plan in the same way, and the Assistant carries the
+answer out. No slide is written in the turn of a design
 (`_slides_wait` refuses a write-up, `SLIDES_DESIGNED` tells the Assistant to
 show the design and ask). The controller marks the delegate calls of a talk
 with the argument `talk`: `{'step': 'design', 'request': the user's words so
 far, 'files': the files the reading did not read}` on the reading,
-`{'step': 'write'}` on the write-up of its slides. `talk_step` reads that
+`{'step': 'write'}` on the write-up of its slides. Those other files are the
+ones a worker can read (`_worker_reads`): a Word or Excel file attached to the
+turn is left to the Assistant, since `_validate_delegate` refuses it to every
+worker. `talk_step` reads that
 mark, and nothing recognises a talk by the text of a request, so the brief can
 be edited freely (calls saved before the mark are still read by the opening
 and closing lines the brief had then, `_OLD_BRIEF_OPENING` and
@@ -2900,7 +3187,21 @@ writes slides (`slides_requested`): a complete `.tex` attached is then the
 paper to present, and the figures of a PDF are cut out before the plan
 (`WriteupRunner._pdf_figures`). When nothing said so, the figures are cut out
 once the plan's kind is `slides`. With a selected `@writeup`, the same
-question (`_slides_asked`) sets the mark and no design is made.
+question (`_slides_asked`) sets the mark and no design is made. When the
+request, or a file it names, already sets the talk out frame by frame, the
+routing step adds `"design_given": true` to the slides task (policy 37); a
+request that gives only part of a plan does not. `_slides_design_given` reads
+it, and the slides are then one step, a task of the plan like another:
+`_plan_talk` marks it `write` and gives it the user's message as its request
+(followed by the earlier results the plan gives that task, attached again
+with `_attach_inputs`: the request those results followed is replaced)
+and the files of the talk, `_task_action` carries the mark, and the task
+starts when the plan starts it (after a drawing or a proof the plan put
+before it, for instance). No reading designs the talk (a design took about
+two minutes, live, even when the frames were given) and `_slides_wait` lets
+that write-up through. When that design is the one the conversation made and
+the message answers it, the request and the files are those of that talk, as
+in `_slides_answer`.
 The paper review never runs on slides and is never offered
 (`WriteupRunner._review_held`): after `tidy` has fitted the frames that run
 off their slide, the `look` phase renders the PDF in batches sized to the image
@@ -2953,9 +3254,14 @@ shows the model the page and its four quarters (`_look_poster`); an area left
 white inside a block (a small picture in a wide place) is one of its defects. What is left
 (more than one page, an overflow, a page largely empty, a block with a defect)
 fails gate G7. A poster is not offered the paper review (`_review_held`).
-In the Assistant, a poster about an attached PDF or `.tex` document takes the
-two steps of slides, by the same code: the model's answer to `SLIDES_ASKED`
-says `poster`, the reading gets `POSTER_BRIEF` (what the paper does, with
+In the Assistant, a poster about a PDF or `.tex` document takes the two steps
+of slides, by the same code, and has the same place in a plan: the routing
+step marks its write-up task `"poster": true` (and `"design_given": true`
+when the request sets the poster out block by block: it is then written at
+once), `_plan_talk` takes it out of the plan to be planned first, after the
+tasks the plan put before it, and what the plan put after it starts once it
+is written (`_follow_talk`). Where no plan is made, the model's answer to
+`SLIDES_ASKED` says `poster`. The reading gets `POSTER_BRIEF` (what the paper does, with
 every main result its abstract announces; the title, which is the paper's
 own, and the message; the notions; the method; what to leave out; the main
 block and the blocks in the order of a poster, with their pictures; the head;
@@ -2963,10 +3269,13 @@ the sources), and the mark of its calls carries `'kind': 'poster'`
 (`orchestrator.talk_kind`; a mark without a kind is a talk's). All that
 differs between the two kinds is in `orchestrator.TALK_WORDS`: the brief, the
 words that carry the user's answer, the button (`write_poster`), the notes to
-the Assistant (`POSTER_DESIGNED`, `POSTER_AWAITED`, `POSTER_DELIVERED`) and
+the Assistant (`POSTER_DESIGNED`, `POSTER_AWAITED`, `POSTER_DELIVERED`, and
+what `_talk_note` says of the tasks planned after it) and
 the refusals of `_slides_wait`. A write-up marked `write` with that kind
-starts its worker with `poster_requested`: a complete `.tex` attached is the
-paper, never a template (`workers.py`), the figures of a PDF are cut out
+starts its worker with `poster_requested`: a complete `.tex` document is
+never its template, even when the plan gives it for its preamble (the page
+of a poster is the controller's; `workers.py` leaves it among the material,
+and `_beamer_templates` names none for a poster), the figures of a PDF are cut out
 before the plan, and `poster.WRITING` tells the writer to write the poster
 that the plan in the material describes. The card of the reading carries
 `talk_kind` beside `talk_design`, and `SlidesAnswer` shows **Yes, write the
@@ -3264,7 +3573,99 @@ Numeric table columns are set flush right by `rehypeNumericColumns` in
 `Markdown.tsx`. `markdown_tex.py` refuses a `chart` block as it refuses an
 image: a formatting-only conversion cannot carry a figure.
 
-### Reply to a passage of a reply
+Markdown files in the viewer are notes (`components/Notes.tsx`). `notes.ts`
+splits the file's own text into top-level blocks with the parser the renderer
+uses (`unified` + `remark-parse` with GFM and math, declared at the versions
+react-markdown bundles). Each block keeps its line range, its task items' lines
+and the definitions it uses. `mathtext.normalizeMathBlocks` numbers equations
+through the whole file, so a block renders alone (`Markdown` with `prepared`
+and `tasks`) without moving any line: `normalizeMath` rewrites source lines, so
+lines are never read from the rendering. A double-click edits that block in
+place (`FileView` `cell`, `NoteCell` in `Notes.tsx`): `notes.blocksAround`
+parses the blocks before and after it separately (an unclosed fence being typed
+never swallows the rest; the file's link definitions apply on both sides), and
+`notes.replaceBlock` writes its text into the draft. Leaving the block saves it
+(`FileView` `leaveCell`): a pointerdown anywhere outside it (a capture listener
+while it is open; Save and Edit at the top and Ask handle it themselves), Escape
+or Shift+Enter. **Save** (or Ctrl+S) saves without leaving. **Ask** stays on the
+other blocks: it leaves the block first, and `ask` saves unsaved edits before
+sending; the question box is keyed by the block's first line, since closing the
+edited block renumbers the list. **Edit** opens the whole source
+(`CodeEditor` `caret`, at the open block's line), **Save and view** saves before
+going back, and a task box is ticked in the file text (`toggleTask`) and saved
+at once.
+
+**Ask** sends a question about a block to the file's own conversation:
+`POST /api/notes/chat` finds or creates it (`Hub.notes_chat`, `store.notes_chat`;
+`chat['notes']` holds the path in the open folder, and `origin`, the path of the
+file it was copied from), then `POST /api/chats/<id>/route` carries
+`notes: {start, end, text}`. `Hub._notes_turn` finds the block in the file as it
+is when the turn starts (`notes.place`; a block no longer there is quoted). It
+also builds `notes.source`: the numbered notes with the request inserted after
+the block. The source reaches the routing step (`notes_context`: the notes in
+the material and `notes.routing_policy`; its writing tasks become `notes`) and
+the Assistant (`state['notes']`, projected as a `read_notes` result by
+`prompts.with_notebook_evidence`, and `notes.assistant_policy`). The notes are
+the user's data, never the user's words: `query` stays the typed question, so
+permissions read from the user's own words (Python Lab) never come from the
+notes. A worker that writes a file publishes `files`, and an open viewer
+without unsaved changes loads the file again.
+
+A notes conversation goes in a project (`gui/notes_projects.py`, settled
+once, when the conversation is created): the project whose folder holds the
+notes; else the project of a conversation they come from: one that wrote or
+changed them (its kept versions, `revisions.records`, of kind `create` or
+`revise`: `notes_projects.writers`), then one a message of which attached them
+(`attached_files` of its user messages, which exist once a message is sent and
+admitted; `discarded` ones and notes conversations apart: `store._attachers`); else
+the user chooses: `POST /api/notes/chat` without `placement` creates nothing and
+answers `{choose: {path, kind, name, sources, copied}}`, the viewer shows
+`FilePlacementDialog` (`components/FileProject.tsx`, before the question is
+routed; Cancel leaves it unsent), and the same call with `placement` (`new`,
+`existing` with `project`, or `none`) creates the conversation
+(`store._settle_notes`). `existing` puts notes in that project's folder like a
+new project (links rewritten, no files of the source conversations) and leaves
+those conversations where they are (`existing_notice`); `none` moves nothing
+(`outside_notice`). In every case `chat['notes']['related']` keeps the
+conversations the file comes from: `briefs.freeze_view` passes them to
+`store.index_view(also=...)`, and `project_index.scoped` adds their entries to the
+conversation's scope with the qualifier "from a conversation this file comes
+from"; `Hub._related` lists their titles and files after the file in the turn's
+`source` (`notes.related_block`). For `new`, a project named after the notes. The notes then go into the
+new project's folder with copies of the files they link to (relative Markdown
+links outside code; links that would no longer point to their file are
+rewritten), then of the files of the conversations they come from
+(`conversation_files`: the `attached_files`
+of their kept user messages and the paths of their `create` and `revise`
+records), at most 40 files and 50 MB in all. Those are always copies, at the
+project folder's top level: the conversations' records cite the originals. They are moved only when no conversation's record contains their
+path (`store._cites`; the lists of the whole folder each Assistant turn is
+given, `workspace_paths` and `workspace_overview`, do not count), otherwise
+copied, and the copy's conversation keeps
+`origin` so that a question asked from the original reaches it. The
+conversations they come from join the project through `join`, which
+`Hub.notes_chat` refuses for a busy conversation, and a `notice` item says what
+happened. The viewer follows the notes to the path the conversation returns.
+Notes use a measure of `1.2 × --measure` (`Notes.css`); beside their
+conversation they are a file tab of its notebook (`openViewer`), with the
+notebook's background. **Ask** is a `btn btn-primary`, the conversation's Send
+button. When Ask opens a new viewer, `notesPlaces` (`FileView.tsx`) carries the
+asked block's distance from the top of the view, and the new viewer scrolls that
+block back to the same height. `ChatView` opens the notes once when the
+conversation opens on a wide screen. Sidebar rows carry `notes` (the path) and
+show a document mark (`side-notes-mark`, the colour of the project marks).
+
+Only Markdown notes have a conversation of their own. Before any release, any
+other text file could have one too (asked about from the viewer, with Revise
+forced onto that file); a passage of such a file is now quoted in an ordinary
+conversation (Reply, below). What that mode left in saved data is read as an
+ordinary conversation, at three places: `store.load_chat` drops a `notes`
+binding whose path is not Markdown, `Orchestrator._restore` drops it from a
+saved step, and `Hub._assistant_turn` ignores the passages a saved message
+was asked about. The transcript's `notes.selections` of those messages are
+still drawn (**Asked in**, `ChatView`'s `NotesPlace`).
+
+### Reply to a passage of a reply or of a file
 
 Reply (`components/ReplyQuote.tsx`, `mathagent/quotes.py`) quotes passages of the
 Assistant's replies in a message. It uses the browser's own selection: a reply is
@@ -3330,6 +3731,24 @@ while a reply is being written keeps its quotes. `Hub._assistant_turn` gives the
 history and a resumed turn all have the quotes. The heuristics on the user's own words
 (sources named, compile and conversion requests, project lookups) still read `content`.
 An investigation the message starts (`_carry_investigation`) gets the same query.
+
+Reply in a file (`components/FileQuote.tsx`) uses the same button, bubble and
+chips for a passage of a text file open beside an Assistant conversation
+(`router.assistantChat`): selected in the editor's textarea (`fileSource`), or
+among the context and added lines of View changes (`diffSource`, on the line
+numbers of the file as it is now). Rendered Markdown notes have no Reply: they
+keep their block's Ask, which goes to their own conversation; their source in
+the editor is quoted like any text file. A
+file quote is `{file, start, end, text, comment}`, with `[line, column]`
+bounds as `selections.selectionsOf` gives them; `passageShapes.ts` draws the
+passages quoted over the numbered lines, and `QuoteMargin` their comments in
+the editor's margin (`CodeEditor`'s `margin`). Quotes are kept per
+conversation (`quoteDrafts.ts`). `FileView`'s `quotedFile` runs before a
+quote is added or sent: unsaved changes are saved first, since
+`quotes.request` locates each passage in the file as saved
+(`Hub._quoted_file`, `notes.locate`), and a write-up kept with its job is
+copied into the folder, the quote then naming the copy. `ChatView` attaches a
+quoted file of the open folder to the message.
 
 ### Change how a skill works
 
@@ -3512,6 +3931,13 @@ repeats an empty finish frame carrying usage, which `backends._stream` accepts o
 requests and messages are byte-for-byte those of the single-provider version. `start-deepinfra.py --provider`
 picks the profile and key file (`.local/<provider>/credential`); the runtime folder stays `.local/deepinfra`. Tests:
 `tests/test_openrouter.py` (loopback `FakeOpenRouter` shaped like the measured stream).
+
+The shared SSE parser assembles tool-call fragments by index under the
+request's output allowance and the 4 MiB batch limit. Check contiguous
+indices, distinct IDs, names and arguments before returning a batch. A
+length stop supplies no executable calls. Keep static protocol diagnostics
+through the hosted transport. The controller checks permissions and remaining
+actions separately for each proposed tool.
 
 ### DeepInfra profile
 
@@ -3730,7 +4156,13 @@ skips pending proposals and submits ready batches using completed children
 and the same success test.
 
 `router.evidence_ready` checks the worker's result, including the review
-verdict for Proof. The run record keeps the verdict after its full result
+verdict for Proof. A write-up that ends as a draft (status `partial`) counts
+when its document compiled (the result's `compiled`): a typo check or a
+review that waits for it reads that document. It does not count while it asks
+its author whether to review the mathematics (`review_offer` is `offered`),
+and a write-up that delivered no document never does. Document, TikZ and
+Revise are unchanged: their `partial` does not say whether the file can be
+used. The run record keeps the verdict after its full result
 has been consumed. `gui.runs.failed_requirements` and
 `store._settle_scheduled` propagate a failed requirement through dependent
 tasks, including those waiting only for an intervening task to finish.
@@ -3777,7 +4209,14 @@ The following checks also apply before writing.
   confirm the file.
 
 The decision lists the requested replies, new files and file changes in
-`deliverables`. `proof_routing.undelivered` matches each file to one task,
+`deliverables`. For worker plans, `_bind_replies` checks each reply's
+`producer` and any parallel `contributors`. Ambiguous assignments return to
+the planner for correction. Track pending, blocked and ready replies by
+task and run ID. Save `delivered_replies` across wakes. Independent replies,
+user messages and pauses can proceed while a group waits for a contributor.
+Buffer visible text on streams that can delegate and discard a delegation's
+provisional answer. Answer-only streams retain incremental display.
+`proof_routing.undelivered` matches each file to one task,
 using its `producer` when given and the target of an edit. A calculation
 counts only for an output assigned to it. Office outputs use the Assistant's
 own tools. Check text files even on a direct route. A clarification, a
@@ -3980,6 +4419,20 @@ With `draws_charts`, the planner can leave a chart of supplied values to the
 reply. A web worker supplying those values leaves `return_web_text_verbatim`
 false so the Assistant still produces the chart. A calculation and its plot
 belong to one Python Lab task with the usual scope check.
+A terminal web generation failure after a successful read keeps the page
+receipts and an explicit limitation. A retryable interruption still pauses.
+`web_sources_only` distinguishes a limitation from written findings through
+saved results and card restoration. `check_calculation_inputs` checks bound
+inputs on both immediate and scheduled starts. A limitation alone requires
+a supported data receipt or a separate usable input. Preserve full-success
+requirements and return permanent refusals to the Assistant for recovery.
+Handle a terminal exception, a failed controller result and its replay the
+same way. Revalidate paragraphs saved from a completed draft against the
+opened pages and passage checks. Discard interrupted output.
+Recheck calculation inputs after loading the sandbox data. A receipt whose
+text failed validation or exceeded the input budget cannot initiate a
+calculation on its own. Preserve usable reports, files, other bound results
+and this worker's own successful experiments on resume.
 The worker can read complete cached extractions from its approved inputs in
 `PARAMS["web_data"]` even when the report is incomplete. Restore consumed
 receipts from the matching saved answer and keep them private to the assigned run.

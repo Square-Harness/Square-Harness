@@ -1,0 +1,12 @@
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors */
+
+/* Where a file's first conversation goes (FileProject.tsx): three options, each with what it does. */
+.file-project-options { display: grid; gap: 8px; margin: 4px 0 4px; }
+.file-project-option { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; align-items: start; padding: 10px 12px;
+  border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
+.file-project-option:has(input:checked) { border-color: var(--ink); background: var(--ink-soft); }
+.file-project-option > input { margin-top: 3px; accent-color: var(--ink); }
+.file-project-option > span { display: grid; gap: 4px; }
+.file-project-off { cursor: default; opacity: 0.6; }
+.file-project-select { max-width: 100%; }

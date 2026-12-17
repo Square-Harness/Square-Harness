@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { useMemo, useState, type ReactNode } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { api, type ResearchDetail, type WriteupPlan } from '../api'
 import { SkillStats, useLiveSeconds } from '../components/AgentGroup'
 import { Collapse, ErrorNote, WorkProgressNote, useLoad } from '../components/common'
@@ -9,11 +9,14 @@ import { SkillTab, viewOf, type SkillViews, type ViewId } from '../components/Sk
 import { Inline, Markdown } from '../components/Markdown'
 import { researchLook, researchResumable, Square, type Variant } from '../components/Square'
 import { ago } from '../format'
-import { go, useRouteValue } from '../router'
+import { colouredLines } from '../highlight'
+import '../components/CodeEditor.css'
+import { go, useRouteValue, type PdfPlace } from '../router'
+import { ESTIMATED_PLACE, placeOf } from '../resultPlaces'
 import { activeTasks, taskForJob } from '../concurrency'
 import { useApp, useTick } from '../store'
 import { Files, Request } from './ProofView'
-import { PdfView } from '../components/PdfView'
+import { PdfView, type PdfPoint } from '../components/PdfView'
 import { flaggedCitations, Passage, SourcesTab } from './ResearchView'
 import { ActivityLog, ArtifactViewer, BusyNote, JobErrors, JobFrame, JobLoading, jobSentence, PauseStop, Prompt, ResumeButton, ROLES, RunningFor, StreamBody, Thinking, useChatHint, useJobControl, useLiveStream, type Embedded } from './shared'
 
@@ -97,13 +100,41 @@ export function WriteupView({ id, tab, embedded }: { id: string; tab: string | n
   )
 }
 
-/** Result: the PDF when there is one, its LaTeX source one click away; while it is written, the source as it comes.
+/** Result: the PDF when there is one, its LaTeX source one click away, each at the place of the other (Cmd+click or
+ * Ctrl+click a page or a line); while it is written, the source as it comes.
  * Where it was saved and the downloads the head does not offer follow the switch. */
 function WriteupResult({ data, ours, onCite, headFile }: { data: ResearchDetail; ours: boolean; onCite: (ref: string) => void; headFile: 'pdf' | 'zip' | null }) {
   const pdf = !!data.compile?.pdf && !data.running
   const [view, setView] = useState<'pdf' | 'tex'>('pdf')
   const showing = pdf && view === 'pdf' ? 'pdf' : 'tex'
   const saved = data.outputs?.tex
+  // Cmd+click (Ctrl+click) in the PDF: the .tex at that line (an estimate for a PDF compiled without a SyncTeX map).
+  const [target, setTarget] = useState<SourceTarget | null>(null)
+  // The other way, Cmd+click (Ctrl+click) on a line of the .tex: the PDF at that line (an estimate without a map).
+  const [place, setPlace] = useState<PdfPlace>()
+  const [note, setNote] = useState('')
+  const [error, setError] = useState('')
+  const toPdf = async (line: number) => {
+    setError('')
+    try {
+      const found = await api.researchForward(data.id, line)
+      setPlace(placeOf(found)); setNote(found.approximate ? ESTIMATED_PLACE : '')
+      setView('pdf')
+    } catch (reason) {
+      setError((reason as Error).message)
+    }
+  }
+  const toSource = async (point: PdfPoint) => {
+    setError('')
+    try {
+      const found = await api.researchInverse(data.id, point.page, point.x, point.y, point.fraction)
+      setTarget({ ...found, key: Date.now() })
+      setNote('')
+      setView('tex')
+    } catch (reason) {
+      setError((reason as Error).message)
+    }
+  }
   return <>
     {(pdf || saved || data.outputs?.source) && <div className="outputs">
       {pdf && data.document && <span className="segmented writeup-switch" role="group" aria-label="Show">
@@ -115,8 +146,11 @@ function WriteupResult({ data, ours, onCite, headFile }: { data: ResearchDetail;
         title="The PDF, the LaTeX and the code, figures and template files it needs, to compile it yourself">Download all (.zip)</a>}
       {data.outputs?.download && data.outputs.body && <a className="btn btn-small btn-quiet" href={api.researchBodyUrl(data.id)} download={data.outputs.body} title="The text alone, without preamble, title or bibliography: paste it into your paper or \input it. Definitions it needs are listed at its top.">Body .tex</a>}
     </div>}
-    {showing === 'pdf' ? <div className="writeup-pdf"><PdfView url={api.researchPdfUrl(data.id)} name={typeof data.outputs?.pdf === 'string' ? data.outputs.pdf : 'The PDF'} version={data.updated_at} /></div>
-      : <DocumentTab data={data} ours={ours} onCite={onCite} />}
+    <ErrorNote>{error}</ErrorNote>
+    {showing === 'pdf' && note && <p className="warning-note" role="status">{note}</p>}
+    {showing === 'pdf' ? <div className="writeup-pdf"><PdfView url={api.researchPdfUrl(data.id)} name={typeof data.outputs?.pdf === 'string' ? data.outputs.pdf : 'The PDF'} version={data.updated_at}
+        place={place} onSource={data.document ? (point) => void toSource(point) : undefined} /></div>
+      : <DocumentTab data={data} ours={ours} onCite={onCite} target={target} onLine={pdf ? (line) => void toPdf(line) : undefined} />}
     {saved && <p className="muted small">Saved as <code>{saved}</code>{typeof data.outputs?.pdf === 'string' && <>, <code>{data.outputs.pdf}</code></>}{data.outputs?.body && <> and the body alone, <code>{data.outputs.body}</code>,</>} in your folder.</p>}
   </>
 }
@@ -154,7 +188,11 @@ function WriteupDetails({ data, onArtifact }: { data: ResearchDetail; onArtifact
   </>
 }
 
-function DocumentTab({ data, ours, onCite }: { data: ResearchDetail; ours: boolean; onCite: (ref: string) => void }) {
+/** A line of the document to show (from a click in its PDF): `key` tells one click from the next on the same line. */
+type SourceTarget = { line: number; approximate: boolean; key: number }
+
+function DocumentTab({ data, ours, onCite, target, onLine }: { data: ResearchDetail; ours: boolean; onCite: (ref: string) => void; target?: SourceTarget | null
+  onLine?: (line: number) => void }) {
   const flagged = flaggedCitations(data)
   const errorLines = new Set((data.compile?.errors || []).filter((e) => e.file === 'document.tex' && e.line).map((e) => e.line as number))
   return (
@@ -165,7 +203,9 @@ function DocumentTab({ data, ours, onCite }: { data: ResearchDetail; ours: boole
           <p className="caveat">{data.conversion_source ? 'Converted from the saved Markdown source.' : data.document.includes('% src:')
             ? <>Model draft. Each <code>% src</code> mark opens the note lines a paragraph came from; red ones cite lines that were never read. TODO comments are left for you.</>
             : <>Model draft: read it before using it. <code>% TODO</code> comments mark points for you to settle.</>}</p>
-          <TexSource text={data.document} onCite={onCite} flagged={flagged} errorLines={errorLines} />
+          {target?.approximate && <p className="warning-note" role="status">This source line is an estimate. This PDF was
+            compiled without a SyncTeX map.</p>}
+          <TexSource text={data.document} onCite={onCite} flagged={flagged} errorLines={errorLines} target={target} onLine={onLine} />
         </>
       ) : data.sections?.some((s) => s.complete) ? (
         <>
@@ -200,42 +240,42 @@ function LiveWriteup({ id, role, file, request, ours, owner }: { id: string; rol
   )
 }
 
-// A light LaTeX highlighter: commands, comments, TODOs and the provenance marks.
-function highlight(line: string): ReactNode[] {
-  const parts: ReactNode[] = []
-  const comment = line.search(/(?<!\\)%/)
-  const code = comment >= 0 ? line.slice(0, comment) : line
-  code.split(/(\\[A-Za-z@]+)/).forEach((piece, index) => {
-    if (!piece) return
-    parts.push(piece.startsWith('\\') ? <span key={index} className="tex-command">{piece}</span> : piece)
-  })
-  if (comment >= 0) {
-    const text = line.slice(comment)
-    parts.push(<span key="comment" className={/%\s*TODO/.test(text) ? 'tex-todo' : 'tex-comment'}>{text}</span>)
-  }
-  return parts
-}
+// A comment that leaves a point for the author to settle: its line is marked.
+const TODO = /(?<!\\)%\s*TODO/
 
-export function TexSource({ text, onCite, flagged, errorLines }: { text: string; onCite: (ref: string) => void; flagged: Set<string>; errorLines: Set<number> }) {
+export function TexSource({ text, onCite, flagged, errorLines, target, onLine }: {
+  text: string; onCite: (ref: string) => void; flagged: Set<string>; errorLines: Set<number>
+  /** A line to show, in the middle of the view and marked (a click in the PDF). */
+  target?: SourceTarget | null
+  /** Cmd+click (Ctrl+click) on a line: the switch to the PDF at that line. */
+  onLine?: (line: number) => void
+}) {
   const lines = useMemo(() => text.split('\n'), [text])
+  // Coloured as the editor colours LaTeX (highlight.ts), the document as a whole so that a token spanning lines keeps
+  // its colour; a provenance mark is drawn as its links instead.
+  const coloured = useMemo(() => colouredLines(text, 'latex'), [text])
+  const box = useRef<HTMLPreElement>(null)
+  useLayoutEffect(() => {
+    if (target) box.current?.children[target.line - 1]?.scrollIntoView({ block: 'center' })
+  }, [target])
   return (
-    <pre className="source tex">
+    <pre ref={box} className="source tex">
       {lines.map((line, index) => {
         const provenance = line.match(/^(\s*)%\s*src:\s*(.*)$/)
         const refs = provenance ? [...provenance[2].matchAll(/\[([^\]]+)\]/g)].map((m) => m[1]) : []
         return (
-          <div key={index} className={'source-line' + (errorLines.has(index + 1) ? ' source-error' : '') + (provenance ? ' source-provenance' : '')}>
+          <div key={index} className={'source-line' + (errorLines.has(index + 1) ? ' source-error' : '') + (provenance ? ' source-provenance' : '')
+            + (target?.line === index + 1 ? ' source-target' : '') + (TODO.test(line) ? ' source-todo' : '')}
+            onClick={onLine && ((event) => { if (event.metaKey || event.ctrlKey) onLine(index + 1) })}>
             <span className="source-number">{index + 1}</span>
-            <span className="source-text">
-              {provenance ? (
-                <>
-                  {provenance[1]}<span className="tex-comment">% from </span>
-                  {refs.length ? refs.map((ref) => (
-                    <button key={ref} type="button" className={'cite' + (flagged.has(ref) ? ' cite-flagged' : '')} onClick={() => onCite(ref)}>{ref}</button>
-                  )) : <span className="tex-comment">{provenance[2]}</span>}
-                </>
-              ) : (line ? highlight(line) : ' ')}
-            </span>
+            {provenance ? (
+              <span className="source-text">
+                {provenance[1]}<span className="tok-comment">% from </span>
+                {refs.length ? refs.map((ref) => (
+                  <button key={ref} type="button" className={'cite' + (flagged.has(ref) ? ' cite-flagged' : '')} onClick={() => onCite(ref)}>{ref}</button>
+                )) : <span className="tok-comment">{provenance[2]}</span>}
+              </span>
+            ) : <span className="source-text" dangerouslySetInnerHTML={{ __html: coloured[index] || ' ' }} />}
           </div>
         )
       })}

@@ -33,7 +33,7 @@ from urllib.request import Request
 from . import images
 from .agent import AgentError, ModelNotDispatched
 from .backends import (MeasuredStreamCancellation, OpenAICompatible, ProviderStreamError, SilentStreamStart,
-                       StalledStream, StreamDeadline)
+                       StalledStream, StreamDeadline, ToolStreamError)
 from .model_limits import HOSTED_DS4, MODEL_OUTPUT_TOKENS
 
 
@@ -840,7 +840,7 @@ class DeepInfra(OpenAICompatible):
             category, message = self._stream_error(exc.detail)
         elif isinstance(exc, StreamDeadline):
             category, message = 'deadline', str(exc)
-        elif isinstance(exc, StalledStream):
+        elif isinstance(exc, (StalledStream, ToolStreamError)):
             message = str(exc)
         elif category == 'interrupted':
             message = f'The {self.display} connection ended before the completion stream finished.'

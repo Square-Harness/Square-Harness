@@ -1,22 +1,22 @@
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors */
 
-/* Syntax colours after VS Code's Light+ and Dark+ themes, in the file viewer and in the chat's code blocks (same
-   background). Colour only, never weight or slant: the coloured copy must keep exactly the textarea's glyph widths. */
-.code-editor, .md-code {
+/* Syntax colours after VS Code's Light+ and Dark+ themes, in the file viewer, in the chat's code blocks and in a
+   write-up's source on its page (same background). Colour only, never weight or slant: the coloured copy must keep exactly the textarea's glyph widths. */
+.code-editor, .md-code, .source.tex {
   --tok-comment: #008000; --tok-keyword: #af00db; --tok-storage: #0000ff; --tok-constant: #0000ff;
   --tok-string: #a31515; --tok-number: #098658; --tok-function: #795e26; --tok-type: #267f99;
   --tok-variable: #001080; --tok-reference: #0070c1; --tok-heading: #800000;
   --tok-math: #267f99; --tok-math-command: #0000ff;
 }
-:root:is([data-theme='blue'], [data-theme='black']) :is(.code-editor, .md-code) {
+:root:is([data-theme='blue'], [data-theme='black']) :is(.code-editor, .md-code, .source.tex) {
   --tok-comment: #6a9955; --tok-keyword: #c586c0; --tok-storage: #569cd6; --tok-constant: #569cd6;
   --tok-string: #ce9178; --tok-number: #b5cea8; --tok-function: #dcdcaa; --tok-type: #4ec9b0;
   --tok-variable: #9cdcfe; --tok-reference: #4fc1ff; --tok-heading: #569cd6;
   --tok-math: #4ec9b0; --tok-math-command: #569cd6;
 }
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme]) :is(.code-editor, .md-code) {
+  :root:not([data-theme]) :is(.code-editor, .md-code, .source.tex) {
     --tok-comment: #6a9955; --tok-keyword: #c586c0; --tok-storage: #569cd6; --tok-constant: #569cd6;
     --tok-string: #ce9178; --tok-number: #b5cea8; --tok-function: #dcdcaa; --tok-type: #4ec9b0;
     --tok-variable: #9cdcfe; --tok-reference: #4fc1ff; --tok-heading: #569cd6;
@@ -42,6 +42,12 @@
    (the same padding on both), so a wrapped line keeps one number and the text never moves. */
 .code-editor { --gutter-room: calc(var(--gutter, 2ch) + 26px); }
 .code-editor .code-editor-highlight, .code-editor .code-editor-input { padding-left: var(--gutter-room); }
+/* A margin right of the text for comments on passages (FileQuote.tsx): written out when the editor is wide, a marker
+   each when it is narrow (CodeEditor's WIDE_FROM). The same padding on both keeps them lined up. */
+.code-editor-margin-wide { --quote-margin: 232px; }
+.code-editor-margin-narrow { --quote-margin: 30px; }
+.code-editor:is(.code-editor-margin-wide, .code-editor-margin-narrow) :is(.code-editor-highlight, .code-editor-input) {
+  padding-right: calc(16px + var(--quote-margin)); }
 .code-numbered { counter-reset: code-line;
   background: linear-gradient(to right, var(--paper-2) calc(var(--gutter-room) - 10px), transparent 0); }
 .code-line { display: block; position: relative; counter-increment: code-line; }

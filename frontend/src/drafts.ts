@@ -32,6 +32,9 @@ export function saveDraftQuotes(chat: string | null, quotes: unknown[]) {
   } catch { /* private mode or a full store: the quotes live only on the page */ }
 }
 
+/** Said when the drafts are cleared: what the page holds of them (quoteDrafts.ts) goes too. */
+export const DRAFTS_CLEARED = 'square-drafts-cleared'
+
 /** Another person may use this tab next (sign-out, account change). */
 export function clearDrafts() {
   try {
@@ -40,4 +43,5 @@ export function clearDrafts() {
       if (name?.startsWith(PREFIX)) sessionStorage.removeItem(name)
     }
   } catch { /* nothing was stored */ }
+  window.dispatchEvent(new Event(DRAFTS_CLEARED))
 }
