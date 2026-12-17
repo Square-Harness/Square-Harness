@@ -892,6 +892,7 @@ def chat_settings(h, body, id):
 
 @route('POST', '/api/chats/' + UUID + '/messages')
 def chat_message(h, body, id):
+    store.admit(h.server.hub.root, id)
     task = h.server.hub.chat(id, _text(body, 'content'), files=_files(body, 'files'),
                              model=body.get('model'), queue=bool(_flag(body, 'queue')), reasoning_effort=body.get('reasoning_effort'),
                              upload_ids=_files(body, 'upload_ids'))
@@ -906,6 +907,7 @@ def chat_route(h, body, id):
     if button is not None and (button not in TURN_BUTTONS or mode is not None):
         raise ValueError('Unknown button')
     _flag(body, 'queue')  # accepted and ignored: a message is always saved and answered in turn
+    store.admit(h.server.hub.root, id)
     posted = h.server.hub.post_message(id, content, _files(body, 'files'), required_mode=mode,
                                        required_effort=(body.get('mode_call') or {}).get('effort'), model=body.get('model'),
                                        reasoning_effort=body.get('reasoning_effort'), upload_ids=_files(body, 'upload_ids'),
@@ -982,6 +984,7 @@ def route_start(h, body, id, index):
         ('verify_tokens', _int(raw, 'verify_tokens', 128, MAX_ADD_TOKENS)),
         ('input_tokens', _int(raw, 'input_tokens', 2048)), ('seconds', _seconds(raw, 'seconds')),
         ('requests', _int(raw, 'requests', 0, UNLIMITED_SOURCE)), ('chars', _int(raw, 'chars', 1000, UNLIMITED_SOURCE))) if value is not None}
+    store.admit(h.server.hub.root, id)
     task = h.server.hub.start_route(id, int(index), body.get('mode'), _text(body, 'request'),
                                     _files(body, 'files'), limits, model=body.get('model'))
     return {'task': task.summary()}
@@ -1003,6 +1006,9 @@ def run_action(h, body, id, rid):
     version = _version(body)
     if version is None:
         raise ValueError('version is required')
+    if action in ('start', 'start_after'):
+        # New work; Run now, Cancel and Dismiss act on work the conversation already has.
+        store.admit(h.server.hub.root, id)
     return h.server.hub.run_action(id, rid, action, version, model=body.get('model'),
                                    reasoning_effort=body.get('reasoning_effort'))
 
@@ -1670,6 +1676,11 @@ def research_review_offer(h, body, id):
     action = body.get('action')
     if action not in ('run', 'skip'):
         raise ValueError('action must be run or skip')
+    if action == 'run':
+        # The review is new work for the conversation that owns the write-up, when one does.
+        owner = h.server.hub.job_run('research', id, scan=True)
+        if owner is not None:
+            store.admit(h.server.hub.root, owner[0])
     task = h.server.hub.writeup_review(id, action)
     return {'task': task.summary() if task else None, 'id': id}
 
@@ -1729,6 +1740,7 @@ def _review_file(h, id, output, content_type):
 
 @route('POST', '/api/chats/' + UUID + '/review')
 def chat_review(h, body, id):
+    store.admit(h.server.hub.root, id)
     return {'task': h.server.hub.review(id, queue=bool(_flag(body, 'queue')), model=body.get('model')).summary()}
 
 
@@ -1770,7 +1782,11 @@ def _chat_view(chat, root):
                     break
             except (OSError, ValueError, TypeError, KeyError):
                 continue
-    transcript = chat['transcript']
+    # The interface never reads a message's copy of its project notebook; the shared page's exporter, which is
+    # given this view, only asks whether the message has one.
+    transcript = [{**item, 'project_snapshot': store.without_notes(item['project_snapshot'])}
+                  if isinstance(item.get('project_snapshot'), dict) and 'notes' in item['project_snapshot'] else item
+                  for item in chat['transcript']]
     if investigation and investigation['phase'] == 'clarification':
         # Older releases saved the framing question as the body of an investigation report.
         heading = '## Investigation report\n\n'

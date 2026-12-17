@@ -113,6 +113,12 @@ BINARY_UPLOADS = OFFICE_SUFFIXES | {'.pdf', '.png', '.jpg', '.jpeg', '.webp'}
 UPLOAD_SUFFIXES = TEXT | BINARY_UPLOADS  # what the model reads (archives apart)
 UPLOAD_BYTES = 20 * 1024 * 1024
 _chat_lock = threading.RLock()
+# Two bounds on a conversation's file, with two jobs.
+# CHAT_BYTES: from this size a conversation takes no new work (admit), refused before anything is saved or sent to a
+# model. Provisional value: it is owed a derivation from the process's memory limit and the measured memory per
+# megabyte of a turn, once a whole turn has been measured.
+# MAX_FILE_BYTES limits reads and writes. Turns already in flight can take the file past CHAT_BYTES
+# up to this limit. Neither bound limits the memory used while processing a turn.
 CHAT_BYTES = 16 * 1024 * 1024
 STREAM_BYTES = 4 * 1024 * 1024
 _RESEARCH_ARTIFACT = re.compile(r'[0-9]{4,}-[A-Za-z0-9_-]+\.md\Z')
@@ -939,10 +945,33 @@ def _read_chat(path):
     with os.fdopen(fd, 'rb') as stream:
         if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
             raise ValueError('Refusing non-regular chat file')
-        data = stream.read(CHAT_BYTES + 1)
-    if len(data) > CHAT_BYTES:
+        data = stream.read(MAX_FILE_BYTES + 1)
+    if len(data) > MAX_FILE_BYTES:
         raise ValueError('Chat file is too large')
-    return json.loads(data.decode('utf-8'))
+    text = data.decode('utf-8')
+    del data  # the file's bytes are not kept beside its text while it is parsed
+    return json.loads(text)
+
+
+class ChatFull(ValueError):
+    """A conversation's file has reached a bound of its size: no new work (admit), or no write at all (_save_chat)."""
+
+
+def admit(root, chat_id):
+    """Refuse new work asked by a person (a message, a card's Start, a review) in a conversation whose file has
+    reached CHAT_BYTES. Called by the request that asks, before anything is saved, published or sent to a model;
+    never by work the conversation has already accepted (a wake-up, a resume, a scheduled task that became due),
+    which is saved up to MAX_FILE_BYTES (_save_chat). The size is the file's as it is: it includes the working copies
+    of the last chain, which the next chain's first save releases, so a conversation can read as full one turn
+    early, and can accept again after a save that made it smaller."""
+    base = _chats(root)
+    path = base / (chat_id + '.json') if base is not None and _ID.fullmatch(chat_id) else None
+    try:
+        size = path.lstat().st_size if path is not None else 0
+    except FileNotFoundError:
+        return  # the request then says that the conversation does not exist
+    if size >= CHAT_BYTES:
+        raise ChatFull(f'This chat reached the {CHAT_BYTES // (1024 * 1024)} MB storage limit; start a new chat')
 
 
 def _paused_cards(chat):
@@ -962,16 +991,73 @@ def _paused_cards(chat):
             item['status'] = 'stopped'
 
 
+def _release_ended(chat):
+    """An ended run keeps of `frozen` only what is still read (runs.ENDED_FROZEN): the chain view, the notes and the
+    instructions frozen for its worker grow with the conversation, and one copy per run made the file grow with the
+    square of the number of runs. Decided on the saved state alone: a record that only reads as ended, or as paused
+    (a run of another process), keeps everything it resumes with."""
+    records = chat.get('runs') if isinstance(chat.get('runs'), dict) else {}
+    for record in records.values():
+        frozen = record.get('frozen') if isinstance(record, dict) else None
+        if isinstance(frozen, dict) and record.get('state') in runs.FINAL:
+            record['frozen'] = {key: frozen[key] for key in runs.ENDED_FROZEN if key in frozen}
+
+
+def without_notes(snapshot):
+    """A message's copy of its project notebook (projects.snapshot) without the notebook's text: which notebook and
+    which revision it was. The object stays non-empty, which is all the shared page's exporter asks of it."""
+    return {key: value for key, value in snapshot.items() if key != 'notes'}
+
+
+def _release_notebooks(chat):
+    """A message keeps the text of its project notebook only while it waits for its first step, which reads it
+    (Hub._assistant_turn): its `message` event is still in the inbox and its chain has no saved state. From the
+    first checkpoint on, the chain's state has its own copy, and one copy per message made the file grow by the
+    notebook's size at each message. An Explore turn's item has no chain: nothing reads its copy. Decided on the
+    saved state alone, and changes the caller's object: no caller reads a released item after its save."""
+    waiting = {event.get('chain') for event in inbox(chat) if event.get('kind') == 'message'}
+    for item in chat.get('transcript') or []:
+        snapshot = item.get('project_snapshot') if isinstance(item, dict) else None
+        if not isinstance(snapshot, dict) or 'notes' not in snapshot:
+            continue
+        chain = item.get('chain')
+        if not (chain and chain in waiting and chain_state(chat, chain) is None):
+            item['project_snapshot'] = without_notes(snapshot)
+
+
 def _save_chat(root, chat, touch=True):
     """`touch`: the change is the conversation's own (it moves up the list and counts as its last change). A
     background record about it, such as the memory review's, is saved with False."""
     _paused_cards(chat)
+    _release_ended(chat)
+    _release_notebooks(chat)
     if touch:
         chat['updated_at'] = _now()
-    data = json.dumps(chat, ensure_ascii=False, indent=1).encode('utf-8')
-    if len(data) > CHAT_BYTES:
-        raise ValueError('This chat reached the 16 MB storage limit; start a new chat')
-    _atomic_write(_chats(root, create=True) / (chat['id'] + '.json'), data)
+    _write_chat(_chats(root, create=True) / (chat['id'] + '.json'), chat)
+
+
+def _write_chat(path, chat):
+    """Replace a conversation's file by `chat`: the bytes of `json.dumps(chat, ensure_ascii=False, indent=1)`, written
+    piece by piece, so that the file is never whole in memory as one string and then as bytes. Nothing past
+    MAX_FILE_BYTES is written, and the old file stays when the new one would pass it."""
+    full = ChatFull(f'This chat reached the storage limit of a document ({MAX_FILE_BYTES // (1024 * 1024)} MB) '
+                    'and cannot be saved any more')
+
+    def write(raw):
+        stream = io.TextIOWrapper(raw, encoding='utf-8', newline='')
+        try:
+            characters = 0
+            for piece in json.JSONEncoder(ensure_ascii=False, indent=1).iterencode(chat):
+                characters += len(piece)
+                if characters > MAX_FILE_BYTES:  # a character is at least one byte
+                    raise full
+                stream.write(piece)
+            stream.flush()
+            if raw.tell() > MAX_FILE_BYTES:
+                raise full
+        finally:
+            stream.detach()  # the file stays open for its caller
+    _atomic_write(path, write)
 
 
 def create_chat(root, mode, think=True, model='', *, project_id=None, notes=None):
@@ -1465,9 +1551,10 @@ def _excerpt(text, folded, query):
     return ' '.join(excerpt.split())
 
 
-def _chat_match(path, chat, file_version, query, search):
-    """'' for a title match, an excerpt for a message match, None for no match."""
-    if query in search_fold(chat.get('title') or 'New conversation'):
+def _chat_match(path, title, read_texts, file_version, query, search):
+    """'' for a title match, an excerpt for a message match, None for no match. On an index miss,
+    `read_texts()` returns the title and searchable texts from the same read as the row."""
+    if query in search_fold(title):
         return ''
     remaining = SEARCH_BUDGET - search.get('folded', 0)
     within_budget = remaining > 0
@@ -1477,18 +1564,29 @@ def _chat_match(path, chat, file_version, query, search):
         search['truncated'] = True
         return None
     # A save between listing and search must not index the old transcript as the new one.
-    if view is None or view.file_version != file_version:
-        view = _CachedView(file_version, None)
-    if view.value is _UNREAD:
-        # A saved chat fits the global allowance on its own. Never cache an incomplete index.
-        texts = _search_texts(chat)
+    if view is not None and view.file_version != file_version:
+        view = None
+    index = view.value if view is not None else _UNREAD
+    if index is _UNREAD:
+        if not within_budget:
+            # The allowance is spent: nothing more is read for this request.
+            search['truncated'] = True
+            return None
+        current_title, texts = read_texts()
+        if current_title != title and query in search_fold(current_title):
+            return ''
+        # Never cache an incomplete index.
         size = sum(map(len, texts))
         if size > remaining:
             search['truncated'] = True
             return None
         search['folded'] = search.get('folded', 0) + size
-        view.read(lambda: [(text, search_fold(text)) for text in texts])
-    for text, folded in view.value:
+        # Another search can fill the old view while we read a newer file. Use our own index
+        # for this row, and share it only if the file still has the version we started with.
+        index = [(text, search_fold(text)) for text in texts]
+        if view is not None and _cache_view(path, 'search', create=False) is view:
+            view.value = index
+    for text, folded in index:
         if query in folded:
             return _excerpt(text, folded, query)
     return None
@@ -1516,6 +1614,42 @@ def chat_work(chat, live=None):
     return work if work['running'] or any(work[key] for key in ('waiting', 'paused', 'scheduled')) else None
 
 
+# What the conversation list reads of a run that has not ended (chat_work: runs.effective and the `live` callable).
+_LISTED_RUN = ('id', 'skill', 'state', 'reason', 'boot', 'stop_requested', 'origin', 'running_since', 'seconds',
+               'updated_at')
+
+
+def _list_row(chat):
+    """A conversation's row in the list, apart from what depends on the moment (`work`) or on a search (`match`)."""
+    last = next((item['content'] if item.get('role') != 'route' else
+                 f"{ROUTE_NAMES.get(item.get('mode'), 'Suggestion')}: {item.get('request', '')}"
+                 for item in reversed(chat['transcript'])
+                 if (item.get('role') in ('assistant', 'review') and item.get('content'))
+                 or (item.get('role') == 'route' and item.get('status') not in ('dismissed',))), '')
+    return {'id': chat['id'], 'kind': chat['mode'], 'title': chat['title'] or 'New conversation',
+            'project_id': chat.get('project_id'),
+            **({'notes': chat['notes']['path']} if isinstance(chat.get('notes'), dict) else {}),
+            'updated_at': chat['updated_at'], 'created_at': chat['created_at'],
+            'agent_statuses': [{k: lane[k] for k in ('id', 'mode', 'status')}
+                               for lane in agent_views.agents(chat, current_only=True)]
+            if (chat.get('assistant_state') or {}).get('status') == 'running' else [],
+            'messages': sum(1 for item in chat['transcript'] if item.get('role') == 'user'),
+            'preview': one_line(last, 140), 'math_macros': chat['_display_macros']}
+
+
+def _listing(chat):
+    """What the list keeps of a conversation between two changes of its file: its row as shown and as the memory
+    tool reads it (`_delivered`), and its runs not ended, reduced to what `chat_work` reads. The list is asked for
+    at every change of any conversation, and keeping each conversation whole made an idle interface hold all of
+    them in memory (ten conversations of 7 MB: 95 MB)."""
+    records = chat.get('runs') if isinstance(chat.get('runs'), dict) else {}
+    return {'shown': _list_row(chat), 'delivered': _list_row(_delivered(chat)),
+            'open': {'id': chat['id'], 'assistant_state': {'id': (chat.get('assistant_state') or {}).get('id')},
+                     'runs': {rid: {key: copy.deepcopy(record[key]) for key in _LISTED_RUN if key in record}
+                              for rid, record in records.items()
+                              if isinstance(record, dict) and record.get('state') not in runs.FINAL}}}
+
+
 def list_chats(root, templates_root=None, *, query=None, search=None, live=None, for_memory=False):
     """Saved conversations, newest first. With a query, only those whose title or messages
     contain it (case- and accent-insensitive), each with `match`, an excerpt ('' for the title). An Assistant
@@ -1526,12 +1660,9 @@ def list_chats(root, templates_root=None, *, query=None, search=None, live=None,
     chats = []
     preferences = personalization.load(templates_root or root)
     folded_query = search_fold(query) if query else None
+    shown = 'delivered' if for_memory else 'shown'
     if search is None:
         search = {}
-    def load(path):
-        chat = load_chat(root, path.name[:-5])
-        chat['_display_macros'] = chat_macros(root, chat, templates_root, preferences=preferences)
-        return chat
     def changed(path):
         try:
             return path.lstat().st_mtime_ns
@@ -1541,31 +1672,36 @@ def list_chats(root, templates_root=None, *, query=None, search=None, live=None,
     for path in sorted(base.iterdir(), key=changed, reverse=True):
         if not path.name.endswith('.json') or not _ID.fullmatch(path.name[:-5]) or path.is_symlink():
             continue
+        read = []  # the conversation and its listing, when this call had to read the file
+
+        def load(path=path, read=read):
+            chat = load_chat(root, path.name[:-5])
+            chat['_display_macros'] = chat_macros(root, chat, templates_root, preferences=preferences)
+            read[:] = [chat, _listing(chat)]
+            return read[1]
+
+        def read_texts(load=load, read=read):
+            if not read:
+                load()
+            return read[1][shown]['title'], _search_texts(_delivered(read[0]) if for_memory else read[0])
         try:
             view = _cache_view(path, 'chat-list', preferences['revision'])
-            chat = view.read(lambda: load(path))
+            listing = view.value
+            if listing is _UNREAD:
+                listing = load()
+                view.value = listing
+            match = (_chat_match(path, listing[shown]['title'], read_texts, view.file_version, folded_query, search)
+                     if folded_query else None)
+            if read:
+                # What this call read gives the row too: a save between a kept row and the search's read of the
+                # file cannot pair the old row with an excerpt of the new text.
+                listing = read[1]
+            row = listing[shown]
         except (OSError, ValueError, NotFound):
             continue
-        if for_memory:
-            chat = _delivered(chat)
-        match = _chat_match(path, chat, view.file_version, folded_query, search) if folded_query else None
         if folded_query and match is None:
             continue
-        last = next((item['content'] if item.get('role') != 'route' else
-                     f"{ROUTE_NAMES.get(item.get('mode'), 'Suggestion')}: {item.get('request', '')}"
-                     for item in reversed(chat['transcript'])
-                     if (item.get('role') in ('assistant', 'review') and item.get('content'))
-                     or (item.get('role') == 'route' and item.get('status') not in ('dismissed',))), '')
-        chats.append({'id': chat['id'], 'kind': chat['mode'], 'title': chat['title'] or 'New conversation',
-                      'project_id': chat.get('project_id'),
-                      **({'notes': chat['notes']['path']} if isinstance(chat.get('notes'), dict) else {}),
-                      'updated_at': chat['updated_at'], 'created_at': chat['created_at'],
-                      'agent_statuses': [{k: lane[k] for k in ('id', 'mode', 'status')}
-                                         for lane in agent_views.agents(chat, current_only=True)]
-                      if (chat.get('assistant_state') or {}).get('status') == 'running' else [],
-                      'messages': sum(1 for item in chat['transcript'] if item.get('role') == 'user'),
-                      'preview': one_line(last, 140), 'math_macros': chat['_display_macros'],
-                      **({'work': chat_work(chat, live)} if chat['mode'] == 'free' else {}),
+        chats.append({**row, **({'work': chat_work(listing['open'], live)} if row['kind'] == 'free' else {}),
                       **({'match': match} if folded_query else {})})
     return sorted(chats, key=lambda chat: chat['updated_at'], reverse=True)
 
@@ -2941,7 +3077,7 @@ def find_job_chat(root, job_id):
     for path in sorted(base.glob('*.json')):
         try:
             with open(path, 'rb') as stream:
-                raw = stream.read(CHAT_BYTES + 1)
+                raw = stream.read(MAX_FILE_BYTES + 1)
             if needle not in raw:
                 continue
             chat = json.loads(raw.decode('utf-8'))

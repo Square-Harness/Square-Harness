@@ -113,20 +113,24 @@ def _sync_directory(directory: Path) -> None:
         os.close(fd)
 
 
-def _atomic_write(path: Path, data: bytes) -> None:
-    """Replace one view or state file only after flushing a complete new file."""
+def _atomic_write(path: Path, data) -> None:
+    """Replace one view or state file only after flushing a complete new file. `data` is the file's bytes, or a
+    function that writes them to the open file it is given."""
     _regular(path, optional=True)
     fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     try:
         with os.fdopen(fd, "wb") as stream:
-            stream.write(data)
+            if callable(data):
+                data(stream)
+            else:
+                stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
         _regular(path, optional=True)
         os.replace(temporary, path)
         _sync_directory(path.parent)
     except OSError as exc:
-        raise LedgerError(f"Cannot atomically write proof file {path.name}: {exc}") from exc
+        raise LedgerError(f"Cannot atomically write file {path.name}: {exc}") from exc
     finally:
         try:
             os.unlink(temporary)

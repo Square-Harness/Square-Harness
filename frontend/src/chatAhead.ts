@@ -13,12 +13,11 @@ const KEEP = 4000
 const ahead = new Map<string, { at: number; answer: Promise<Chat> }>()
 
 // The copies: the most recently used last. Bounded by count and by size (a long literature review is about a
-// megabyte of JSON), so that memory stays small.
+// megabyte of JSON), so that memory stays small. A copy's size is the number of characters of the response it was
+// read from: everything the copy holds (messages, thinking, tool calls, cards, run states), not a list of fields.
 const KEPT = 12
 const KEPT_CHARS = 6_000_000
 const copies = new Map<string, { chat: Chat; size: number }>()
-
-const sizeOf = (chat: Chat) => chat.transcript.reduce((sum, item) => sum + (item.content?.length || 0) + (item.thinking?.length || 0), 0)
 
 // Told of every copy kept (components/Warmup typesets it before it is opened).
 const keptListeners = new Set<(chat: Chat) => void>()
@@ -29,10 +28,10 @@ export function onChatKept(listener: (chat: Chat) => void) {
 /** Whether a copy of this conversation is in memory (without counting as a use of it). */
 export const hasChat = (id: string) => copies.has(id)
 
-/** Keep this read of a conversation as its latest copy. */
-export function rememberChat(chat: Chat): Chat {
+/** Keep this read of a conversation as its latest copy (`chars`: the size of the response it came in). */
+export function rememberChat({ chat, chars }: { chat: Chat; chars: number }): Chat {
   copies.delete(chat.id)
-  copies.set(chat.id, { chat, size: sizeOf(chat) })
+  copies.set(chat.id, { chat, size: chars })
   for (const listener of keptListeners) listener(chat)
   let total = 0
   for (const copy of copies.values()) total += copy.size
