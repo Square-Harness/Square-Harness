@@ -46,9 +46,10 @@ class ModelChoice:
     caution: bool = False
 
 
-# OpenRouter's ZDR and per-model endpoint catalogs, checked 2026-12-02. First-party Mistral and
-# Bedrock do not publish their serving precision. Their exact ZDR endpoints are pinned here.
-_MISTRAL = 'mistralai/mistral-large-4-0'
+# First-party Mistral and Bedrock do not publish their serving precision.
+# Pin the exact ZDR endpoints for these models.
+_MISTRAL = 'mistralai/mistral-5-flash'
+_MISTRAL_LARGE_4 = 'mistralai/mistral-large-4-0'
 _ERGO = 'amazon/ergo-1.0'
 _KIMI = 'moonshotai/kimi-k3.1-pro'
 # Only exact, previously shipped policies may be restored by a paused Proof.
@@ -62,9 +63,11 @@ MODEL_CHOICES = {
                        ('relace/fp4', 'inferact-vllm', 'cohere/fp8', 'morph/fp8'),
                        ('fp4', 'unknown', 'fp8'), '0.10', '0.50', automatic_routing=True,
                        origin='DeepSeek, China', note='Fast and inexpensive.'),
-    _MISTRAL: ModelChoice('Mistral Large 4', _MISTRAL, ('mistral/zdr',), _FIRST_PARTY_PRECISION,
-                          '0.70', '2.10', output_tokens=262_144, reasoning_efforts=('low', 'high'),
-                          origin='Mistral AI, France', note='Poor results at present: use with caution.', caution=True),
+    # OpenRouter, 2026-12-17. Cap at the standard rates before the launch discount.
+    _MISTRAL: ModelChoice('Mistral 5 Flash', _MISTRAL, ('mistral/zdr',), _FIRST_PARTY_PRECISION,
+                          '0.21', '0.60', output_tokens=262_144, reasoning_efforts=('low', 'high', 'max'),
+                          provider_sampling=True, origin='Mistral AI, France',
+                          note='Always reasons. Choose Low, High or Max.'),
     _ERGO: ModelChoice('Amazon Ergo 1.0', _ERGO, ('amazon-bedrock/global', 'amazon-bedrock/us'),
                        _FIRST_PARTY_PRECISION, '1.10', '3.30', output_tokens=131_072, context_tokens=1_048_568,
                        image_support=False, reasoning_efforts=('low', 'high', 'max'), provider_sampling=True,
@@ -86,11 +89,12 @@ SUPPORTED_MODELS = {
     **MODEL_CHOICES,
     LEGACY_MODEL: ModelChoice('DeepSeek V4.1 Flash 1017', 'deepseek/deepseek-v4.1-flash-1017',
                               ('cohere', 'deepinfra', 'crusoe', 'parasail', 'coreweave'), ('fp8',), '0.30', '1.20'),
+    _MISTRAL_LARGE_4: ModelChoice('Mistral Large 4', _MISTRAL_LARGE_4, ('mistral/zdr',), _FIRST_PARTY_PRECISION,
+                                  '0.70', '2.10', output_tokens=262_144, reasoning_efforts=('low', 'high')),
 }
 
 
-# The sampling fields the shared client can send (backends.OpenAICompatible._payload) that the Bedrock
-# endpoints do not list among their supported parameters (endpoint catalog, 2026-12-02).
+# Omit client sampling controls when the provider handles sampling.
 _SAMPLING_FIELDS = ('temperature', 'top_p', 'seed', 'min_p', 'presence_penalty', 'frequency_penalty',
                     'repetition_penalty')
 
@@ -260,9 +264,8 @@ class OpenRouter(DeepInfra):
             effort = choice.reasoning_efforts[0] if effort == 'none' else choice.reasoning_efforts[-1]
         data['reasoning_effort'] = effort
         if choice.provider_sampling:
-            # Bedrock's endpoints own sampling and advertise the OpenRouter reasoning parameter. With
-            # require_parameters, one sampling field they do not list leaves no endpoint for the request
-            # (HTTP 404, seen live 2026-12-02 with a seed), so none is sent: a launch seed has no effect here.
+            # Bedrock rejects sampling fields at routing time. Mistral 5 Flash
+            # controls top_p through reasoning effort and rejects our default.
             for field in _SAMPLING_FIELDS:
                 data.pop(field, None)
             data['reasoning'] = {'effort': data.pop('reasoning_effort')}

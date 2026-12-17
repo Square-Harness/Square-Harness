@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Mistral 5 Flash replaces Mistral Large 4 in the OpenRouter menu. Choose Low,
+  High or Max reasoning. Saved work started with Large 4 keeps that model.
 - A mathematical note is written by Write-up even when it only states and explains a result ("a short note on the
   main theorem of this paper", "turn these slides into a written note"). Such requests were often given to
   Document, which writes general texts.

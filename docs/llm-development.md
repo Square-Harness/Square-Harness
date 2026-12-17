@@ -17,8 +17,9 @@ request’s price caps when it must estimate a charge.
 
 Each hosted profile supplies its own `default_model`. OpenRouter uses DeepSeek
 V4.1 Flash 1214. `MODEL_CHOICES` defines new selections. `SUPPORTED_MODELS`
-also includes 1017 for saved work, with its original wire ID, ordered route
-and price caps. The shared DS4 budget profile keeps its existing identifier.
+also includes DeepSeek 1017 and Mistral Large 4 for saved work, with their
+original wire IDs, ordered routes and price caps. The shared DS4 budget
+profile keeps its existing identifier.
 
 For 1214, OpenRouter chooses among Relace FP4, Inferact vLLM (precision
 unreported), Cohere FP8 and Morph FP8. The caps are $0.10 per million input
@@ -26,6 +27,11 @@ tokens and $0.50 per million output tokens. Use `only` without `order` or
 `sort` by default. An explicit `SH_OPENROUTER_PROVIDERS` sets the order.
 On a repetition retry the transport moves the repeating provider to the
 end of the eligible list for that request.
+
+Mistral 5 Flash uses only `mistral/zdr` and supports images, a 1,048,576-token
+context and up to 262,144 output tokens including reasoning. The caps of $0.21
+and $0.60 per million input and output tokens use the regular rates. OpenRouter
+reports the discounted cost when the launch discount applies.
 
 For Kimi, send the eligible endpoints in `only` and omit `order` and `sort`.
 OpenRouter chooses among endpoints that support the request and meet the
@@ -52,8 +58,8 @@ A model that cannot turn reasoning off receives its lowest level for a
 non-reasoning call, and reasons inside that call's cap. Such a call is a
 reasoning call: `OpenRouter._payload` gives it the model's own output cap, as
 for every other reasoning call, so a caller sizes a cap for its answer only
-and never for one model. Measured on the three such models of the picker, this
-reasoning takes 35 to 3,243 tokens whatever the cap, and a cap of 1,024 cut
+and never for one model. On Large 4, Ergo and Kimi, this reasoning took
+35 to 3,243 tokens across the caps tested, and a cap of 1,024 cut
 half of the answers. `call_policy.wire_output_cap` computes the total including
 reasoning. `BudgetClient` reserves this total under the pool lock, limited by
 the context, worker and tree balances. A nested review enforces its own
@@ -96,8 +102,12 @@ Before a model is added to the picker, and after a change to routing, limits
 or the transport, run `scripts/test-models-live.py`. It sends the same short
 scenarios to every model of the picker on a real server and prints one row
 per model and scenario.
-Amazon Ergo's Bedrock endpoints accept no sampling field, so none is sent and
-a launch `--seed` has no effect on that model.
+
+Set `provider_sampling=True` for endpoints that control their own sampling.
+Amazon Ergo's Bedrock endpoints reject sampling fields. Mistral 5 Flash sets
+`top_p` from its reasoning effort and rejects the client default of 0.95.
+Both receive `reasoning.effort` without client sampling fields, so a launch
+`--seed` has no effect on either model.
 
 ## Worker limits
 
