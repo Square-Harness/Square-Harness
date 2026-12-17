@@ -711,3 +711,13 @@ div.queued-note > span > span { margin-left: 0.3em; }
 .message-actions.delivered-file { flex-wrap: wrap; align-items: center; gap: 8px; margin: 14px 0 4px; padding: 8px 12px;
   border: 1px solid var(--line); border-radius: 10px; width: fit-content; max-width: 100%; }
 .message-actions.delivered-file > .muted { font-weight: 600; margin-right: 6px; overflow-wrap: anywhere; }
+
+/* A typo check's report in a conversation: a tickbox at the end of each row, one in the header for the whole table
+   (components/TickTables.tsx), and the button that sends the ticked corrections under the report. Its tables take the
+   whole width (a narrow table left its boxes short of the right edge), so a long quote wraps instead of scrolling. */
+.prose table.tick-table { display: table; width: 100%; }
+.prose table.tick-table code { overflow-wrap: break-word; }
+.prose th.tick-cell, .prose td.tick-cell { width: 1px; padding: 7px 0 7px 6px; text-align: center; }
+.tick-cell .task-box { width: 15px; height: 15px; margin: 0; vertical-align: -2px; cursor: pointer; accent-color: var(--ink); }
+.tick-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 10px 0 4px; }
+.tick-bar .field-hint { margin: 0; }

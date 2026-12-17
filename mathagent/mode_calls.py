@@ -1327,6 +1327,15 @@ class ModeOrchestrator(Orchestrator):
                             'edit to include the findings marked as unreviewed.')
                 return self._worker_reply(proof, reason + ' The requested proof was not written. The files are unchanged.'
                                           + held)
+        decision = self.state.get('proof_routing') or {}
+        children = self.state['children']
+        if (len(children) == 1 and children[0]['action']['mode'] == 'typo_check'
+                and (self.state.get('automatic_source_mode') == 'typo_check'
+                     or (decision.get('route') == 'workers' and len(decision.get('tasks') or []) == 1
+                         and not any(decision.get(key) for key in ('later', 'question', 'assignment_recovery'))))):
+            # A typo check the routing chose as the whole turn ("find the typos in this document") is shown as written,
+            # as a selected one is: a rewrite by the Assistant changed its tables and dropped their tickboxes.
+            mode = 'typo_check'
         if mode in ('referee', 'detailed_review', 'typo_check'):
             child = next((c for c in reversed(self.state['children']) if c['action']['mode'] == mode), None)
             if child is not None and child['status'] == 'complete':

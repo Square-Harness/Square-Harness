@@ -503,6 +503,10 @@ class OpenAICompatible:
                                 raise ProviderStreamError(chunk['error'])
                             raise AgentError('Missing or invalid token usage in model stream')
                         reported = {'eval_count': current['completion_tokens'], 'prompt_eval_count': current['prompt_tokens']}
+                        details = current.get('prompt_tokens_details')
+                        cached = details.get('cached_tokens') if isinstance(details, dict) else None
+                        if type(cached) is int and 0 <= cached <= current['prompt_tokens']:
+                            reported['cached_tokens'] = cached  # prompt tokens the provider served from its cache
                         cost = current.get('cost')
                         if type(cost) in (int, float) and math.isfinite(cost) and cost >= 0:
                             reported['cost_usd'] = cost

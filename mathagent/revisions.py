@@ -899,12 +899,15 @@ def fix_prompt(message):
             'Reply in one sentence when it is fixed.')
 
 
-def summary_prompt(name, request, diff, slide=''):
+def summary_prompt(name, request, diff, slide='', user_message=''):
     """The model call that explains a revision to the user: what the document now says, not its source lines (the
     changes view shows those). `slide` (slide_note) names the frames changed in a presentation whose frame numbers
-    and pages differ."""
+    and pages differ. `user_message`: what the user wrote, which tells the language of the reply (the request is the
+    routing's, and without the user's own words a reply came out in another language)."""
+    language = (' in the language of the user’s message ("' + ' '.join(user_message.split())[:300] + '")'
+                if user_message.strip() else ', in the user’s language')
     return ('The file ' + name + " was changed at the user's request:\n" + request.strip() + slide +
-            '\n\nDescribe the substantive edits visible in the diff, in the user’s language. Name the passages and '
+            '\n\nDescribe the substantive edits visible in the diff' + language + '. Name the passages and '
             'what changed in each. Be brief: no title or heading (the interface already names the file and counts '
             'the lines), and nothing about how you worked or what you did not check. The controller reports any '
             'unfinished work, checks and compilation separately.\n\nSAVED DIFF (- before, + after):\n' + diff)

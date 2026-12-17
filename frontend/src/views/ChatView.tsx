@@ -567,10 +567,12 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       if (at >= 0) { body = quoted[at].comment; quoted = quoted.map((quote, index) => index === at ? { ...quote, comment: '' } : quote) }
     }
     if (!body.trim() || sending || resuming || projectSaving || uploading || workBlocks || (hasImages && !app.status?.image_support)) return
-    const submitted = new Set(attachments)
+    // A message written for the user by a button (text given, no reply) leaves what is typed in the box and its attachments.
+    const fromBox = text === undefined
+    const submitted = new Set(fromBox || reply ? attachments : [])
     // A reply typed under a passage takes the box's quotes and attachments with it, but leaves the text typed there.
-    const sent = reply ? '' : draft
-    const uploads = attachments.flatMap(path => {
+    const sent = fromBox ? draft : ''
+    const uploads = [...submitted].flatMap(path => {
       const upload = staged.current.get(path)
       return upload ? [upload] : []
     })
@@ -586,7 +588,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       const folder = app.status?.workspace_path, prefix = folder ? folder + '/' : ''
       const quotedFiles = quoted.flatMap((quote) => isFileQuote(quote) && folder != null && quote.file.startsWith(prefix)
         ? [quote.file.slice(prefix.length)] : [])
-      const message = { content: body, files: [...new Set([...attachments, ...quotedFiles])], upload_ids: uploads, reasoning_effort: thinking ?? undefined, model, button,
+      const message = { content: body, files: [...new Set([...submitted, ...quotedFiles])], upload_ids: uploads, reasoning_effort: thinking ?? undefined, model, button,
         ...(quoted.length ? { quotes: quoted } : {}) }
       if (free) await api.route(chatId, message, modeCall)
       else await api.send(chatId, message)
@@ -799,7 +801,8 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
           {id && <Transcript items={transcript} from={from} mode={mode} chatId={id} lanes={agentLanes} plan={data?.investigation} runStates={data?.run_states}
             waiting={data?.waiting_for_results} hiddenPause={pauseNotice} running={ours} office={data?.office_outputs}
             onAnswer={free && !sending ? (text, button) => send(text, button) : undefined}
-            onOffer={free && !sending ? startOffer : undefined} liveChain={liveChain} />}
+            onOffer={free && !sending ? startOffer : undefined} liveChain={liveChain}
+            onSend={free && !sending ? (text) => send(text) : undefined} />}
           {/* While a message is saved, the Assistant reads it (beside what its jobs write here). */}
           {routing && !lives.some((turn) => free ? turn.own : true) && (
             <div className="entry message message-model">
@@ -1029,7 +1032,7 @@ function tailStart(items: TranscriptItem[]) {
   return turn
 }
 
-function Transcript({ items, from = 0, mode, chatId, lanes, plan, runStates, waiting, hiddenPause, running, office, onAnswer, onOffer, liveChain }: {
+function Transcript({ items, from = 0, mode, chatId, lanes, plan, runStates, waiting, hiddenPause, running, office, onAnswer, onOffer, liveChain, onSend }: {
   items: TranscriptItem[]; from?: number; mode: ChatMode; chatId: string; lanes: AgentLane[]; plan?: Chat['investigation']
   runStates?: Chat['run_states']
   waiting?: Chat['waiting_for_results']; hiddenPause: number; running: boolean; office?: OfficeOutput[]
@@ -1039,6 +1042,8 @@ function Transcript({ items, from = 0, mode, chatId, lanes, plan, runStates, wai
   onOffer?: (run: string) => Promise<boolean>
   /** The chain of the Assistant's reply being written, if any: a message sent during it waits, undrawn, for it. */
   liveChain?: string | null
+  /** Sends a message for the user from any reply (a typo check's ticked corrections). Absent while a message is being sent. */
+  onSend?: (text: string) => Promise<void>
 }) {
   const turns = group(displayOrder(items, liveChain))
   // A write-up's verification offer goes under the last reply of the chain that started it: its result comes back in
@@ -1117,7 +1122,7 @@ function Transcript({ items, from = 0, mode, chatId, lanes, plan, runStates, wai
           <ModelSteps steps={turn.steps} mode={mode} chatId={chatId} groups={byCard} runStates={runStates}
             turnChain={turn.user?.chain} forMessage={mode === 'free' ? forMessage : undefined} reviewOffers={reviewOffers}
             hiddenPause={hiddenPause} running={running && index === turns.length - 1} office={officeByTurn.get(turn.start)}
-            onAnswer={index === turns.length - 1 ? onAnswer : undefined} onOffer={onOffer} />
+            onAnswer={index === turns.length - 1 ? onAnswer : undefined} onOffer={onOffer} onSend={onSend} />
           {unstarted.get(index)?.map(batch => <AgentGroup key={batch[0].id} lanes={batch} chatId={chatId} />)}
           {index === turns.length - 1 && <WaitingForResults tasks={waiting} />}
           {plan && index === planTurn && finalTurn < 0 && <WorkingAnswer plan={plan} chatId={chatId} />}
@@ -1223,9 +1228,10 @@ function ProofOffer({ onStart }: { onStart: () => Promise<boolean> }) {
   </div>
 }
 
-function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, running, office, onAnswer, onOffer, turnChain, forMessage, reviewOffers }: {
+function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, running, office, onAnswer, onOffer, onSend, turnChain, forMessage, reviewOffers }: {
   steps: Step[]; mode: ChatMode; chatId: string; groups: Map<number, AgentLane[]>; runStates?: Chat['run_states']; hiddenPause: number; running: boolean; office?: OfficeOutput[]
   onAnswer?: (text: string, button: TurnButton) => Promise<void>; onOffer?: (run: string) => Promise<boolean>
+  onSend?: (text: string) => Promise<void>
   /** The chain of the turn's user message, and the label naming another message a card or reply answers. */
   turnChain?: string; forMessage?: (chain: string) => string
   /** The write-up jobs whose verification offer goes under the reply at a transcript index (see Transcript). */
@@ -1300,7 +1306,7 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
           ))}
           {item.content && (() => {
             const body = item.investigation_id ? <InvestigationReport content={item.content} chatId={chatId} synthesis={item.synthesis} covered={item.synthesis_steps} />
-              : <Markdown className={final ? 'answer' : 'interim'} fromEnd>{item.content}</Markdown>
+              : <Markdown className={final ? 'answer' : 'interim'} fromEnd onSendTicked={final ? onSend : undefined}>{item.content}</Markdown>
             return final && mode === 'free' ? <div className="reply-quotable" data-reply={index}>{body}</div> : body
           })()}
           {index === officeIndex && officeCard}

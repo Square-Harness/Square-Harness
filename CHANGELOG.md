@@ -2,6 +2,64 @@
 
 ## Unreleased
 
+- The typo check works in the language of the paper. Each part is read in its own language (from babel,
+  polyglossia, `\selectlanguage` or Markdown front matter, else from its words). When the server has LanguageTool
+  (`python -m mathagent.languagetool install`, Java 17), it reads the whole text for grammar and spelling in about 30
+  languages, and its corrections get the same second look; without it the report says that the model checked alone.
+  Every word no dictionary knows is judged by a model with every place it is used: misspelled (corrected, even when
+  repeated), right as written (a name, a term), or possibly on purpose, listed under **Spellings to confirm** as a
+  question that a revision does not apply. The rules on words stay English and run on English lines only.
+- The typo check reads whole sentences. A paragraph is shown to the readings and to the second look as one passage,
+  whatever its line breaks in the source, and a unit never ends inside a paragraph; each correction is placed back on
+  its source line. Read line by line, an agreement across a line break ("…deux / à deux distincts") was missed in most
+  readings and rejected by the second look half of the time.
+- The first language reading and the second look of the typo check reason before they answer, at the model's light
+  reasoning level, unless the reasoning level of the message is "none". Without reasoning the model read "des
+  constantes $c$ et $R$ tels que" as correct (1 reading of 20 corrected it, 16 second looks of 20 called "telles"
+  wrong) and sometimes accepted "l'hessienne"; with it, 19 readings of 20 correct it and the second look is right on
+  159 proposals of 160 (133 without). On a 3,000-line paper the typo check then takes four and a half minutes and
+  254,000 output tokens, against two minutes and 69,000 with reasoning off.
+- A language reading whose answer cannot be used is asked for once more, and a correction the second look left
+  without a verdict is asked about once more, before either is left for a resume.
+- One row for one place in the typo check's report: when a rule and a reading correct the same words, or two
+  accepted corrections do (also a word put in and a rewrite of the next word), one is shown, the model's first.
+- The French rules on words are gone: the readings and LanguageTool found every place they found on the test paper.
+  The English ones stay, as proposals a model checks in context.
+- The typo check follows the Assistant's notes: a spelling you asked the Assistant to keep is given to the calls
+  that judge the corrections and the unknown words.
+- A review or a typo check with a model that reserves its whole output for each call (DS4) no longer stops with
+  "budget exhausted" on a long paper: a call starts when its reservation fits, and otherwise waits for a running call
+  to finish. A 3,000-line typo check stopped after 15 calls; it now completes in about 2.5 minutes.
+- The typo check's formula lane costs about a third of its former input on a long paper (1.49 M → 0.52 M tokens on a
+  3,000-line paper, same or better recall on seeded slips): each part is read with a notation sheet of the paper and
+  the statements it cites instead of the whole paper, neighbouring remarks are judged together on a short excerpt, and
+  no formula call carries the conversation (a typo check rerun in a long conversation resent it more than a hundred
+  times). A label referenced on an unnumbered display is now a rule; the models no longer report labels.
+- The language reading's instruction is the same for every language; the English examples of slips are added only
+  for English lines.
+- The account of a revision is written in the language of the user's message (it was once written in Chinese for an
+  English message). A language correction of a word the word check judged is no longer listed beside the word
+  check's own row.
+- A typo check asked for in plain words ("find the typos in this document") shows its report as written, as `@typo`
+  does, when it is the whole turn: the Assistant used to rewrite it in its own layout, without the tickboxes.
+- In a conversation, each row of a typo check's tables has a tickbox, and the box in a table's header ticks the whole
+  table; **Send the ticked corrections** asks to apply exactly those corrections to the manuscript, and nothing else.
+  The report no longer lists the paper part by part, and it names its manuscript. A message a button sends for you
+  (this one, or "Yes, write the slides") no longer takes the text and attachments waiting in the message box.
+- The typo check's report is a set of tables (place, text, suggested correction, why), and a correction made at
+  several places is one row of **Repeated slips** with all its places. **What was checked** is one paragraph, and the
+  report has no "Model draft" line and no scope section. When the server has no LanguageTool, or a language has no
+  dictionary, that paragraph says only that the model checked it alone; how to install it goes to the server's log.
+- LanguageTool reads a compact text: a display is a word of its sentence (it no longer looks like a paragraph break,
+  which made "pour tout $h$…" after a display a sentence start), citations and unbreakable spaces are gone. The
+  second look sees the whole sentence. Each language leaves out the LanguageTool rules measured to misfire on
+  mathematics in it ("the space X" as SpaceX in English, German recommended spellings, French typography). Its
+  corrections are judged in context like the readings': only an explicit verdict keeps one.
+- Two proposed corrections that leave the same line (from the two readings or LanguageTool) are counted once.
+- The **Memory** page has, with your instructions, **Typo check: words to keep**: words every typo check accepts as
+  written, and sentences it follows ("Keep “well-posedness” with its hyphen."). It starts with the typo check's
+  former list of mathematical terms.
+
 - A mathematical note is written by Write-up even when it only states and explains a result ("a short note on the
   main theorem of this paper", "turn these slides into a written note"). Such requests were often given to
   Document, which writes general texts.

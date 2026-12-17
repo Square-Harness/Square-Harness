@@ -597,7 +597,9 @@ def run_worker(host, parent, budget, action, child, save):
     if kind in ('explore', 'writeup', 'document', 'revise', 'tikz', notes.MODE) or whole_review:
         # A write-up keeps the user's Personalization (standing instructions, macros) in its saved state.
         agent.personal_context = getattr(parent.agent, 'personal_context', '')
-    if kind == 'explore' or whole_review:
+    if REVIEW_MODES.get(kind) == 'typos':
+        agent.typo_words = getattr(parent.agent, 'typo_words', None)  # Personalization's words to keep
+    if kind == 'explore' or whole_review or REVIEW_MODES.get(kind) == 'typos':
         # The Assistant's notes (memory.WORKER) for the workers whose answer the user reads as the reply: a
         # convention saved in an earlier conversation holds there too (live: an Explore ignored it). The writers,
         # the reference check and Proof build their own prompts and do not receive the notes.
@@ -1815,7 +1817,8 @@ def _finish_revision(host, agent, action, emit, child, state_lock, save, record,
     summary = '' if slide else revisions.literal_summary(old, new)
     if not summary:
         try:
-            prompt = revisions.summary_prompt(target, action['request'], revisions.unified(old, new, name), slide)
+            prompt = revisions.summary_prompt(target, action['request'], revisions.unified(old, new, name), slide,
+                                              user_message=str(getattr(host, 'request', '') or ''))
             # no tool is offered here: a tool call the model writes as text is markup, not an account (bug 35);
             # a reply left with chat-template control marks is not an account either (revisions.readable_summary)
             summary = revisions.readable_summary(agent.run(prompt, emit, fresh=True))

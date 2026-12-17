@@ -12,6 +12,13 @@ no second opinion; what needs judgement (most grammar, every formula) is left to
 lint(lines) works on the numbered lines of one source. Findings have the fields of a reading comment
 (start_line, end_line, quote, kind, importance, comment, suggestion) plus `rule`, and `lines` when the finding
 is a pattern that occurs in several places.
+
+The rules that do not depend on the language (displays, paragraph ends, labels, two spellings of one term, two fonts
+for one object) run on every paper; the rules on words are English and run on the lines in English only, so each line
+is given its language first (`languages`). No other language has rules on words: its text is read by the models and
+by LanguageTool. Spelling is not decided here: `unknown_words` lists the words no
+dictionary knows, and a model judges them with the paper in front (typocheck), since a name, a term of the field and
+a slip look alike to a dictionary. `engine_text` is the source as a grammar engine reads it (languagetool).
 """
 
 import bisect
@@ -24,6 +31,13 @@ OPAQUE_ENVS = ('tikzpicture', 'verbatim', 'lstlisting', 'minted', 'thebibliograp
 REF_COMMANDS = r'(?:eq|c|C|auto|page|name|v|V)?ref|[cC]refrange|label|cite[a-zA-Z]*\*?|nocite|input|include|' \
                r'includegraphics|bibliography|bibliographystyle|usepackage|url|hypertarget|begin|end|texttt|verb|path|' \
                r'newcommand|renewcommand|providecommand|DeclareMathOperator|color|textcolor|vspace|hspace'
+# Commands whose arguments (optional and in braces) are layout or definitions, never prose of the paper.
+LAYOUT_COMMANDS = (r'pagestyle|thispagestyle|fancyhead|fancyfoot|fancyhf|[lcr]head|[lcr]foot|setlength|addtolength|'
+                   r'setcounter|addtocounter|numberwithin|theoremstyle|linespread|fontsize|rule|definecolor|hypersetup|'
+                   r'graphicspath|captionsetup|setstretch|titleformat|titlespacing|lstset|tikzset|pgfplotsset|newgeometry|'
+                   r'geometry|setlist|newlist|newcommand|renewcommand|providecommand|DeclareMathOperator|newenvironment|'
+                   r'renewenvironment|newtheorem|setbeamertemplate|usetheme|bibliographystyle|crefname|Crefname|'
+                   r'fancypagestyle|def|gdef|edef|let')
 REPEATS = 3  # from this many identical remarks, one remark lists the places
 OPEN, FILL, CLOSE, ARG = '\u27e6', '\u00b7', '\u27e7', '\u2022'  # math is masked as ⟦···⟧, arguments as •••
 
@@ -40,26 +54,62 @@ ABBREVIATIONS = {'e', 'g', 'i', 'cf', 'resp', 'etc', 'al', 'vs', 'fig', 'figs', 
                  'p', 'pp', 'no', 'vol', 'ed', 'eds', 'thm', 'prop', 'sect', 'sec', 'approx', 'const', 'st', 'ch',
                  'th', 'lem', 'cor', 'def', 'rem', 'ex', 'viz', 'ca', 'dr', 'prof', 'mr', 'ms', 'n', 'b', 'd', 'h'}
 
-# Mathematical words an English dictionary does not have; a word outside it is still reported only when one
-# letter away from a dictionary word.
-MATH_WORDS = set('''adjoint adjointness affine annuli ansatz argmax argmin asymptotics autonomous bijection bijective
-bijectivity bilinear boundedness cadlag cardinality coercive coercivity cofinite cokernel colimit commutator
-compactness conormal convexity coprime countably covariance cumulant definedness diffeomorphic diffeomorphism
-discretization discretisation disjointness eigen eigencouple eigenfunction eigenfunctions eigengap eigenmode
-eigenpair eigenspace eigenvalue eigenvalues eigenvector eigenvectors embeddings entropic equicontinuous ergodic
-ergodicity extrema foci functor functorial generically geodesic geodesics holomorphic homeomorphism homogenization
-homotopy hyperball hyperbolic hypercube hyperplane hypersurface hypoelliptic hypoellipticity infimum injective
-injectivity integrability integrable integrand integrands invertibility invertible isometry isomorphism
-isotropic laplacian lemmata lipschitz loci maxima measurability minima moduli mesoscopic metastability metastable metastabilities monotonicity
-multiindex nondegenerate nonnegative nonlinear nonlocal nontrivial nonzero numerics orthonormal parametrisation
-parametrization parametrix pointwise polytope positivity posteriori precompact priori prefactor preimage pseudocode pushforward
-quasimode quasimodes radii resolvent rescaled rescaling scalings semiclassical semidefinite semigroup semigroups
-semilinear sesquilinear smoothness sobolev solvability stochastically subadditive subcritical subdomain
-subharmonic sublinear submanifold submartingale subsequence subsingular subsolution supremum surjective
-surjectivity symplectic tensorial timestep topologies tori unsummed variational wavelet wellposedness'''.split())
+# The words the typo check accepts as written when the user has not changed them (Personalization, "Typo check:
+# words to keep"): terms of mathematics that dictionaries lack. One line per initial letter.
+DEFAULT_WORDS = """\
+adjoint adjointness affine annuli ansatz argmax argmin asymptotics autonomous
+bijection bijective bijectivity bilinear boundedness
+cadlag cardinality coercive coercivity cofinite cokernel colimit commutator compactness conormal convexity coprime countably covariance cumulant
+definedness diffeomorphic diffeomorphism discretization discretisation disjointness
+eigen eigencouple eigenfunction eigenfunctions eigengap eigenmode eigenpair eigenspace eigenvalue eigenvalues eigenvector eigenvectors embeddings entropic equicontinuous ergodic ergodicity extrema
+foci functor functorial
+generically geodesic geodesics
+holomorphic homeomorphism homogenization homotopy hyperball hyperbolic hypercube hyperplane hypersurface hypoelliptic hypoellipticity
+infimum injective injectivity integrability integrable integrand integrands invertibility invertible isometry isomorphism isotropic
+laplacian lemmata lipschitz loci
+maxima measurability minima moduli mesoscopic metastability metastable metastabilities monotonicity multiindex
+nondegenerate nonnegative nonlinear nonlocal nontrivial nonzero numerics
+orthonormal
+parametrisation parametrization parametrix pointwise polytope positivity posteriori precompact priori prefactor preimage pseudocode pushforward
+quasimode quasimodes
+radii resolvent rescaled rescaling
+scalings semiclassical semidefinite semigroup semigroups semilinear sesquilinear smoothness sobolev solvability stochastically subadditive subcritical subdomain subharmonic sublinear submanifold submartingale subsequence subsingular subsolution supremum surjective surjectivity symplectic
+tensorial timestep topologies tori
+unsummed
+variational
+wavelet wellposedness
+"""
 
-PREFIXES = re.compile(r'(?:sub|super|non|pre|post|quasi|semi|multi|hyper|hypo|pseudo|anti|inter|intra|micro|macro|meso|'
-                      r'eigen|poly|iso|homo|hetero|auto|equi|over|under|co|re|un|bi|tri)')
+# Languages: babel and polyglossia names, display names, and the short words that tell a language when the source
+# declares none.
+BABEL = {'english': 'en', 'american': 'en', 'usenglish': 'en', 'british': 'en', 'ukenglish': 'en', 'canadian': 'en',
+         'australian': 'en', 'newzealand': 'en', 'french': 'fr', 'francais': 'fr', 'frenchb': 'fr', 'acadian': 'fr',
+         'canadien': 'fr', 'german': 'de', 'ngerman': 'de', 'austrian': 'de', 'naustrian': 'de', 'swissgerman': 'de',
+         'nswissgerman': 'de', 'spanish': 'es', 'italian': 'it', 'portuguese': 'pt', 'portuges': 'pt', 'brazilian': 'pt',
+         'brazil': 'pt', 'dutch': 'nl', 'polish': 'pl', 'russian': 'ru', 'ukrainian': 'uk', 'catalan': 'ca',
+         'swedish': 'sv', 'danish': 'da', 'greek': 'el', 'romanian': 'ro', 'slovak': 'sk', 'slovene': 'sl',
+         'slovenian': 'sl', 'galician': 'gl', 'irish': 'ga', 'esperanto': 'eo', 'persian': 'fa', 'breton': 'br',
+         'asturian': 'ast', 'belarusian': 'be', 'japanese': 'ja', 'chinese': 'zh', 'arabic': 'ar', 'tamil': 'ta',
+         'czech': 'cs', 'finnish': 'fi', 'magyar': 'hu', 'hungarian': 'hu', 'turkish': 'tr', 'norsk': 'nb',
+         'norwegian': 'nb', 'nynorsk': 'nn', 'croatian': 'hr', 'serbian': 'sr', 'latin': 'la', 'lithuanian': 'lt',
+         'latvian': 'lv', 'estonian': 'et', 'bulgarian': 'bg', 'hebrew': 'he', 'icelandic': 'is', 'welsh': 'cy',
+         'basque': 'eu', 'korean': 'ko', 'vietnamese': 'vi', 'indonesian': 'id', 'hindi': 'hi', 'thai': 'th'}
+LANGUAGE_NAMES = {'en': 'English', 'fr': 'French', 'de': 'German', 'es': 'Spanish', 'it': 'Italian', 'pt': 'Portuguese',
+                  'nl': 'Dutch', 'pl': 'Polish', 'ru': 'Russian', 'uk': 'Ukrainian', 'ca': 'Catalan', 'sv': 'Swedish',
+                  'da': 'Danish', 'el': 'Greek', 'ro': 'Romanian', 'sk': 'Slovak', 'sl': 'Slovenian', 'gl': 'Galician',
+                  'ga': 'Irish', 'eo': 'Esperanto', 'fa': 'Persian', 'br': 'Breton', 'ast': 'Asturian',
+                  'be': 'Belarusian', 'ja': 'Japanese', 'zh': 'Chinese', 'ar': 'Arabic', 'ta': 'Tamil', 'cs': 'Czech',
+                  'fi': 'Finnish', 'hu': 'Hungarian', 'tr': 'Turkish', 'nb': 'Norwegian', 'nn': 'Norwegian', 'hr': 'Croatian',
+                  'sr': 'Serbian', 'la': 'Latin', 'lt': 'Lithuanian', 'lv': 'Latvian', 'et': 'Estonian', 'bg': 'Bulgarian',
+                  'he': 'Hebrew', 'is': 'Icelandic', 'cy': 'Welsh', 'eu': 'Basque', 'ko': 'Korean', 'vi': 'Vietnamese',
+                  'id': 'Indonesian', 'hi': 'Hindi', 'th': 'Thai'}
+STOPWORDS = {'en': set('the of and is that we for with this are be by it as an which from'.split()),
+             'fr': set('le les des est et une que dans pour nous sur pas par qui du au cette sont'.split()),
+             'de': set('der die das und ist nicht mit sich ein eine den dem zu auf für wir'.split()),
+             'es': set('el los las del una por para con es como al su sobre entre'.split()),
+             'it': set('il gli della che una per con è non sono dei delle nella si'.split()),
+             'pt': set('os das dos uma não para com por é como são ao entre'.split()),
+             'nl': set('het een van en is dat niet met voor zijn op te wij'.split())}
 
 # -ise / -ize: words that only look like a British spelling.
 NOT_BRITISH = re.compile(r'(?:wise|[^aeiou]rise|arise|raise|praise|precise|concise|exercise|promise|premise|'
@@ -133,7 +183,8 @@ class _Source:
         for line in lines:
             self.starts.append(self.starts[-1] + len(line) + 1)
         if tex:
-            text = re.sub(r'(?<!\\)%[^\n]*', lambda m: ' ' * len(m.group()), text)
+            # A comment starts at a % not escaped by a backslash; "\\%" is a line break, then a comment.
+            text = re.sub(r'(?<!\\)((?:\\\\)*)%[^\n]*', lambda m: m.group(1) + ' ' * (len(m.group()) - len(m.group(1))), text)
         self.raw = text
         prose = list(text)
         self.displays = []
@@ -157,6 +208,10 @@ class _Source:
             for env in OPAQUE_ENVS:
                 for m in re.finditer(r'\\begin\{%s\*?\}.*?\\end\{%s\*?\}' % (env, env), text, re.S):
                     blank(m.start(), m.end(), ARG, ARG, ARG)
+        if not tex:
+            # Markdown: code, HTML comments, link targets and addresses are not prose.
+            for m in re.finditer(r'(?ms)^(`{3,}|~{3,}).*?^\1|<!--.*?-->|`[^`\n]+`|\]\([^)\n]*\)|<?https?://[^\s>)]+>?', text):
+                blank(m.start(), m.end(), ARG, ARG, ARG)
         # Markdown manuscripts can also contain delimited formulas and LaTeX references.
         pattern = (r'\\begin\{(%s)(\*?)\}.*?\\end\{\1\2\}|\\\[.*?\\\]|(?<!\\)\$\$.*?(?<!\\)\$\$'
                    % '|'.join(DISPLAY_ENVS))
@@ -171,6 +226,20 @@ class _Source:
         masked = ''.join(prose)
         for m in re.finditer(r'\\(?:%s)\s*(?:\[[^\]\n]*\]\s*)*\{([^{}]*)\}' % REF_COMMANDS, masked):
             blank(m.start(1), m.end(1), ARG, ARG, ARG)
+        if tex:
+            # The arguments of an environment after its name ({english} of otherlanguage, a tabular's columns), the
+            # language of \selectlanguage and \foreignlanguage, and the arguments of layout commands are not prose.
+            masked = ''.join(prose)
+            for m in re.finditer(r'\\makeatletter\b.*?(?:\\makeatother\b|$)', masked, re.S):  # package internals
+                blank(m.start(), m.end(), ARG, ARG, ARG)
+            masked = ''.join(prose)
+            for m in re.finditer(r'\\(?:%s)\*?((?:\s*\\[a-zA-Z@]+)?(?:\s*#\d)*(?:\s*\[[^\]\n]*\]|\s*\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\})+)'
+                                 % LAYOUT_COMMANDS, masked):
+                blank(m.start(1), m.end(1), ARG, ARG, ARG)
+            masked = ''.join(prose)
+            for m in re.finditer(r'\\begin\{[^{}\n]*\}((?:\s*\{(?:[^{}\n]|\{[^{}\n]*\})*\})+)|\\(?:selectlanguage|foreignlanguage)\s*(\{[^{}\n]*\})', masked):
+                group = 1 if m.group(1) else 2
+                blank(m.start(group), m.end(group), ARG, ARG, ARG)
         self.prose = ''.join(prose)
 
     def line(self, offset):
@@ -219,6 +288,9 @@ def _doubled(src):
             yield src.finding(m.start(), m.end(), 'typo', 'typo', f'"{m.group(1)}" is written twice.', m.group(1), 'doubled-word')
 
 
+LOWER = 'a-zß-öø-ÿœ'
+
+
 def _spacing(src):
     for m in re.finditer(r'(?<=[\w\u27e7}])[ \t]+([,;.])(?=\s)', src.prose):
         if '&' not in src.raw[src.starts[src.line(m.start()) - 1]:m.start()]:
@@ -255,9 +327,9 @@ def _display_ends(src):
         after = src.prose[b:b + 400]
         m = re.match(r'(\s*)(?:\\(?:noindent|indent|par|medskip|smallskip|bigskip)\b\s*)*', after)
         rest = after[m.end():]
-        if re.match(r'[A-Z][a-z]+\b', rest):
+        if re.match(r'[A-ZÀ-ÖØ-Þ][%s]+\b' % LOWER, rest):
             nxt = 'capital'
-        elif re.match(r'[a-z]+\b', rest):
+        elif re.match(r'[%s]+\b' % LOWER, rest):
             nxt = 'lower'
         elif re.match(_THEOREM_END, rest) or not rest.strip():
             nxt = 'end'
@@ -280,7 +352,7 @@ def _displays(src):
             yield src.finding(at, tail, 'typo', 'typo', 'The display ends with a comma but a new sentence follows.',
                               'End the display with a period.', 'display-comma')
         elif body.endswith('.') and not body.endswith(('\\dots.', '...')) and nxt == 'lower':
-            word = re.match(r'\s*(?:\\\w+\s*)*([a-z]+)', src.prose[b:b + 400]).group(1)
+            word = re.match(r'\s*(?:\\\w+\s*)*([%s]+)' % LOWER, src.prose[b:b + 400]).group(1)
             yield src.finding(at, tail, 'typo', 'typo', f'The display ends with a period but the sentence goes on ("{word} …").',
                               'End the display with a comma, or start the next sentence with a capital.', 'display-period')
         elif habit and nxt in ('capital', 'end') and not body.endswith(('.', ',', ';', ':', '?')):
@@ -290,11 +362,11 @@ def _displays(src):
 
 def _paragraph_ends(src):
     """A paragraph of prose that stops without a period, before a blank line or the start of a proof."""
-    for m in re.finditer(r'([^\n]*[A-Za-z0-9\u2022\u27e7]\}?)[ \t]*\n(?=[ \t]*\n\s*(\S[^\n]*)|[ \t]*\\begin\{proof\})', src.prose):
+    for m in re.finditer(r'([^\n]*(?:[^\W_]|[\u2022\u27e7])\}?)[ \t]*\n(?=[ \t]*\n\s*(\S[^\n]*)|[ \t]*\\begin\{proof\})', src.prose):
         line, nxt = m.group(1), m.group(2) or '\\begin{proof}'
         stripped = line.strip()
-        if (stripped.startswith(('\\', ARG, OPEN, '&')) or len(re.findall(r'[A-Za-z]{2,}', line)) < 6
-                or re.match(r'\\begin\{(?:%s)|\\\[|\$\$|[a-z]|\\item|%s|%s' % ('|'.join(DISPLAY_ENVS), OPEN, ARG), nxt)
+        if (stripped.startswith(('\\', ARG, OPEN, '&')) or len(re.findall(r'[^\W\d_]{2,}', line)) < 6
+                or re.match(r'\\begin\{(?:%s)|\\\[|\$\$|[%s]|\\item|%s|%s' % ('|'.join(DISPLAY_ENVS), LOWER, OPEN, ARG), nxt)
                 or line.count('{') != line.count('}') or re.search(r'\\(?:caption|title|author|section|subsection|item)\b', line)):
             continue
         yield src.finding(m.end(1) - min(len(stripped), 60), m.end(1), 'typo', 'typo',
@@ -358,6 +430,18 @@ def _labels(src, kinds, complete):
                               'Rename one of the two labels.', 'duplicate-label')
         else:
             seen[label] = src.line(m.start())
+    referenced = {label.strip() for m in re.finditer(r'\\(?:eq|c|C|auto|page)?ref\*?\{([^}]*)\}', src.raw) for label in m.group(1).split(',')}
+    for x, y in src.displays:  # a label on a display without a number: its reference prints another number, or "??"
+        body = src.raw[x:y]
+        head = re.match(r'\\begin\{(\w+)(\*?)\}', body)
+        if (head is None or head.group(2) or head.group(1) == 'displaymath') and '\\tag' not in body:
+            for m in re.finditer(r'\\label\{([^}]*)\}', body):
+                if m.group(1).strip() in referenced:
+                    yield src.finding(x + m.start(), x + m.end(), 'cross_reference', 'error',
+                                      f'The label "{m.group(1).strip()}" is on a display without a number, and it is referenced: '
+                                      'the reference does not print this display\'s number.',
+                                      'Number the display (for instance equation instead of equation*), or give it a \\tag.',
+                                      'label-unnumbered')
     for m in re.finditer(r'\\(?:eq|c|C|auto|page)?ref\{([^}]*)\}', src.raw):
         for label in m.group(1).split(','):
             if complete and label.strip() and label.strip() not in seen:
@@ -385,6 +469,40 @@ def _pattern(src, offsets, minority, majority, comment, kind='typo'):
 
 
 def _variants(src):
+    """Two spellings of one term, two fonts for one object: in any language."""
+    words = {}
+    for m in re.finditer(r"[^\W\d_]+(?:-[^\W\d_]+)*", src.prose):
+        words.setdefault(m.group().lower(), []).append(m.start())
+    # One term hyphenated here and written as one word there.
+    for word, places in sorted(words.items()):
+        if '-' in word and word.count('-') == 1 and word.replace('-', '') in words and all(len(p) > 2 for p in word.split('-')):
+            closed = word.replace('-', '')
+            few, many, offsets = (word, closed, places) if len(places) <= len(words[closed]) else (closed, word, words[closed])
+            yield _pattern(src, offsets, few, many, f'Two spellings of one term: "{many}" ({len(words[many])} times) and')
+    # One letter applied to the same object in two fonts (D(L) and \mathcal{D}(L)).
+    plain, styled = {}, {}
+    argument = r'\s*\(\s*(\\[a-zA-Z]+(?:\{[^{}]*\})?)'
+    for m in re.finditer(r'\\math(cal|bb|scr|frak|bf|rm)\{([A-Za-z])\}' + argument, src.raw):
+        styled.setdefault((m.group(2), m.group(3)), []).append((m.start(), m.group(1)))
+    for m in re.finditer(r'(?<![\\a-zA-Z{_^])([A-Z])' + argument, src.raw):
+        if src.prose[m.start()] in (FILL, OPEN):
+            plain.setdefault((m.group(1), m.group(2)), []).append(m.start())
+    for key in sorted(set(plain) & set(styled)):
+        offsets = plain[key] if len(plain[key]) <= len(styled[key]) else [o for o, _ in styled[key]]
+        font = styled[key][0][1]
+        few = key[0] if offsets is plain[key] else f'\\math{font}{{{key[0]}}}'
+        many = f'\\math{font}{{{key[0]}}}' if offsets is plain[key] else key[0]
+        lines, shown = _places(src, offsets)
+        finding = src.finding(offsets[0], offsets[0] + len(few) + 1, 'notation', 'suggestion',
+                              f'Two notations for the same object: {few}({key[1]}…) on line(s) {shown} and {many}({key[1]}…) elsewhere.',
+                              f'Use {many} throughout.', 'variant')
+        finding['lines'] = lines
+        yield finding
+
+
+def _english_variants(src):
+    """British and American spellings in one paper, a name with and without its final s, "Theorem 2" and
+    "theorem 2"."""
     words = {}
     for m in re.finditer(r"[A-Za-z]+(?:-[A-Za-z]+)*", src.prose):
         words.setdefault(m.group().lower(), []).append(m.start())
@@ -415,12 +533,6 @@ def _variants(src):
         finding['quote'] = src.raw[offsets[0]:].split()[0] if src.raw[offsets[0]:].split() else ''
         finding['lines'] = lines
         yield finding
-    # One term hyphenated here and written as one word there.
-    for word, places in sorted(words.items()):
-        if '-' in word and word.count('-') == 1 and word.replace('-', '') in words and all(len(p) > 2 for p in word.split('-')):
-            closed = word.replace('-', '')
-            few, many, offsets = (word, closed, places) if len(places) <= len(words[closed]) else (closed, word, words[closed])
-            yield _pattern(src, offsets, few, many, f'Two spellings of one term: "{many}" ({len(words[many])} times) and')
     # A capitalised name with and without its final s ("Walk on Sphere", "Walk on Spheres").
     names = {}
     for m in re.finditer(r'\b[A-Z][a-z]+(?:[ \t]+(?:on|of|in|for|and|the))+[ \t]+[A-Z][a-z]+\b', src.prose):
@@ -430,25 +542,6 @@ def _variants(src):
             (few, offsets), (many, others) = sorted(forms.items(), key=lambda kv: len(kv[1]))
             if len(others) > len(offsets):
                 yield _pattern(src, offsets, few, many, f'Two forms of one name: "{many}" ({len(others)} times) and')
-    # One letter applied to the same object in two fonts (D(L) and \mathcal{D}(L)).
-    plain, styled = {}, {}
-    argument = r'\s*\(\s*(\\[a-zA-Z]+(?:\{[^{}]*\})?)'
-    for m in re.finditer(r'\\math(cal|bb|scr|frak|bf|rm)\{([A-Za-z])\}' + argument, src.raw):
-        styled.setdefault((m.group(2), m.group(3)), []).append((m.start(), m.group(1)))
-    for m in re.finditer(r'(?<![\\a-zA-Z{_^])([A-Z])' + argument, src.raw):
-        if src.prose[m.start()] in (FILL, OPEN):
-            plain.setdefault((m.group(1), m.group(2)), []).append(m.start())
-    for key in sorted(set(plain) & set(styled)):
-        offsets = plain[key] if len(plain[key]) <= len(styled[key]) else [o for o, _ in styled[key]]
-        font = styled[key][0][1]
-        few = key[0] if offsets is plain[key] else f'\\math{font}{{{key[0]}}}'
-        many = f'\\math{font}{{{key[0]}}}' if offsets is plain[key] else key[0]
-        lines, shown = _places(src, offsets)
-        finding = src.finding(offsets[0], offsets[0] + len(few) + 1, 'notation', 'suggestion',
-                              f'Two notations for the same object: {few}({key[1]}…) on line(s) {shown} and {many}({key[1]}…) elsewhere.',
-                              f'Use {many} throughout.', 'variant')
-        finding['lines'] = lines
-        yield finding
     # "Theorem 2" and "theorem 2".
     for word in REF_WORDS:
         upper = [m.start() for m in re.finditer(r'\b%s[~ ]+(?:\\(?:eq)?ref\b|\d)' % word, src.raw)]
@@ -457,93 +550,328 @@ def _variants(src):
             yield _pattern(src, lower, word.lower(), word, f'"{word}" is capitalised before a number {len(upper)} times, but not')
 
 
-def _spelling(src, run=None):
-    """Misspellings: dictionary misses that are one letter away from a dictionary word. Needs aspell."""
-    run = run or _aspell
-    text = re.sub(r'\\[a-zA-Z]+|[%s%s%s%s]' % (OPEN, FILL, CLOSE, ARG), lambda m: ' ' * len(m.group()), src.prose)
+# -- languages ----------------------------------------------------------------------------------------------------
+
+def detect_language(text):
+    """The language of a text from its script or its most frequent short words; None when unsure."""
+    letters = re.findall(r'[^\W\d_]', text)
+    if len(letters) < 40:
+        return None
+    if sum('\u0400' <= c <= '\u04ff' for c in letters) > len(letters) / 2:
+        return 'uk' if sum(c in 'іїєґІЇЄҐ' for c in letters) * 200 > len(letters) else 'ru'
+    if sum('\u0370' <= c <= '\u03ff' for c in letters) > len(letters) / 2:
+        return 'el'
+    words = re.findall(r'[^\W\d_]+', text.lower())
+    scores = sorted(((sum(w in stop for w in words), code) for code, stop in STOPWORDS.items()), reverse=True)
+    (best, code), (second, _) = scores[0], scores[1]
+    return code if best >= max(4, 0.06 * len(words)) and best >= 1.5 * second else None
+
+
+def declared_language(text, tex=True):
+    """The main language a source declares: polyglossia's default language, babel's main (last) option, the class
+    options babel reads; Markdown front matter's `lang`. None when it declares none the typo check knows."""
+    if not tex:
+        m = re.match(r'\ufeff?---[ \t]*\n(.*?)\n---', text, re.S)
+        lang = m and re.search(r'(?m)^\s*(?:lang|language)\s*:\s*["\']?([A-Za-z]{2,3})\b', m.group(1))
+        return lang.group(1).lower() if lang else None
+    begin = text.find('\\begin{document}')
+    head = re.sub(r'(?<!\\)%[^\n]*', '', text[:begin] if begin >= 0 else text[:20000])
+    m = re.search(r'\\set(?:default|main)language\s*(?:\[[^\]]*\])?\s*\{\s*(\w+)\s*\}', head)
+    if m and m.group(1).lower() in BABEL:
+        return BABEL[m.group(1).lower()]
+    for pattern in (r'\\usepackage\s*\[([^\]]*)\]\s*\{babel\}', r'\\documentclass\s*\[([^\]]*)\]'):
+        for m in reversed(list(re.finditer(pattern, head))):
+            options = [o.strip().lower() for o in m.group(1).split(',')]
+            main = [o.split('=', 1)[1] for o in options if o.startswith('main=')]
+            known = [BABEL[o] for o in main + options[::-1] if o in BABEL]
+            if known:
+                return known[0]
+    return None
+
+
+def languages(lines, tex=True):
+    """(main language, language of each line): what the source declares, switched by \\selectlanguage and the
+    otherlanguage environment, else what its words show; a paragraph whose words clearly show another language (an
+    abstract in English in a French thesis) is in that one. The main language is None when nothing tells it."""
+    src = _Source(lines, tex)
+    main = declared_language('\n'.join(lines), tex) or detect_language(engine_text(src))
+    out = [main] * len(lines)
+    if tex:
+        stack, current = [], main
+        token = re.compile(r'\\selectlanguage\s*\{\s*(\w+)\s*\}|\\begin\{otherlanguage\*?\}\s*\{\s*(\w+)\s*\}|\\end\{otherlanguage\*?\}')
+        changes = []
+        for m in token.finditer(src.raw):
+            if m.group(1):
+                current = BABEL.get(m.group(1).lower(), current)
+            elif m.group(2):
+                stack.append(current)
+                current = BABEL.get(m.group(2).lower(), current)
+            else:
+                current = stack.pop() if stack else main
+            changes.append((src.line(m.start()), current))
+        for line, code in changes:
+            out[line - 1:] = [code] * (len(lines) - line + 1)
+    text = engine_text(src)
+    paragraph = []
+    for n in range(1, len(lines) + 2):
+        line = text[src.starts[n - 1]:src.starts[n] - 1] if n <= len(lines) else ''
+        if line.strip():
+            paragraph.append(n)
+            continue
+        if paragraph:
+            found = detect_language(text[src.starts[paragraph[0] - 1]:src.starts[paragraph[-1]]])
+            if found and found != out[paragraph[0] - 1] and len(re.findall(r'[^\W\d_]{2,}', text[src.starts[paragraph[0] - 1]:src.starts[paragraph[-1]]])) >= 25:
+                for k in paragraph:
+                    out[k - 1] = found
+            paragraph = []
+    return main, out
+
+
+# -- paragraphs -------------------------------------------------------------------------------------------------
+
+# LaTeX and Markdown that start a new unit of text, and that end one: a line of prose after them is not the next
+# line of the same paragraph. (Source structure, not language.)
+_TEX_OPENS = re.compile(r'\s*(?:\\(?:begin|end|item|bibitem|(?:sub)*section|(?:sub)?paragraph|chapter|part|caption|title|author|date|'
+                        r'maketitle|label|noindent|par|medskip|smallskip|bigskip|bibliography|printbibliography|appendix)\b|\\\[|\$\$)')
+_TEX_CLOSES = re.compile(r'(?:\\\]|\$\$|\\end\{[^{}]*\}|\\\\(?:\[[^\]]*\])?|\\par)\s*$'
+                         r'|^\s*\\(?:(?:sub)*section|(?:sub)?paragraph|chapter|part|caption|title|author|date|maketitle|begin|end)\b')
+_MD_OPENS = re.compile(r'\s*(?:#{1,6}\s|[-*+]\s|\d+[.)]\s|>|\||```|~~~|\$\$)')
+_MD_CLOSES = re.compile(r'^\s*(?:#{1,6}\s|\||```|~~~)|\$\$\s*$|  $')
+
+
+def paragraphs(lines, tex=True):
+    """[(first line, last line)] covering every line: the lines of one paragraph of prose are one entry, any other
+    line (blank, markup alone, a line of a display, a comment) is its own. A sentence wrapped over several source lines
+    is then read whole: read line by line, an agreement across a line break was missed in most readings."""
+    src = _Source(lines, tex)
+    text = engine_text(src)
+    marks = {OPEN, FILL, CLOSE, ARG}
+    opens, closes = (_TEX_OPENS, _TEX_CLOSES) if tex else (_MD_OPENS, _MD_CLOSES)
+
+    def prose(n):  # the line holds words to read, and is not the inside of a display or of masked markup
+        masked = src.prose[src.starts[n - 1]:src.starts[n] - 1]
+        return (re.search(r'[^\W\d_]{2,}', text[src.starts[n - 1]:src.starts[n] - 1]) is not None
+                and (masked.strip()[:1] not in (FILL, CLOSE) or any(c not in marks and not c.isspace() for c in masked)))
+    out = []
+    for n in range(1, len(lines) + 1):
+        if (out and n > 1 and prose(n) and prose(n - 1) and not opens.match(lines[n - 1]) and not closes.search(lines[n - 2])
+                and src.prose[src.starts[n - 1] - 2:src.starts[n - 1] - 1] not in (FILL,)):
+            out[-1] = (out[-1][0], n)
+        else:
+            out.append((n, n))
+    return out
+
+
+# -- what a grammar engine and a dictionary read --------------------------------------------------------------------
+
+_CITED = re.compile(r'\\(?:eq|c|C|auto|page|name|v|V)?ref\*?\s*\{[^{}\n]*\}|\\[cC]refrange\s*\{[^{}\n]*\}\s*\{[^{}\n]*\}'
+                    r'|(\\cite[a-zA-Z]*\*?\s*(?:\[[^\]\n]*\]\s*)*\{[^{}\n]*\})')
+
+
+def engine_text(src):
+    """The source as a grammar engine or a dictionary reads it, character for character, so that an offset in it is
+    an offset in the source: the prose kept; a formula read as "X" (a display keeps its last punctuation); a
+    reference read as "1"; a citation, commands, braces, masked arguments and comments read as spaces."""
+    out = list(src.prose)
+
+    def spaces(a, b):
+        for i in range(a, b):
+            if out[i] != '\n':
+                out[i] = ' '
+    if src.tex:
+        for m in _CITED.finditer(src.raw):
+            if src.prose[m.start()] not in (FILL, OPEN, ARG):
+                spaces(m.start(), m.end())
+                if not m.group(1):  # "Theorem 1" reads as a sentence; a citation is left out
+                    out[m.start()] = '1'
+    ends = {a: body[-1] for a, _, body, _, _ in _display_ends(src) if body.endswith(('.', ',', ';', ':'))}
+    for m in re.finditer('%s[%s\n]*%s|%s+' % (OPEN, FILL, CLOSE, FILL), src.prose):
+        spaces(m.start(), m.end())
+        out[m.start()] = 'X'
+        if m.start() in ends and m.start() + 1 < m.end() and out[m.start() + 1] != '\n':
+            out[m.start() + 1] = ends[m.start()]
+    text = ''.join(out)
+    pattern = (r'\\[a-zA-Z@]+\*?|\\[%&$#_]|\\[^a-zA-Z\s]|[{}~' + ARG + r"]|``|''") if src.tex else '[' + ARG + ']'
+    for m in re.finditer(pattern, text):
+        g = m.group()
+        spaces(m.start(), m.end())
+        if len(g) == 2 and g[0] == '\\' and g[1] in '%&$#_':
+            out[m.start() + 1] = g[1]
+        elif g in ('``', "''"):
+            out[m.start() + (0 if g == '``' else 1)] = '"'
+        elif g == '~':
+            out[m.start()] = ' '
+    return ''.join(out)
+
+
+def engine_view(src):
+    """(text, offsets): engine_text made compact for a grammar engine, and the source offset of each of its
+    characters. The spaces that stand for markup are one space, or nothing before punctuation (a citation before a
+    comma); a display is a word of its sentence ("telles que X pour tout"), not a paragraph break, which the engine
+    read as a sentence start; a paragraph break is a blank line of the source."""
+    full, raw = engine_text(src), src.raw
+    text, offsets, i, n = [], [], 0, len(full)
+    while i < n:
+        if not full[i].isspace():
+            text.append(full[i])
+            offsets.append(i)
+            i += 1
+            continue
+        j = i
+        while j < n and full[j].isspace():
+            j += 1
+        if not text or j == n:
+            i = j
+            continue
+        paragraph = re.search(r'\n[ \t]*\n', raw[i:j]) is not None
+        if paragraph:
+            text += ['\n', '\n']
+            offsets += [i, i]
+        elif not (full[j] in ',.;:!?)' and not raw[i:j].isspace()):
+            text.append(' ')
+            offsets.append(i)
+        i = j
+    return ''.join(text), offsets
+
+
+def glued(src, offset, length):
+    """True when a word touches LaTeX markup (Cl\\'ement read as "Cl" and "ement"): not a word of the text."""
+    raw = src.raw
+    before, after = raw[max(0, offset - 3):offset], raw[offset + length:offset + length + 1]
+    return (after == '\\' or re.search(r'\\[^a-zA-Z\s]\{?$', before) is not None
+            or re.search(r'\\[a-zA-Z]\{$', before) is not None or before.endswith('}') and re.search(r'\\[^\s]\{?[a-zA-Z]?\}$', raw[max(0, offset - 6):offset]) is not None)
+
+
+def words(src, text=None):
+    """{word: [offsets]} of the words of the prose (letters, with an inner apostrophe), markup and formulas left out."""
+    text = text or engine_text(src)
     found = {}
-    for m in re.finditer(r"[A-Za-z\u00c0-\u00ff]{4,}", text):
-        if m.group().isascii():  # a word with an accent is a name or another language
+    for m in re.finditer(r"[^\W\d_]+(?:['’][^\W\d_]+)*", text):
+        if len(m.group()) >= 3 and not glued(src, m.start(), len(m.group())):
             found.setdefault(m.group(), []).append(m.start())
-    counts = {}
-    for word, places in found.items():
-        counts[word.lower()] = counts.get(word.lower(), 0) + len(places)
-    glued = lambda o, w: text[o - 1:o] in ("'", '"', '^', '`', '~', '}', '{') or text[o + len(w):o + len(w) + 1] in ("'", '{', '`')
-    candidates = [w for w in found if w.lower() not in MATH_WORDS and not w.isupper()
-                  and not any(glued(o, w) for o in found[w])]  # "Cl\'ement" is not the word "ment"
-    try:
-        suggestions = run(candidates)
-        # "subleading", "nonconvex": a prefix on a dictionary word is the authors' term, not a misspelling.
-        stems = {w: w[len(m.group()):] for w in suggestions if (m := PREFIXES.match(w.lower())) and len(w) - len(m.group()) >= 4}
-        stems.update({w: w[:-1] for w in suggestions if w.endswith('s') and len(w) > 4})  # "normals": a plural
-        unknown_stems = run(sorted(set(stems.values()))) if stems else {}
-    except (OSError, subprocess.SubprocessError):
-        return
-    suggestions = {w: g for w, g in suggestions.items() if w not in stems or stems[w] in unknown_stems}
-    for word, guesses in sorted(suggestions.items()):
-        offsets = found[word]
-        before = [src.prose[:o].rstrip(' \t') for o in offsets]
-        sentence_start = all(not b.strip() or b.endswith('\n\n') or b.rstrip()[-1] in '.!?:}' + CLOSE + ARG for b in before)
-        if word[0].isupper() and not sentence_start:
-            continue  # a name
-        fix = next((g for g in guesses if ' ' not in g and '-' not in g and "'" not in g
-                    and (g[0].islower() or word[0].isupper())  # not a proper name for a common word
-                    and _distance_one(g.lower(), word.lower())), None)
-        if not fix or (counts[word.lower()] > 2 and counts.get(fix.lower(), 0) <= counts[word.lower()]):
-            continue  # a technical term, or the authors' own consistent word
-        fix = fix.capitalize() if word[0].isupper() else fix
-        finding = src.finding(offsets[0], offsets[0] + len(word), 'typo', 'typo', f'"{word}" is not in the dictionary.', fix, 'spelling')
-        if len(offsets) > 1:
-            finding['lines'] = sorted({src.line(o) for o in offsets})
-        yield finding
+    return found
 
 
-def _aspell(words):
-    """{word: suggestions} for the words aspell does not know; {} when aspell is not installed."""
-    binary = shutil.which('aspell')
-    if not binary or not words:
-        return {}
-    out = None
-    for language in ('en_US', 'en_GB'):  # a word is unknown only when both dictionaries miss it
-        done = subprocess.run([binary, '-a', '--lang=' + language, '--sug-mode=fast'], input='\n'.join('^' + w for w in words),
-                              capture_output=True, text=True, timeout=60)
-        if done.returncode or not done.stdout.startswith('@'):
-            continue  # this dictionary is not installed
-        unknown = {}
-        for line in done.stdout.splitlines():
-            if line.startswith('&'):
-                head, _, tail = line.partition(':')
-                unknown[head.split()[1]] = [g.strip() for g in tail.split(',')]
-            elif line.startswith('#'):
-                unknown[line.split()[1]] = []
-        out = unknown if out is None else {w: g for w, g in out.items() if w in unknown}
-    return out or {}
+def keep_list(text):
+    """(words, notes) of the "Typo check: words to keep" setting: a line of words separated by spaces or commas
+    lists words accepted as written; a sentence (it ends with a period, or has a colon, quotes or parentheses) is a
+    note the typo check's models follow ('Keep "well-posedness" with its hyphen.')."""
+    keep, notes = set(), []
+    for line in (text if text is not None else DEFAULT_WORDS).splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if re.search(r'[.!?]$|[:"“”«»()]', line):
+            notes.append(line)
+        else:
+            keep.update(w.lower() for w in re.split(r'[\s,;]+', line) if w)
+    return keep, notes
 
 
-def looks_english(text):
-    words = re.findall(r'[a-zà-ÿ]+', text.lower())
-    english = sum(w in {'the', 'of', 'and', 'is', 'that', 'we', 'for', 'with', 'this', 'are'} for w in words)
-    french = sum(w in {'le', 'la', 'les', 'des', 'est', 'et', 'une', 'que', 'dans', 'pour', 'nous'} for w in words)
-    return english > 2 * french
+# Dictionaries of the system's hunspell or aspell for each language, tried in this order; a word is unknown only when
+# every variant of its language misses it (British and American English, European and Brazilian Portuguese).
+DICTIONARIES = {'en': ('en_US', 'en_GB'), 'fr': ('fr_FR', 'fr'), 'de': ('de_DE', 'de_AT', 'de_CH'), 'es': ('es_ES', 'es'),
+                'it': ('it_IT', 'it'), 'pt': ('pt_PT', 'pt_BR'), 'nl': ('nl_NL', 'nl'), 'pl': ('pl_PL', 'pl'),
+                'ru': ('ru_RU', 'ru'), 'uk': ('uk_UA', 'uk'), 'ca': ('ca_ES', 'ca'), 'sv': ('sv_SE', 'sv'),
+                'da': ('da_DK', 'da'), 'ro': ('ro_RO', 'ro'), 'el': ('el_GR', 'el')}
+HUNSPELL_DIRS = ('/usr/share/hunspell', '/usr/share/myspell', '/usr/share/myspell/dicts', '/usr/local/share/hunspell',
+                 '/opt/homebrew/share/hunspell', '/Library/Spelling')
 
 
-def lint(lines, *, tex=True, preamble='', complete=True, spelling=True):
+def _ispell_variants(language):
+    """[(command, name)] of the installed spellers for a language: one per variant, hunspell before aspell."""
+    from pathlib import Path
+    out = []
+    hunspell, aspell = shutil.which('hunspell'), shutil.which('aspell')
+    aspell_dicts = set()
+    if aspell:
+        try:
+            aspell_dicts = set(subprocess.run([aspell, 'dicts'], capture_output=True, text=True, timeout=20).stdout.split())
+        except (OSError, subprocess.SubprocessError):
+            pass
+    for variant in DICTIONARIES.get(language, ()):
+        if hunspell and any((Path(d) / (variant + '.dic')).is_file() for d in HUNSPELL_DIRS):
+            out.append(([hunspell, '-a', '-i', 'utf-8', '-d', variant], variant))
+        elif aspell and variant in aspell_dicts:
+            out.append(([aspell, '-a', '--encoding=utf-8', '--lang=' + variant, '--sug-mode=fast'], variant))
+    if language == 'en' or not out:
+        return out
+    return out[:1]  # one dictionary of a language other than English: its variants are mostly the same words
+
+
+def speller(language):
+    """The installed speller of a language as a function {word: suggestions} of a list of words (the words it does
+    not know), or None when the system has no dictionary for it."""
+    variants = _ispell_variants(language)
+    if not variants:
+        return None
+
+    def check(found):
+        out = None
+        for command, _ in variants:
+            done = subprocess.run(command, input='\n'.join('^' + w for w in found), capture_output=True, text=True, timeout=120)
+            if done.returncode or not done.stdout.startswith('@'):
+                continue
+            unknown = {}
+            for line in done.stdout.splitlines():
+                if line.startswith('&'):
+                    head, _, tail = line.partition(':')
+                    unknown[head.split()[1]] = [g.strip() for g in tail.split(',') if g.strip()]
+                elif line.startswith('#'):
+                    unknown[line.split()[1]] = []
+            out = unknown if out is None else {w: g for w, g in out.items() if w in unknown}
+        return out or {}
+    check.name = ' and '.join(name for _, name in variants)
+    return check
+
+
+def unknown_words(src, line_languages, keep, check_for, only=None):
+    """The words no dictionary of their language knows, for the word check: ({(language, word lowercased): {'word',
+    'language', 'places' (offsets), 'suggestions'}}, languages with no dictionary). check_for(language) gives the
+    speller of a language or None; `only`: the languages to check. A word the user keeps, an all-capital
+    abbreviation and a word glued to markup are not candidates."""
+    by_language = {}
+    for word, offsets in words(src).items():
+        if word.lower() in keep or (word.isupper() and len(word) > 1):
+            continue
+        for o in offsets:
+            code = line_languages[src.line(o) - 1]
+            if only is None or code in only:
+                by_language.setdefault(code, {}).setdefault(word, []).append(o)
+    out, missing = {}, set()
+    for code, found in by_language.items():
+        check = check_for(code) if code else None
+        if check is None:
+            missing.add(code)
+            continue
+        for word, suggestions in check(sorted(found)).items():
+            if word in found:
+                entry = out.setdefault((code, word.lower()), {'word': word, 'language': code, 'places': [], 'suggestions': suggestions})
+                entry['places'] += found[word]
+    return out, missing
+
+
+def lint(lines, *, tex=True, preamble='', complete=True, line_languages=None, group=True):
     """Model-free typo findings for the numbered lines of one source, in the order of the text.
 
-    tex: the lines are LaTeX source (else plain text or Markdown: only the rules on words apply). preamble: more
-    source in which theorem environments may be declared. complete: every \\label of the paper is in these lines
-    (else undefined references are not reported)."""
+    tex: the lines are LaTeX source (else Markdown or plain text: the rules on words and the variants apply).
+    preamble: more source in which theorem environments may be declared. complete: every \\label of the paper is in
+    these lines (else undefined references are not reported). line_languages: the language of each line (from
+    `languages`); the rules on words run on the lines of their language. group: the same slip found many times is one
+    finding with its places (False: one finding per place, for a caller that judges each place)."""
     src = _Source(lines, tex)
-    if not looks_english(src.prose):
-        return []
-    findings = list(_phrases(src)) + list(_articles(src)) + list(_doubled(src)) + list(_spacing(src))
+    if line_languages is None:
+        line_languages = languages(lines, tex)[1]
+    in_language = lambda code, found: [f for f in found if line_languages[f['start_line'] - 1] == code]
+    findings = []
+    if 'en' in line_languages:  # the rules on words are English: they run on the lines in English, and on no other
+        findings += in_language('en', list(_phrases(src)) + list(_articles(src)) + list(_doubled(src)) + list(_spacing(src))
+                                + (list(_english_variants(src)) if tex else []))
     if tex:
         kinds = label_kinds(src.raw, preamble)
         complete = complete and not re.search(r'\\(?:input|include|subfile)\b', src.prose)
-        findings += list(_displays(src)) + list(_paragraph_ends(src)) + list(_cref_articles(src, kinds))
+        findings += list(_displays(src)) + list(_paragraph_ends(src)) + in_language('en', list(_cref_articles(src, kinds)))
         findings += list(_labels(src, kinds, complete)) + list(_variants(src))
-    if spelling and (tex or '\f' not in src.raw):
-        findings += list(_spelling(src))
     seen, out, groups = set(), [], {}
     for finding in sorted(findings, key=lambda f: (f['start_line'], f['rule'])):
         key = (finding['start_line'], finding['rule'], finding['quote'])
@@ -551,7 +879,7 @@ def lint(lines, *, tex=True, preamble='', complete=True, spelling=True):
             seen.add(key)
             out.append(finding)
             groups.setdefault((finding['rule'], finding['comment']), []).append(finding)
-    for same in groups.values():
+    for same in groups.values() if group else ():
         if len(same) >= REPEATS and 'lines' not in same[0]:  # the same slip many times is one remark with its places
             same[0]['lines'] = [f['start_line'] for f in same]
             same[0]['comment'] += f' {len(same)} times: lines {", ".join(str(f["start_line"]) for f in same)}.'

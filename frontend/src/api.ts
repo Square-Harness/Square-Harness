@@ -91,6 +91,8 @@ export type MemoryOverview = { enabled: boolean; projects_off: string[]; user: M
 export type Personalization = {
   instructions: string
   macros: string
+  /** The typo check's words to keep: words accepted as written, and notes (sentences) its models follow. */
+  typo_words: string
   revision: string
 }
 

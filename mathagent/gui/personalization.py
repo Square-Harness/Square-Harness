@@ -17,10 +17,12 @@ import uuid
 from .. import memory
 from ..ledger import _atomic_write, _directory, _read
 from ..style import _group, strip_comments
+from ..typolint import DEFAULT_WORDS
 
 
 _FILE = 'personalization.json'
 _TEXT_LIMIT = 4000
+WORDS_LIMIT = 20000  # "Typo check: words to keep": the default list alone is about 2,000 characters
 _DEFINE = re.compile(r'\\(newcommand|renewcommand|providecommand)\*?\s*\{\s*\\([A-Za-z]+)\s*\}\s*(\[\s*[0-9]\s*\])?\s*')
 
 
@@ -48,11 +50,12 @@ def definitions(macros):
     return parsed
 
 
-def _validate(instructions, macros):
-    for name, value in [('Instructions', instructions), ('LaTeX macros', macros)]:
-        if (not isinstance(value, str) or len(value) > _TEXT_LIMIT or '\x00' in value
+def _validate(instructions, macros, typo_words):
+    for name, value, limit in [('Instructions', instructions, _TEXT_LIMIT), ('LaTeX macros', macros, _TEXT_LIMIT),
+                               ('Typo check words', typo_words, WORDS_LIMIT)]:
+        if (not isinstance(value, str) or len(value) > limit or '\x00' in value
                 or any('\ud800' <= char <= '\udfff' for char in value)):
-            raise ValueError(f'{name} must be text of at most {_TEXT_LIMIT} characters.')
+            raise ValueError(f'{name} must be text of at most {limit} characters.')
     definitions(macros)
 
 
@@ -69,11 +72,17 @@ def _locked(base):
 
 def _value(base):
     path = base / _FILE
-    return json.loads(_read(path, limit=64000)) if path.exists() or path.is_symlink() else None
+    return json.loads(_read(path, limit=128000)) if path.exists() or path.is_symlink() else None
 
 
 def load(root, *, migrate=True):
-    """`migrate`: False under the lock (save), where the copy is read as load would make it, without writing."""
+    """`migrate`: False under the lock (save), where the copy is read as load would make it, without writing.
+    typo_words (the typo check's words to keep) is its default list until the user changes it."""
+    value = _load(root, migrate)
+    return {**value, 'typo_words': value['typo_words'] if isinstance(value.get('typo_words'), str) else DEFAULT_WORDS}
+
+
+def _load(root, migrate):
     base = Path(root) / '.mathagent'
     if base.exists() or base.is_symlink():
         _directory(base)
@@ -97,14 +106,17 @@ def load(root, *, migrate=True):
     return {'instructions': '', 'macros': '', 'revision': ''}
 
 
-def save(root, *, instructions, macros, revision):
-    _validate(instructions, macros)
+def save(root, *, instructions, macros, revision, typo_words=None):
+    """Save the settings if `revision` is still the saved one; typo_words None keeps the saved list."""
     base = Path(root) / '.mathagent'
     with _locked(base):
         previous = load(root, migrate=False)
+        if typo_words is None:
+            typo_words = previous['typo_words']
+        _validate(instructions, macros, typo_words)
         if previous['revision'] != revision:
             raise StalePersonalization('Personalization changed in another session. Reopen settings to load the saved version.')
-        value = {'instructions': instructions, 'macros': macros, 'revision': uuid.uuid4().hex}
+        value = {'instructions': instructions, 'macros': macros, 'typo_words': typo_words, 'revision': uuid.uuid4().hex}
         memory.write_instructions(root, instructions)
         # `file`: this build wrote the instructions file too (load).
         _atomic_write(base / _FILE, json.dumps({**value, 'file': True}, ensure_ascii=False).encode())

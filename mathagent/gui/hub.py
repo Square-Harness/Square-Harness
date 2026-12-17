@@ -2885,6 +2885,8 @@ class Hub:
             agent, _ = self._engine(task, mode=kind, source_request=goal)
             if variant == 'review':
                 agent.personal_context = personalization.context(personalization.load(self.base))
+            if variant == 'typos':
+                agent.typo_words = personalization.load(self.base)['typo_words']
             images.bind(agent, image_refs)
             self._ensure_model(agent)
             if kind == 'literature':  # a literature review written from verified records
@@ -4353,6 +4355,7 @@ class Hub:
             main.project_snapshot = project_snapshot
             main.unavailable_source_files = unavailable_sources
             main.personal_context = personal_context
+            main.typo_words = personalization.load(self.base)['typo_words']  # read by a typo check it starts
             main.proof_offer_open = proof_offer_open
             # What routing must know to leave a message about that work to the Assistant (first steps only).
             main.current_work = None if resume else self._routing_work(fresh)

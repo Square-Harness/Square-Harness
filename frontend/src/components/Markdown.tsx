@@ -25,6 +25,7 @@ import { citationChat, citationTarget, openViewer, useRoute, viewerHref } from '
 import { CopyButton, useLoad } from './common'
 import { CreateFile } from './BlockFile'
 import { FileIcon } from './Icons'
+import { rehypeTickTables, TickAllCell, TickCell, TickProvider } from './TickTables'
 import { highlight, languageOfFence, MAX_COLOURED, type Language } from '../highlight'
 import type { Element } from 'hast'
 import './CodeEditor.css'
@@ -205,11 +206,13 @@ type Props = {
   fromEnd?: boolean
   /** Typeset and keep one section of the text (or the whole of a short one, 0) without drawing anything: Warmup. */
   only?: number
+  /** A typo check's report in a conversation: its tables get tickboxes, and the ticked corrections are sent with this. */
+  onSendTicked?: (text: string) => Promise<void>
 }
 
 const FIRST_CHARS = 1200
 
-export const Markdown = memo(function Markdown({ children, className, onCite, flagged, inline, mathProse, papers, quiet, live, only, fromEnd, prepared, tasks }: Props) {
+export const Markdown = memo(function Markdown({ children, className, onCite, flagged, inline, mathProse, papers, quiet, live, only, fromEnd, prepared, tasks, onSendTicked }: Props) {
   const macros = useContext(MathMacros)
   const katex = useMemo(() => ({ ...KATEX, macros: { ...macros }, ...(quiet ? { errorColor: 'currentColor' } : {}) }), [macros, quiet])
   const components = useMemo<Components>(() => ({
@@ -252,6 +255,15 @@ export const Markdown = memo(function Markdown({ children, className, onCite, fl
     // Compact previews keep heading text and inline math without heading size.
     ...(inline ? { p: inlineText, h1: inlineText, h2: inlineText, h3: inlineText,
       h4: inlineText, h5: inlineText, h6: inlineText } : {}),
+    // The box column of a typo check's tables (TickTables.tsx): tickboxes in a conversation, left out elsewhere.
+    td: ({ node: _node, ...props }) => {
+      const fields = props as Record<string, unknown>
+      return fields['data-tick'] !== undefined ? <TickCell id={String(fields['data-tick'])} row={String(fields['data-tick-row'])} /> : <td {...props} />
+    },
+    th: ({ node: _node, ...props }) => {
+      const fields = props as Record<string, unknown>
+      return fields['data-tick-all'] !== undefined ? <TickAllCell rows={String(fields['data-tick-all'])} /> : <th {...props} />
+    },
     cite: (props) => {
       const fields = props as Record<string, unknown>
       const ref = String(fields['data-cite'] || '')
@@ -303,7 +315,7 @@ export const Markdown = memo(function Markdown({ children, className, onCite, fl
   const tree = useMemo(() => {
     const make = (text: string) => ReactMarkdown({
       remarkPlugins: plugins, components, urlTransform: safeUrl, children: text,
-      rehypePlugins: [rehypeNumericColumns, [rehypeUnknownMacros, katex], [rehypeKatex, katex]],
+      rehypePlugins: [rehypeNumericColumns, rehypeTickTables, [rehypeUnknownMacros, katex], [rehypeKatex, katex]],
     })
     if (whole) return only === undefined ? make(source) : null
     const key = (text: string, cont = false) => [inline ? 'i' : 'b', quiet ? 'q' : '', cont ? 'c' : '', macrosKey(macros), text].join('\u0000')
@@ -349,7 +361,7 @@ export const Markdown = memo(function Markdown({ children, className, onCite, fl
   if (only !== undefined) return null
   return (
     <Wrapper ref={box as RefObject<HTMLDivElement & HTMLSpanElement>} className={(inline ? 'prose-inline' : 'prose') + (className ? ' ' + className : '')}>
-      {tree}
+      {inline ? tree : <TickProvider source={source} onSend={onSendTicked}>{tree}</TickProvider>}
     </Wrapper>
   )
 })
