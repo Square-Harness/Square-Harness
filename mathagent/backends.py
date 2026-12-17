@@ -7,6 +7,8 @@ import hashlib
 import json
 import math
 import os
+import socket
+import threading
 import time
 from http.client import HTTPException
 from urllib.parse import urlsplit
@@ -108,32 +110,31 @@ class StreamDeadline(AgentError):
     """The logical request's time allowance elapsed, including any previous attempts."""
 
 
-def _read_timeout(response, seconds):
+def abort_response(response):
+    """Wake a blocking read without acquiring the buffered reader's lock."""
     sock = getattr(getattr(getattr(response, 'fp', None), 'raw', None), '_sock', None)
     if sock is not None:
         try:
-            sock.settimeout(seconds)
-        except OSError:
+            sock.shutdown(socket.SHUT_RDWR)
+        except (OSError, ValueError):
             pass
 
 
-def _unstalled(lines, response, seconds, output):
-    """Only model deltas renew the deadline. The socket timeout covers fully silent reads too."""
+def _unstalled(lines, seconds, output):
+    """A watchdog shutdown may surface as an EOF, a partial line or a socket error."""
     lines = iter(lines)
-    while True:
-        deadline = output['idle_deadline']
-        if deadline is not None:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            _read_timeout(response, remaining)
+    while time.monotonic() < output['idle_deadline']:
         try:
             raw = next(lines)
         except StopIteration:
-            return
-        except TimeoutError:
-            if deadline is None:
+            if time.monotonic() < output['idle_deadline']:
+                return
+            break
+        except (OSError, HTTPException):
+            if time.monotonic() < output['idle_deadline']:
                 raise
+            break
+        if time.monotonic() >= output['idle_deadline']:
             break
         yield raw
     if time.monotonic() >= output.get('stream_deadline', math.inf):
@@ -143,6 +144,32 @@ def _unstalled(lines, response, seconds, output):
     span = f'{round(seconds / 60)} minutes' if seconds >= 120 else f'{round(seconds)} seconds'
     raise StalledStream(f'The model stopped sending output for {span} in the middle of its answer, '
                         'so the call was ended. Resume to try again.')
+
+
+def _text_deltas(delta):
+    reasoning = delta.get('reasoning')
+    if reasoning is None or reasoning == '':
+        reasoning = delta.get('reasoning_content')
+    return (('content', delta.get('content')), ('thinking', reasoning))
+
+
+def _has_output(delta, calls):
+    """Only fields consumed by the parser advance the clock, including the first tool ID."""
+    if not isinstance(delta, dict):
+        return False
+    if any(value for _, value in _text_deltas(delta)):
+        return True
+    parts = delta.get('tool_calls')
+    if isinstance(parts, list):
+        for part in parts:
+            if not isinstance(part, dict):
+                continue
+            function = part.get('function')
+            if isinstance(function, dict) and (function.get('name') or function.get('arguments')):
+                return True
+            if part.get('id') and not calls.get(part.get('index'), {}).get('id'):
+                return True
+    return False
 
 
 class MeasuredStreamCancellation(KeyboardInterrupt):
@@ -392,10 +419,20 @@ class OpenAICompatible:
     def _first_model_output(self):
         """Transport hook for an observer monitoring a silent, accepted stream."""
 
-    def _watch_idle(self, output):
-        """Let an existing socket monitor enforce inactivity even inside an unfinished SSE line."""
+    def _watch_idle(self, response, output):
+        """Terminal clients have no GUI monitor. A socket timeout alone resets on every byte."""
+        finished = threading.Event()
 
-    def _generation_observer(self, data):
+        def monitor():
+            while not finished.wait(0.05):
+                if time.monotonic() >= output['idle_deadline']:
+                    abort_response(response)
+                    return
+
+        threading.Thread(target=monitor, daemon=True, name='mathagent-stream-idle').start()
+        return finished
+
+    def _generation_observer(self, data, trace):
         """A per-response metadata observer, when the service identifies its upstream."""
         return None
 
@@ -403,10 +440,11 @@ class OpenAICompatible:
         return time.monotonic() + self.timeout
 
     def _stream(self, data, output_char_limit=None, start_seconds=None, *, before_send=None, on_usage=None,
-                idle_seconds=None):
+                idle_seconds=None, trace=None):
         calls, finish, usage = {}, None, None
         accepted, output_started, final_usage = False, False, None
         observe, receipt, observed_provider = None, None, None
+        watcher = None
         progress = {'content_chars': 0, 'thinking_chars': 0, 'tool_chars': 0}
         detectors = {}
         if self.detect_repetition:
@@ -417,21 +455,20 @@ class OpenAICompatible:
         deadline = self._stream_deadline()
         # The hosted tester ledger checks each HTTP send and charges each accepted response exactly once.
         request_options = {'before_send': before_send} if before_send is not None else {}
+        if trace is not None:
+            request_options['trace'] = trace
         try:
             with self.request('/chat/completions', data, **request_options) as response:
                 accepted = True
-                observe = self._generation_observer(data)
-                output = {'started': False, 'idle_deadline': None}
-                if idle_seconds is not None:
-                    output['stream_deadline'] = deadline
-                    output['idle_deadline'] = min(deadline, time.monotonic() + (start_seconds or idle_seconds))
-                    self._watch_idle(output)
-                    lines = response
-                else:
-                    idle_seconds = self.stall_seconds
-                    lines = response if start_seconds is None else _started(response, start_seconds, output)
+                observe = self._generation_observer(data, trace)
+                output = {'started': False, 'stream_deadline': deadline}
+                idle_seconds = self.stall_seconds if idle_seconds is None else idle_seconds
                 if idle_seconds:
-                    lines = _unstalled(lines, response, idle_seconds, output)
+                    output['idle_deadline'] = min(deadline, time.monotonic() + (start_seconds or idle_seconds))
+                    watcher = self._watch_idle(response, output)
+                    lines = _unstalled(response, idle_seconds, output)
+                else:
+                    lines = response if start_seconds is None else _started(response, start_seconds, output)
                 for raw in self._sse(lines, deadline):
                     if raw.strip() == '[DONE]':
                         if finish is None or usage is None or (getattr(self, 'require_terminal_usage', False) and final_usage is None):
@@ -486,11 +523,12 @@ class OpenAICompatible:
                     # co-located deltas before an error in that same frame.
                     for choice in chunk.get('choices') or []:
                         delta = choice.get('delta') if isinstance(choice, dict) else None
-                        if isinstance(delta, dict) and any(delta.get(field) for field in
-                                ('content', 'reasoning', 'reasoning_content', 'tool_calls', 'function_call')):
+                        if _has_output(delta, calls):
+                            now = time.monotonic()
+                            if trace is not None:
+                                trace.advance(now)
                             if idle_seconds:
-                                output['idle_deadline'] = min(output.get('stream_deadline', math.inf),
-                                                              time.monotonic() + idle_seconds)
+                                output['idle_deadline'] = min(deadline, now + idle_seconds)
                             if not output_started:
                                 output_started = output['started'] = True
                                 self._first_model_output()
@@ -503,6 +541,11 @@ class OpenAICompatible:
                                 raise ProviderStreamError(chunk['error'])
                             raise AgentError('Missing or invalid token usage in model stream')
                         reported = {'eval_count': current['completion_tokens'], 'prompt_eval_count': current['prompt_tokens']}
+                        details = current.get('completion_tokens_details')
+                        if trace is not None and isinstance(details, dict):
+                            reasoning = details.get('reasoning_tokens')
+                            if type(reasoning) is int and 0 <= reasoning <= reported['eval_count']:
+                                trace.info['reasoning_tokens'] = reasoning
                         cost = current.get('cost')
                         if type(cost) in (int, float) and math.isfinite(cost) and cost >= 0:
                             reported['cost_usd'] = cost
@@ -519,6 +562,8 @@ class OpenAICompatible:
                         # count cannot settle a later failure.
                         choice = choices[0] if choices and isinstance(choices[0], dict) else {}
                         terminal_choice = choice.get('index', 0) == 0 and choice.get('finish_reason') in ('stop', 'length', 'tool_calls', 'error')
+                        if terminal_choice and trace is not None:
+                            trace.finish = choice['finish_reason']
                         if reported and (chunk.get('choices') == [] or terminal_choice):
                             final_usage = reported
                         raise ProviderStreamError(chunk['error'])
@@ -538,8 +583,7 @@ class OpenAICompatible:
                             final_usage = None
                             raise AgentError('Model output received after finish reason')
                         message = {}
-                        for target, value in [('content', delta.get('content')),
-                                              ('thinking', delta.get('reasoning') if delta.get('reasoning') is not None else delta.get('reasoning_content'))]:
+                        for target, value in _text_deltas(delta):
                             if value is not None and not isinstance(value, str):
                                 raise AgentError('Non-text content in model stream')
                             if value:
@@ -586,6 +630,8 @@ class OpenAICompatible:
                                 raise ToolStreamError('Streamed tool batch exceeds 4 MiB')
                         reason = choice.get('finish_reason')
                         if reason is not None:
+                            if trace is not None and reason in ('stop', 'length', 'tool_calls', 'error'):
+                                trace.finish = reason
                             if reason == 'error':
                                 if reported:
                                     final_usage = reported
@@ -631,6 +677,8 @@ class OpenAICompatible:
             category = 'interrupted' if isinstance(exc, (OSError, HTTPException)) else 'protocol'
             raise self._stream_failure(error, category, progress, final_usage, output_started) from None
         finally:
+            if watcher is not None:
+                watcher.set()
             if accepted and on_usage is not None:
                 # Includes early close, local guards, model errors and cancellation before a usage trailer.
                 on_usage(final_usage, progress)

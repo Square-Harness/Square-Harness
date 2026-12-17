@@ -383,10 +383,14 @@ The OpenRouter GUI offers a curated model menu. Each request uses the selected
 model’s endpoint allowlist, standard service tier, ZDR requirement and price caps.
 A key with model restrictions must permit the models you intend to use.
 The default model is `deepseek/deepseek-v4.1-flash-1214`. Keep access to
-`deepseek/deepseek-v4.1-flash-1017` for paused jobs. Leave
-`SH_OPENROUTER_PROVIDERS` unset for automatic selection or set it to a
-comma-separated provider order for DeepSeek. The privacy and price filters
-still apply.
+`deepseek/deepseek-v4.1-flash-1017` and `mistralai/mistral-large-4-0` for paused
+jobs that use them. The current Mistral choice uses `mistralai/mistral-5-flash`.
+Leave `SH_OPENROUTER_PROVIDERS` unset for automatic selection. New DeepSeek
+1214 work uses Relace FP4, Inferact vLLM and Cohere FP8. To restrict DeepSeek
+to a particular set of providers, set a comma-separated provider order.
+Recovery can change the order within that set. The privacy and price filters
+still apply. A paused Proof with a different policy may require restoring
+the original configuration to resume.
 Existing launch commands can omit `--gui-concurrency` and
 `--gui-model-concurrency`. The GUI uses ten job slots and 200 model-request
 slots even when an older service passes these flags.

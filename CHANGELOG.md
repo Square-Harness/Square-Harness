@@ -37,6 +37,16 @@
   itself in the same call as the text. A drawing that could not be made, or that does not compile, shows as a
   framed box with its name. The slides and the poster load the TikZ libraries their drawings may use (a library
   loaded inside one frame was lost to the next frame).
+- Hosted streams stop on sustained short cycles of text or symbols. Empty
+  tool fragments and unfinished stream lines no longer prolong a stalled call.
+  When an interrupted private step can be retried, OpenRouter prefers another
+  eligible provider. New DeepSeek 1214 requests use Relace, Inferact and Cohere
+  by default.
+- Hosted diagnostics distinguish stalls, repeated output and cancellations.
+  Feedback identifies the models recorded in the shared conversation trace
+  and distinguishes running work from earlier turns.
+- Mistral 5 Flash replaces Mistral Large 4 in the OpenRouter menu. Choose Low,
+  High or Max reasoning. Saved work started with Large 4 keeps that model.
 - A mathematical note is written by Write-up even when it only states and explains a result ("a short note on the
   main theorem of this paper", "turn these slides into a written note"). Such requests were often given to
   Document, which writes general texts.

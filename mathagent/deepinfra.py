@@ -17,7 +17,9 @@ import ipaddress
 import json
 import os
 import random
+import secrets
 import stat
+import sys
 import threading
 import time
 from contextlib import contextmanager, nullcontext
@@ -32,8 +34,8 @@ from urllib.request import Request
 
 from . import images
 from .agent import AgentError, ModelNotDispatched
-from .backends import (MeasuredStreamCancellation, OpenAICompatible, ProviderStreamError, SilentStreamStart,
-                       StalledStream, StreamDeadline, ToolStreamError)
+from .backends import (MeasuredStreamCancellation, OpenAICompatible, ProviderStreamError, RepetitionLoop,
+                       SilentStreamStart, StalledStream, StreamDeadline, ToolStreamError)
 from .model_limits import HOSTED_DS4, MODEL_OUTPUT_TOKENS
 
 
@@ -79,6 +81,7 @@ class DeepInfraGenerationError(AgentError):
         self.confirmed_terminal = confirmed_terminal
         self.output_started = output_started
         self.retry_spent = retry_spent
+        self.provider = self.attempt_id = self.stop_reason = None
 
     @property
     def retry_before_output(self):
@@ -100,17 +103,78 @@ class _GenerationWindow:
     retries: int = 0
     replays: int = 0
     replacement: bool = False  # a caller that replaces the whole call itself (litreview): refusals are not retried here
+    failed_providers: tuple[str, ...] = ()
+    retry_of: str | None = None
+    retry_reason: str | None = None
 
     def spend(self, replay=False):
         self.retries += 1
         self.replays += bool(replay)
         self.retry_spent = self.retry_spent or self.retries >= RETRIES
 
+    def failed(self, attempt_id, reason, provider):
+        self.retry_of, self.retry_reason = attempt_id, reason
+        if provider:
+            self.failed_providers += (provider,)
+
 
 _generation_window = ContextVar('deepinfra_generation_window', default=None)
 # Who hears about refusals while a call waits (the owner's emit), and how long a call waits for a busy provider.
 _refusal_notice = ContextVar('deepinfra_refusal_notice', default=None)
 _busy_patience = ContextVar('deepinfra_busy_patience', default=None)
+
+
+def deferred_providers(payload):
+    """Rank only providers that failed during this logical call. Never add a destination."""
+    window = _generation_window.get()
+    providers = (payload.get('_sh_repeated_provider'),) + (window.failed_providers if window else ())
+    return {name: rank for rank, name in enumerate(providers, 1) if isinstance(name, str) and name}
+
+
+class _GenerationTrace:
+    """One hosted attempt. Keep counters and validated identifiers, never request or response text."""
+
+    def __init__(self, service, request, payload):
+        window = _generation_window.get()
+        self.attempt_id = secrets.token_hex(8)
+        self.generation_id = self.provider = self.finish = None
+        self.started = time.monotonic()
+        self.sent = self.first = self.last = None
+        self.max_gap = 0
+        self.info = dict(service=service, model=request['model'], attempt=self.attempt_id,
+                         effort=request.get('reasoning_effort') or request.get('reasoning', {}).get('effort'),
+                         retry_of=window.retry_of if window else None,
+                         retry_reason=(window.retry_reason if window else None) or
+                         ('repetition' if payload.get('_sh_repeated_provider') else None))
+        route = request.get('provider', {})
+        self.info['deferred'] = [name for name in deferred_providers(payload)
+                                 if any(slug.partition('/')[0] == name for slug in route.get('only', ()))]
+
+    def dispatch(self):
+        self.sent = time.monotonic()
+        self.info['sends'] = self.info.get('sends', 0) + 1
+
+    def advance(self, now):
+        if self.first is None:
+            self.first = now
+        else:
+            self.max_gap = max(self.max_gap, now - self.last)
+        self.last = now
+
+    def report(self, reason):
+        if self.sent is None:
+            return
+        now = time.monotonic()
+        try:
+            self.info.update(id=self.generation_id, provider=self.provider, finish=self.finish, outcome=reason,
+                             elapsed_s=round(now - self.started, 3), before_send_s=round(self.sent - self.started, 3),
+                             first_output_s=round(self.first - self.sent, 3) if self.first is not None else None,
+                             max_gap_s=round(max(self.max_gap, now - (self.last or self.sent)), 3))
+            if sys.stderr is not None:
+                sys.stderr.write('Hosted generation ' + json.dumps(self.info, separators=(',', ':')) + '\n')
+                sys.stderr.flush()
+        except (OSError, ValueError, TypeError):
+            pass  # A broken journal cannot affect accounting or model output.
 
 
 @contextmanager
@@ -192,6 +256,7 @@ def generation_attempts(client, emit, *, replay, before_retry=None, deadline=Non
                     or (before_retry and not before_retry(exc))):
                 raise
             window.spend(replay=exc.started)
+            window.failed(exc.attempt_id, exc.stop_reason or exc.category, exc.provider if exc.started else None)
             failed.append(exc)
 
     def attempts():
@@ -557,7 +622,7 @@ class DeepInfra(OpenAICompatible):
     def _redact(self, value):
         return str(value).replace(self._api_key, '[redacted]')
 
-    def _request_url(self, url, data=None, *, optional=False, before_send=None):
+    def _request_url(self, url, data=None, *, optional=False, before_send=None, trace=None):
         parsed = urlsplit(url)
         origin = (parsed.scheme, parsed.hostname, parsed.port or (443 if parsed.scheme == 'https' else 80))
         if (origin != self._origin or parsed.path not in set(self.routes) or parsed.username or parsed.password
@@ -624,9 +689,13 @@ class DeepInfra(OpenAICompatible):
                     timeout = deadline - time.monotonic()
             if before_send is not None:
                 before_send()  # check after any busy wait, immediately before this HTTP attempt
+            if trace is not None:
+                trace.dispatch()
             try:
                 return self.opener.open(request, timeout=timeout)
             except HTTPError as exc:
+                if trace is not None:
+                    trace.info.setdefault('refusals', []).append(exc.code)
                 with exc:
                     if optional and exc.code in {404, 405}:
                         return None
@@ -849,9 +918,11 @@ class DeepInfra(OpenAICompatible):
         else:
             message = f'{self.display} returned an invalid completion stream.'
         window = _generation_window.get()
-        return DeepInfraGenerationError(message, category=category, stream_progress=progress, stats=final_usage,
-                                        confirmed_terminal=isinstance(exc, ProviderStreamError), output_started=output_started,
-                                        retry_spent=bool(window and window.retry_spent))
+        failure = DeepInfraGenerationError(message, category=category, stream_progress=progress, stats=final_usage,
+                                           confirmed_terminal=isinstance(exc, ProviderStreamError), output_started=output_started,
+                                           retry_spent=bool(window and window.retry_spent))
+        failure.stop_reason = 'stalled' if isinstance(exc, StalledStream) else category
+        return failure
 
     def stream(self, payload):
         with generation_window(self):
@@ -954,39 +1025,75 @@ class DeepInfra(OpenAICompatible):
         from .hosted_quota import HostedQuota
         quota = HostedQuota.from_environment(self.service_tier)
         accounting_warning = None
+        trace = None
+        outcome = 'error'
 
         def record_usage(stats, progress):
             nonlocal accounting_warning
+            trace.info.update(progress, usage='reported' if stats is not None else 'estimated')
             try:
                 if stats is not None:
-                    quota.charge(stats['prompt_eval_count'], stats['eval_count'], stats.get('cost_usd'),
-                                 fallback_prices=fallback_prices)
+                    trace.info.update(stats)
+                    inputs, outputs = stats['prompt_eval_count'], stats['eval_count']
                 else:
                     # Never count base64 transport as input tokens. Unknown usage stays out of the measured totals.
                     data = self._payload(payload, include_images=False)
                     inputs = self._bytes(data['messages']) + self._framing(data['messages'])
                     inputs += images.input_allowance(getattr(self, 'image_refs', []), payload['messages'])
-                    quota.charge(min(CONTEXT_TOKENS, inputs), min(data['max_tokens'], sum(progress.values()) + 256),
-                                 estimated=True, fallback_prices=fallback_prices)
+                    inputs = min(CONTEXT_TOKENS, inputs)
+                    outputs = min(data['max_tokens'], sum(progress.values()) + 256)
+                    trace.info.update(estimated_input=inputs, estimated_output=outputs)
+                cost = stats.get('cost_usd') if stats else None
+                if quota is not None:
+                    quota.charge(inputs, outputs, cost, estimated=stats is None, fallback_prices=fallback_prices)
+                if cost is None and fallback_prices:
+                    try:
+                        trace.info['estimated_cost_usd'] = (inputs * float(fallback_prices['prompt'])
+                                                            + outputs * float(fallback_prices['completion'])) / 1e6
+                    except (ValueError, OverflowError):
+                        pass  # An unrepresentable estimate must not affect settlement.
             except AgentError:
-                accounting_warning = 'The tester allowance could not record this call.'
+                if quota is not None:
+                    accounting_warning = 'The tester allowance could not record this call.'
             return accounting_warning
 
         try:
             request = self._payload(payload)
-            if quota is not None:
-                fallback_prices = request.get('provider', {}).get('max_price')
+            trace = _GenerationTrace(self.profile, request, payload)
+            fallback_prices = request.get('provider', {}).get('max_price')
             # Private routing can be restarted in full. Allow prefill before the first delta,
             # then give each new one the same grace as starting a fresh generation.
             idle = min(self.stall_seconds, START_SECONDS) if payload.get('_sh_bounded_routing') else None
-            yield from self._stream(request, output_char_limit=payload.get('_output_char_limit'),
-                                    start_seconds=payload.get('_start_seconds'), idle_seconds=idle,
-                                    before_send=quota.admit if quota is not None else None,
-                                    on_usage=record_usage if quota is not None else None)
+            for event in self._stream(request, output_char_limit=payload.get('_output_char_limit'),
+                                      start_seconds=payload.get('_start_seconds'), idle_seconds=idle,
+                                      before_send=quota.admit if quota is not None else None,
+                                      on_usage=record_usage, trace=trace):
+                if event.get('done'):
+                    outcome = 'complete'
+                yield event
         except (AgentError, MeasuredStreamCancellation, _RejectedRetryCancelled) as exc:
+            if isinstance(exc, DeepInfraGenerationError) and trace is not None:
+                exc.provider, exc.attempt_id = trace.provider, trace.attempt_id
+                if isinstance(exc, DeepInfraSilentStart):
+                    exc.stop_reason = 'silent_start'
+            outcome = getattr(exc, 'stop_reason', None) or getattr(exc, 'category', None) or type(exc).__name__
+            if isinstance(exc, RepetitionLoop):
+                trace.info.update(channel=exc.channel, kind=exc.kind)
+                # The Assistant may recover inside this same window. Other owners
+                # carry the provider on the next request across windows.
+                if window := _generation_window.get():
+                    window.failed(trace.attempt_id, outcome, exc.provider)
             if accounting_warning:
                 exc.args = (str(exc) + ' ' + accounting_warning,)
             redacted = self._redact(exc)
             if redacted != str(exc):
                 raise AgentError(redacted) from None
             raise
+        except (KeyboardInterrupt, GeneratorExit):
+            if outcome != 'complete':
+                outcome = 'cancelled'
+            raise
+        finally:
+            if trace is not None:
+                cancel = getattr(self, 'cancel', None)
+                trace.report('cancelled' if cancel is not None and cancel.is_set() else outcome)

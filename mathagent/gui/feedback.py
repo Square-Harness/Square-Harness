@@ -360,6 +360,34 @@ def _lines(text):
     return ''.join(result).encode()
 
 
+def _snapshot_models(states, records, transcript):
+    """Report what was running in this snapshot. Never guess from the server or chat default."""
+    work = [state for state in states if state.get('status') == 'running']
+    work += [record for record in records if record.get('state') in ('running', 'pausing')]
+    scope = 'running in snapshot'
+    if not work:
+        # Older steps can lose their checkpoint. Match replies to the submitted turn by chain:
+        # a later message may already be saved while it waits for its first step.
+        scope = 'saved turns and started runs'
+        work = states + [record for record in records if record.get('started_at')]
+        replied = set()
+        for item in reversed(transcript):
+            if not isinstance(item, dict) or not isinstance(chain := item.get('chain', ''), str):
+                continue
+            if item.get('role') == 'assistant':
+                replied.add(chain)
+            elif item.get('role') == 'user' and chain in replied:
+                replied.remove(chain)  # Legacy turns without chain IDs are paired in transcript order.
+                if not item.get('discarded'):
+                    work.append(item)
+    models = sorted({model for item in work if isinstance(model := item.get('model'), str)
+                     and model.strip() and model.isprintable()})
+    if not models:
+        return {}
+    label = models[0] if len(models) == 1 else 'mixed (' + ', '.join(models) + ')'
+    return {'model': label if len(label) <= 300 else 'see trace', 'model_scope': scope}
+
+
 def _trace(root, chat_id):
     """Snapshot selected saved chat and linked jobs, never files mentioned in their text."""
     chat_id = _id(chat_id)
@@ -378,17 +406,17 @@ def _trace(root, chat_id):
     entries = list(chat['transcript'])
     chains = chat.get('chains') if isinstance(chat.get('chains'), dict) else {}
     states = [state for state in [chat.get('assistant_state'), *chains.values()] if isinstance(state, dict)]
+    runs = chat.get('runs') if isinstance(chat.get('runs'), dict) else {}
+    records = [record for record in runs.values() if isinstance(record, dict)]
     for state in states:
         state.pop('personal_context', None)
     files = {'conversation.json': _json(chat)}
     entries += [child for state in states for child in state.get('children', []) if isinstance(state.get('children'), list)]
     # A child whose run is still open keeps its worker fields in the run's checkpoint.
-    entries += [record['checkpoint'] for record in (chat.get('runs') or {}).values()
-                if isinstance(record, dict) and isinstance(record.get('checkpoint'), dict)] if isinstance(chat.get('runs'), dict) else []
+    entries += [record['checkpoint'] for record in records if isinstance(record.get('checkpoint'), dict)]
     # The jobs the conversation's runs own (a job started from a card, or again from its page).
     entries += [{'job_id': (record.get('job') or {}).get('id'), 'mode': record.get('skill')}
-                for record in (chat.get('runs') or {}).values()
-                if isinstance(record, dict) and isinstance(record.get('job'), dict)] if isinstance(chat.get('runs'), dict) else []
+                for record in records if isinstance(record.get('job'), dict)]
     for entry in entries:
         if not isinstance(entry, dict) or not entry.get('job_id'):
             continue
@@ -436,7 +464,7 @@ def _trace(root, chat_id):
             files[prefix + '/' + name] = data
     if sum(len(data) for data in files.values()) > MAX_TRACE_BYTES:
         raise ValueError('Redacted full trace exceeds the 32 MiB export limit; send without the trace')
-    return files, omissions
+    return files, omissions, _snapshot_models(states, records, chat['transcript'])
 
 
 def _manifest(files, omissions=()):
@@ -459,13 +487,13 @@ def _zip(files):
 
 def preview(root, chat_id, secrets=()):
     with _redacting(root, secrets):
-        files, omissions = _trace(root, chat_id)
+        files, omissions, _ = _trace(root, chat_id)
         return _manifest(files, omissions)
 
 
 def archive(root, chat_id, secrets=()):
     with _redacting(root, secrets):
-        files, omissions = _trace(root, chat_id)
+        files, omissions, _ = _trace(root, chat_id)
         files['manifest.json'] = _json(_manifest(files, omissions))
     return _zip(files)
 
@@ -556,7 +584,8 @@ def _notify(report):
         return False
     text = f'SH feedback · {report["category"]} · report {report["id"]}'
     metadata = report['metadata']
-    details = [f'{key}: {metadata[key]}' for key in ('reporter_email', 'version', 'build', 'model', 'service_tier') if metadata.get(key)]
+    details = [f'{key}: {metadata[key]}' for key in
+               ('reporter_email', 'version', 'build', 'model', 'model_scope', 'service_tier') if metadata.get(key)]
     if details:
         text += '\n' + ' · '.join(details)
     summary = report['description'][:1200]
@@ -598,13 +627,14 @@ def _save(root, body, metadata):
         raise ValueError('Choose a conversation before including its trace')
     files = _images(body.get('images', []))
     omissions = []
+    safe_metadata = {key: value for key, value in (metadata or {}).items()
+                     if key in {'version', 'build', 'tier', 'email', 'reporter_email', 'api_profile', 'service_tier'}
+                     and isinstance(value, str) and len(value) <= 300}
     if include_trace:
-        traces, omissions = _trace(root, chat_id)
+        traces, omissions, models = _trace(root, chat_id)
+        safe_metadata.update(models)
         files.update({'trace/' + name: data for name, data in traces.items()})
     identifier = str(uuid.uuid4())
-    safe_metadata = {key: value for key, value in (metadata or {}).items()
-                     if key in {'version', 'build', 'model', 'tier', 'email', 'reporter_email', 'api_profile', 'service_tier'}
-                     and isinstance(value, str) and len(value) <= 300}
     report = {'id': identifier, 'category': category, 'description': _text(description.strip()),
               'chat_id': chat_id, 'include_trace': include_trace, 'created_at': time.time(),
               'metadata': _redact(safe_metadata), 'status': 'saved',

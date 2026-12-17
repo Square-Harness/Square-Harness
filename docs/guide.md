@@ -20,10 +20,12 @@ the terminal. The current release is version 1.2.0.
 Self-hosting on your own computer or research GPU is the primary setup. For a
 temporary hosted-model test, `--backend openai --api-profile deepinfra`
 uses DeepSeek V4.1 Flash 1017. With `--api-profile openrouter`, choose
-**DeepSeek V4.1 Flash 1214**, **Mistral Large 4**, **Amazon Ergo 1.0** or
+**DeepSeek V4.1 Flash 1214**, **Mistral 5 Flash**, **Amazon Ergo 1.0** or
 **Kimi K3.1 Pro** from the model menu in the sidebar. A turn keeps the model
 you selected when you sent or queued it, including its routing and worker
-calls. You can choose a different model for the next turn. Each model has its
+calls. You can choose a different model for the next turn. Mistral 5 Flash
+always reasons and offers Low, High and Max. A turn or job started with
+Mistral Large 4 still uses that model when resumed. Each model has its
 own list of eligible endpoints and input/output price caps. For DeepSeek and Kimi,
 OpenRouter chooses automatically among compatible endpoints. A Proof started with the
 previous Kimi settings keeps them when you resume it. The setup commands
@@ -533,6 +535,11 @@ server holds (the DeepInfra key, also when read from `DEEPINFRA_API_KEY_FILE`,
 the interface token and the Slack delivery credentials) are redacted. You can inspect
 the bundle before sharing unpublished material. An oversized trace is refused
 rather than silently shortened.
+
+With a trace, feedback identifies the models recorded as running at capture
+time. If nothing is running, it labels models from saved turns and started
+jobs as historical. The report can list multiple models. With no trace or
+no recorded model, the report omits the model label.
 
 Reports are saved privately before delivery. With Slack file delivery configured,
 the private feedback channel receives the formatted report text, screenshots as
@@ -1700,10 +1707,15 @@ input omits the previous task’s reasoning.
 
 When the hosted service detects sustained repetition, a worker with an
 existing recovery attempt repeats the affected step with its saved evidence.
-On OpenRouter that attempt prefers a different configured provider when the
-service identified the original one. The original provider remains eligible
-if the others cannot serve the request. A single-provider configuration
-continues to use its selected provider.
+This includes long runs of a single symbol or a short repeating sequence in
+the answer or reasoning. A deliberately repetitive answer can trigger the
+same safeguard. The check leaves tool arguments alone so tools can receive
+repetitive data.
+
+On OpenRouter, recovery from repetition or an interrupted private generation
+prefers a different eligible provider if the service identified the original
+one. The original provider remains available as a fallback. A single-provider
+configuration continues to use its selected provider.
 
 With `@explore`, attached text, BibTeX and extracted PDF text stay with that worker.
 When the complete set fits the model request and the remaining job allowance, Explore
@@ -1860,7 +1872,13 @@ requests to arXiv.
 
 ### When the model provider is busy
 
-A hosted DeepSeek response can repeat a passage while the connection stays active. Square Harness stops a generation when its answer or reasoning shows sustained repetition, including a series of repeated labels or checks that cycles through the same text. It also stops a stream that produces a long uninterrupted run of whitespace. Proof retains the candidate and completed checks. It makes a fresh attempt at the affected step. A second repetition leaves the job available to resume. For a precise citation check, the first call proposes bibliographic details. The reference worker then checks the publication and the cited result against source evidence.
+A hosted response can repeat a passage while the connection stays active.
+Square Harness stops sustained repetition in the answer or reasoning,
+including repeated labels, symbols and uninterrupted whitespace. Proof
+retains the candidate and completed checks and retries the affected step.
+A second repetition leaves the job available to resume. For a precise
+citation check, the first call proposes bibliographic details. The reference
+worker then checks the publication and the cited result against source evidence.
 
 A repeated sequence can span several pages. Square Harness compares the actual intervening passages, including their mathematical values. This lets a verifier continue working through different cases that use the same wording. A model that paraphrases an earlier argument can still escape detection.
 
@@ -1889,6 +1907,9 @@ sent again by a background job (Proof, the reviews, write-ups, literature checks
 most twice; in a conversation, where the answer was already shown, it is not. These
 replacements are at most four per logical call within its time allowance; refusals do not
 count against them.
+
+The start and inactivity limits apply even when the server sends only part
+of a line. Keep-alives and empty tool fragments do not extend those limits.
 
 ### Quick review, Review, Typo check, Explain
 

@@ -17,15 +17,21 @@ request’s price caps when it must estimate a charge.
 
 Each hosted profile supplies its own `default_model`. OpenRouter uses DeepSeek
 V4.1 Flash 1214. `MODEL_CHOICES` defines new selections. `SUPPORTED_MODELS`
-also includes 1017 for saved work, with its original wire ID, ordered route
-and price caps. The shared DS4 budget profile keeps its existing identifier.
+also includes DeepSeek 1017 and Mistral Large 4 for saved work, with their
+original wire IDs, ordered routes and price caps. The shared DS4 budget
+profile keeps its existing identifier.
 
 For 1214, OpenRouter chooses among Relace FP4, Inferact vLLM (precision
-unreported), Cohere FP8 and Morph FP8. The caps are $0.10 per million input
+unreported) and Cohere FP8. The caps are $0.10 per million input
 tokens and $0.50 per million output tokens. Use `only` without `order` or
 `sort` by default. An explicit `SH_OPENROUTER_PROVIDERS` sets the order.
-On a repetition retry the transport moves the repeating provider to the
-end of the eligible list for that request.
+The earlier four-provider automatic policy including Morph FP8 is recognized
+only for an exact match on a paused Proof without a DeepSeek override.
+
+Mistral 5 Flash uses only `mistral/zdr` and supports images, a 1,048,576-token
+context and up to 262,144 output tokens including reasoning. The caps of $0.21
+and $0.60 per million input and output tokens use the regular rates. OpenRouter
+reports the discounted cost when the launch discount applies.
 
 For Kimi, send the eligible endpoints in `only` and omit `order` and `sort`.
 OpenRouter chooses among endpoints that support the request and meet the
@@ -52,8 +58,8 @@ A model that cannot turn reasoning off receives its lowest level for a
 non-reasoning call, and reasons inside that call's cap. Such a call is a
 reasoning call: `OpenRouter._payload` gives it the model's own output cap, as
 for every other reasoning call, so a caller sizes a cap for its answer only
-and never for one model. Measured on the three such models of the picker, this
-reasoning takes 35 to 3,243 tokens whatever the cap, and a cap of 1,024 cut
+and never for one model. On Large 4, Ergo and Kimi, this reasoning took
+35 to 3,243 tokens across the caps tested, and a cap of 1,024 cut
 half of the answers. `call_policy.wire_output_cap` computes the total including
 reasoning. `BudgetClient` reserves this total under the pool lock, limited by
 the context, worker and tree balances. A nested review enforces its own
@@ -96,8 +102,12 @@ Before a model is added to the picker, and after a change to routing, limits
 or the transport, run `scripts/test-models-live.py`. It sends the same short
 scenarios to every model of the picker on a real server and prints one row
 per model and scenario.
-Amazon Ergo's Bedrock endpoints accept no sampling field, so none is sent and
-a launch `--seed` has no effect on that model.
+
+Set `provider_sampling=True` for endpoints that control their own sampling.
+Amazon Ergo's Bedrock endpoints reject sampling fields. Mistral 5 Flash sets
+`top_p` from its reasoning effort and rejects the client default of 0.95.
+Both receive `reasoning.effort` without client sampling fields, so a launch
+`--seed` has no effect on either model.
 
 ## Worker limits
 
@@ -105,13 +115,14 @@ An explicit `sanity.max_runs: null` allows unlimited automatic Python runs.
 The policy loader distinguishes an omitted field so existing ordinary chat
 installs keep the default of three. Retain numeric limits stored by saved jobs.
 
-Confirmed repetition carries the actual OpenRouter upstream on the generation
-exception. Only an existing recovery dispatch may attach that provider to its
-internal request. For that retry alone the serializer orders the allowed
-endpoints with the repeating provider last, even for an automatic route.
-It retains the fallback, required parameters, privacy, quantization and price filters. Proof stores
-the provider with the failed call so restarting from the checkpoint recovers
-the same routing decision. Ordinary requests use the original configuration.
+Only existing recovery paths can reorder providers. After output starts,
+an authorized replay records the identified upstream in the logical call's
+`_GenerationWindow`. Repetition also carries the provider on the exception so
+a worker can retry in a fresh window. Proof saves that provider with the
+failed call. Untried providers come first in configured order and the latest
+failure comes last. All original fallbacks, required parameters, privacy,
+quantization and price filters remain in force. Unknown providers cannot
+select a route. Ordinary requests use the original configuration.
 
 The CLI, Agent and benchmark use `model_limits.DEFAULT_TEMPERATURE` (1.0).
 Build model requests with the agent's configured temperature and pass it to nested
@@ -2005,6 +2016,10 @@ its non-UUID child IDs are not durable job directories. Never follow source-file
 references or export a workspace/journal wholesale. Validate UUIDs, reject
 symlinks, redact credential fields and recognizable secret patterns, and enforce
 size limits before publication. A consent-off submission must not read the chat.
+Derive the model label and its scope from the same authorized snapshot used
+for the ZIP. Prefer running work, otherwise identify the history of submitted
+turns with replies and started jobs. Omit the label without evidence. Neither
+the server default nor a queued choice identifies a generation.
 Original native-input images are references in these JSON traces, not binary
 attachments; only screenshots explicitly attached to feedback are copied.
 The HTTP handler keeps the ordinary 1 MB JSON limit and permits up to 16 MiB
@@ -2630,6 +2645,10 @@ Each attempt starts with empty text, reasoning and tool calls. History
 updates and tool execution stay outside the loop. `fit_replay` checks
 remaining input and refits the output before fresh admission. Private
 investigation drafts retry inside their revision's share.
+Hosted streams start the first-output clock on HTTP acceptance. The GUI
+and terminal socket monitors can interrupt an unfinished line. Count new
+text, reasoning, tool names, argument fragments and the first tool ID as
+progress. Empty tool envelopes and keep-alives leave the clock unchanged.
 Keep a single recovery owner. Literature defers work and records failed
 units itself. Proof and Proof Check keep their native recovery. Optional
 `bounded_json` calls go directly to their existing fallback on a broken stream.
@@ -3917,6 +3936,22 @@ rate limits and never echo raw request content in a public error.
 The long-cycle detector retains a bounded text tail and fingerprints recurring sequences of complete passages. It distinguishes changes to numbers, symbols, and internal text. A positive signal requires consecutive matching blocks. The fingerprint path can recognize periods longer than the literal text tail.
 
 For each accepted OpenRouter stream, the service journal records the reported generation ID and upstream provider. The first eligible stream event also carries the validated metadata under `generation`. When the stream ends before both fields arrive, the journal marks any missing field unknown. Look up the recorded ID in OpenRouter to correlate an interruption with the provider's own record. The fields are scoped to one HTTP response, including when calls run concurrently.
+
+The `Hosted generation` JSON line summarizes one hosted attempt and its HTTP
+refusals. It records model, effort, confirmed upstream, first output after the
+last send, longest subsequent gap including the final wait, total elapsed
+time, channel character counts, usage, cost where available and the local
+outcome separately from the provider finish reason. Missing usage is
+estimated separately, using the same basis as the ledger. Only use the
+provider receipt to confirm a bill. A retry in the same window links to the
+previous attempt by a random ID. A repetition retry in a fresh window can
+carry the previous provider without the ID. Keep prompts, generated content,
+tool values and raw provider errors out of these lines.
+
+The shortest exact-match anchor covers 2,048 characters. A matching anchor
+at a lag of 1–32 proves at least 65 identical copies, even without words.
+For periods above one, retain the tabular-data exclusion. Tool arguments
+do not enter the text detectors.
 
 The hosted clients feed reasoning and visible text to separate instances of `repetition.RepetitionDetector`. The `exact` and `repeated_prose` checks cover verbatim cycles and recycled sentences. The `template` check looks for a recurring phrase in a highly compressible 16,384-character window with little vocabulary variation. It checks the text between occurrences so a common sentence frame can carry new mathematical data. The `whitespace` check recognizes 2,048 consecutive whitespace characters across stream boundaries. An established cycle raises `backends.RepetitionLoop` and closes that response before a completed tool batch can be returned. Admission and accounting belong to each generation attempt. Preserve provider usage when available, otherwise settle the interrupted generation using its recorded progress. Recovery starts from the saved request, evidence and completed tool results. A discarded generation is excluded from committed conversations and verifier verdicts. Precise reference recall requests compact bibliographic candidates as plain JSON text with reasoning disabled. Source verification uses its own evidence-gathering calls.
 

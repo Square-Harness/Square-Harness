@@ -14,6 +14,9 @@ from hashlib import blake2b
 # bound the detector's working set. Fresh model output can continue indefinitely.
 _STRIDE = 1024
 _ANCHORS = (2048, 6144, 24576, 49152)
+# At this lag even the shortest matching anchor proves at least 65
+# consecutive copies. A single glyph or a short cycle needs no prose marks.
+_SHORT_PERIOD = _ANCHORS[0] // 64
 _HISTORY = _ANCHORS[-1] * 4 // 3
 # Keep the passage detector active in the overlap with the longest exact window.
 _LANDMARK_MIN_PERIOD = 8192
@@ -70,8 +73,16 @@ def _has_exact_cycle(tail: str) -> bool:
             break
         # Both matching anchors may overlap. A lag of at most size / 3
         # proves at least four full copies, including for a long paragraph.
-        previous = tail.rfind(tail[start:], max(0, start - size // 3), len(tail) - 1)
-        if previous >= 0 and _is_prose_cycle(tail[previous:start]):
+        anchor = tail[start:]
+        previous = tail.rfind(anchor, max(0, start - size // 3), len(tail) - 1)
+        if previous < 0:
+            continue
+        # A single repeated delimiter can resemble a table. For larger
+        # units keep the same safeguard for tabular data as for prose.
+        period = start - previous
+        if period == 1 or (period <= _SHORT_PERIOD and not _is_tabular(anchor)):
+            return True
+        if _is_prose_cycle(tail[previous:start]):
             return True
     return False
 
@@ -241,7 +252,7 @@ class RepetitionDetector:
         self._blank_run = 0
 
     def feed(self, text: str) -> bool:
-        """Return true once this channel shows sustained repetitive prose or a runaway of whitespace."""
+        """Return true on sustained repetitive prose, short exact cycles or runaway whitespace."""
         offset = 0
         while self.kind is None and offset < len(text):
             take = min(_STRIDE - self._pending_size, len(text) - offset, _WHITESPACE_RUN)
