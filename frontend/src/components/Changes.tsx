@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent,
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent,
   type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactElement,
   type ReactNode, type RefObject } from 'react'
 import { api, ApiError, REVISION_CHANGED, type Chat, type DiffRow, type Revision, type TranscriptItem } from '../api'
@@ -13,59 +13,56 @@ import { useApp, useTick } from '../store'
 import { hasDraft, ViewerHead, ViewerPanel } from '../views/FileView'
 import { ErrorNote, Loading, Modal } from './common'
 import { ChevronIcon, UndoIcon } from './Icons'
+import { diffSource } from './FileQuote'
+import { QUOTE_SEND, ReplySelection, type QuoteSend } from './ReplyQuote'
+import { useDraftQuotes } from '../quoteDrafts'
 import { DocumentActions } from './JobDownloads'
 import { Markdown } from './Markdown'
 import './CodeEditor.css'
 import './Changes.css'
 
-/** From this width of the document (in CSS pixels) the changes are shown side by side: about 50 characters of code on
- * each side at the table's 12px monospace, beside the line numbers. */
-const SPLIT_WIDTH = 880
 // The key that opens a line from the changes: Cmd on a Mac, Ctrl elsewhere (both work everywhere).
 const MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)
 
 /** The id of a revision's changes among the conversation's results (outputs.ts). */
 export const changesId = (revision: string) => 'changes:' + revision
 
-/** The live file and the exact saved changes, including revisions saved before prose diffs were available. */
+/** For each Revise card whose file the conversation wrote again later, the latest revision of it (revisions.ts
+ * laterRevisions), provided by the conversation's view. */
+export const LaterRevisions = createContext<Map<string, string>>(new Map())
+
+/** The live file and the exact saved changes, including revisions saved before prose diffs were available. A card
+ * whose file was written again later in the conversation says so instead: only the latest change to a file keeps its
+ * versions. */
 export function RevisionActions({ outputs }: { outputs: NonNullable<TranscriptItem['outputs']> }) {
+  const later = useContext(LaterRevisions).get(outputs.revision || '')
   return <>
-    <DocumentActions outputs={outputs} lead={outputs.revision && <button type="button" className="btn btn-small btn-primary"
-      onClick={() => openResult(changesId(outputs.revision!))}>View changes</button>} />
-    {outputs.reverted && <span className="muted small revision-reverted">Reverted {ago(outputs.reverted)}</span>}
+    <DocumentActions outputs={outputs} lead={outputs.revision && later === undefined && <button type="button"
+      className="btn btn-small btn-primary" onClick={() => openResult(changesId(outputs.revision!))}>View changes</button>} />
+    {later !== undefined ? <span className="muted small revision-later">Modified again later in this conversation
+      {later && <>{': '}<button type="button" className="link-btn" onClick={() => openResult(changesId(later))}>see the latest changes</button></>}</span>
+      : outputs.reverted && <span className="muted small revision-reverted">Reverted {ago(outputs.reverted)}</span>}
   </>
 }
 
-/** Where the file stands now, when it is no longer as the revision left it. */
+/** What the diff compares, and where the file stands when it is no longer as the revision left it. */
 function stateNote(revision: Revision): ReactNode {
-  if (revision.current === 'missing') return <p className="changes-state">The file is no longer in the folder.</p>
-  if (revision.current === 'changed') return <p className="changes-state">The file was changed after these changes were made: they are shown as the revision saved them.</p>
-  if (revision.reverted && revision.current === 'before') return <p className="changes-state">These changes were reverted {ago(revision.reverted)}.</p>
-  if (revision.current === 'before') return <p className="changes-state">The file is back to its version before these changes.</p>
-  const back = revision.reverted_blocks?.length || 0
-  if (back) return <p className="changes-state">{back === 1 ? 'One change was' : `${back} changes were`} reverted: {back === 1 ? 'it is' : 'they are'} shown faded below.</p>
-  return null
+  if (revision.current === 'missing') return <p className="changes-state">The file is no longer in the folder: the changes are shown as the revision saved them.</p>
+  if (revision.reverted && revision.current === 'before') return <p className="changes-state">These changes were reverted {ago(revision.reverted)}: they are shown faded, as the revision saved them.</p>
+  if (revision.current === 'before') return <p className="changes-state">The file is back to its version before these changes: they are shown faded, as the revision saved them.</p>
+  return <p className="changes-state changes-scope">The file before this revision, compared with the file as it is now
+    {revision.current === 'changed' ? ': the edits made to it since, yours included, are among the changes.' : '.'}</p>
 }
 
 const NONE: number[] = []
+/** The width of the panel's document from which the diff is shown side by side: VS Code's diff editor switches at
+ * this width too (its renderSideBySideInlineBreakpoint), where each side still holds a line of about 50 characters. */
+const SPLIT_FROM = 900
 
-/** Translate a line of the saved result into the live file. Each reverted block restores its removed lines and
- * drops its additions. If the line is gone or the file has changed independently, do not select anything. */
-function liveLine(line: number | null, revision: Revision | null, reverted: number[] | 'all') {
-  if (!line || revision?.current !== 'after' || reverted === 'all') return null
-  if (!reverted.length) return line
-  const restored = new Set(reverted)
-  let shift = 0
-  for (const row of revision.rows || []) {
-    if (row.type === 'skip') {
-      if (line >= row.new && line < row.new + row.count) return line + shift
-      continue
-    }
-    const back = row.block !== undefined && restored.has(row.block)
-    if (row.new === line) return back ? null : line + shift
-    if (back) shift += row.type === 'del' ? 1 : -1
-  }
-  return null
+/** A line of the changes in the file: its number after the changes, when the diff compares with the file as it is now
+ * (`compared` 'now'); none when it shows the versions the revision saved (the file is back before them, or gone). */
+function liveLine(line: number | null, revision: Revision | null) {
+  return line && revision?.compared === 'now' ? line : null
 }
 
 /**
@@ -104,16 +101,14 @@ export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: s
   // Revert all asks first; `conflict` once the server answered that the file changed after the panel read it.
   const [asking, setAsking] = useState(false)
   const [conflict, setConflict] = useState(false)
-  // The blocks a revert just put back, shown at once; the reading that follows confirms them.
-  const [done, setDone] = useState<number[]>(NONE)
   const refocus = useRef<number | null>(null)
   const scroller = useRef<HTMLDivElement>(null)
-  // A panel wide enough shows the versions side by side, as on GitHub; a narrower one keeps one column.
+  // Side by side from SPLIT_FROM pixels on, as VS Code's diff editor does; one column below.
   const [split, setSplit] = useState(false)
   useLayoutEffect(() => {
     const box = scroller.current
     if (!box) return
-    const measure = () => setSplit(box.clientWidth >= SPLIT_WIDTH)
+    const measure = () => setSplit(box.clientWidth >= SPLIT_FROM)
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(box)
@@ -128,6 +123,11 @@ export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: s
   }
   const path = data?.path || item?.outputs?.document || ''
   const name = path.split('/').pop() || 'the file'
+  // Reply: a passage of the file as it is now (unchanged or added lines), selected in the diff, is quoted with a
+  // comment in the conversation's next message, as in the file itself (FileQuote.tsx); it is edited from the file.
+  const { setQuotes } = useDraftQuotes(chat.id)
+  const quoteSource = useMemo(() => diffSource(folder + path), [folder, path])
+  const quotable = !!data?.diff && !!data.rows && data.current !== 'missing' && data.current !== 'before'
   const revertable = data && !data.reverted && data.current !== 'missing' && data.current !== 'before' && canRevert(chat, card)
   const changed = conflict || data?.current === 'changed'
   const revertAll = async () => {
@@ -142,32 +142,37 @@ export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: s
       else setFailure((reason as Error).message)
     } finally { setBusy(false) }
   }
+  // A block put back is an edit of the file like the user's own: the diff read again no longer has it. A file changed
+  // since the diff was read is refused, and the diff is read again.
+  const digest = data?.digest
   const revertBlock = useCallback(async (block: number) => {
     setBusy(true); setFailure(''); setNote('')
     try {
-      const result = await api.revertRevision(chat.id, revision, false, block)
-      setDone(result.reverted_blocks)
+      const result = await api.revertRevision(chat.id, revision, false, block, digest)
       setNote(result.note || '')
       refocus.current = block
       await load()
-    } catch (reason) { setFailure((reason as Error).message) }
-    finally { setBusy(false) }
-  }, [chat.id, revision, load])
-  // Once a block is put back, the focus its button had goes to the block's "Reverted" tag: the next Tab is the next change.
+    } catch (reason) {
+      setFailure((reason as Error).message)
+      if (reason instanceof ApiError && reason.status === 409) await load()
+    } finally { setBusy(false) }
+  }, [chat.id, revision, load, digest])
+  // Once a block is put back, the focus its button had goes to the next change (the block put back left the diff, and
+  // the next change now has its number), or to the document.
   useEffect(() => {
     const box = scroller.current, block = refocus.current
     if (busy || block === null || !box) return
     refocus.current = null
     if (document.activeElement !== document.body && !box.contains(document.activeElement)) return
-    const tag = box.querySelector<HTMLElement>(`.diff-block-tag[data-block="${block}"]`) || box
-    tag.focus({ preventScroll: true })
+    const next = box.querySelector<HTMLElement>(`tr[data-block="${block}"] .diff-block-action`) || box
+    next.focus({ preventScroll: true })
   }, [busy])
-  const back = useMemo(() => data?.reverted ? 'all' as const
-    : done.length ? [...new Set([...(data?.reverted_blocks || NONE), ...done])] : data?.reverted_blocks || NONE, [data, done])
+  // Changes put back as a whole are shown faded, as the revision saved them.
+  const back = data?.compared === 'saved' && data.current === 'before' ? 'all' as const : NONE
   // An editor tab may have its own unsaved lines. Never select disk coordinates in a draft.
   const currentLine = useCallback((saved: number | null) =>
-    busy || error || failure || conflict || hasDraft(folder + path) ? null : liveLine(saved, data, back),
-  [busy, error, failure, conflict, folder, path, data, back])
+    busy || error || failure || conflict || hasDraft(folder + path) ? null : liveLine(saved, data),
+  [busy, error, failure, conflict, folder, path, data])
   const editLine = notice === 'read' ? currentLine(clicked) : null
   const jump = useCallback((saved: number | null) => {
     if (!data || data.current === 'missing' || busy) return
@@ -221,16 +226,20 @@ export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: s
             ? <details className="work-fold changes-summary"><summary>What changed, in words</summary><Markdown>{data.summary}</Markdown></details>
             : <section className="changes-summary" aria-label="What changed"><Markdown>{data.summary}</Markdown></section>)}
           {data.diff && data.rows && <DiffTable rows={data.rows} path={data.path} reverted={back} current={blocks[at]}
-            onRevert={revertable && data.current === 'after' ? revertBlock : undefined} busy={busy} split={split}
+            onRevert={revertable && data.compared === 'now' && data.digest ? revertBlock : undefined} busy={busy} split={split}
+
             onLine={setClicked} onJump={jump} onCopyNotice={setNotice} />}
           {data.truncated && <p className="muted small">The document stops here: it is too long to show in full.</p>}
         </>}
       </div>
       {data?.diff && data.rows && <OverviewRuler scroller={scroller} rows={data.rows} reverted={back} />}
     </div>
+    <ReplySelection root={scroller} enabled={quotable} source={quoteSource} sendable editing={null}
+      onQuote={(quote) => setQuotes((now) => [...now, quote])} onEdit={() => {}} onEditEnd={() => {}}
+      onSend={(quote, text) => window.dispatchEvent(new CustomEvent<QuoteSend>(QUOTE_SEND, { detail: { chat: chat.id, quote, text } }))} />
     {asking && <Modal title="Revert these changes?" icon={<UndoIcon />} tone="danger" onClose={busy ? undefined : () => setAsking(false)}>
       <p><strong>{name}</strong> is put back as it was before these changes.</p>
-      {changed && <p>The file was changed after these changes were made: reverting also discards those later changes.</p>}
+      {changed && <p>The file was changed after these changes were made, and those edits are among the changes shown: reverting also discards them.</p>}
       <ErrorNote>{failure}</ErrorNote>
       <div className="modal-actions">
         <button type="button" className="btn" disabled={busy} onClick={() => setAsking(false)}>Cancel</button>
@@ -348,7 +357,8 @@ type Version = 'old' | 'new' | 'both'
 const Line = memo(function Line({ type, old, now, block, html, action }: {
   type: 'context' | 'del' | 'add'; old: number | null; now: number | null; block?: number; html: string; action?: ReactNode
 }) {
-  return <tr className={'diff-line diff-' + type} data-block={block} data-line={now ?? undefined}>
+  // `data-now`: the line's number in the file as it is now (a removed line has none), for Reply (FileQuote.tsx).
+  return <tr className={'diff-line diff-' + type} data-block={block} data-now={type === 'del' ? undefined : now ?? undefined}>
     <td className="diff-number">{old ?? ''}</td>
     <td className="diff-number">{now ?? ''}</td>
     <td className="diff-text" data-version={type === 'del' ? 'old' : type === 'add' ? 'new' : 'both'}>
@@ -366,19 +376,21 @@ const sideCells = (side: Side | undefined, version: Version, action?: ReactNode)
   <td className={'diff-text diff-' + side.type} data-version={version}><span className="diff-sign" aria-hidden="true">{SIGN[side.type]}</span>
     {SAID[side.type] && <span className="sr-only">{SAID[side.type]}</span>}
     <span className="diff-code" dangerouslySetInnerHTML={{ __html: side.html }} />{action}</td>
-</> : <><td className="diff-number diff-empty" /><td className="diff-text diff-empty">{action}</td></>
+</> : <><td className="diff-number diff-filler" /><td className="diff-text diff-filler">{action}</td></>
 
 /** A row of the side-by-side view: the line before on the left, the line after on the right; a side with no line (an
- * added line has none before, a removed one none after) is left blank. A block's Revert sits on its right side. */
+ * added line has none before, a removed one none after) is hatched. A block's Revert sits on its right side. */
 const SplitLine = memo(function SplitLine({ left, right, block, action }: { left?: Side; right?: Side; block?: number; action?: ReactNode }) {
   return <tr className={'diff-line diff-split' + (left?.type === 'del' ? ' diff-has-del' : '') + (right?.type === 'add' ? ' diff-has-add' : '')}
-    data-block={block} data-line={right?.number ?? undefined}>
+    data-block={block} data-now={right?.number ?? undefined}>
     {sideCells(left, 'old')}{sideCells(right, 'new', action)}
   </tr>
 })
 
 /** A line of the diff as drawn, and a run of folded unchanged lines (row `row`, `top` and `bottom` lines shown). */
-type Drawn = { key: string; type: 'context' | 'del' | 'add'; old: number | null; now: number | null; html: string; before?: string; block?: number }
+type Drawn = { key: string; type: 'context' | 'del' | 'add'; old: number | null; now: number | null; html: string; before?: string; block?: number
+  /** On the first line shown of a folded run: the row, to fold it again (Hide). */
+  hide?: number }
 type Fold = { key: string; type: 'fold'; row: number; remaining: number; top: number; bottom: number; text: boolean }
 
 /** Where a drag that selects text starts says which version is selected: the other one is left out of the selection
@@ -396,7 +408,9 @@ const lineSpan = (numbers: number[]) => numbers.length > 1 ? `lines ${numbers[0]
 
 /** The document with its changes: unchanged lines, then each changed block (its removed and added lines) as one group,
  * whose Revert appears on hover or focus while the changes can be reverted; a block already put back is faded. A run
- * of unchanged lines the server folded opens from either end, FOLD_STEP lines at a time, while its text was sent. */
+ * of unchanged lines the server folded opens from either end, FOLD_STEP lines at a time, while its text was sent, and
+ * its Hide folds it again. `split`: side by side, the version before left and the file now right, a block's removed
+ * and added lines face to face (the place of a line one side has alone is hatched on the other). */
 const DiffTable = memo(function DiffTable({ rows, path, reverted, current, onRevert, busy, split, onLine, onJump, onCopyNotice }: {
   rows: DiffRow[]; path: string; reverted: number[] | 'all'; current?: number; onRevert?: (block: number) => void; busy: boolean
   /** Side by side: the version before on the left, the version after on the right. */
@@ -407,7 +421,8 @@ const DiffTable = memo(function DiffTable({ rows, path, reverted, current, onRev
   onJump: (line: number | null) => void
   onCopyNotice: (notice: 'copy' | null) => void
 }) {
-  // For each folded row (by its index), the lines shown from its start and from its end.
+  // For each run of unchanged lines the server folded (it keeps CONTEXT lines around each change), by its first line in
+  // the version before the revision, the lines shown from its start and from its end.
   const [expanded, setExpanded] = useState<Record<number, { top: number; bottom: number }>>({})
   const colours = useMemo(() => rowColours(rows, path), [rows, path])
   const groups = useMemo(() => {
@@ -427,9 +442,10 @@ const DiffTable = memo(function DiffTable({ rows, path, reverted, current, onRev
     const top = Math.min(expanded[i]?.top ?? 0, total), bottom = Math.min(expanded[i]?.bottom ?? 0, total - top)
     const line = (k: number): Drawn => ({ key: i + ':' + k, type: 'context', old: row.old + k, now: row.new + k, html: html[k], before: before?.[k] })
     const result: (Drawn | Fold)[] = Array.from({ length: top }, (_, k) => line(k))
+    if (top) result[0] = { ...(result[0] as Drawn), hide: i }
     const remaining = row.count - top - bottom
     if (remaining > 0) result.push({ key: String(i), type: 'fold', row: i, remaining, top, bottom, text: !!row.lines })
-    for (let k = total - bottom; k < total; k++) result.push(line(k))
+    for (let k = total - bottom; k < total; k++) result.push(k === total - bottom && !top ? { ...line(k), hide: i } : line(k))
     return result
   }
   // A copy gives the lines of one version in order, the folded lines it spans included (when their text was sent).
@@ -473,8 +489,15 @@ const DiffTable = memo(function DiffTable({ rows, path, reverted, current, onRev
         <button type="button" className="link-btn" onClick={() => open(FOLD_STEP, 0)}>Show the first {FOLD_STEP}</button>{' · '}
         <button type="button" className="link-btn" onClick={() => open(0, FOLD_STEP)}>Show the last {FOLD_STEP}</button></>}</td></tr>
   }
+  const hide = (row: number, count: number) => <button type="button" className="btn btn-small diff-block-action" title="Fold these unchanged lines again"
+    aria-label={'Hide the ' + plural(count, 'unchanged line') + ' shown here'}
+    onClick={() => setExpanded((all) => { const next = { ...all }; delete next[row]; return next })}>
+    <span className="diff-hide-mark" aria-hidden="true"><ChevronIcon size={13} /></span><span className="diff-block-action-text">Hide unchanged lines</span></button>
+  /** A line's action: its block's Revert on the block's first line, Hide on the first line shown of a folded run. */
+  const actionOf = (item: Drawn, first: boolean, action?: ReactNode) => first && action ? action
+    : item.hide !== undefined ? hide(item.hide, (expanded[item.hide]?.top ?? 0) + (expanded[item.hide]?.bottom ?? 0)) : undefined
   const unified = (items: (Drawn | Fold)[], action?: ReactNode) => items.map((item, k) => item.type === 'fold' ? foldRow(item)
-    : <Line key={item.key} type={item.type} old={item.old} now={item.now} block={item.block} html={item.html} action={k === 0 ? action : undefined} />)
+    : <Line key={item.key} type={item.type} old={item.old} now={item.now} block={item.block} html={item.html} action={actionOf(item, k === 0, action)} />)
   const side = (item: Drawn): Side => ({ type: item.type, number: item.type === 'del' ? item.old : item.now, html: item.html })
   // Side by side, the removed lines of a change face the lines added in their place, in order.
   const sideBySide = (items: (Drawn | Fold)[], action?: ReactNode) => {
@@ -495,7 +518,7 @@ const DiffTable = memo(function DiffTable({ rows, path, reverted, current, onRev
       else {
         flush()
         out.push(<SplitLine key={item.key} left={{ type: 'context', number: item.old, html: item.before ?? item.html }} right={side(item)}
-          action={out.length === 0 ? action : undefined} />)
+          action={actionOf(item, out.length === 0, action)} />)
       }
     }
     flush()
@@ -503,8 +526,8 @@ const DiffTable = memo(function DiffTable({ rows, path, reverted, current, onRev
   }
   const clickedLine = (target: EventTarget) => {
     const cell = target as Element
-    if (cell.closest('.diff-del, .diff-empty')) return null
-    const line = cell.closest<HTMLElement>('tr[data-line]')?.dataset.line
+    if (cell.closest('.diff-del, .diff-filler')) return null
+    const line = cell.closest<HTMLElement>('tr[data-now]')?.dataset.now
     return line ? Number(line) : null
   }
   return <div className="diff-scroll">
@@ -523,7 +546,7 @@ const DiffTable = memo(function DiffTable({ rows, path, reverted, current, onRev
       </> : <thead className="sr-only"><tr><th>Line before</th><th>Line after</th><th>Text</th></tr></thead>}
       {groups.map((group) => {
         const items = group.rows.flatMap((row, k) => drawn(row, group.start + k))
-        if (group.block === undefined) return <tbody key={group.start}>{split ? sideBySide(items) : unified(items)}</tbody>
+        if (group.block === undefined) return <tbody key={group.start} className={items.some((item) => item.type !== 'fold' && item.hide !== undefined) ? 'diff-revealed' : undefined}>{split ? sideBySide(items) : unified(items)}</tbody>
         const back = reverted === 'all' || reverted.includes(group.block)
         const block = group.block
         const added = group.rows.flatMap((row) => row.type === 'add' && row.new !== null ? [row.new] : [])

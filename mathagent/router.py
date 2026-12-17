@@ -63,6 +63,11 @@ TASK_SCHEMA = {
         # Only for revise: the one existing file of the folder to modify.
         'target': {'type': 'string', 'description': 'revise only: the one file of the folder to modify, by its path '
                                                     'as listed in the folder. Omit it for other modes.'},
+        # Only for writeup: which of its files give the form only. Every other file is material.
+        'templates': {'type': 'array', 'items': {'type': 'string'}, 'description':
+                      'writeup only: those of its files that only give the form of the new document (its class, '
+                      'preamble, macros and layout). Its other files are the material it is written from. Omit it '
+                      'when no file is given for its form, and for other modes.'},
     },
 }
 
@@ -104,27 +109,49 @@ WORKER_SUCCESS = ('complete', 'candidate_complete', 'reviewed', 'answered', 'lis
 
 
 def evidence_ready(mode, value):
-    """Whether a task produced a successful result for a strict dependency."""
+    """Whether a task produced a successful result for a strict dependency. A write-up that ends as a draft
+    (`partial`) has still delivered its document when it compiled: what waits for it (a typo check, a review) reads
+    that document, and the draft itself says what is left to settle. It has not while it asks its author whether to
+    review the mathematics: the user answers that question before anything else starts on the document."""
     if mode == 'prove':
         return bool(reviewed_proof(value))
-    return isinstance(value, dict) and not value.get('error') and value.get('status') in WORKER_SUCCESS
+    if not isinstance(value, dict) or value.get('error'):
+        return False
+    if (mode in ('writeup', 'summarize') and value.get('status') == 'partial' and value.get('compiled') is True
+            and value.get('review_offer') != 'offered'):
+        return True
+    return value.get('status') in WORKER_SUCCESS
 
 
 # The workers that write files: which one, and where what it writes comes from. One text for the routing step and
 # the Assistant, so that the two never disagree. It states principles: no wording to look for, no example request.
 WRITING_SCOPE = """Four workers specialize in writing. None of them proves, searches, computes or checks.
 Python Lab produces its own computation artifacts, including plots. Assign those directly to python_lab.
-- writeup writes a mathematical document under the conventions of mathematical writing, in LaTeX with its PDF: a
-  note or a paper with statements and proofs, lecture notes, an exercise sheet, a talk, a poster.
-- document writes any other new file: a general text or report, a table, data, a plan, long code. Its format is
-  the one the user states, otherwise the one the content calls for, otherwise md. A subject stated broadly is
-  still a subject: the writer chooses how to cover it.
+- writeup writes a new document about mathematics, under the conventions of mathematical writing, in LaTeX with
+  its PDF: a paper, a note, an account of a result or of a proof, lecture notes, an exercise sheet, a talk, a
+  poster. It is the writer of every such document, however short, whether it proves its results or only states
+  and explains them.
+- document writes the new files that are not one: a text on another subject (a letter, a report, a plan), a
+  table, data, long code, and any text, about mathematics or not, that the user wants in a format other than
+  LaTeX. Its format is the one the user states, otherwise the one the content calls for, otherwise md. A subject
+  stated broadly is still a subject: the writer chooses how to cover it.
 - tikz draws one figure (a diagram, a geometric picture, a commutative diagram, the graph of a function as a
   paper would show it, a picture or sketch to redraw) as a standalone TikZ file. An inline data chart
   is presentation. Use python_lab for computation or simulation.
 - revise changes one existing file (add to it, complete, correct, reorganise or translate it or a part of it).
 Choose among them from what the user wants to obtain, never from the wording of the request: a text in LaTeX
 that is not mathematics is a document, and so is a mathematical text the user wants in a format other than LaTeX.
+
+An existing document is either changed or written anew, and what decides is whether its plan holds: what it
+contains and in which order. revise is for a change the plan survives (a correction, an addition, a part rewritten
+or moved, a translation), however much of the text it touches: the document itself gives the change its style,
+and the result is that file, changed, with its earlier state kept in its versions. When the request calls for
+another plan (another length, readers or listeners who need other content, another kind of document, an
+organisation that no longer serves), the document is written anew: the writer of its kind (writeup for a document
+about mathematics) writes a new file with the existing document among its files as material, and the existing
+file stays as it is. The plan of slides is their
+frames and the order of the frames: a talk that is reorganised, or reworked for another length or other
+listeners, is written anew, and a change to a few frames, to the wording or to the language is a revise.
 
 Where the content of the file comes from decides what runs:
 - It is in the conversation, in an earlier result of this conversation, or in a file the user designated: the

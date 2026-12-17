@@ -291,12 +291,15 @@ def priority_order(entries):
     return sorted(range(len(entries)), key=rank)
 
 
-def scoped(entries, links, chats, scope, limit=None, findings=False):
+def scoped(entries, links, chats, scope, limit=None, findings=False, also=()):
     """Derive membership from current chats and their child jobs. Ambiguous links stay in each linked scope.
 
     `findings` leaves out entries that carry nothing; their links still place their checks and runs.
     `limit` keeps the entries of highest priority and counts the others in `omitted`.
+    `also`: conversations whose entries join the scope's wherever they are (those a file's conversation comes from:
+    their saved work stays its context), marked as theirs.
     """
+    also = set(also or ())
     membership = {key: set(owners) for key, owners in links.items()}
     # A small answer belongs only to its owning chat; deleting it removes its private record.
     entries = [e for e in entries if e['folder'] != 'answers' or e['chat_id'] in chats]
@@ -324,18 +327,21 @@ def scoped(entries, links, chats, scope, limit=None, findings=False):
         locations = locations or {'workspace': None}
         for key in locations:
             counts[key] = counts.get(key, 0) + 1
-        if scope not in locations and scope != 'all':
+        related = next((owner for owner in owners if owner in also), None) if scope not in locations else None
+        if scope not in locations and scope != 'all' and related is None:
             continue
         key = scope if scope != 'all' else sorted(locations)[0]
         item = deepcopy(entry)
-        item.update(scope=key, chat_id=locations[key])
+        item.update(scope=key, chat_id=locations[key] if key in locations else related)
+        if related is not None:
+            item['qualifiers'].append('from a conversation this file comes from')
         # Resolve these specific child jobs inside this very view, including for a later investigation decision.
         child_ids = []
         for child in item.pop('links', []):
             child = tuple(child)
             owners = membership.get(child, set())
             child_scopes = {chats[owner] for owner in owners if owner in chats} or {'workspace'}
-            if child in native_jobs and key in child_scopes:
+            if child in native_jobs and (key in child_scopes or related is not None and related in owners):
                 child_ids.append(child[1])
         item['linked_job_ids'] = list(dict.fromkeys(child_ids))
         if item['launch_project'] and key != 'project:' + item['launch_project']:

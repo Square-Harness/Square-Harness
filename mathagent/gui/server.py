@@ -46,7 +46,7 @@ from ..ledger import _directory
 from ..proof import MAX_ADD_ROUNDS, MAX_ADD_TOKENS
 from ..model_limits import HOSTED_DS4
 from ..openrouter import MODEL_CHOICES, model_choices
-from .. import images, memory, quotes, revisions
+from .. import images, memory, notes, quotes, revisions
 from ..literature import DOC_ID, UNLIMITED_SOURCE
 from . import effort, personalization, projects, runs, store, texsync
 from .agent_views import RUN_STATUS
@@ -688,6 +688,20 @@ def chat_create(h, body):
     return _chat_view(chat, hub.root)
 
 
+@route('POST', '/api/notes/chat')
+def notes_chat(h, body):
+    """The conversation of a Markdown file or another text file of the open folder (`path`, relative to it), created on
+    first use in the file's project (a new one for a file outside any project): the file viewer's Ask sends its
+    questions there."""
+    hub = h.server.hub
+    placement, project = body.get('placement'), body.get('project')
+    if placement is not None and placement not in store.PLACEMENTS:
+        raise ValueError('placement is new, existing or none')
+    chat, choice = hub.notes_chat(body.get('path'), placement, project)
+    # A file in no project: the viewer asks where its conversation goes (a new project, an existing one, or none).
+    return {'choose': choice} if choice else _chat_view(chat, hub.root)
+
+
 @route('GET', '/api/chats/' + UUID + r'/experiments/(?P<experiment>exp-\d{8}-\d{6}-[0-9a-f]{6})')
 def chat_experiment(h, body, id, experiment):
     return store.saved_chat_experiment(h.server.hub.root, id, experiment)
@@ -731,17 +745,21 @@ def chat_answer(h, body, id, answer_id):
 def chat_revision(h, body, id, revision):
     """A file a Revise worker changed: its list of changes, the diff, and where the file stands now."""
     store.load_chat(h.server.hub.root, id)  # the conversation exists; its versions are in its own folder
-    return revisions.view(h.server.hub.root, id, revision)
+    try:
+        return revisions.view(h.server.hub.root, id, revision)
+    except FileNotFoundError:
+        raise store.NotFound(revisions.SUPERSEDED) from None  # a later version of the file replaced its pair
 
 
 @route('POST', '/api/chats/' + UUID + '/revisions/' + UUID.replace('P<id>', 'P<revision>') + '/revert')
 def chat_revision_revert(h, body, id, revision):
     """Put the file back as it was before the revision, right after its turn; refused (409) if the file changed
-    since, unless force is true. With block (a number from the diff's rows), only that changed block."""
-    block = body.get('block')
-    if block is not None and type(block) is not int:
-        raise ValueError('block is the number of a changed block')
-    return h.server.hub.revert_revision(id, revision, force=body.get('force') is True, block=block)
+    since, unless force is true. With block (a number from the diff's rows) and expected (the digest the diff was
+    read with), only that changed block."""
+    block, expected = body.get('block'), body.get('expected')
+    if block is not None and (type(block) is not int or not isinstance(expected, str)):
+        raise ValueError('block is the number of a changed block, and expected the digest of the file it was read from')
+    return h.server.hub.revert_revision(id, revision, force=body.get('force') is True, block=block, expected=expected)
 
 
 def _offset(h):
@@ -846,6 +864,12 @@ def chat_title(h, body, id):
     return _chat_view(saved, hub.root)
 
 
+@route('POST', '/api/chats/' + UUID + '/block-file', body_limit=VIEW_SAVE_BODY)
+def chat_block_file(h, body, id):
+    """Create file: a code block of one of this conversation's replies saved as a new file of its folder."""
+    return h.server.hub.block_to_folder(id, body.get('name'), body.get('text'))
+
+
 @route('POST', '/api/chats/' + UUID + '/project')
 def chat_project(h, body, id):
     hub = h.server.hub
@@ -885,7 +909,8 @@ def chat_route(h, body, id):
     posted = h.server.hub.post_message(id, content, _files(body, 'files'), required_mode=mode,
                                        required_effort=(body.get('mode_call') or {}).get('effort'), model=body.get('model'),
                                        reasoning_effort=body.get('reasoning_effort'), upload_ids=_files(body, 'upload_ids'),
-                                       button=button, quotes=quotes.checked(body.get('quotes')))
+                                       button=button, quotes=quotes.checked(body.get('quotes')),
+                                       notes_anchor=notes.checked_anchor(body.get('notes')))
     return {'ok': True, 'chain': posted['chain'], 'task': posted['task'].summary(),
             'waiting_for_reply': posted['waiting_for_reply']}
 
@@ -1292,14 +1317,16 @@ def preview_upload(h, body, id):
 
 @route('GET', '/api/files/view')
 def files_view(h, body):
-    """A file for the viewer (path relative to the interface root) and any supported preview."""
+    """A file for the viewer (path relative to the interface root), any supported preview, and the file it switches
+    with (a LaTeX source and its PDF)."""
     hub = h.server.hub
     path = (h.query.get('path') or [''])[0]
     with hub.uploads.publication:
         result = store.view_file(hub.base, path, sheet=(h.query.get('sheet') or [None])[0], offset=_offset(h))
     pair = texsync.pair_of(hub.base, path) if result.get('kind') in ('text', 'pdf') else None
     compilable = result.get('kind') == 'text' and texsync.target_pdf(hub.base, path) is not None
-    return {**result, **({'pair': pair} if pair else {}), **({'compilable': True} if compilable else {})}
+    result = {**result, **({'pair': pair} if pair else {}), **({'compilable': True} if compilable else {})}
+    return result
 
 
 @route('POST', '/api/files/sync/forward')
@@ -1600,6 +1627,35 @@ def research_tex(h, body, id):
     return Streamed
 
 
+@route('POST', '/api/research/' + UUID + '/sync/inverse')
+def research_sync_inverse(h, body, id):
+    """From a point of a page of a write-up's compiled PDF to the line of its LaTeX there."""
+    return texsync.job_inverse(h.server.hub.root, id, body.get('page'), body.get('x'), body.get('y'), body.get('fraction', 0))
+
+
+@route('POST', '/api/research/' + UUID + '/sync/forward')
+def research_sync_forward(h, body, id):
+    """From a line of a write-up's LaTeX to its place in the compiled PDF."""
+    return texsync.job_forward(h.server.hub.root, id, body.get('line'))
+
+
+@route('GET', '/api/research/' + UUID + '/to-folder')
+def research_copy(h, body, id):
+    """The copy of a write-up made with Edit in folder, while it is still in the folder."""
+    copy = h.server.hub.writeup_copy(id)
+    return {'tex': copy['tex'] if copy else None, 'pdf': copy['pdf'] if copy else None,
+            'outdated': bool(copy and copy['outdated'])}
+
+
+@route('POST', '/api/research/' + UUID + '/to-folder', body_limit=VIEW_SAVE_BODY)
+def research_to_folder(h, body, id):
+    """Copy a write-up kept with its job into the folder, to edit and compile it there; `update` copies its newer
+    version; `text`, the user's edit of it in the viewer, is saved over the copy."""
+    chat = body.get('chat')
+    return h.server.hub.writeup_to_folder(id, chat if isinstance(chat, str) and chat else None,
+                                          update=body.get('update') is True, text=body.get('text'))
+
+
 @route('POST', '/api/research/' + UUID + '/needs')
 def research_needs(h, body, id):
     action = body.get('action')
@@ -1726,6 +1782,7 @@ def _chat_view(chat, root):
             'investigation': _investigation_view(investigation, can_stop, current=bool(state.get('investigation')),
                                                  usage=state.get('budget')),
             'project_id': chat.get('project_id'), 'title_source': chat.get('title_source'),
+            **({'notes': chat['notes']} if isinstance(chat.get('notes'), dict) else {}),
             'images': store.chat_images(chat),
             'created_at': chat['created_at'], 'updated_at': chat['updated_at'],
             'transcript': transcript, 'context_messages': len(chat['history']), 'run_states': _run_states(chat),

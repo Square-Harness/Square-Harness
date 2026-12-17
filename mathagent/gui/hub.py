@@ -17,6 +17,7 @@ from contextlib import ExitStack, contextmanager
 import copy
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import socket
 import sys
@@ -58,10 +59,10 @@ from ..router import JOB_MODES, reviewed_proof
 from ..orchestrator import (DEFAULT_ACTIONS, MAIN_PREDICT, TALK_DESIGN, WRITEUP_NEEDS, WorkerInterrupted, assistant_transport,
                             check_assistant_transport, talk_step)
 from ..numerics import PythonSandbox
-from ..tools import Workspace, is_project_notebook, source_suffix
+from ..tools import Workspace, decode_text, is_project_notebook, source_suffix
 from ..writeup import WriteupRunner, requested_package_removal
 from ..worker_errors import WorkerInputError
-from .. import bibcheck, briefs, images, memory, quotes as reply_quotes, revisions
+from .. import bibcheck, briefs, images, memory, notes, quotes as reply_quotes, revisions
 from . import effort, memory_review, office, personalization, projects, store, thinking
 from .uploads import PendingUploads
 from .inference import MAX_CAPACITY, InferencePool
@@ -72,7 +73,7 @@ from .store import one_line
 
 TASK_SLOTS = 10
 RUNNING = ('starting', 'running', 'pausing')
-LABELS = {'literature': 'Literature review', 'referee': 'Review', 'writeup': 'Write-up', 'summarize': 'Summary', 'document': 'Document', 'revise': 'Revision', 'tikz': 'TikZ figure', 'style': 'Writing style', 'check': 'Literature check',
+LABELS = {'literature': 'Literature review', 'referee': 'Review', 'writeup': 'Write-up', 'summarize': 'Summary', 'document': 'Document', 'revise': 'Revision', 'notes': 'Notes', 'tikz': 'TikZ figure', 'style': 'Writing style', 'check': 'Literature check',
           'quick_review': 'Proof check', 'explain': 'Review · explanation', 'typo_check': 'Typo'}
 LABELS['detailed_review'] = 'Review'  # the former detailed review is the review
 VARIANT_LABELS = {'review': 'Review', 'journal': 'Review', 'typos': LABELS['typo_check'], 'quick': LABELS['quick_review'],
@@ -198,6 +199,10 @@ class _ChatWorkerHost:
 
     def saved(self):
         self.hub.bus.publish('chat_saved', chat=self.chat_id)
+
+    def files_changed(self, path):
+        """A worker changed a file of the folder (`path`, relative to it): an open viewer shows it again."""
+        self.hub.bus.publish('files', path=(Path(self.root) / path).relative_to(self.base).as_posix())
 
 
 class EventBus:
@@ -637,6 +642,7 @@ class Hub:
             raise ValueError('The workspace must be inside --gui-root')
         self.bus = bus or EventBus()
         self._lock = threading.Lock()
+        self._copies_lock = threading.Lock()  # .mathagent/writeup-copies.json (writeup_to_folder)
         self.task = None
         self._tasks = collections.OrderedDict()
         self.inference = InferencePool()
@@ -2282,19 +2288,24 @@ class Hub:
             if busy or self.runs.carriers(chat_id) or self.loop.step_task(chat_id) is not None:
                 raise Busy('This conversation is still running or queued. Pause it and wait for it to stop, or cancel its queued work before deleting it.')
             self._cancel_review(chat_id)
-            self._erase_kept(self.root, chat['transcript'])  # its lines were the only way to the texts kept for an Undo
-            store.delete_chat(self.root, chat_id)
-            for item in chat['transcript']:
-                if item.get('role') == 'route':
-                    downloads = list(item.get('previous_downloads') or [])
-                    if item.get('mode') in ('writeup', 'summarize') and item.get('job_id'):
-                        downloads.append(item['job_id'])
-                    for job in set(downloads):
-                        store.discard_download(self.root, job)
-            if self.task and belongs(self.task):
-                self.task = None
+            self._remove_chat(chat, belongs)
         self.bus.publish('chat_deleted', chat=chat_id)
         return {'deleted': chat_id}
+
+    def _remove_chat(self, chat, belongs):
+        """Delete an idle conversation (call with self._lock, its tasks checked): its record, answers, kept versions
+        and the downloads of its write-ups; its jobs stay."""
+        self._erase_kept(self.root, chat['transcript'])  # its lines were the only way to the texts kept for an Undo
+        store.delete_chat(self.root, chat['id'])
+        for item in chat['transcript']:
+            if item.get('role') == 'route':
+                downloads = list(item.get('previous_downloads') or [])
+                if item.get('mode') in ('writeup', 'summarize') and item.get('job_id'):
+                    downloads.append(item['job_id'])
+                for job in set(downloads):
+                    store.discard_download(self.root, job)
+        if self.task and belongs(self.task):
+            self.task = None
 
     # -- workspace --------------------------------------------------------
 
@@ -2311,18 +2322,30 @@ class Hub:
         return projects.update_project(self.root, project_id, revision=revision, name=name, notes=notes)
 
     def delete_project(self, project_id):
-        """Retire an idle project: its conversations move to no project; its files stay in place."""
+        """Delete an idle project with its conversations (as delete_chat deletes one: their jobs stay, in the
+        workspace's record). Its notebook is retired; the files in its folder stay in place."""
         with self._lock:
             projects.read_project(self.root, project_id)
-            members = [row['id'] for row in store.list_chats(self.root, self.base) if row.get('project_id') == project_id]
-            pending = list(self._tasks.values()) + list(self.queue)
-            if any(chat in self.routing or any(t.origin_chat == chat or t.target == chat for t in pending) for chat in members):
-                raise Busy('A conversation in this project is still running or queued. Pause it or wait for it to finish first.')
-            for chat in members:
-                self._cancel_review(chat)
-            projects.delete_project(self.root, project_id)
-            for chat in members:
-                store.set_chat_project(self.root, chat, None)
+            members = []
+            for row in store.list_chats(self.root, self.base):
+                if row.get('project_id') == project_id:
+                    chat = store.load_chat(self.root, row['id'])
+                    belongs, busy = self._chat_tasks(chat['id'], chat)
+                    if busy or self.runs.carriers(chat['id']) or self.loop.step_task(chat['id']) is not None:
+                        raise Busy('A conversation in this project is still running or queued. Pause it or wait for it '
+                                   'to finish first.')
+                    members.append((chat, belongs))
+            for chat, _ in members:
+                self._cancel_review(chat['id'])
+            projects.delete_project(self.root, project_id)  # first: it refuses a folder that cannot take it
+            deleted, kept = [], []
+            for chat, belongs in members:
+                try:
+                    self._remove_chat(chat, belongs)
+                    deleted.append(chat['id'])
+                except (OSError, ValueError, store.NotFound):
+                    store.set_chat_project(self.root, chat['id'], None)  # never left in a project that is gone
+                    kept.append(chat['id'])
             # Its notes go with it: nothing reads them any more, and the Memory page no longer lists them to delete.
             for step in (lambda: memory.discard(memory.project_notes(self.root, project_id)),
                          lambda: memory.forget_project(self.base, project_id)):
@@ -2331,10 +2354,37 @@ class Hub:
                 except (OSError, ValueError) as exc:  # the project is retired already: say so, and finish
                     print(f'Memory: the notes of the deleted project {project_id} were not all removed: '
                           f'{type(exc).__name__}: {exc}', file=sys.stderr, flush=True)
-        for chat in members:
-            self.bus.publish('chat_saved', chat=chat)
+        for chat_id in deleted:
+            self.bus.publish('chat_deleted', chat=chat_id)
+        for chat_id in kept:
+            self.bus.publish('chat_saved', chat=chat_id)
         self.bus.publish('projects')
-        return {'ok': True, 'moved': len(members)}
+        return {'ok': True, 'deleted': len(deleted), 'kept': len(kept)}
+
+    def notes_chat(self, relative, placement=None, project=None):
+        """The conversation of a notes file or a document (store.notes_chat), created on first use in the file's
+        project, or where the user chose (`placement`, `project`) when no project settles it. Returns (conversation,
+        None), or (None, choice): what the user must choose first. A conversation the file comes from (it wrote it,
+        or it was attached to it) joins a new project only while idle."""
+        def join(chat_id, project_id):
+            with self._lock:
+                pending = list(self._tasks.values()) + list(self.queue)
+                if chat_id in self.routing or any(t.origin_chat == chat_id or t.target == chat_id for t in pending):
+                    return False
+                store.set_chat_project(self.root, chat_id, project_id)
+                return True
+        chat, settled = store.notes_chat(self.root, relative, not self.args.no_think, self.args.model, join=join,
+                                         placement=placement, project=project)
+        if chat is None:
+            return None, settled['choose']
+        if settled:
+            self.bus.publish('projects')
+            for path in settled['files']:
+                self.bus.publish('files', path=(Path(self.root) / path).relative_to(self.base).as_posix())
+            for chat_id in settled['joined']:
+                self.bus.publish('chat_saved', chat=chat_id)
+        self.bus.publish('chat_saved', chat=chat['id'])
+        return chat, None
 
     def set_chat_project(self, chat_id, project_id):
         with self._lock:
@@ -2443,10 +2493,11 @@ class Hub:
                     break
         return list(dict.fromkeys(selected))
 
-    def revert_revision(self, chat_id, revision_id, force=False, block=None):
+    def revert_revision(self, chat_id, revision_id, force=False, block=None, expected=None):
         """Put back a file as it was before a Revise worker changed it, right after the turn that changed it: the
         conversation is idle and has no later message. `force` also discards changes made to the file since. With
-        `block`, only that changed block is put back (a LaTeX file's PDF is then recompiled, outside the lock)."""
+        `block`, only that block of the changes as shown (the version before against the file now, whose digest is
+        `expected`) is put back (a LaTeX file's PDF is then recompiled, outside the lock)."""
         with self._lock:
             chat = store.load_chat(self.root, chat_id)
             if self._chat_tasks(chat_id, chat)[1]:
@@ -2461,19 +2512,19 @@ class Hub:
             if block is None:
                 record = revisions.revert(self.root, chat_id, revision_id, force=bool(force))
             else:
-                record, text = revisions.revert_block(self.root, chat_id, revision_id, block)
+                record, text = revisions.revert_block(self.root, chat_id, revision_id, block, expected)
             if record.get('reverted'):
                 store.update_item(self.root, chat_id, index,
                                   outputs={**chat['transcript'][index]['outputs'], 'reverted': record['reverted']})
         note = self._recompile_revision(chat_id, record, text) if text is not None and not record.get('reverted') else ''
         self.bus.publish('chat_saved', chat=chat_id)
         self.bus.publish('files', path=record['path'])
-        return {'id': revision_id, 'path': record['path'], 'reverted': record.get('reverted'),
-                'reverted_blocks': record.get('reverted_blocks') or [], 'note': note}
+        return {'id': revision_id, 'path': record['path'], 'reverted': record.get('reverted'), 'note': note}
 
     def _recompile_revision(self, chat_id, record, text):
         """After one block of a LaTeX file was put back: compile it and replace the PDF beside it, if that PDF is still
-        the one the revision (or its last block revert) wrote. Returns a note for the reader, '' when all went well."""
+        one the revision wrote (its own, the one of a merge with edits made meanwhile, or the last block revert's).
+        Returns a note for the reader, '' when all went well."""
         if not record.get('pdf') or record.get('format') != 'tex':
             return ''
         workspace = Workspace(self.root)
@@ -2489,7 +2540,9 @@ class Hub:
                 if (latest.get('reverted') or latest.get('partial_sha') != record['partial_sha']
                         or revisions.sha256(path.read_bytes()) != record['partial_sha']):
                     return 'The source changed again during compilation. The newer revision was preserved.'
-                expected = record.get('partial_pdf_sha') or record['after_pdf_sha']
+                expected = revisions.sha256(pdf_path.read_bytes()) if pdf_path.is_file() else None
+                if expected not in {record.get('partial_pdf_sha'), record.get('merged_pdf_sha'), record['after_pdf_sha']} - {None}:
+                    return 'The PDF was not recompiled: it is no longer the one these changes wrote.'
                 revisions.replace_file(pdf_path, checker.pdf, expected)
                 revisions.update(self.root, chat_id, record['id'], partial_pdf_sha=revisions.sha256(checker.pdf))
                 from . import texsync
@@ -2956,6 +3009,184 @@ class Hub:
         WriteupRunner.decide_needs(self.root, job_id, action)
         return self._resume_research_job(job_id) if action == 'waive' else None
 
+    def _writeup_copies(self):
+        """The copy of each write-up made with Edit in folder: {job id: {'tex' (path relative to the interface root),
+        'source_sha' (the job's document when copied), 'copy_sha' (the text written)}}. An older entry is a path."""
+        try:
+            copies = json.loads((self.root / '.mathagent' / 'writeup-copies.json').read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(copies, dict):
+            return {}
+        return {job: entry if isinstance(entry, dict) else {'tex': entry} for job, entry in copies.items()
+                if isinstance(entry, (dict, str))}
+
+    def _save_writeup_copies(self, copies):
+        record = self.root / '.mathagent' / 'writeup-copies.json'
+        temporary = record.with_name(record.name + '.tmp')
+        temporary.write_text(json.dumps(copies, ensure_ascii=False, indent=1), encoding='utf-8')
+        os.replace(temporary, record)
+
+    def writeup_copy(self, job_id):
+        """The copy of this write-up in the folder, while it is still there (edited or not): {'tex', 'pdf' (the PDF
+        beside it, or None), 'outdated' (the job's document changed since it was copied: a review or a resumed
+        write-up finished after the copy)}, or None."""
+        state = store.research_state(self.root, job_id)
+        entry = self._writeup_copies().get(job_id) or {}
+        if not isinstance(entry.get('tex'), str):
+            return None
+        try:
+            store.root_file(self.base, entry['tex'])
+        except (LookupError, ValueError, OSError):
+            return None
+        document = state.get('document')
+        outdated = bool(document and entry.get('source_sha')
+                        and revisions.sha256(document.encode('utf-8')) != entry['source_sha'])
+        pdf = Path(entry['tex']).with_suffix('.pdf').as_posix()
+        try:
+            store.root_file(self.base, pdf)
+        except (LookupError, ValueError, OSError):
+            pdf = None
+        return {'tex': entry['tex'], 'pdf': pdf, 'outdated': outdated}
+
+    def _writeup_assets(self, job_id):
+        """The files a write-up's LaTeX needs beside it to compile (figures, class and style files, a bibliography),
+        from the source bundle its job keeps: {name relative to the document: bytes}; {} when it needs none."""
+        import io
+        import zipfile
+        try:
+            _name, data = store.research_source(self.root, job_id)
+            with zipfile.ZipFile(io.BytesIO(data)) as bundle:
+                names = [info.filename for info in bundle.infolist() if not info.is_dir()]
+                return {name: bundle.read(name) for name in names
+                        if name not in ('document.tex', 'document-body.tex', 'document.pdf')
+                        and not Path(name).is_absolute()
+                        and not any(part in ('', '.', '..') or part.startswith('.') for part in Path(name).parts)}
+        except (store.NotFound, LedgerError, OSError, ValueError, zipfile.BadZipFile):
+            return {}
+
+    def writeup_to_folder(self, job_id, chat_id=None, update=False, text=None):
+        """Copy a write-up kept with its job (a conversation's write-up is not written into the folder) into the
+        folder, under a name from its title, where the file viewer edits and compiles it: the folder of the
+        conversation's project, otherwise the open folder. A write-up whose LaTeX needs other files to compile
+        (_writeup_assets) goes with them into a new folder of that name, so that it compiles there and its files meet
+        no other document's. The copy made earlier for this job, while it is still there (edited or not), is opened
+        again instead of a second one (.mathagent/writeup-copies.json). With `update`, when the job's document changed
+        since that copy, the new version replaces the copy if the user has not changed it (compare and replace), and
+        goes to a new file beside it otherwise: the user's edits are never overwritten. `text`: the user's edit of the
+        write-up, made in the viewer before any copy existed; it is saved over the copy as their change (the copy's
+        first version stays the write-up's own text, so the conversation sees what they changed), onto the earlier copy
+        only while that copy is as it was copied. The PDF is built here, so that SyncTeX and Compile treat it as their
+        own; when that build fails, the job's PDF is put beside a new source. Each version copied joins the files of
+        the conversation (revisions), as a Document's file does: the router, the Assistant (file_changes) and Revise
+        then see it and the user's changes to it. Returns {'tex', 'pdf' (or None), 'compiled', 'replaced' (the copy
+        was updated in place), 'kept' (the edited copy left as it was, when the new version went to a new file)},
+        relative to the interface root."""
+        from ..documents import available_path
+        from ..writeup import _slug, create_new
+        from . import texsync
+        state = store.research_state(self.root, job_id)
+        if state.get('kind') != 'writeup' or not state.get('document'):
+            raise store.NotFound('This write-up has no document yet')
+        if text is not None and not isinstance(text, str):
+            raise ValueError('text is the edited LaTeX source')
+        folder = self._chat_folder(chat_id)
+        document = state['document'].encode('utf-8')
+        edit = text if text is not None and text != state['document'] else None
+        stem = _slug(state.get('title'))[:60].rstrip('-') or 'writeup'
+        relative = lambda path: path.relative_to(self.base).as_posix()
+        replaced, kept, fresh = False, None, True
+        with self._copies_lock:
+            copies = self._writeup_copies()
+            earlier = self.writeup_copy(job_id)
+            tex = None
+            if earlier is not None:
+                wanted = update and earlier['outdated']
+                expected = copies[job_id].get('copy_sha')
+                try:
+                    copy = store.root_file(self.base, earlier['tex'])
+                    if not wanted and (edit is None or revisions.sha256(copy.read_bytes()) == expected):
+                        tex, fresh = copy, False  # the copy as it is: nothing new is copied
+                    elif wanted and expected:
+                        revisions.replace_file(copy, document, expected)  # only a copy the user left as it was
+                        tex, replaced = copy, True
+                except (FileExistsError, LookupError, ValueError, OSError):
+                    tex = None
+            if tex is None:
+                kept = earlier['tex'] if earlier is not None else None
+                assets = self._writeup_assets(job_id)
+                if assets:
+                    # Its own folder, new: the files it needs keep their names beside it.
+                    home = available_path(folder, stem, with_pdf=False)
+                    home.mkdir()
+                    for name, data in assets.items():
+                        (home / name).parent.mkdir(parents=True, exist_ok=True)
+                        create_new(home / name, data)
+                    folder = home
+                tex = create_new(available_path(folder, stem + '.tex', with_pdf=True), document)
+            if fresh:
+                copies[job_id] = {'tex': relative(tex), 'source_sha': revisions.sha256(document),
+                                  'copy_sha': revisions.sha256(document)}
+                self._save_writeup_copies(copies)
+        pdf = tex.with_suffix('.pdf')
+        if not fresh and edit is None:
+            return {'tex': relative(tex), 'pdf': relative(pdf) if pdf.is_file() else None, 'compiled': False,
+                    'replaced': False, 'kept': None}
+        if edit is not None:
+            # The user's edit, saved as the viewer saves one: over the text just copied, or the copy left as copied.
+            store.save_text(self.base, relative(tex), edit, revisions.sha256(tex.read_bytes()))
+        self.bus.publish('files', path=relative(tex))
+        built = texsync.compile_source(self.base, self.root, relative(tex))
+        if not built['ok'] and not replaced and not pdf.exists() and (state.get('outputs') or {}).get('pdf'):
+            create_new(pdf, store.research_pdf(self.root, job_id))
+        if pdf.is_file():
+            self.bus.publish('files', path=relative(pdf))
+        if chat_id and fresh:
+            # The version kept is the write-up's own text and PDF, whatever the user's edit made of the file since.
+            after_pdf = (store.research_pdf(self.root, job_id) if edit is not None and (state.get('outputs') or {}).get('pdf')
+                         else pdf.read_bytes() if pdf.is_file() and edit is None else None)
+            revisions.save_version(self.root, chat_id, {
+                'id': str(uuid.uuid4()), 'kind': 'create', 'origin': 'writeup', 'job_id': job_id, 'chat_id': chat_id,
+                'path': tex.relative_to(self.root).as_posix(), 'format': 'tex', 'created': store._now(),
+                'request': 'Copied into the folder from a write-up of the conversation.',
+                'after_sha': revisions.sha256(document), 'after_pdf_sha': revisions.sha256(after_pdf) if after_pdf else None,
+                'warnings': []}, after=document, after_pdf=after_pdf)
+        return {'tex': relative(tex), 'pdf': relative(pdf) if pdf.is_file() else None, 'compiled': built['ok'],
+                'replaced': replaced, 'kept': kept}
+
+    def _chat_folder(self, chat_id):
+        """Where a conversation puts a file into the folder: its project's folder, otherwise the open folder."""
+        project_id = store.load_chat(self.root, chat_id).get('project_id') if chat_id else None
+        return self.root / (projects.read_project(self.root, project_id)['folder'] if project_id else '')
+
+    def block_to_folder(self, chat_id, name, text):
+        """Create file (a code block of a reply): `text` saved as a new file named `name` (one file name the user
+        chose, its suffix included) in the conversation's folder (_chat_folder), at the first free name after it
+        (name-2...) so that no file is overwritten. The file joins the conversation's files (revisions), as a
+        Document's file does, so that the router, the Assistant and Revise see it and the user's changes to it.
+        Returns {'path'}, relative to the interface root."""
+        from ..documents import available_path
+        from ..writeup import create_new
+        if (not isinstance(name, str) or not name.strip() or len(name) > 120 or name != name.strip()
+                or Path(name).name != name or '\\' in name or name.startswith('.')
+                or any(ord(char) < 32 or ord(char) == 127 for char in name)):
+            raise ValueError('Give a file name without folders, for example notes.md')
+        if not isinstance(text, str):
+            raise ValueError('The block holds no text')
+        data = text.encode('utf-8')
+        if len(data) > store.VIEW_TEXT_BYTES:
+            raise ValueError('This block is larger than the file viewer opens')
+        folder = self._chat_folder(chat_id)
+        path = create_new(available_path(folder, name, with_pdf=Path(name).suffix.lower() == '.tex'), data)
+        relative = path.relative_to(self.base).as_posix()
+        self.bus.publish('files', path=relative)
+        revisions.save_version(self.root, chat_id, {
+            'id': str(uuid.uuid4()), 'kind': 'create', 'origin': 'block', 'chat_id': chat_id,
+            'path': path.relative_to(self.root).as_posix(), 'format': path.suffix.lower().lstrip('.'),
+            'created': store._now(), 'request': 'Created by the user from a code block of a reply (Create file).',
+            'after_sha': revisions.sha256(data), 'warnings': []}, after=data)
+        return {'path': relative}
+
     def writeup_review(self, job_id, action):
         """The author's answer to the review offered with a delivered write-up: run it now, or leave the document."""
         WriteupRunner.decide_review(self.root, job_id, action)
@@ -3272,22 +3503,26 @@ class Hub:
     # -- Assistant: bounded main agent and existing workers -----------------
 
     def route(self, chat_id, content, files=(), *, required_mode=None, required_effort=None, queue=False,
-              reasoning_effort=None, upload_ids=(), model=None, button=None, quotes=None):
+              reasoning_effort=None, upload_ids=(), model=None, button=None, quotes=None, notes_anchor=None):
         """Send a message to the Assistant (post_message): it is saved at once and answered by a step of the
         conversation loop, after the reply in progress if one is being written. ``queue`` is accepted and ignored.
-        Returns the Task of the step that will answer it."""
+        ``button``: the button of the interface that sent this message (orchestrator.TURN_BUTTONS). Returns the Task
+        of the step that will answer it."""
         return self.post_message(chat_id, content, files, required_mode=required_mode, required_effort=required_effort,
                                  reasoning_effort=reasoning_effort, upload_ids=upload_ids, model=model,
-                                 button=button, quotes=quotes)['task']
+                                 button=button, quotes=quotes, notes_anchor=notes_anchor)['task']
 
     def post_message(self, chat_id, content, files=(), *, required_mode=None, required_effort=None,
-                     reasoning_effort=None, upload_ids=(), model=None, button=None, starts=None, taking=(), quotes=None):
+                     reasoning_effort=None, upload_ids=(), model=None, button=None, starts=None, taking=(), quotes=None,
+                     notes_anchor=None):
         """Save a user message and its `message` event in one write (W1) and poke the loop (3.2). Returns
         {'chain', 'task' (the Task of the step that will answer it), 'waiting_for_reply'}. `starts`: the planned run
         this message starts (a start message, stage 3 3.3: a card's Start, or due work with no open chain); its item
         is drawn as a short line and never read as the user's words (`notes_off`); `taking`: the inbox events the
         same write removes (W11). `quotes`: passages of earlier replies quoted with it (quotes.py), checked against
-        the transcript here and kept on the saved message."""
+        the transcript here and kept on the saved message. `notes_anchor`: what a notes conversation's
+        question is about (notes.checked_anchor), checked here and kept on the saved message: its step reads the file
+        at that place (`_notes_turn`)."""
         chat = store.load_chat(self.root, chat_id)
         if chat['mode'] != 'free':
             raise ValueError('Only Assistant conversations orchestrate workers.')
@@ -3296,6 +3531,7 @@ class Hub:
         reply_quotes.check_replies(chat.get('transcript') or [], quotes)
         model = self.selected_model(model)
         reasoning_effort = self._reasoning_effort(reasoning_effort)
+        self._notes_request(chat, notes_anchor, required_mode)
         with self._lock:
             if self._closing:
                 raise Busy('The interface is shutting down.')
@@ -3314,6 +3550,7 @@ class Hub:
                     **({'required_effort': required_effort} if required_effort else {}),
                     **({'button': button} if button else {}),
                     **({'quotes': quotes} if quotes else {}),
+                    **({'notes_anchor': notes_anchor} if notes_anchor else {}),
                     **({'starts': starts, 'start_kind': 'scheduled' if taking else 'card'} if starts else {}),
                     # the memory review never keeps anything from a message sent with notes off
                     **({'notes_off': True} if notes_off else {}),
@@ -3480,7 +3717,8 @@ class Hub:
                     queued_images=item.get('queued_images') or (),
                     button=None if item.get('starts') else item.get('button'),
                     chain_id=chain_id, events=ids, during_step=bool(item.get('during_step')), starts=item.get('starts'),
-                    quotes=None if item.get('starts') else item.get('quotes'))
+                    quotes=None if item.get('starts') else item.get('quotes'),
+                    notes_anchor=None if item.get('starts') else item.get('notes_anchor'))
             except (Busy, ValueError, OSError, AgentError, store.NotFound) as exc:
                 store.drop_message(self.root, chat_id, chain_id, ids, str(exc))
                 with self._lock:
@@ -3629,9 +3867,83 @@ class Hub:
         return {'job_id': previous['id'], 'source': copy.deepcopy(previous['sources'][0]),
                 'report': previous['draft'], 'followup': None}
 
+    def _quoted_file(self, path):
+        """A file quoted in a message (quotes.py; `path` under the interface root, as the viewer opens it): its text as
+        saved now, None when it cannot be read (gone, not text, or larger than the viewer opens), and its path as the
+        model's tools name it (in the open folder; otherwise as given)."""
+        try:
+            file = store.root_file(self.base, path)
+            try:
+                shown = file.resolve().relative_to(Path(self.root).resolve()).as_posix()
+            except ValueError:
+                shown = path
+            if file.stat().st_size > store.VIEW_TEXT_BYTES:
+                return None, shown
+            return decode_text(file.read_bytes(), file.name)[0], shown
+        except (OSError, ValueError, LookupError):
+            return None, path
+
+    @staticmethod
+    def _notes_request(chat, anchor, required_mode):
+        """The notes of a notes conversation (their path in the folder), None for another conversation; refuses what
+        such a conversation does not take."""
+        path = (chat.get('notes') or {}).get('path')
+        if path is None:
+            if anchor is not None:
+                raise ValueError('Only the conversation of a notes file takes a question about a block of them.')
+            return None
+        if required_mode in notes.WRITERS:
+            raise ValueError('In the conversation of a notes file, ask for the change to the notes themselves: '
+                             'Write-Up, Summary, Document and Revise are not available here.')
+        return path
+
+    def _related(self, chat):
+        """The conversations a file's conversation comes from (`notes.related`) that still exist: their titles, a few
+        of their files, whether they are in its project, and the last change each made to the file (its kept version:
+        when, the request, its list of changes)."""
+        from . import notes_projects
+        path = (chat.get('notes') or {}).get('path')
+        items = []
+        for chat_id in (chat.get('notes') or {}).get('related') or []:
+            try:
+                other = store.load_chat(self.root, chat_id)
+                changes = [record for record in revisions.records(self.root, chat_id)
+                           if record.get('path') in (path, (chat.get('notes') or {}).get('origin'))
+                           and record.get('kind') in ('create', 'revise')]
+            except (OSError, ValueError, store.NotFound):
+                continue  # deleted since
+            files = notes_projects.conversation_files(self.root, other)
+            last = changes[-1] if changes else None
+            items.append({'title': other.get('title') or 'New conversation',
+                          'files': files[:8] + ([f'and {len(files) - 8} more'] if len(files) > 8 else []),
+                          'same': bool(chat.get('project_id')) and other.get('project_id') == chat.get('project_id'),
+                          'change': last and {key: last.get(key) for key in ('kind', 'created', 'request', 'summary', 'reverted')}})
+        return items
+
+    def _notes_turn(self, chat, content, anchor, required_mode):
+        """A turn of a notes conversation (notes.py): the notes as the planners read them, with the request where the
+        user asked it (`context`), and where that is for the transcript (`item`). None for another conversation."""
+        path = self._notes_request(chat, anchor, required_mode)
+        if path is None:
+            return None
+        try:
+            file = Workspace(self.root).path(path)
+            text = decode_text(file.read_bytes(), file.name)[0]
+        except (ValueError, OSError):
+            raise ValueError(f'{path} is no longer a file of this folder, so this conversation cannot work on it.') from None
+        related = notes.related_block(self._related(chat))
+        where = notes.place(text, anchor)
+        quoted = anchor['text'] if anchor and where is None else ''
+        context = {'path': path, 'place': list(where) if where else None,
+                   'source': notes.source(path, text, where, content, quoted) + related}
+        item = {'path': path, **({'start': where[0], 'end': where[1]} if where else {}),
+                **({'quoted': True} if quoted else {})}
+        return {'context': context, 'item': item}
+
     def _assistant_turn(self, chat_id, content, files=(), resume=False, required_mode=None, required_effort=None, task=None,
                         reasoning_effort=None, upload_ids=(), queued_images=(), model=None, button=None, *,
-                        chain_id=None, events=(), during_step=False, wake=False, carrier=None, starts=None, quotes=None):
+                        chain_id=None, events=(), during_step=False, wake=False, carrier=None, starts=None, quotes=None,
+                        notes_anchor=None):
         """One step of a chain, started by the conversation loop (`chain_id`, the inbox `events` it takes): the first
         step of a saved message, a resume step of a paused chain (`resume`), or a wake-up of a waiting chain (`resume`
         and `wake`). `during_step`: the message was sent while another reply was being written.
@@ -3643,6 +3955,9 @@ class Hub:
         chat = store.load_chat(self.root, chat_id)
         if chat['mode'] != 'free':
             raise ValueError('Only Assistant conversations orchestrate workers.')
+        if isinstance(notes_anchor, dict) and 'start' not in notes_anchor:
+            notes_anchor = None  # a message saved when passages of any text file could be asked about: read as it is
+        notes_turn = None if resume else self._notes_turn(chat, content, notes_anchor, required_mode)
         saved = (store.chain_state(chat, chain_id) if resume and chain_id else chat.get('assistant_state')) or {}
         resumable = ('interrupted', 'running', 'incomplete') + (('waiting',) if wake else ())
         if resume:
@@ -3660,10 +3975,10 @@ class Hub:
                 raise ProviderChanged(images.UNSUPPORTED)
             content, files = saved['query'], saved.get('files', ())
             reasoning_effort = saved.get('reasoning_effort')
-        # What the planners read: the message with the passages of earlier replies it quotes (quotes.py), checked when
-        # the message was saved. The checks on the user's own words below read `content`; a resumed step's saved query
-        # already holds the quotes.
-        query = content if resume else reply_quotes.request(content, quotes)
+        # What the planners read: the message with the passages of earlier replies and of files it quotes (quotes.py),
+        # checked when the message was saved; a file's passage with its lines in the file as saved now. The checks on the
+        # user's own words below read `content`; a resumed step's saved query already holds the quotes.
+        query = content if resume else reply_quotes.request(content, quotes, read=self._quoted_file)
         model = self.selected_model(task.model if task is not None else model)
         reasoning_effort = task.reasoning_effort if task is not None else self._reasoning_effort(reasoning_effort)
         if not isinstance(content, str) or not content.strip():
@@ -3802,6 +4117,7 @@ class Hub:
                                        review_from=True, expire=True,
                                        user_fields=(chain_id, {
                                            'files': files, 'images': attached_images,
+                                           **({'notes': notes_turn['item']} if notes_turn else {}),
                                            **({'local_conversion': True} if local_conversion else {}),
                                            **({'compile_job': compile_job} if compile_job else {})}))
                     # The Undo texts the user had before them were erased when the message was accepted
@@ -3833,6 +4149,9 @@ class Hub:
             self.bus.publish('files')
         root = self.root
         if not resume:
+            # The files sent with the message (and a notes conversation's notes) are, as they are now, the
+            # conversation's first version of each it has none of: its first Revise of one sees the edits made since.
+            revisions.keep_attached(root, chat_id, [*attached_files, *([notes_turn['context']['path']] if notes_turn else [])])
             self.bus.publish('chat_saved', chat=chat_id)
 
         def run_turn(task):
@@ -3884,13 +4203,14 @@ class Hub:
             main.scope_chat_id = chat_id
             main.file_versions = revisions.Versions(root, chat_id, main.workspace)  # the files its workers wrote (file_changes)
 
-            def earlier_result(job_id, transcript=fresh['transcript'], run=None):
+            def earlier_result(job_id, transcript=fresh['transcript'], run=None, source=chat_id):
                 """What a worker of an earlier turn of this conversation saved (read_result), whatever its outcome.
                 `run`: a run id (6.4 of the stage-3 specification): its record's job, or the answer its card names
-                (answer-mode jobs of other chains)."""
+                (answer-mode jobs of other chains). `source`: the conversation the run belongs to, this one unless a
+                task uses a run of another conversation given the same file (Hub._linked_results)."""
                 if run is not None:
                     try:
-                        latest = store.load_chat(root, chat_id)
+                        latest = store.load_chat(root, source)
                     except (FileNotFoundError, ValueError, store.NotFound):
                         return None
                     record = self._model_runs(latest).get(run)
@@ -3903,7 +4223,7 @@ class Hub:
                             **({'error': runs.summary(record)['error']} if record.get('error') else {})}
                     if result.get('answer_id'):
                         try:
-                            saved = store.saved_chat_answer(root, chat_id, result['answer_id'], include_measurements=True)
+                            saved = store.saved_chat_answer(root, source, result['answer_id'], include_measurements=True)
                         except (FileNotFoundError, ValueError, store.NotFound):
                             return {**head, 'note': 'The saved answer is unavailable or failed verification.'}
                         room = main.workspace.result_chars
@@ -3936,7 +4256,7 @@ class Hub:
                                         **({'cut': ['answer']} if len(written['answer']) > room else {})}
                     job = (record.get('job') or {}).get('id')
                     if job:
-                        found = earlier_result(job, latest['transcript'])
+                        found = earlier_result(job, latest['transcript'], source=source)
                         if found is not None:
                             return {**head, **found}
                     return {**head, 'outcome': result.get('outcome') or '',
@@ -3951,7 +4271,7 @@ class Hub:
                                  if (directory / (name + '.md')).is_file() else '' for name in ('proof', 'report')}
                         saved = {'answer': saved['proof'], 'report': saved['report']}
                     elif item.get('mode') == 'check':
-                        saved = {'answer': store.saved_chat_check(root, chat_id, job_id).get('answer') or ''}
+                        saved = {'answer': store.saved_chat_check(root, source, job_id).get('answer') or ''}
                     else:
                         state = store.research_state(root, job_id)
                         saved = {'report': state.get('report') or state.get('document') or state.get('draft') or ''}
@@ -3967,10 +4287,13 @@ class Hub:
 
             def used_result(run):
                 """What a task planned on an earlier run of this conversation receives (routing's `uses`): its skill,
-                how it ended and its saved text; for a Proof, whether its review accepted it and what it ended with."""
+                how it ended and its saved text; for a Proof, whether its review accepted it and what it ended with.
+                A run of another conversation given the same file is named `<conversation id>:<run id>`
+                (_linked_results)."""
+                source, rid = run.rsplit(':', 1) if ':' in run else (chat_id, run)
                 try:
-                    latest = store.load_chat(root, chat_id)
-                    record = self._model_runs(latest).get(run)
+                    latest = store.load_chat(root, source)
+                    record = self._model_runs(latest).get(rid)
                     if not isinstance(record, dict) or record.get('state') not in ('finished', 'failed'):
                         return None
                     saved = record.get('value') or {}
@@ -3978,13 +4301,13 @@ class Hub:
                     if web and not saved:
                         # The turn may already have consumed the run's value. Recover only the
                         # selected worker's receipts, without exposing them to read_result.
-                        _, card = store._run_card(latest, run)
+                        _, card = store._run_card(latest, rid)
                         if (card and card.get('mode') == 'web_research' and card.get('status') in ('done', 'failed')
                                 and card.get('answer_id') and card['answer_id'] == (record.get('result') or {}).get('answer_id')):
                             saved = store._card_answer(root, latest, card, include_web_sources=True)
                     if (not saved.get('answer') and not saved.get('report') and not saved.get('web_sources')
                             and (record['state'] == 'finished' or runs.partial_answer(record))):
-                        saved = earlier_result(None, run=run) or {}
+                        saved = earlier_result(None, run=rid, source=source) or {}
                 except (FileNotFoundError, ValueError, store.NotFound):
                     return None
                 except OSError as exc:
@@ -4033,8 +4356,13 @@ class Hub:
             main.proof_offer_open = proof_offer_open
             # What routing must know to leave a message about that work to the Assistant (first steps only).
             main.current_work = None if resume else self._routing_work(fresh)
-            main.earlier_results = None if resume else self._routing_results(fresh)
+            # Its own finished work, and that of other conversations given a file of this message (_linked_results).
+            main.earlier_results = None if resume else (
+                [*(self._routing_results(fresh) or ()),
+                 *self._linked_results(fresh, [*attached_files, *([notes_turn['context']['path']] if notes_turn else [])])]
+                or None)
             main.project_context = projects.context(project_snapshot)
+            main.notes = notes_turn['context'] if notes_turn else None
             # The standing context: the user's instructions, the project notebook and the list of the
             # Assistant's notes, in one message frozen for the turn. A turn resumes with the message it started
             # with; one saved before that message existed resumes with the two separate ones it had, without notes.
@@ -4066,7 +4394,10 @@ class Hub:
             main.turn_image_refs = attached_images
             text_files = [name for name in files if not images.is_image(name)]
             main.workspace.standing_selection = (not text_files and standing == 'given_sources_only')
-            selected_only = bool(text_files or unavailable_sources or main.workspace.standing_selection)
+            # Attaching files says what the request is about; it does not hide the folder's other files, which the
+            # plan may need (a source named in the message, a file this conversation wrote). Reads are limited to
+            # the given files only when one of them cannot be opened, or under the user's standing limit.
+            selected_only = bool(unavailable_sources or main.workspace.standing_selection)
             if selected_only and not unavailable_sources:
                 main.workspace.selection_can_expand = main.workspace.readable.copy()
             main.workspace.pin_files(text_files, selected_only=selected_only)
@@ -4664,6 +4995,32 @@ class Hub:
                           'request': record.get('request') or '',
                           'outcome': result.get('outcome') or result.get('status') or 'finished'})
         return found or None
+
+    # Workers whose result is the file they write: the file itself holds their work.
+    _FILE_WRITERS = ('revise', 'document', notes.MODE)
+
+    def _linked_results(self, chat, paths):
+        """Finished work of the user's other conversations that was given one of `paths` (the files of this message,
+        in the open folder), for the routing step beside the conversation's own (_routing_results): a lemma proved
+        where its document was attached is reused when the user asks, from another conversation, to write that proof
+        into the document (routing's `uses`). Only runs given the file count, not the rest of those conversations;
+        workers that wrote the file (_FILE_WRITERS) are left out. Each entry as _routing_results gives it, with the
+        conversation's title and its run id qualified by the conversation (`<conversation id>:<run id>`, used_result)."""
+        wanted = {path for path in paths if isinstance(path, str) and path}
+        found = []
+        for other in store.chats_naming(self.root, sorted(wanted), exclude=chat.get('id')):
+            for record in self._model_runs(other).values():
+                given = wanted.intersection(f for f in record.get('files') or () if isinstance(f, str))
+                if (not given or record.get('state') != 'finished' or record.get('skill') in self._FILE_WRITERS
+                        or (record.get('origin') or {}).get('by') == 'investigation'):
+                    continue
+                result = record.get('result') if isinstance(record.get('result'), dict) else {}
+                found.append({'run': f"{other['id']}:{record.get('id')}", 'mode': record.get('skill'),
+                              'skill': store.ROUTE_NAMES.get(record.get('skill'), record.get('skill') or 'Work'),
+                              'request': (record.get('request') or '')[:300],
+                              'outcome': result.get('outcome') or result.get('status') or 'finished',
+                              'conversation': other.get('title') or 'New conversation', 'files': sorted(given)})
+        return found
 
     @staticmethod
     def _due_match(parent, action, child):

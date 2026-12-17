@@ -2,6 +2,171 @@
 
 ## Unreleased
 
+- A mathematical note is written by Write-up even when it only states and explains a result ("a short note on the
+  main theorem of this paper", "turn these slides into a written note"). Such requests were often given to
+  Document, which writes general texts.
+- After a write-up that compiled but still has points to settle, the Assistant now writes the short reply itself
+  (what is left, then the question about the review), as it does for a finished document. The reply was the
+  write-up's own stock message, which cut a long TODO in the middle of a sentence. That message is kept for a
+  document whose build failed, so that the compiler's error reaches you as reported, and no longer cuts a TODO.
+- Revise or a new document: a request that changes what an existing document is (a short talk reworked into a long
+  one for specialists, a talk reorganised, a draft rebuilt as one coherent paper) is now written anew by a write-up,
+  as a new file, from the existing one, which stays as it is. It was sent to Revise, which edits in place and keeps
+  the plan of the document. A correction, an addition, a part rewritten or a translation stays a Revise. For slides,
+  anything beyond a change to a few frames, their wording or their language is written anew.
+- When a message gives a situation without saying what you want to have ("the deadline is next week, can you help me
+  with this?"), the Assistant asks, offering the few things it could produce, instead of picking one. Files of your
+  folder that the request does not attach, name or refer to are no longer added to the work because their subject
+  is close.
+- Write-up: a complete `.tex` document that you attach or name is now material, like a PDF or notes: its results and
+  proofs are used. It was read as a template whatever the request asked, so a write-up that had to take a lemma from
+  one `.tex` file and a theorem from another received neither and stopped for missing material. A file is a template
+  only when the request asks for its preamble ("with the preamble of draft.tex", "with the same look as my last
+  talk"); `.sty`, `.cls` and `.bib` files still are. A source never changes how the document is written: its organisation, layout and LaTeX are not followed, and
+  the write-up's rules apply whatever the source looks like. A command that only a source's preamble defines keeps
+  the meaning it has there. The request a write-up receives no longer carries wishes about form that you did not
+  state (such as keeping the structure or the style of a source).
+- Slides: whether a request asks for the slides of a talk is now decided by the same step that plans the rest of the
+  work, with the whole request and its files in view. A request to edit a document that merely mentions a talk you
+  will give ("shorten this part, I present the paper next week") is no longer taken for a request for slides.
+- Slides: a request that already lists the frames of the talk and what each one shows, in the message or in a file it
+  names, is written at once from that plan. The talk is no longer designed first, which took about two minutes and
+  asked you to confirm a plan you had given.
+- Slides asked for together with other work ("prove this, then make the slides", "draw the two pictures and make the
+  slides") now follow the order of the plan: the other work starts as planned, and the talk is designed once the work it
+  waits for has ended. The design used to start first and the other work was left out of the plan. You still confirm
+  the design before any slide is written; with frames you gave, the slides are written after that work, without a
+  design.
+- Work that waits for a write-up (a typo check of the slides, a review of the note) now starts when the write-up
+  delivers a compiled draft with points to settle. It used to stay blocked on its card, because a draft did not count
+  as a result. It still waits when no document was produced, and while the write-up asks you whether to review the
+  mathematics.
+- Slides: work asked for on the finished slides ("make the slides, then check them for typos") now starts by itself
+  once the slides are written, after you have confirmed the design. It was dropped: the Assistant could only say that
+  it had not started. In the terminal, which has no scheduler, it is still left to you to ask for it.
+- Slides whose frames you give, written from a proof of an earlier turn: the proof and what its review said now reach
+  the write-up with your frames. They were dropped when your message replaced the planned request.
+- Slides: a Word or Excel file attached beside the document of a talk no longer makes the turn fail. The write-up of
+  the slides gets every attached file that a worker can read (text, LaTeX, PDF, pictures); the Assistant still reads
+  the Word or Excel file itself.
+- Attaching a file no longer hides the other files of the folder from the turn: a request that attaches one file and
+  names or refers to another ("check in the Brezis chapter that the theorem I cite has matching hypotheses", "add a
+  summary of it to my notes") is planned with both, instead of ending on "Stay within the selected files". Saying
+  "use only this file" still limits the turn to it.
+- A conversation's write-up opens in the file viewer like a file of your folder: **.tex** on its card opens the
+  editor (Save, Compile, Copy, and Reply on a selected passage), **View the PDF** its PDF, and the two switch with
+  each other at the same place (the header's buttons, or Ctrl+click, ⌘+click on a Mac, on a line or a page). The
+  write-up stays with its job until you save an edit, compile or reply to a passage: it is then copied into your
+  folder under a name from its title, with your edit, its PDF is built there and the viewer goes on with that file. A
+  write-up that needs other files (figures, a style file, a bibliography) is copied with them into a folder of its
+  own, so that it compiles there. The copy joins the conversation's files: "my changes" or "the tex" then mean it,
+  and the Assistant sees what you changed. When the write-up gets a newer version after the copy (its review or its
+  writing finished later), the card offers **Copy the new version**: it replaces a copy you left unchanged, or goes
+  to a new file beside the one you edited.
+- On a write-up's own page, the `.tex` has the editor's colours, and Ctrl+click (⌘+click) on one of its lines shows
+  the PDF at that place, as a click in the PDF already showed the line.
+- **Reply** works in files: select a passage of a text file open beside a conversation (in the editor, or among the
+  context and added lines of View changes) and it is quoted in that conversation's next message with your comment,
+  as a passage of a reply is. Rendered Markdown notes keep their block-by-block Ask instead. The file marks what you quoted and shows your comments in
+  its margin. Unsaved changes are saved first, since the Assistant reads the file as saved; it is given each passage
+  with its file and lines, and your comments count as part of the request. Quotes are kept per conversation.
+- A code block of a reply has **Create file** beside Copy: it saves the block as a new file of the conversation's
+  folder (never over an existing file), which the Assistant and Revise then see with your changes to it.
+- Work another conversation already did with a file is reused: a proof found where a document was attached is not
+  proved again when, from another conversation, you ask to write it into that document.
+- The files that the workers of a turn wrote or revised are offered again under the final reply (View, View the
+  PDF, Download).
+- The file viewer has a **Copy** button that copies the whole text of the file, unsaved changes included.
+- A file named without its name ("the tex", "my changes") now means a file the conversation wrote or revised (the
+  router is given that list), not another file of the folder.
+- The sources that Revise and Document add to a LaTeX file are cited with `\cite` and listed in a `thebibliography`
+  environment of the file, instead of a bulleted list of links.
+- A reply that delivers a `.tex` file ends with a sentence saying that you can edit it, write remarks in the text and
+  save it, and that you go on with it together.
+- A PDF in the viewer zooms with a pinch on the trackpad, around the point under the fingers, as well as with
+  the − and + buttons.
+- Deleting a project deletes its conversations with it, with their messages, as **Delete conversation** deletes one;
+  they no longer come back to the list of conversations. The files in its folder stay, and so do the jobs its
+  conversations started (listed in the whole folder's record once the project is gone).
+- The first question about Markdown notes in no project asks where their conversation goes: a new project (as
+  before: the conversations the notes come from join it), an existing project, or no project. In every case the
+  conversation keeps the conversations the notes come from: their saved work is part of its research record, and the
+  Assistant is told their names and files.
+- Editing a file while Revise works on it no longer loses the revision: your saved edits are merged into it line by
+  line when it is saved (a block of yours that touches a line the revision changed is dropped and listed), and the
+  reply always warns that a merge happened. Edits that break LaTeX compilation (or Python or JSON syntax) are kept
+  and reported. When another conversation's revision of the same file is saved first, the later one is still not
+  saved, with a message that says so. The same holds for the notes of a notes conversation.
+- **View changes** compares the file before the revision with the file as it is now: your edits since are among the
+  changes shown, and the panel says so. **Revert this change** works on that comparison and counts as an edit of the
+  file: it no longer keeps a copy of its own. Once the file is reverted or gone, the panel shows the change as the
+  revision saved it.
+- The next revision of a file is shown what changed in it since the conversation last had it (your edits, a revert),
+  as your own edits to keep, and the conversation's last change to it, instead of its last three changes.
+- A text file you attach to a message is kept, as it was when the message was sent, as the conversation's first
+  version of it (and a notes conversation's notes at your first question): its first revision is shown your edits
+  made since, so questions or notes you write into an attached document are found where you wrote them.
+- A conversation keeps one pair of versions per file (before and after its latest change) instead of one pair per
+  change: a new change to the file deletes the earlier pair and its PDFs, and the version a Document worker created
+  or you attached counts as the first. Revising a file many times no longer piles up hidden `.tex` and `.pdf` copies
+  until the conversation is deleted. An earlier card of the same file says it was modified again later, with a link
+  to the latest changes. `SQUARE_KEEP_INTERMEDIATE=1` in the environment keeps every version, to debug or test.
+- The square of a skill at work turns a quarter each time it empties: it fills, empties by half, fills again,
+  empties, then turns, always filling from the bottom of the screen.
+- In the file explorer, a project's folder counts the files it lists: its notes (`PROJECT.md`) are no longer counted,
+  so a project with nothing else no longer says it holds one file.
+- A conversation in a project is listed only under its project, never under **Conversations** (it opens its project
+  when it is opened). **Search conversations** still finds it: outside a project, the projects whose conversations or
+  name match show above the results, under **Matching projects**, each with the titles of its matching
+  conversations (no excerpt), or "Its name matches"; opening the project keeps the search, within it.
+- Every PDF opens in the app's viewer instead of the browser's: a folder PDF without a source beside it, a
+  write-up's or a summary's **View the PDF**, a PDF a Python run saved (its link in the conversation), the pages of a
+  Word file, and a source read at a page (which opens at that page). A PDF with an outline (bookmarks) has an
+  **Outline** button left of the zoom: the outline opens over the pages as in the browser's viewer, entries open and
+  close (those the PDF marks closed start closed), a click brings the entry's heading to the top, and Escape or the
+  button closes it. ⌘+click (Ctrl+click) in a write-up's or a summary's PDF opens its `.tex` at that line, in the
+  notebook or on the write-up's page: write-ups compile with SyncTeX and keep its data with the PDF
+  (`POST /api/research/<id>/sync/inverse`); an older write-up's PDF opens the `.tex` at an estimated line.
+- A job resumed from its own page (**Resume this proof**, or a job started from its card) can be paused again: it runs
+  by itself, so the message box has no **Pause** for it, and its page had one only at the end of **Details**. Its
+  page's head now shows **Pause** where **Resume** was; its card shows "Running … by itself, resumed from its page"
+  with **Pause** (the card followed the task it had started, not the one the page resumed); its line in the notebook
+  no longer says "Paused with the Assistant".
+- A proof resumed after its answer was cut off shows how it ended: in **Steps**, an attempt lists each of its answers
+  (the unfinished one, then the continued one) and takes its square and its line from the last one and its review, so
+  a continued answer the review accepted is green instead of the first answer's "Unfinished answer"; the selection line
+  tells the two apart ("the first answer of attempt 1", "the continued answer of attempt 1").
+- **View changes**: lines opened from a fold can be folded again with **Hide unchanged lines**, at the top of what was
+  opened, in the design of **Revert this change**.
+- Markdown notes are worked on in place. The file viewer shows a `.md` file block by block (each top-level block of
+  the file with its lines, `frontend/src/notes.ts`); **Ask** beside a block, in the colours of the Send button, shows
+  when the pointer is anywhere level with the block from the edge of the notes, and opens a writing zone under it, on
+  the rendered notes only. The question goes to the file's own conversation
+  (`POST /api/notes/chat`, created on first use), which opens with the notes as a tab of its notebook. That
+  conversation is always in a project (`mathagent/gui/notes_projects.py`): the project whose folder holds the notes,
+  else the project of a conversation they come from (one that wrote or changed them, or one they were attached to),
+  else a new project named after them. A new project receives the notes (moved, or copied when a conversation refers
+  to them; the copy's conversation also takes questions asked from the original) with copies of the files they link
+  to, copies of the files of the conversations they come from (their attachments and the documents their workers made
+  or changed), and all those conversations when idle; the viewer follows the notes there. The routing step and the Assistant read the notes with the request
+  inserted where it was asked, flagged as the user's request (`mathagent/notes.py`), and plan the work as for any
+  message: Prove, Literature Check, Python Lab and the other workers run in that conversation. A question is answered
+  there, code in blocks with a Copy button. A change to the notes is written by a hidden writer (mode `notes`, never
+  offered as an @mode): a Revise worker bound to that one file, whose reply says what it changed instead of a list of
+  changes, after the work it needs; as for any revision, if you edit the notes while it works its change is not saved and
+  its reply asks you to ask again. The viewer loads
+  the notes again when it is done, at the block asked about; **View changes** on its card shows the change. Write-Up,
+  Summary, Document, Revise, TikZ, `write_file` and new Office files are not available in a notes conversation. A
+  double-click on a block of the rendered notes edits that block alone, in place, as a notebook's cell, the others
+  staying rendered: leaving it (a click anywhere else, Escape or Shift+Enter) saves it and shows it rendered again,
+  **Save** at the top (or Ctrl+S) saves without leaving, and **Edit** opens the whole source (**Save and view** saves and
+  goes back to the rendering; it replaces **Preview**). **Ask** stays on every other block and saves the edits first.
+  Task boxes are ticked with a click and saved at once; a code block's **Copy** is
+  always shown. Notes lines are 20% longer than a conversation's. A notes conversation is marked with a document icon
+  in the sidebar, in the colour of the project marks. The notes writer and the Document worker write Markdown as
+  structured notes: one block per idea, task lists for things to check off, fenced code. A worker that changes a file
+  (a revision too) now makes an open viewer load it again. New frontend dependencies declared: `unified` 11.0.5 and
+  `remark-parse` 11.0.0, already bundled through react-markdown.
 - Accept larger valid tool batches and retain opened web sources and
   supported paragraphs when a report fails. Check for usable inputs
   before running a dependent calculation.

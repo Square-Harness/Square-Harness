@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { api, apiFetch, PDF_FIT, type Chat, type ProofDetail, type RecordEntry, type ResearchDetail } from '../api'
+import { api, apiFetch, type Chat, type ProofDetail, type RecordEntry, type ResearchDetail } from '../api'
 import { displayOf } from '../artifacts'
 import { ago, plural } from '../format'
 import type { PaperLinks } from '../mathtext'
@@ -13,11 +13,13 @@ import { BackIcon, FileIcon } from './Icons'
 import { reviewStatusLook, Square } from './Square'
 import { chatOutputs, type WorkOutput, type JobFormats } from '../outputs'
 import { href, openFile, openResult } from '../router'
+import { ESTIMATED_LINE, showResultPlace } from '../resultPlaces'
 import { useApp, useTick } from '../store'
 import { Report, Passage, flaggedCitations } from '../views/ResearchView'
 import { TexSource } from '../views/WriteupView'
 import { ArtifactView } from '../views/ChatView'
 import { CodeView } from './CodeEditor'
+import { PdfView, type PdfPoint } from './PdfView'
 import { ErrorNote, useLoad } from './common'
 import { DocumentActions } from './JobDownloads'
 import { Inline, Markdown, MathMacrosProvider } from './Markdown'
@@ -310,10 +312,33 @@ function usePaperLinks(data?: ResearchDetail) {
   }, [data?.references])
 }
 
+/** A PDF result in the notebook. A write-up's or a summary's has its LaTeX one Cmd+click (Ctrl+click) away: the click
+ * opens its .tex in the viewer at that line (an estimate for a PDF compiled before write-ups kept their SyncTeX map). */
+function ResultPdf({ output }: { output: WorkOutput }) {
+  const [error, setError] = useState('')
+  const latex = output.kind === 'pdf' && (output.mode === 'writeup' || output.mode === 'summarize')
+  const toSource = async (point: PdfPoint) => {
+    setError('')
+    try {
+      const found = await api.researchInverse(output.job, point.page, point.x, point.y, point.fraction)
+      showResultPlace(output.job + ':tex', { lines: { start: found.line, end: found.line }, note: found.approximate ? ESTIMATED_LINE : undefined })
+      openResult(output.job + ':tex')
+    } catch (reason) {
+      setError((reason as Error).message)
+    }
+  }
+  return <>
+    <ErrorNote>{error}</ErrorNote>
+    <PdfView url={output.url} name={output.fileName || output.name} version={output.time + ':' + output.status}
+      onSource={latex ? (point) => void toSource(point) : undefined} />
+  </>
+}
+
 /**
  * A document result as the file viewer shows it: the document alone (a PDF, a rendered review or report, coloured
  * LaTeX or BibTeX, a figure), without the notebook's title, request and buttons, which the reader has in the
- * notebook and in the worker's box. Citations still show their source passage.
+ * notebook and in the worker's box. Citations still show their source passage. A write-up's LaTeX and PDF are not
+ * shown here: the file viewer itself shows them (ResultPanel), to edit and quote them as a file of the folder.
  */
 export function ResultDocument({ output, chat }: { output: WorkOutput; chat: string }) {
   if (output.kind === 'document' && output.path) {
@@ -347,8 +372,7 @@ function ResultText({ output, chat }: { output: WorkOutput; chat: string }) {
       pagesUrl={format === 'pdf' ? undefined : url + '/pages?v=' + (output.office.version ?? 0)}
       load={format === 'pdf' ? undefined : async (offset, sheet) => (await api.officeView(url, { sheet, offset })).office} />
   }
-  if (output.kind === 'pdf' || display === 'document')
-    return <iframe className="file-view-frame" title={output.fileName || output.name} src={output.url + (output.kind === 'pdf' ? PDF_FIT : '')} />
+  if ((output.kind === 'pdf' || display === 'document') && output.url) return <ResultPdf output={output} />
   if (output.file && output.url) return <ArtifactView artifact={{ ...output.file, url: output.url }} />
   if (error) return <ErrorNote>{error}</ErrorNote>
   if (!value) return <p role="status" className="muted">Loading the document…</p>
@@ -438,11 +462,11 @@ function OutputPreview({ output, chat }: { output: WorkOutput; chat: string }) {
       research && (output.kind === 'tex' || output.kind === 'body') ? <TexSource text={text}
         onCite={setCite} flagged={flagged}
         errorLines={errorLines} /> :
-      ['tex', 'body', 'bib'].includes(output.kind) ? <pre className="work-output-source">{text}</pre> : <Markdown>{text}</Markdown>)}
+      ['tex', 'body', 'bib'].includes(output.kind) ? <CodeView name={output.fileName || (output.kind === 'bib' ? 'references.bib' : 'document.tex')} text={text} />
+        : <Markdown>{text}</Markdown>)}
     {cite && research && <CitedPassage data={research} cite={cite} onClose={() => setCite('')} />}
     {output.file && output.url && <ArtifactView artifact={{ ...output.file, url: output.url }} purpose={output.objective} />}
-    {(output.kind === 'pdf' || display === 'document') && <iframe className="work-output-frame" title={output.name}
-      src={output.url} />}
+    {(output.kind === 'pdf' || display === 'document') && output.url && <div className="work-output-pdf"><ResultPdf output={output} /></div>}
     {output.kind === 'source' && <p className="muted">Download the ZIP to inspect the source files.</p>}
     {output.kind === 'document' && output.path && <div className="work-tab-actions">
       <DocumentActions outputs={{ document: output.path, ...(output.pdfPath && { pdf: output.pdfPath }) }} /></div>}

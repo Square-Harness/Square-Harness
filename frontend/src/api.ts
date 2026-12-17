@@ -140,10 +140,21 @@ type ChatSubmission = {
   reasoning_effort?: ThinkingLevel | 'none'
   /** Passages of earlier replies quoted with the message (Reply, components/ReplyQuote.tsx; mathagent/quotes.py). */
   quotes?: ReplyQuote[]
+  /** In the conversation of Markdown notes: the block asked about (its lines, and its text as the viewer showed it). */
+  notes?: NotesAnchor
 }
-/** A passage of a reply of the Assistant quoted in a message: the reply's index in the transcript, the passage as the
- * interface showed it (formulas as their TeX) and the user's comment on it (possibly empty). */
-export type ReplyQuote = { reply: number; text: string; comment: string }
+/** A passage quoted in a message, with the user's comment on it (possibly empty): either a passage of a reply of the
+ * Assistant (the reply's index in the transcript, the passage as the interface showed it, formulas as their TeX), or a
+ * passage of a text file shown in the viewer (FileQuote). */
+export type ReplyQuote = { reply: number; text: string; comment: string } | FileQuote
+/** A passage of a text file quoted in a message: the file (its path as the viewer opens it), [line, column] bounds from
+ * 1 (columns in characters, the end just after the last character) and its text when quoted. */
+export type FileQuote = { file: string; start: [number, number]; end: [number, number]; text: string; comment: string }
+export const isFileQuote = (quote: ReplyQuote): quote is FileQuote => 'file' in quote
+/** A file in no project, at its first question: what the user chooses from (store._settle_notes). */
+export type PlacementChoice = { path: string; kind: 'notes'; name: string; sources: { id: string; title: string }[]; copied: boolean }
+export type FilePlacement = { placement: 'new' } | { placement: 'existing'; project: string } | { placement: 'none' }
+export type NotesAnchor = { start: number; end: number; text: string }
 
 export type Status = {
   version: string
@@ -680,6 +691,8 @@ export type ChatListItem = {
   agent_statuses?: Pick<Agent, 'id' | 'mode' | 'status'>[]
   work?: ChatWork | null
   project_id?: string | null
+  /** The conversation of Markdown notes: their path in the open folder. */
+  notes?: string
   id: string
   kind: 'critic' | 'explore' | 'free'
   title: string
@@ -698,13 +711,14 @@ export type ChatListItem = {
 export type DiffRow = { type: 'context' | 'del' | 'add'; old: number | null; new: number | null; text: string; spans?: [number, number][]; block?: number }
   | { type: 'skip'; old: number; new: number; count: number; lines?: string[] }
 /** A file a Revise worker changed: `current` says where the file stands now (still as the revision left it, changed
- * since, back to the version before, or gone). */
+ * since, back to the version before, or gone). The diff (`compared` 'now') goes from the version before the revision
+ * to the file as it is now, edits made since included; `digest` is that file's, which a block revert names. Once the
+ * file is gone or back to the version before, it is the change as the revision saved it (`compared` 'saved'). */
 export type Revision = {
   id: string; path: string; format: string; created: string; request: string; summary: string | null
   added: number; removed: number; reverted: string | null; pdf: string | null; diff: boolean
   current: 'after' | 'changed' | 'before' | 'missing'; rows?: DiffRow[]; truncated?: boolean
-  /** The changed blocks put back one by one (numbers of DiffRow.block). */
-  reverted_blocks?: number[]
+  compared: 'now' | 'saved'; digest?: string
 }
 /** The revert refusal's words when the file changed after the revision. */
 export const REVISION_CHANGED = 'changed since these changes were made'
@@ -713,10 +727,16 @@ export type ToolCall = { id?: string; function: { name: string; arguments: Recor
 
 export type RouteMode = 'investigate' | 'prove' | 'explore' | 'check' | 'literature' | 'referee' | 'detailed_review' | 'typo_check' | 'quick_review' | 'explain' | 'writeup' | 'summarize' | 'document' | 'revise' | 'tikz'
   | 'python_lab' | 'sanity_check' | 'web_research'
+  /** The writer of a notes conversation (notes.py): never offered as an @mode. */
+  | 'notes'
 
 export type TranscriptItem = AgentOrigin & {
   /** A message of the user: the passages of earlier replies it quoted (Reply). */
   quotes?: ReplyQuote[]
+  /** A message asked from Markdown notes: the notes, and the lines of the block it is about (`quoted`: that block was
+   * no longer in the notes when the turn started). A message saved when passages of any text file could be asked
+   * about holds those passages instead, [line, column] bounds: shown as where it was asked, nothing more. */
+  notes?: { path: string; start?: number; end?: number; quoted?: boolean; selections?: { start: [number, number]; end: [number, number] }[] }
   investigation_id?: string
   synthesis?: string
   synthesis_steps?: string[]
@@ -756,7 +776,9 @@ export type TranscriptItem = AgentOrigin & {
    * `pdf` is a flag. A Revision also names its kept versions (`revision`), whether its changes are shown line by line
    * (`diff`), how many lines it added and removed, and when the user reverted it. */
   outputs?: { download?: string; pdf?: boolean | string; tex?: string; source?: string; body?: string; review?: string; bib?: string; document?: string; format?: string
-    revision?: string; diff?: boolean; added?: number; removed?: number; reverted?: string }
+    revision?: string; diff?: boolean; added?: number; removed?: number; reverted?: string
+    /** Changed by the notes worker of a notes conversation: shown again in the viewer, without a list of changes. */
+    notes?: boolean }
   task?: string
   /** On a user item: the planned run this start message started (drawn as a short line, not as the user's words). */
   starts?: string
@@ -825,6 +847,8 @@ export type Chat = {
   images?: ImageRef[]
   title_source?: string | null
   project_id?: string | null
+  /** The conversation of Markdown notes (notes.py): their path in the open folder. */
+  notes?: { path: string; origin?: string }
   id: string
   mode: 'critic' | 'explore' | 'free'
   title: string
@@ -1091,6 +1115,18 @@ export const api = {
   compileFile: (path: string, pdf_sha?: string) => post<FileCompile>('/api/files/compile', { path, rebuild: !!pdf_sha, pdf_sha }),
   syncForward: (path: string, line: number, unsaved: boolean, pdf_sha?: string) =>
     post<ForwardSync>('/api/files/sync/forward', { path, line, unsaved, rebuild: !!pdf_sha, pdf_sha }),
+  /** The copy of a write-up in the folder, while it is still there: its .tex, the PDF beside it, and whether the
+   * write-up has a newer version than the copy. */
+  writeupCopy: (job: string) => get<{ tex: string | null; pdf: string | null; outdated: boolean }>(`/api/research/${job}/to-folder`),
+  /** Copy a write-up into the folder (the copy already there is returned as it is). With `update`, the write-up's
+   * newer version replaces a copy left unchanged, or goes to a new file (`kept`: the edited copy, left as it was).
+   * `text`: the user's edit of the write-up in the viewer, saved over the copy. */
+  writeupToFolder: (job: string, chat?: string | null, options: { update?: boolean; text?: string } = {}) =>
+    post<{ tex: string; pdf: string | null; compiled: boolean; replaced: boolean; kept: string | null }>(
+      `/api/research/${job}/to-folder`, { chat: chat || null, update: !!options.update, ...(options.text !== undefined && { text: options.text }) }),
+  /** Create file: a code block of a reply saved as a new file of the conversation's folder (`path`: relative to the
+   * interface root; a name taken gets -2, -3...). */
+  blockFile: (chat: string, name: string, text: string) => post<{ path: string }>(`/api/chats/${chat}/block-file`, { name, text }),
   /** The source line at a point of a PDF's page; `fraction` (the point's place in the document) when no SyncTeX data. */
   syncInverse: (path: string, page: number, x: number, y: number, fraction: number) =>
     post<InverseSync>('/api/files/sync/inverse', { path, page, x, y, fraction }),
@@ -1174,6 +1210,15 @@ export const api = {
   researchPdfUrl: (id: string) => `/api/research/${id}/pdf`,
   researchPdfDownloadUrl: (id: string) => `/api/research/${id}/pdf?download=1`,
   researchTexUrl: (id: string) => `/api/research/${id}/tex`,
+  /** The line of a write-up's LaTeX at a point of its compiled PDF; `fraction` (the point's place in the document)
+   * when the PDF has no SyncTeX map (compiled before write-ups kept one). */
+  researchInverse: (id: string, page: number, x: number, y: number, fraction: number) =>
+    post<{ line: number; approximate: boolean }>(`/api/research/${id}/sync/inverse`, { page, x, y, fraction }),
+  /** Where a line of a write-up's LaTeX is in its compiled PDF (page, point and box as ForwardSync), or the same
+   * `fraction` of the document when the PDF has no SyncTeX map. */
+  researchForward: (id: string, line: number) =>
+    post<{ approximate: boolean; page?: number; y?: number; h?: number; v?: number; W?: number; H?: number; fraction?: number }>(
+      `/api/research/${id}/sync/forward`, { line }),
   researchSourceUrl: (id: string) => `/api/research/${id}/source`,
   researchBodyUrl: (id: string) => `/api/research/${id}/body`,
   writeupReview: (id: string, action: 'run' | 'skip') => post<{ task: TaskSummary | null; id: string }>(`/api/research/${id}/review-offer`, { action }),
@@ -1193,11 +1238,12 @@ export const api = {
   chatCheck: (chat: string, job: string) => get<{ answer: string; status: string }>(`/api/chats/${chat}/checks/${job}`),
   savedChatAnswer: (chat: string, answer: string) => get<{ answer: string; status: string }>(`/api/chats/${chat}/answers/${answer}`),
   revision: (chat: string, revision: string) => get<Revision>(`/api/chats/${chat}/revisions/${revision}`),
-  /** Refused (409, REVISION_CHANGED in the message) when the file changed since, unless `force`. With `block`, only that
-   * changed block is put back; `note` says when a LaTeX file's PDF could not be recompiled after it. */
-  revertRevision: (chat: string, revision: string, force = false, block?: number) =>
-    post<{ id: string; path: string; reverted: string | null; reverted_blocks: number[]; note?: string }>(
-      `/api/chats/${chat}/revisions/${revision}/revert`, block === undefined ? { force } : { force, block }),
+  /** Refused (409, REVISION_CHANGED in the message) when the file changed since, unless `force`. With `block` and
+   * `expected` (the Revision's digest), only that changed block is put back, refused (409) when the file changed since
+   * the diff was read; `note` says when a LaTeX file's PDF could not be recompiled after it. */
+  revertRevision: (chat: string, revision: string, force = false, block?: number, expected?: string) =>
+    post<{ id: string; path: string; reverted: string | null; note?: string }>(
+      `/api/chats/${chat}/revisions/${revision}/revert`, block === undefined ? { force } : { force, block, expected }),
   stopInvestigation: (id: string, expectedId?: string) => post<{ status: string; answer: string }>(
     `/api/chats/${id}/investigation/stop`, expectedId ? { investigation_id: expectedId } : {}),
   resumeAssistant: (id: string) => post<{ task: TaskSummary | null; state: ConversationState }>(`/api/chats/${id}/assistant/resume`),
@@ -1227,12 +1273,17 @@ export const api = {
   createProject: (name: string, notes = '') => post<{ project: Project }>('/api/projects', { name, notes }),
   saveProject: (id: string, value: { name?: string; notes?: string; revision: string }) => post<{ project: Project }>(`/api/projects/${id}`, value),
   projectFiles: (id: string) => get<{ files: ProjectFile[]; truncated?: boolean }>(`/api/projects/${id}/files`),
-  deleteProject: (id: string) => request<{ ok: boolean; moved: number }>('DELETE', `/api/projects/${id}`),
+  /** Deletes the project with its conversations (`kept`: those that could not be deleted, moved to no project). */
+  deleteProject: (id: string) => request<{ ok: boolean; deleted: number; kept: number }>('DELETE', `/api/projects/${id}`),
   chat: (id: string) => get<Chat>(`/api/chats/${id}`).then((chat) => ({ ...chat, title: chatTitle(chat.title) })),
   chatTitle: (id: string, title: string) => post<Chat>(`/api/chats/${id}/title`, { title }),
   chatProject: (id: string, project_id: string | null) => post<Chat>(`/api/chats/${id}/project`, { project_id }),
   deleteChat: (id: string) => request<{ deleted: string }>('DELETE', `/api/chats/${id}`),
   createChat: (mode: string, think?: boolean, project_id: string | null = null, model?: string) => post<Chat>('/api/chats', { mode, think, project_id, model }),
+  /** The conversation of Markdown notes (`path` relative to the open folder), created on first use. */
+  /** The conversation of a file of the folder; for a file in no project, first what the user must choose
+   * (`choose`), then the conversation where they chose (`placement`). */
+  notesChat: (path: string, placement?: FilePlacement) => post<Chat | { choose: PlacementChoice }>('/api/notes/chat', { path, ...placement }),
   chatSettings: (id: string, settings: { think: boolean }) => post<Chat>(`/api/chats/${id}/settings`, settings),
   send: (id: string, message: ChatSubmission) =>
     post<{ task: TaskSummary }>(`/api/chats/${id}/messages`, { ...message, queue: true }),

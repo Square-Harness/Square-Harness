@@ -48,7 +48,9 @@ def freeze_view(root, chat, *, workspace=False):
     from .gui.store import index_view
     from .ledger import _atomic_write
     scope = {} if workspace else {'project': chat['project_id']} if chat.get('project_id') else {'chat': chat['id']}
-    view = index_view(root, **scope, findings=True)
+    # A file's conversation keeps the conversations the file comes from: their saved work stays in its record.
+    related = [] if workspace else list((chat.get('notes') or {}).get('related') or [])
+    view = index_view(root, **scope, findings=True, also=related)
     pages, entries, size = [], [], 0
     def write_page():
         data = ('[' + ','.join(entries) + ']').encode()

@@ -13,7 +13,7 @@ import threading
 import time
 import uuid
 
-from . import bibcheck, briefs, documents, images, memory, revisions, texcheck, tikz
+from . import bibcheck, briefs, documents, images, memory, notes, revisions, tikz
 from .agent import AgentError
 from .assistant_budget import AssistantBudget
 from .backends import TokenBudgetError
@@ -571,7 +571,7 @@ def run_worker(host, parent, budget, action, child, save):
                 host.update_card(child, job_id=native)
                 save()
     saved_document = (child.get('document_result') if mode in ('document', 'tikz')
-                      else child.get('revision_result') if mode == 'revise' else None)
+                      else child.get('revision_result') if mode in ('revise', notes.MODE) else None)
     if saved_document:
         # The file was saved before an interruption: it is the result, never written a second time.
         try:
@@ -594,7 +594,7 @@ def run_worker(host, parent, budget, action, child, save):
     agent.notebook_source = context.get('notebook_source', '')
     if whole_review:
         agent.project_context = host.project_context(context.get('project_snapshot'))
-    if kind in ('explore', 'writeup', 'document', 'revise', 'tikz') or whole_review:
+    if kind in ('explore', 'writeup', 'document', 'revise', 'tikz', notes.MODE) or whole_review:
         # A write-up keeps the user's Personalization (standing instructions, macros) in its saved state.
         agent.personal_context = getattr(parent.agent, 'personal_context', '')
     if kind == 'explore' or whole_review:
@@ -603,10 +603,10 @@ def run_worker(host, parent, budget, action, child, save):
         # the reference check and Proof build their own prompts and do not receive the notes.
         # Notes switched off leave a worker as well: one started in the round of the switch (the Assistant drops its
         # own copy only at its next request), and one already running, which asks again before each request (agent.py).
-        notes = getattr(parent.agent, 'memory', None)
+        kept = getattr(parent.agent, 'memory', None)  # not `notes`: that name is the notes module here
         gate = getattr(parent.agent, 'notes_gate', None)
-        if notes is not None and notes.notes:
-            gate = lambda base=notes.base, project=notes.project_id: memory.switched_off(base, project)
+        if kept is not None and kept.notes:
+            gate = lambda base=kept.base, project=kept.project_id: memory.switched_off(base, project)
         agent.notes_gate = gate
         agent.notes_context = '' if gate is not None and gate() else getattr(parent.agent, 'notes_context', '')
     images.bind(agent, image_refs)
@@ -693,7 +693,7 @@ def run_worker(host, parent, budget, action, child, save):
             session.runs = len(child['experiment_ids'])
             goal += ('\nUse these saved results from your interrupted attempt. Repeat a run only if '
                      'its outcome cannot satisfy the objective:\n' + _sandbox_observations(session, child, _packet_room(agent)))
-    if kind in ('explore', 'document', 'revise', 'tikz') + USER_MODES:
+    if kind in ('explore', 'document', 'revise', 'tikz', notes.MODE) + USER_MODES:
         # These workers return analysis or a document's text; the controller saves a document, and a revised file
         # (from the Revise worker's working copy). Other file mutation belongs to Write-up,
         # whose durable runner already checkpoints approved tool actions.
@@ -713,7 +713,7 @@ def run_worker(host, parent, budget, action, child, save):
                      'output for your numerical answer. Report finite-sample averages as sample statistics. '
                      'Do not infer moment existence or an asymptotic law from a simulation. If a run errors, '
                      'correct it or report its limitation.')
-        elif mode in ('document', 'revise', 'tikz'):
+        elif mode in ('document', 'revise', 'tikz', notes.MODE):
             # Writers only: they read the user's files and write what the objective gives them. Searching, proving
             # and computing belong to the workers planned before them (the routing step and the main agent plan
             # those), never to a writer on its own. The controller saves the file (a revised one from the working
@@ -1011,15 +1011,15 @@ def run_worker(host, parent, budget, action, child, save):
                 if mode == 'literature':
                     kwargs['kind'] = mode
                 elif mode in ('writeup', 'summarize'):
-                    # A complete manuscript is mathematical material when the user asks to append to it.
                     append = operation == 'append'
-                    # So is the paper to present when this write-up is the slides of a talk (the controller marks it):
-                    # only a Beamer document is their template.
                     slides = talk_step(action) == TALK_WRITE
-                    def template(f):
-                        text = agent.workspace.text(agent.workspace.path(f)) if f.lower().endswith('.tex') else ''
-                        return '\\begin{document}' in text and not append and (not slides or texcheck.is_beamer(text))
-                    templates = [f for f in files if Path(f).suffix.lower() in ('.sty', '.cls', '.bib') or template(f)]
+                    # A file is material, what the document is written from, unless the plan lists it in the task's
+                    # `templates` (a file that only gives the form), as the write-up form does with its two lists.
+                    # Style, class and bibliography files are templates by their type. A complete .tex document was
+                    # taken for a template whatever the request made of it: a write-up asked to use the results of
+                    # two such files received neither, and stopped for missing material.
+                    declared = set(action.get('templates') or ()) if not append else set()
+                    templates = [f for f in files if Path(f).suffix.lower() in ('.sty', '.cls', '.bib') or f in declared]
                     kwargs['append_requested'] = append
                     if mode == 'writeup':
                         kwargs['slides_requested'] = slides
@@ -1081,15 +1081,18 @@ def run_worker(host, parent, budget, action, child, save):
             if mode in ('writeup', 'summarize') and runner.state:
                 # What a write-up lacks goes back to the main agent (status needs_input: nothing was written).
                 result['kind'] = runner.state.get('document_kind')
+                # Whether the document built: a draft whose build failed is reported in the worker's own words
+                # (Orchestrator._document_answer), any other draft is the Assistant's to word.
+                result['compiled'] = bool((runner.state.get('compile') or {}).get('ok'))
                 if runner.state.get('review_offer') == 'offered':
-                    result['review_offer'] = 'offered'  # its ready message asks the author: it is the reply as written
+                    result['review_offer'] = 'offered'  # its ready message asks the author; the Assistant words the reply from it
                 result['needs'] = [{key: need[key] for key in ('type', 'what', 'concerns')}
                                    for need in runner.state.get('needs') or [] if need.get('blocking')]
             if result_error:
                 result['error'] = result_error
         elif mode in ('document', 'tikz'):
             result, outcome = _write_document(host, agent, action, goal, emit, child, state_lock, save, root)
-        elif mode == 'revise':
+        elif mode in ('revise', notes.MODE):
             result, outcome = _revise_document(host, agent, action, goal, emit, child, state_lock, save, root)
         else:
             legacy_packet = child.get('source_overview') if kind == 'explore' else None
@@ -1193,10 +1196,10 @@ def run_worker(host, parent, budget, action, child, save):
                           error=(result.get('error') or {}).get('message') or (outcome if failed else None),
                           native_status=result['status'], error_code=(result.get('error') or {}).get('code'),
                           **({'unchanged': True} if mode == 'revise' and result.get('unchanged') is True else {}),
-                          job_id=result['job_id'] if kind not in ANSWER_MODES + ('document', 'revise', 'tikz') else None,
+                          job_id=result['job_id'] if kind not in ANSWER_MODES + ('document', 'revise', 'tikz', notes.MODE) else None,
                           **({'outputs': runner.state.get('outputs') or {}}
                              if (whole_review or mode in ('writeup', 'summarize', 'literature')) and runner and runner.state else {}),
-                          **({'outputs': result['outputs']} if mode in ('document', 'revise', 'tikz') and result.get('outputs') else {}))
+                          **({'outputs': result['outputs']} if mode in ('document', 'revise', 'tikz', notes.MODE) and result.get('outputs') else {}))
         host.saved()
         return result
     except KeyboardInterrupt:
@@ -1440,6 +1443,7 @@ def _publish_document(root, host, child, record, state_lock, save):
                     outputs.pop('pdf')
         revisions.update(root, host.chat_id, record['id'], kind='create', warnings=warnings,
                          after_pdf_sha=record.get('after_pdf_sha') if 'pdf' in outputs else None)
+        revisions.prune(root, host.chat_id, record['id'])  # an earlier version of a file at this path
     elif record['kind'] == 'create':
         _verify_publication(root, outputs, record)
     else:
@@ -1496,11 +1500,14 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
         warnings = list(record.get('warnings', pending.get('warnings', [])))
         if not record.get('published'):
             pdf = revisions.blob(root, host.chat_id, record['id'], 'after.pdf') if record.get('pdf') else None
-            record = _publish_revision(root, host.chat_id, record, path, after, pdf, warnings, resume=True)
+            record, _ = _save_revision(root, host, record, path, before, after, pdf, warnings,
+                                       passed=True if record.get('check') else None, resume=True)
+        revisions.prune(root, host.chat_id, record['id'])
         return _finish_revision(host, agent, action, emit, child, state_lock, save, record, before, after, warnings)
     if not revisions.is_revisable(path):
         raise ValueError(f'{target} is not a text file of this folder that can be modified here')
     original = path.read_bytes()
+    read_at = _now()  # a revision of the file saved after this is another one's (_save_revision)
     name, fmt = path.name, source_suffix(path).lstrip('.')
     text, encoding = revisions.decode_text(original, name)
     if encoding and '\ufffd' in text:
@@ -1547,11 +1554,17 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
     output_cap = output_limit(agent, 'assistant_final', 16384)
     agent.predict = min(output_cap, agent.document_output_cap or output_cap)  # write_document carries a whole file
     agent.max_rounds = getattr(host.args, 'max_rounds', None)
-    table = revisions.frame_table(target, checker.slides(working)) if beamer else ''
-    note = agent.run(goal + revisions.instructions(target, working.count('\n') + 1, draft.check_note, look=bool(draft.look),
-                                                   slides=table)
-                     + revisions.earlier_changes(root, host.chat_id, target), emit, fresh=True, recover_empty_tool_answer=True,
-                     replay_private=True)
+    lines = working.count('\n') + 1
+    if action['mode'] == notes.MODE:
+        # The notes of a notes conversation, asked about at a place of them (its lines as the file is now).
+        asked = (child['context'].get('notes') or {}).get('place')
+        where = tuple(asked) if asked and asked[1] <= lines else None
+        rules = notes.instructions(target, lines, where, notes.excerpt(working, where) if where else '')
+    else:
+        table = revisions.frame_table(target, checker.slides(working)) if beamer else ''
+        rules = revisions.instructions(target, lines, draft.check_note, look=bool(draft.look), slides=table)
+    note = agent.run(goal + rules + revisions.changes_since(root, host.chat_id, target, working), emit, fresh=True,
+                     recover_empty_tool_answer=True, replay_private=True)
 
     def incomplete(reason):
         answer = f'The revision of {target} did not finish. The original file was kept. {reason}'
@@ -1629,7 +1642,7 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
                             'existing PDF shows the file before this revision.')
     added, removed = revisions.counts(working, draft.text)
     record = {'id': revisions.new_id(), 'kind': 'revising', 'diff_version': 2, 'chat_id': host.chat_id, 'child_id': child['id'],
-              'turn_id': child.get('turn_id'), 'path': target, 'format': fmt, 'created': _now(),
+              'turn_id': child.get('turn_id'), 'path': target, 'format': fmt, 'created': _now(), 'read': read_at,
               'request': action['request'], 'before_sha': revisions.sha256(original), 'after_sha': revisions.sha256(after),
               'added': added, 'removed': removed, 'summary': None, 'reverted': None,
               'unfinished': '',
@@ -1643,19 +1656,20 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
     revisions.save_version(root, host.chat_id, record, after=after, before=original,
                            before_pdf=before_pdf if pdf is not None else None, after_pdf=pdf)
     with state_lock:
-        # Kept before the file is written: an interruption from here on finishes this save, never edits again.
-        child['revision'] = {'id': record['id'], 'warnings': warnings}
+        # Kept before the file is written: an interruption from here on finishes this save, never edits again. The
+        # note is the notes worker's account of its change, its reply.
+        child['revision'] = {'id': record['id'], 'warnings': warnings, 'note': note.strip()}
         save()
     try:
-        record = _publish_revision(root, host.chat_id, record, path, after, pdf, warnings)
-    except FileExistsError:
+        record, merged = _save_revision(root, host, record, path, original, after, pdf, warnings, checker, ok)
+    except ValueError:
         revisions.discard(root, host.chat_id, record['id'])  # never written: not a version of the file
         with state_lock:
             child.pop('revision', None)
             save()
-        raise ValueError(f'{target} changed while it was being revised (it was edited meanwhile), so the revision '
-                         'was not saved. Ask again to revise the file as it is now.') from None
-    if record.get('pdf') and checker.synctex_result:
+        raise
+    revisions.prune(root, host.chat_id, record['id'])  # the conversation's earlier versions of the file
+    if record.get('pdf') and checker.synctex_result and not merged:
         from .gui import texsync
         try:
             texsync.remember(host.base, root, path, after, pdf, checker.synctex_result)
@@ -1665,28 +1679,136 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
     return _finish_revision(host, agent, action, emit, child, state_lock, save, record, original, after, warnings, slide)
 
 
-def _publish_revision(root, chat_id, record, path, after, pdf, warnings, *, resume=False):
-    """Finish the durable source and PDF writes. Resume may find either write already on disk."""
-    if not resume or revisions.sha256(path.read_bytes()) != record['after_sha']:
-        revisions.replace_file(path, after, record['before_sha'])
+def _finish_notes(host, child, state_lock, save, record, warnings):
+    """A change to the notes of a notes conversation: no list of changes (the viewer shows the notes again), and the
+    worker's own account of it as the reply."""
+    target, added, removed = record['path'], record['added'], record['removed']
+    note = (child.get('revision') or {}).get('note') or f'{target} was updated.'
+    revisions.update(host.root, host.chat_id, record['id'], summary=note, warnings=warnings)
+    host.files_changed(target)
+    outputs = {'document': target, 'format': record['format'], 'revision': record['id'], 'notes': True,
+               'added': added, 'removed': removed}
+    result = {'status': 'complete', 'job_id': None, 'warnings': warnings, 'document': target, 'outputs': outputs,
+              'revision': record['id'], 'reply': note + ('\n\n' + ' '.join(warnings) if warnings else ''),
+              'answer': (f'The notes {target} were changed in place ({added} lines added, {removed} removed); the user sees '
+                         'them again in the viewer, changed. ' + ' '.join(warnings) + ' The worker said: ' + note
+                         + ' In your reply, say in one or two sentences what was added or changed and where; do not '
+                         'repeat the content, and claim no change the worker did not report.')}
+    outcome = f'Updated {target} (+{added} −{removed}).'
+    with state_lock:
+        child['revision_result'] = {'outputs': outputs, 'outcome': outcome, 'result': copy.deepcopy(result)}
+        save()
+    return result, outcome
+
+
+def _publish_revision(root, chat_id, record, path, after, pdf, warnings, *, resume=False, source=None, expected=None):
+    """Finish the durable source and PDF writes. Resume may find either write already on disk. `source` and
+    `expected`: the merged file to write over the file now (_save_revision), instead of `after` over the version
+    before. FileExistsError when the file is not the one expected."""
+    written = {record['after_sha'], record.get('merged_sha')} - {None}
+    if not resume or revisions.sha256(path.read_bytes()) not in written:
+        revisions.replace_file(path, after if source is None else source,
+                               record['before_sha'] if expected is None else expected)
     pdf_name = record.get('pdf')
     if pdf_name:
         pdf_path = path.with_suffix('.pdf')
+        wanted = record.get('merged_pdf_sha') or record['after_pdf_sha']
         try:
-            if not resume or not pdf_path.is_file() or revisions.sha256(pdf_path.read_bytes()) != record['after_pdf_sha']:
-                if pdf is None or revisions.sha256(pdf) != record['after_pdf_sha']:
+            if not resume or not pdf_path.is_file() or revisions.sha256(pdf_path.read_bytes()) != wanted:
+                if pdf is None or revisions.sha256(pdf) != wanted:
                     raise ValueError('The compiled PDF was not kept before the interruption.')
                 revisions.replace_file(pdf_path, pdf, record['before_pdf_sha'])
         except (OSError, ValueError) as exc:
             pdf_name = None
             warnings.append(f'{pdf_path.name} was left as it is: {exc}')
-    return revisions.update(root, chat_id, record['id'], kind='revise', published=True, pdf=pdf_name, warnings=warnings)
+    return revisions.update(root, chat_id, record['id'], kind='revise', published=True, published_at=_now(),
+                            pdf=pdf_name, warnings=warnings)
+
+
+MERGE_ATTEMPTS = 3  # the file saved again while a merge is written: merged again, then given up
+
+
+def _save_revision(root, host, record, path, original, after, pdf, warnings, checker=None, passed=None, *, resume=False):
+    """Publish a revision (_publish_revision). When the file changed after the worker read it: a revision of it
+    saved meanwhile (by another conversation or worker) means this one is not saved, as before; edits made by the
+    user or another program are merged into the revision line by line (revisions.merge: theirs that touch lines the
+    revision changed are dropped) and the result saved, always with a warning. The kept pair stays the worker's own
+    version, so those edits count as made since. The merge is checked like the revision (`checker`, `passed`: the
+    revision's own check passed): edits that break it are kept and reported, the PDF then shows the revision
+    without them. Returns (record, merged). ValueError when nothing was saved."""
+    try:
+        return _publish_revision(root, host.chat_id, record, path, after, pdf, warnings, resume=resume), False
+    except FileExistsError:
+        pass
+    target, name = record['path'], path.name
+    if revisions.saved_since(root, target, record.get('read') or record.get('created', ''), record['id']):
+        raise ValueError(f'{target} was changed by another revision while this one was being made, so this one was '
+                         'not saved. Ask again to revise the file as it is now.')
+    old_text, encoding = revisions.decode_text(original, name)
+    ours = revisions.decode_text(after, name)[0].replace('\r\n', '\n')
+    for _ in range(MERGE_ATTEMPTS):
+        try:
+            current = path.read_bytes()
+        except FileNotFoundError:
+            raise ValueError(f'{target} was deleted or renamed while it was being revised, so the revision was not '
+                             'saved.') from None
+        theirs, now_encoding = revisions.decode_text(current, name)
+        if (now_encoding != encoding or ('\ufffd' in theirs and '\ufffd' not in old_text)
+                or len(current) > revisions.MAX_BYTES):
+            raise ValueError(f'{target} was saved in another encoding while it was being revised, so the revision '
+                             'could not be merged with those edits and was not saved.')
+        text, dropped = revisions.merge(old_text.replace('\r\n', '\n'), ours, theirs.replace('\r\n', '\n'))
+        data = revisions.encode_as(revisions.mixed_endings(text, old_text), original, name)
+        notes = [f'{name} was edited while it was being revised: those edits were merged into the revision line by '
+                 'line. Check the file where they meet it: a sentence or a formula may read wrongly.']
+        if dropped:
+            # Said on its own on the card (the last warning): it names what it drops without the note before it.
+            spans = ', '.join(f'{a}' if a == b else f'{a}-{b}' for a, b in dropped[:8]) + (', ...' if len(dropped) > 8 else '')
+            one = len(dropped) == 1
+            notes.append(f'{len(dropped)} {"edit" if one else "edits"} made to {name} meanwhile touched lines the '
+                         f'revision changed and {"was" if one else "were"} dropped '
+                         f'({"line" if one and dropped[0][0] == dropped[0][1] else "lines"} {spans} of the file as it '
+                         'was edited).')
+        merged_pdf = None
+        checker = checker or revisions.Checker(path, record.get('format', ''), encoding, cancel=host.cancel)
+        if checker.applies(text):
+            ok, message = checker(text)
+            if ok is False and passed is True:
+                notes.append(f'With those edits {name} no longer '
+                             f'{"compiles" if record.get("format") == "tex" else "parses"}: '
+                             f'{message.splitlines()[0].rstrip(". ") if message else "see the check"}. They were kept: '
+                             'correct them, or revert this change.')
+            elif ok is True and pdf is not None:
+                merged_pdf = checker.pdf
+        if pdf is not None and merged_pdf is None:
+            notes.append(f'{path.with_suffix(".pdf").name} shows the revision without those edits.')
+        final_pdf = merged_pdf if merged_pdf is not None else pdf
+        record = revisions.update(root, host.chat_id, record['id'], merged_sha=revisions.sha256(data),
+                                  merged_pdf_sha=revisions.sha256(final_pdf) if final_pdf is not None else None)
+        combined = [*warnings, *notes]  # with what the PDF write adds
+        try:
+            saved = _publish_revision(root, host.chat_id, record, path, after, final_pdf, combined,
+                                      source=data, expected=revisions.sha256(current))
+        except FileExistsError:
+            continue
+        warnings[:] = combined
+        if saved.get('pdf') and merged_pdf is not None and checker.synctex_result:
+            from .gui import texsync
+            try:
+                texsync.remember(host.base, root, path, data, merged_pdf, checker.synctex_result)
+            except (OSError, ValueError):
+                pass  # the viewer can estimate the position
+        return saved, True
+    raise ValueError(f'{target} kept changing while the revision was being saved, so it was not saved. Ask again to '
+                     'revise the file as it is now.')
 
 
 def _finish_revision(host, agent, action, emit, child, state_lock, save, record, before, after, warnings, slide=''):
     """List a saved revision's changes from its diff, and the result the parent and the card get. `slide` names
     the frames changed in a presentation whose frame numbers and pages differ (revisions.slide_note): the account
     then says which slide was taken, so it is written by the model."""
+    if action['mode'] == notes.MODE:
+        return _finish_notes(host, child, state_lock, save, record, warnings)
     target, name = record['path'], Path(record['path']).name
     old, new = revisions.version_texts(before, after, name, legacy=not record.get('diff_version'))
     agent.workspace.schemas = lambda: []  # the account of the changes is written from the diff alone
@@ -1707,6 +1829,7 @@ def _finish_revision(host, agent, action, emit, child, state_lock, save, record,
     if record.get('check'):
         summary += '\n\n' + record['check']
     revisions.update(host.root, host.chat_id, record['id'], summary=summary, warnings=warnings)
+    host.files_changed(target)
     added, removed = record['added'], record['removed']
     outputs = {'document': target, 'format': record['format'], 'revision': record['id'], 'diff': True,
                'added': added, 'removed': removed, **({'pdf': record['pdf']} if record.get('pdf') else {})}
