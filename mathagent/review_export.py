@@ -12,7 +12,8 @@ import re
 import unicodedata
 from html import unescape
 
-from .litreview import PIPELINE, ReviewRunner, _arxiv_identity, _publication_record, _surname
+from .author_names import bibtex_name, latin_key, surname
+from .litreview import PIPELINE, ReviewRunner, _arxiv_identity, _publication_record
 from .writeup import CHAPTER_TYPES, _bibtex_title, imprint_fields, latex_text
 
 # Words that never make a citation key's title word.
@@ -97,7 +98,7 @@ def _entry(record, title):
     venue = ' '.join(str(record.get('venue') or '').replace('{\\$}', '$').split())
     year = re.search(r'\b(?:1[5-9]|20)\d\d\b', str(record.get('year') or record.get('preprint_year') or ''))
     year = year[0] if year else ''
-    fields = [('author', ' and '.join(' '.join(a.split()) for a in record['authors'])), ('title', title)]
+    fields = [('author', ' and '.join(bibtex_name(' '.join(a.split())) for a in record['authors'])), ('title', title)]
     journal = record.get('journal')
     details = dict(imprint_fields(record))
     imprint = _ZB_IMPRINT.fullmatch(venue) if venue and not journal else None
@@ -170,16 +171,24 @@ def review_bibtex(state, *, header=True):
         if not authors and not matched:
             continue
         kind, fields, year = _entry(record, title)
-        if authors:
-            surname = unicodedata.normalize('NFKD', _surname(authors[0])).encode('ascii', 'ignore').decode()
+        if authors and not record.get('byline_review'):
+            family = latin_key(surname(authors[0]))
         else:
             # An opened paper can supply a title and stable link without a byline.
             # Keep only verified metadata. No invented author or guessed edition.
-            kind, surname = 'misc', 'ref'
+            kind, family = 'misc', 'ref'
             fields = [(k, v) for k, v in fields if k in ('title', 'year', 'doi', 'eprint', 'archivePrefix', 'url')]
             if not any(k in ('doi', 'eprint', 'url') for k, _ in fields):
                 continue
-        base = (re.sub(r'[^A-Za-z]', '', surname).lower() or 'anon') + (year or 'nd') + _key_word(title)
+        notes = []
+        if record.get('byline_review'):
+            notes.append('Repeated author names in the registry need verification')
+        if record.get('withdrawn'):
+            notes.append('Withdrawn')
+        if notes:
+            notes.extend(v for k, v in fields if k == 'note')
+            fields = [(k, v) for k, v in fields if k != 'note'] + [('note', '. '.join(notes))]
+        base = (re.sub(r'[^A-Za-z]', '', family).lower() or 'anon') + (year or 'nd') + _key_word(title)
         key, suffix = base, 0
         while key in used:
             suffix += 1

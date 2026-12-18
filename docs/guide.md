@@ -1874,6 +1874,19 @@ the reader classified as outside the bibliography. Check those choices when the 
 ambiguous. A matching identifier alone cannot confirm authorship or the
 content of a theorem.
 
+An online publication date can differ from the journal volume year. The
+reader can check another record for the same DOI. When a registry lists
+several spellings of a name, the reader can identify which belong to one
+author. The saved audit keeps the supplied spellings and the decision.
+
+An individual arXiv lookup can check the download panel for the revision
+described by the registry. List audits use the available notices in the
+registry records and any previously checked status. A clean list audit
+does not guarantee that every preprint is still available. Known withdrawals
+and unresolved bylines are left out of the automatic Write-Up catalog.
+BibTeX preserves the original script. A PDF may show a question mark if
+the document's fonts cannot print a character.
+
 Resuming a paused check keeps its source snapshots and saved observations.
 Checks started under the earlier workflow retain their original verification
 steps and evidence levels.

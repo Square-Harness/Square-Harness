@@ -1029,6 +1029,19 @@ interface and verify the version in the wheel, CLI, status API and start page.
   unambiguous single-record agreements can supply Write-Up metadata. Keep
   the original deposit date distinct from the date of a numbered revision.
 
+  Keep caller leads intact and unverified. When a journal year conflicts
+  with an online date, a second record for the same DOI must support the
+  publication fields together. Keep the original author rows. Combine
+  contributors automatically only on a shared valid ORCID. For repeated
+  names, validate the reader's `byline` partition against every row and
+  known ORCID. Preserve the decision on resume.
+
+  A focused arXiv lookup can check the download panel of the exact
+  registry revision. Scope that choice to the reader. Batch audits reuse
+  cached status and ask the reader to check available comments and
+  abstracts (`notices_checked`). An unavailable panel leaves status
+  unknown. Keep withdrawal evidence scoped to its revision through export.
+
   Batch exact supplied identifiers within each provider's request format.
   Respect the job's permissions, exclusions, account limits and registry
   pacing on prefetch, ordinary search and cache reads. Do not send a raw

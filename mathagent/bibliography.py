@@ -106,7 +106,7 @@ def _check_fields(fields, candidates):
         for record in candidates:
             values = [str(record.get(attr) or '')]
             if attr == 'year':
-                dates = ('published', 'published_print', 'published_online', 'issued')
+                dates = ('published', 'published_print', 'published_online', 'issued', 'issue_print')
                 if record.get('latest_version'):
                     dates += ('updated',)
                 values.extend(str(record.get(k) or '').partition('-')[0] for k in dates)
@@ -114,7 +114,8 @@ def _check_fields(fields, candidates):
                 supported.append(record)
         if not supported:
             raise ValueError(f'No single cited record supports the publication details including {field}={supplied}. '
-                             'Explain the difference or mark unresolved.')
+                             'Check the same edition with search_papers, provider zbmath, query doi:<DOI>. '
+                             'Explain any remaining difference or mark unresolved.')
         candidates = supported
 
 
@@ -130,7 +131,37 @@ def coverage(audit):
 
 def _compact(record):
     return {k: v for k, v in record.items() if k not in (
-        'abstract', 'review', 'references', 'reference_texts', 'cited_works', 'cited_by', 'full_text_url') and v}
+        'review', 'references', 'reference_texts', 'cited_works', 'cited_by', 'full_text_url') and v
+        and (k != 'abstract' or record.get('identifier', '').startswith('arxiv:'))}
+
+
+def _byline(record, groups):
+    """Partition a repeated byline into contributors without inventing, dropping or reordering names."""
+    authors = record['authors']
+    if (not isinstance(groups, list) or not groups or not all(isinstance(g, list) and g for g in groups)
+            or any(type(i) is not int for g in groups for i in g)
+            or sorted(i for g in groups for i in g) != list(range(1, len(authors) + 1))
+            or list(map(min, groups)) != sorted(map(min, groups))):
+        raise ValueError('Group every byline position exactly once in contributor order, starting at 1.')
+    ids = record.get('author_orcids') or [None] * len(authors)
+    if not isinstance(ids, list) or len(ids) != len(authors) or not all(i is None or isinstance(i, str) for i in ids):
+        raise ValueError('The contributor identifiers do not align with the byline. Mark unresolved.')
+    orcids = []
+    for group in groups:
+        known = {ids[i-1] for i in group if ids[i-1]}
+        if len(known) > 1:
+            raise ValueError('Different ORCIDs cannot belong to one contributor.')
+        orcids.append(next(iter(known), None))
+    result = dict(record, authors=[authors[g[0]-1] for g in groups])
+    result.pop('byline_review', None)
+    if any(orcids):
+        result['author_orcids'] = orcids
+    return result
+
+
+def _decision_record(audit, row, handle):
+    record = audit['records'][handle]
+    return _byline(record, row['byline']) if row.get('byline') and row['records'] == [handle] else record
 
 
 def _encode(value):
@@ -150,9 +181,17 @@ class AuditWorkspace(ManuscriptWorkspace):
         self.positions = {key: i for i, key in enumerate(self.items)}
         self.sources = {s['id']: s for s in _sources(runner.state)}
         self.handles = {_encode(v): k for k, v in self.audit['records'].items()}
+        self.withdrawn = {_record_key(r) for r in self.audit['records'].values() if r.get('withdrawn')}
         self.last_missing = None
         self.owners = {i: row['items'] for row in self.audit['decisions'].values() for i in row['items']}
-        self.supplied = {key for item in self.items.values() for key in _supplied_ids(item, self._raw(item))}
+        self.supplied = set()
+        self.years = {}
+        for item in self.items.values():
+            for key in _supplied_ids(item, self._raw(item)):
+                self.supplied.add(key)
+                year = item['fields'].get('year', '').strip('{} ')
+                if key.startswith('doi:') and year.isdecimal():
+                    self.years.setdefault(key, set()).add(year)
         if getattr(self, 'literature', None):
             _protect_notes(self.literature, ((item, self._raw(item)) for item in self.items.values()))
         # A page cursor must still address the same input after a decision has been recorded.
@@ -167,14 +206,21 @@ class AuditWorkspace(ManuscriptWorkspace):
         strings = {'type': 'array', 'items': string}
         verdict = dict(type='string', enum=list(_VERDICTS),
                        description='wrong_work when a supplied identifier resolves to another work. '
-                                   'differs for discrepancies within the intended work. '
-                                   'agrees only for verified details, unresolved for incomplete evidence.')
+                                   'differs for factual discrepancies within the intended work. '
+                                   'agrees for verified supplied details including equivalent spellings and formats. '
+                                   'Omitted fields are optional additions. Use unresolved for incomplete evidence.')
         fields = dict(items=strings, verdict=verdict, records=strings, explanation=string)
         required = list(fields)
         fields['same_work'] = dict(type='boolean', description='Only for distinct identifiers from one registry '
                                    'that you verified identify the same work. Explain why.')
         fields['continuation'] = dict(type='boolean', description='Set true only when an apparent label '
                                       'starts a wrapped line of the same citation.')
+        fields['byline'] = dict(type='array', items=dict(type='array', items=dict(type='integer')),
+            description='For a single record flagged byline_review, group all 1-based author positions by person '
+                        'in author order, preferred spelling first in each group. Explain variants. '
+                        'Keep distinct people separate. If uncertain, mark unresolved.')
+        fields['notices_checked'] = dict(type='boolean', description='For arXiv agreement, confirm you checked '
+            'the comments and abstract for notices. Qualify withdrawals or other limitations instead of agreeing.')
         tools = [
             schema('read_audit', 'Read supplied blocks and saved decisions, or a full registry record R. '
                    'Continue with next_offset. Omit record for the inventory.',
@@ -232,6 +278,8 @@ class AuditWorkspace(ManuscriptWorkspace):
             key = _encode(record)
             handle = self.handles.setdefault(key, f'R{len(self.handles)+1}')
             self.audit['records'][handle] = record
+            if record.get('withdrawn'):
+                self.withdrawn.add(_record_key(record))
         return dict(_compact(record), handle=handle)
 
     def _registry(self):
@@ -239,6 +287,7 @@ class AuditWorkspace(ManuscriptWorkspace):
         # and the job's inherited permissions for exact public identifiers.
         scoped = copy.copy(self.runner.literature)
         scoped.cancelled = self.literature.cancelled
+        scoped.verify_arxiv_status = False
         return scoped
 
     def _lookup(self, identifier):
@@ -251,11 +300,16 @@ class AuditWorkspace(ManuscriptWorkspace):
         # For this exact lookup use the job's scoped registry with all inherited guards.
         # Free-form searches always go through the manuscript copy check.
         library = self._registry() if key in self.supplied else self.literature
+        # The reader checks notices in the batch itself. Do not fetch a separate web page per entry.
         reply = json.loads(library.execute('lookup_identifier', {'identifier': key}))
         if library.cancelled():
             raise KeyboardInterrupt
         if reply.get('found'):
             reply['record'] = self._index_record(reply.get('record'))
+            record = reply['record'] or {}
+            if self.years.get(key, set()) - {str(record.get('year'))}:
+                reply['date_check'] = ('Deposit and volume dates can differ. Check the volume with '
+                                       f'search_papers(provider="zbmath", query={_encode(key)}). Cite both records.')
         with self.runner._mutex:
             handle = (reply.get('record') or {}).get('handle') if reply.get('found') else None
             if handle or key not in self.audit['lookups']:
@@ -309,12 +363,15 @@ class AuditWorkspace(ManuscriptWorkspace):
         except (TypeError, KeyError, ValueError) as exc:
             return f'Tool error: {exc}'
 
-    def _validate(self, items, verdict, records, explanation, same_work=None, continuation=False):
+    def _validate(self, items, verdict, records, explanation, same_work=None, continuation=False,
+                  byline=None, notices_checked=None):
         if (not isinstance(items, list) or not items or not all(i in self.items for i in items)
                 or not isinstance(explanation, str) or not explanation.strip() or verdict not in _VERDICTS):
             raise ValueError('Use valid E IDs, a verdict and a nonempty explanation.')
         if not isinstance(records, list) or not all(r in self.audit['records'] for r in records):
             raise ValueError('Cite only observed R handles.')
+        if len(set(records)) != len(records):
+            raise ValueError('Cite each registry handle once.')
         group = [self.items[k] for k in items]
         if (len({i['source'] for i in group}) != 1
                 or any(self.positions[k] != self.positions[items[0]] + n for n, k in enumerate(items))):
@@ -349,6 +406,11 @@ class AuditWorkspace(ManuscriptWorkspace):
                     raise ValueError('The cited records include distinct IDs from the same registry. Use wrong_work '
                                      'if a supplied ID identifies another work, same_work=true with an explanation '
                                      'for the same work, or unresolved if unsure.')
+        single = self.audit['records'][records[0]] if len(records) == 1 else {}
+        if byline is not None:
+            if not single.get('byline_review'):
+                raise ValueError('Supply byline groups only for one flagged record.')
+            _byline(single, byline)
         if verdict == 'agrees':
             for item in group:
                 # A literal conflict requires an explanation. The reader decides whether it matters.
@@ -360,8 +422,13 @@ class AuditWorkspace(ManuscriptWorkspace):
                     raise ValueError(f'Unresolved BibTeX fields {sorted(unknown)}. Explain the issue or mark unresolved.')
                 ids = list(_supplied_ids(item, self._raw(item)))
                 linked = {self.audit['lookups'][key] for key in ids if self.audit['lookups'].get(key)}
+                # A second registry may supply the volume date absent from the DOI deposit.
+                # Require the same DOI and a complete imprint on one record, never a mix of fields.
+                dois = {k for h in linked for k in record_identifiers(self.audit['records'][h])
+                        if k.startswith('doi:')}
                 _check_fields(item['fields'], [self.audit['records'][r] for r in records
-                                               if not linked or r in linked])
+                                               if not linked or r in linked or
+                                               dois.intersection(record_identifiers(self.audit['records'][r]))])
                 for key in ids:
                     if key.startswith('zbl:'):
                         if not any(registry_identifier(self.audit['records'][r].get('identifier')) == key for r in records):
@@ -372,9 +439,19 @@ class AuditWorkspace(ManuscriptWorkspace):
                         record = self.audit['records'][self.audit['lookups'][key]]
                         if str(record.get('latest_version')) != revision[1]:
                             raise ValueError('The metadata describes another revision. Qualify the verdict.')
-            if any(self.audit['records'][r].get('withdrawn') for r in records):
+            # A withdrawn preprint can point to an independently published article.
+            if any(_record_key(self.audit['records'][r]) in self.withdrawn for r in records):
                 raise ValueError('A withdrawn source needs qualification.')
+            if single.get('byline_review') and byline is None:
+                raise ValueError('Resolve the repeated byline with byline groups or mark unresolved.')
+            if notices_checked is not True and any(
+                    rec.get('identifier', '').startswith('arxiv:') and (rec.get('comment') or rec.get('abstract'))
+                    for rec in (self.audit['records'][r] for r in records)):
+                raise ValueError('Check arXiv comments and abstract for withdrawal or corrections. '
+                                 'Qualify any limitations, otherwise confirm notices_checked=true.')
         return dict(items=items, verdict=verdict, records=records, explanation=explanation.strip(),
+                    **({'byline': byline} if byline is not None else {}),
+                    **({'notices_checked': True} if notices_checked is True else {}),
                     **({'same_work': True} if same_work is True and verdict in ('agrees', 'differs') else {}))
 
     def record_audit(self, decisions):
@@ -477,7 +554,8 @@ def _record_key(record):
 
 
 def _citation(record):
-    fields = [' · '.join(x for x in (', '.join(record.get('authors') or []), record.get('title')) if x)]
+    authors = [] if record.get('byline_review') else record.get('authors') or []
+    fields = [' · '.join(x for x in (', '.join(authors), record.get('title')) if x)]
     if imprint := record.get('venue') or record.get('source'):
         fields.append(str(imprint))
     key = _record_key(record)
@@ -505,7 +583,9 @@ def render(state):
     labels = _locations(state)
     if missing or not rows:
         pending = ', '.join(_literal(labels[key]) for key in missing)
-        out.append('**Incomplete audit** · ' + ('Unchecked: ' + pending if pending else 'No entries verified.'))
+        out.append('**⚠** · ' + ('☐ ' + pending if pending else '0 ✓'))
+        if state.get('audit_summary') and not missing:
+            out.append(state['audit_summary'])
     elif state.get('audit_summary'):
         out.append(state['audit_summary'])
     for row in rows:
@@ -522,7 +602,7 @@ def render(state):
                                                    'year', 'doi', 'eprint', 'zbl'))) if supplied else '')
         out.append(row['explanation'])
         for handle in row['records']:
-            out.append(f"↳ {handle} · " + _citation(audit['records'][handle]))
+            out.append(f"↳ {handle} · " + _citation(_decision_record(audit, row, handle)))
     return '\n\n'.join(filter(None, out))
 
 
@@ -612,7 +692,7 @@ def investigate(runner):
     rows, selected = [], {}
     for d in _rows(state):
         for handle in dict.fromkeys(d['records']):
-            record = state['audit']['records'][handle]
+            record = _decision_record(state['audit'], d, handle)
             key = _record_key(record)
             confirmed = d['verdict'] == 'agrees' and len(d['records']) == 1
             if confirmed:

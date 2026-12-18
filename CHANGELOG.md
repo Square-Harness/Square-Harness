@@ -18,6 +18,9 @@
   unresolved items and saves the registry evidence behind each decision.
   DOI and arXiv lookups can run in batches. Bibliography exports preserve
   chapter titles, publication details and numbered preprint revisions.
+  The reader can now verify a journal volume year against a second record
+  for the same DOI, review repeated author names and flag withdrawals.
+  Exported records retain name suffixes and original scripts.
 - Explicit arXiv PDF links open the requested version. When the HTML page
   lacks article text, the reader can try the corresponding PDF. Excluded
   sources remain blocked on cache hits.

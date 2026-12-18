@@ -31,7 +31,7 @@ def _assignment(runner):
             parts.append('Parent task (context only):\n' + state[key])
     if state['candidates']:
         parts.append('Unverified leads from the caller:\n' + json.dumps([
-            {k: c[k] for k in ('authors', 'title', 'year', 'locator', 'why') if c.get(k)}
+            {k: c[k] for k in ('authors', 'title', 'year', 'locator', 'why', 'source_type') if c.get(k)}
             for c in state['candidates']], ensure_ascii=False))
     origin = state['check'].get('proof_source')
     if origin:
@@ -230,7 +230,7 @@ def _quote_check(runner, workspace):
 
         def invalid(problem):
             errors.append(problem)
-            return '(unverified quotation omitted)'
+            return '⚠ […]'
 
         def render(match):
             spec, sep, body = match[1].partition(']]')
@@ -318,14 +318,19 @@ def _sources(runner, workspace):
         cited_record = record['n'] in cited and identity and item['title'] and item.get('authors')
         if not documents and not web and not cited_record:
             continue
-        if cited_record:
+        flags = ('byline_review', 'withdrawn', 'status_unverified')
+        eligible = cited_record and not any(record.get(k) for k in flags)
+        if eligible:
             selected.append(dict({k: v for k, v in record.items() if k not in ('abstract', 'review')},
                                  identifier=identity))
         label = record['title']
         if identity:
             label += ' · ' + identity
         evidence = dict(level='located', record=identity, url=record.get('url'), cited=record['n'] in cited,
-                        metadata_confirmed=bool(cited_record))
+                        metadata_confirmed=bool(eligible))
+        for flag in flags:
+            if record.get(flag):
+                evidence[flag] = True
         if web:
             evidence['web_pages'] = web
         status = 'source passage consulted' if documents else 'web passage consulted' if web else 'bibliographic record'
@@ -361,6 +366,8 @@ def result_for_agent(runner):
                   answer=state.get('answer', ''), references=references, stop_reason=state.get('stop_reason', ''),
                   note='The answer is a model assessment. Source handles record what was consulted. '
                        'Check the passages before relying on an exact statement.')
+    if state.get('evidence_scope'):
+        result['evidence_scope'] = state['evidence_scope']
     if result['lookup'] == 'standard':
         result['disposition'] = 'answer_with_qualification'
     def encode():
@@ -400,12 +407,14 @@ def reader(runner, workspace_type=ManuscriptWorkspace):
     private = [s['content'] for s in state['sources']]
     if 'audit' in state:
         private.extend((state['goal'], state.get('bibliography_material', '')))
-    for key in ('reference_context', 'reading_request', 'explore_request'):
+    for key in ('reference_context', 'reading_request', 'explore_request', 'candidates'):
         private.extend(_private_text(state.get(key)))
     words = ' ' + ' '.join(' '.join(_public_words(text)) for text in private) + ' '
     workspace = workspace_type(base.workspace, state['sources'], runner.literature, None,
                                lambda *_: None, words, {})
     workspace.capture_evidence = _observe(runner)
+    if workspace.literature:
+        workspace.literature.verify_arxiv_status = 'audit' not in state
     if runner.literature and runner.literature.online and runner.literature.assigned_sources is None:
         workspace.tool_feedback = _search_feedback()
     workspace.compact_literature = True
@@ -461,12 +470,11 @@ def investigate(runner):
         # A registered title, date or byline can answer an exact attribution question.
         # A statement needs a passage. Keep the scope visible without guessing from the prose.
         web = any(row['evidence'].get('web_pages') for row in rows)
+        state['evidence_scope'] = ('Web excerpts only. No original passage verified.' if web
+                                   else 'Bibliographic metadata only. No source passage verified.')
         if check['evidence'] == 'statement' or (check['asker'] and check['evidence'] == 'precise'):
-            limitations.append('Web excerpts were read. No passage was verified as part of the original paper.'
-                               if web else 'Only bibliographic metadata was found. No source passage was verified.')
-        elif check['evidence'] != 'standard' and not web:
-            state['answer'] += '\n\n*Evidence available for this check covers bibliographic metadata only.*'
+            limitations.append(state['evidence_scope'])
     if limitations:
         state['qualification'] = ' '.join(limitations)
-        state['answer'] = '**Evidence limitation.** ' + state['qualification'] + '\n\n' + state['answer']
+        state['answer'] = '⚠ ' + state['answer']
     state['phase'] = 'done'

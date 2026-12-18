@@ -7,11 +7,13 @@ title) is named. The checks share the job's request budget; entries the budget d
 not checked, never silently dropped.
 """
 
+import copy
 import json
 import re
 import unicodedata
 
-from .literature import CATALOG_PAGE
+from .author_names import latin_key, surname
+from .literature import CATALOG_PAGE, LiteratureTools
 from .writeup import entry_identifiers
 
 VERDICTS = {
@@ -28,8 +30,7 @@ _STOP = frozenset('a an the of on in for and to with from by at as is are its in
 
 
 def _fold(text):
-    text = unicodedata.normalize('NFKD', str(text or ''))
-    return ''.join(c for c in text if not unicodedata.combining(c)).casefold().replace('�', '')
+    return latin_key(text).casefold().replace('�', '')
 
 
 def title_key(text):
@@ -44,7 +45,7 @@ def _names(text):
 
 def _surname(author):
     author = re.sub(r'[{}]', '', str(author or '')).strip()
-    name = author.split(',')[0] if ',' in author else (author.split() or [''])[-1]
+    name = surname(author)
     return _fold(re.sub(r'[^\w\-]', '', name))
 
 
@@ -179,7 +180,7 @@ def _compare(entry, record):
     if entry['year'] and year and entry['year'] != year:
         differences.append(f'year: the registry gives {year}, the entry {entry["year"]}')
     given = {_surname(a) for a in entry['authors']} - {''}
-    actual = {_surname(a) for a in record.get('authors') or []} - {''}
+    actual = set() if record.get('byline_review') else {_surname(a) for a in record.get('authors') or []} - {''}
     if actual and given and entry['key']:  # a .bib lists every author: compare both ways
         missing, extra = sorted(actual - given), sorted(given - actual)
         if missing or extra:
@@ -212,6 +213,11 @@ def _best(entry, records):
 
 def check_entry(literature, entry):
     """One entry's verdict, the record it rests on, the differences and the registries asked."""
+    # Legacy checks have no reader to assess notices. Scope status checks to this lookup
+    # while sharing the parent job's counters, locks and source permissions.
+    if isinstance(literature, LiteratureTools):
+        literature = copy.copy(literature)
+        literature.verify_arxiv_status = True
     result = {'entry': entry['raw'], 'key': entry['key'], 'verdict': 'not_found', 'record': None, 'differences': [],
               'notes': [], 'asked': []}
     if entry.get('ambiguous'):
@@ -237,7 +243,12 @@ def check_entry(literature, entry):
         if record.get('journal_ref'):
             result['notes'].append(f'{identifier}: journal reference {record["journal_ref"]}')
         same, differences = _compare(entry, record)
-        if not record.get('title'):
+        if record.get('withdrawn') or record.get('status_unverified'):
+            verdict = 'inconclusive'
+        elif record.get('byline_review'):
+            verdict = 'differs' if differences else 'inconclusive'
+            result['notes'].append(f'{identifier}: repeated author names need verification.')
+        elif not record.get('title'):
             verdict = 'inconclusive'
             result['notes'].append(f'{identifier}: the registry supplied no title for comparison.')
         elif differences:
@@ -281,6 +292,10 @@ def check_entry(literature, entry):
         best = _best(entry, value.get('results') or [])
         if best:
             record, differences = best
+            if record.get('byline_review'):
+                result.update(verdict='inconclusive', record=record)
+                result['notes'].append('Repeated author names need verification.')
+                return result
             result.update(verdict='differs' if differences else 'matches', record=record, differences=differences)
             return result
     if failures and failures >= len(result['asked']):
@@ -317,11 +332,11 @@ def compose(results, *, online=True):
         out.append(f'   - **{VERDICTS[r["verdict"]]}**')
         record = r.get('record') or {}
         if record.get('title'):
-            who = ', '.join(record.get('authors') or [])
+            who = '' if record.get('byline_review') else ', '.join(record.get('authors') or [])
             year = record.get('year') or str(record.get('published') or '')[:4]
             ident = record.get('identifier') or (('doi:' + record['doi']) if record.get('doi') else '')
             link = record.get('url') or ''
-            out.append(f'   - Registry record: {who}, *{record["title"]}*' + (f' ({year})' if year else '')
+            out.append('   - Registry record: ' + (who + ', ' if who else '') + f'*{record["title"]}*' + (f' ({year})' if year else '')
                        + (f', {record.get("venue") or record.get("source")}' if record.get('venue') or record.get('source') else '')
                        + (f' — [{ident}]({link})' if link.startswith('https://') and ident else f' — {ident}' if ident else ''))
         for difference in r['differences']:

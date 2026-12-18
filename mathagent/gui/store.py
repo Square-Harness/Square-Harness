@@ -4805,6 +4805,8 @@ def conversation_references(root, chat, before=None):
         for record in chosen:
             if not isinstance(record, dict) or not isinstance(record.get('title'), str) or not record['title'].strip():
                 continue
+            if any(record.get(k) for k in ('withdrawn', 'status_unverified', 'byline_review')):
+                continue
             identifiers = record_identifiers(record)
             matches = mentioned.intersection(identifiers)
             for key in identifiers:
