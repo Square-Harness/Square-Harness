@@ -3108,8 +3108,12 @@ Saved conversations that used them open as before.
 
 A run stopped at its time or memory limit keeps what it printed and the files it
 saved before it stopped. Explicit files take priority over automatic captures
-of open figures. A run returns up to 20 files and figures in total, subject to
-its byte allowance. Check the warnings for omitted outputs.
+of open figures. If a Matplotlib PNG or SVG has a name the sandbox cannot
+return, such as `my plot.png`, the sandbox can return the saved file as
+`figure-N.png` or `figure-N.svg`. Deleting the file discards that copy and
+leaves the open figure eligible for automatic capture. A run returns up to
+20 files and figures in total, subject to its byte allowance. Check the
+warnings for omitted outputs.
 Its record keeps the error, the limits, why it stopped
 and how long it ran. At most two sandbox containers run at once
 (`--python-concurrency`, 1–8); further runs wait their turn.

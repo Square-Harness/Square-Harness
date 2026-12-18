@@ -13,10 +13,10 @@
   when rendering its open figures reaches the time limit; a warning says what
   was lost. `plt.savefig('name')` without an extension no longer returns the
   figure twice.
-- A figure saved under a file name the sandbox does not return (a space, an
-  accent, more than 64 characters, a folder not collected) comes back as
-  `figure-N` with its extension: a copy of the file as saved, even when the
-  script changed or closed the figure afterwards.
+- When a Matplotlib PNG or SVG has a name or location the sandbox cannot
+  return, the sandbox copies the saved file as `figure-N.png` or `figure-N.svg`
+  within the output limits. Changing or closing the figure leaves that copy
+  intact. Deleting the temporary file frees its place for a later plot.
 - A malformed `--python-limits` file stops the start with a clear "Python
   sandbox limits" error instead of a traceback, and a lowered `lab.ceiling`
   also lowers the Python Lab defaults you did not set.

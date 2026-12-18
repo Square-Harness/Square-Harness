@@ -29,6 +29,7 @@ import sys
 import time
 import traceback
 import types
+import weakref
 
 MAX_INPUT = 512 * 1024
 WORK = '/tmp/.sqh'
@@ -183,7 +184,7 @@ def describe(figure):
 # Copies of the files a figure was saved to under a name that is not returned (a space, an accent, a folder
 # not collected): the bytes as written, taken at the save, so the figure returned is the one saved even if the
 # code changes or closes it afterwards. Bounded by the figure count and artifact bytes when they are taken.
-RECOVERED = []  # {'path', 'ext', 'data', 'summary', 'stamp'}
+RECOVERED = []  # Keep the saved bytes, but only a weak reference to the figure that wrote them.
 RECOVERY_WARNINGS = []
 
 
@@ -238,8 +239,7 @@ def recover(figure, written, budget, count):
         RECOVERY_WARNINGS.append(f'{label} was not returned: its name or type cannot be returned, and only '
                                  f'{", ".join(e for e, k in KINDS.items() if k == "figure")} figures are copied.')
         return
-    # A later save to the same file replaces it, as on disk.
-    RECOVERED[:] = [r for r in RECOVERED if r['path'] != path]
+    prune_recovered(replacing=path)
     used = sum(len(r['data']) for r in RECOVERED)
     if len(RECOVERED) >= count or used >= budget:
         RECOVERY_WARNINGS.append(f'{label} was not returned: the figure count or artifact budget is used up.')
@@ -259,20 +259,30 @@ def recover(figure, written, budget, count):
         summary = describe(figure)
     except Exception:
         summary = None
-    RECOVERED.append({'path': path, 'ext': ext, 'data': data, 'summary': summary,
+    RECOVERED.append({'path': path, 'ext': ext, 'data': data, 'summary': summary, 'owner': weakref.ref(figure),
                       'stamp': (info.st_size, info.st_mtime_ns)})
-    figure._sqh_recovered = True
 
 
-def still_saved(item):
-    """'kept' when the copied file is still there as copied, 'deleted' when the code removed it, else 'changed'."""
-    try:
-        info = os.stat(item['path'], follow_symlinks=False)
-    except FileNotFoundError:
-        return 'deleted'
-    except OSError:
-        return 'changed'
-    return 'kept' if (info.st_size, info.st_mtime_ns) == item['stamp'] else 'changed'
+def prune_recovered(replacing=None):
+    """Release stale copies before budgeting another save and before returning the final files."""
+    kept = []
+    for item in RECOVERED:
+        path = item['path']
+        if path == replacing:
+            continue
+        try:
+            info = os.stat(path, follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            pass
+        else:
+            if (info.st_size, info.st_mtime_ns) == item['stamp']:
+                kept.append(item)
+                continue
+        RECOVERY_WARNINGS.append(f'{os.path.basename(path)[:80]} was not returned: it changed after the figure '
+                                 'was saved to it.')
+    RECOVERED[:] = kept
 
 
 def _entries(folder):
@@ -315,14 +325,14 @@ def collect(limits, warnings, before_figures=None):
     artifacts, names, total = [], set(), 0
     budget = int(limits.get('artifact_bytes', 0))
 
-    def add(name, kind, data, summary=None):
+    def add(name, kind, data, summary=None, *, source=None):
         """True when the file is returned; False when it is skipped (duplicate name, budget)."""
         nonlocal total
         if name.lower() in names:  # the host keeps one file per name up to letter case
             warnings.append(f'Skipped duplicate output name {name}')
             return False
         if total + len(data) > budget:
-            warnings.append(f'Skipped {name}: the artifact budget ({budget} bytes) is exhausted')
+            warnings.append(f'Skipped {source or name}: it exceeds the remaining {budget - total} artifact bytes')
             return False
         total += len(data)
         if summary is not None:
@@ -353,7 +363,7 @@ def collect(limits, warnings, before_figures=None):
             is_figure = KINDS.get(os.path.splitext(name)[1].lower()) == 'figure'
             warnings.append(f'Ignored {name[:80]}: a returned file name has at most {NAME_CHARACTERS} characters, '
                             'starts with a letter or digit and uses only letters, digits, . _ - (no spaces or '
-                            'accents).' + (' A Matplotlib figure saved under it is returned as figure-N with its '
+                            'accents).' + (' A Matplotlib figure saved under it can be returned as figure-N with its '
                                            'extension instead.' if is_figure else ''))
             continue
         try:
@@ -371,30 +381,25 @@ def collect(limits, warnings, before_figures=None):
             index += 1
         return f'figure-{index}{ext}'
 
+    prune_recovered()
     warnings.extend(RECOVERY_WARNINGS)
-    # Figures saved under a name that is not returned: the bytes written at the save, taken then.
+    returned_copies = []
     for item in RECOVERED:
-        # Like any output, a file the code deleted is not returned; one rewritten by other means is not vouched for.
-        state = still_saved(item)
-        if state == 'deleted':
-            continue
-        if state == 'changed':
-            warnings.append(f'{os.path.basename(item["path"])[:80]} was not returned: it changed after the figure '
-                            'was saved to it.')
-            continue
         if len(artifacts) >= maximum:
             warnings.append('File count limit reached: a figure saved under a refused name was not returned.')
             break
-        add(free(item['ext']), 'figure', item['data'], item['summary'])
+        if add(free(item['ext']), 'figure', item['data'], item['summary'],
+               source=os.path.basename(item['path'])[:80]):
+            returned_copies.append(item['owner'])
     plt = sys.modules.get('matplotlib.pyplot')
     # Open figures not already returned through a saved file or a copy above.
     figures = [plt.figure(n) for n in plt.get_fignums()] if plt is not None else []
-    figures = [f for f in figures if not getattr(f, '_sqh_recovered', False)
+    figures = [f for f in figures if not any(owner() is f for owner in returned_copies)
                and not set(getattr(f, '_sqh_paths', ())) & saved_paths]
     if figures:
         if before_figures is not None:
             before_figures(list(artifacts))
-        room = max(0, min(MAX_FIGURES - len(RECOVERED), maximum - len(artifacts)))
+        room = max(0, min(MAX_FIGURES - len(returned_copies), maximum - len(artifacts)))
         if len(figures) > room:
             warnings.append(f'Only the first {room} of {len(figures)} figures were saved')
         for figure in figures[:room]:
@@ -405,7 +410,7 @@ def collect(limits, warnings, before_figures=None):
                 dpi = max(10.0, min(100.0, math.sqrt(MAX_PIXELS / area)))
                 buffer = io.BytesIO()
                 figure.savefig(buffer, format='png', dpi=dpi)
-                add(free('.png'), 'figure', buffer.getvalue(), describe(figure))
+                add(free('.png'), 'figure', buffer.getvalue(), describe(figure), source=f'open figure {number}')
             except Exception as exc:  # A broken figure must not hide the experiment's result.
                 warnings.append(f'Figure {number} could not be saved: {type(exc).__name__}: {exc}'[:300])
     return artifacts
