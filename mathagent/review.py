@@ -31,7 +31,7 @@ from .agent import AgentError
 from .backends import TokenBudgetError
 from .ledger import _atomic_write, _bytes, _read
 from .research import (ResearchBudget, ResearchRunner, _estimate, _working_reference_prompt, _reference_snapshot,
-                       remaining_limit, usable_completion, _job_directory, _read_state, check_input_change, MAX_ADD_TOKENS)
+                       remaining_limit, usable_completion, _job_directory, _read_state, check_input_change)
 from .call_policy import allocate_call, CallContextError, prefer_different_upstream, retry_repeated_prompt, wire_output_cap
 from .proof import count_input
 from .worker_errors import WorkerInputError
@@ -39,7 +39,7 @@ from .jsonutil import loads as json_loads
 from .tools import decode_text
 from .reporting import usage_footer
 from .repetition import generated_cycle
-from .model_limits import is_ds4, output_limit, substantive_output, HOSTED_DS4, ProviderChanged
+from .model_limits import is_ds4, output_limit, substantive_output, HOSTED_DS4, ProviderChanged, check_time_change
 from .deepinfra import ContextWithdrawn, DeepInfraGenerationError, check_dispatch, dispatch_guard, retry_generation_call
 from .typocheck import CONTEXT as TYPO_CONTEXT, TypoLanes
 
@@ -335,8 +335,7 @@ class ReviewBase(ResearchRunner):
             raise ProviderChanged('Resume with the original --host; saved source data is not implicitly sent elsewhere')
         if self.state['settings'].get('backend', 'ollama') != getattr(self.agent.client, 'backend', 'ollama'):
             raise ProviderChanged('Resume with the original --backend')
-        if isinstance(additional_seconds, bool) or not isinstance(additional_seconds, (int, float)) or not math.isfinite(additional_seconds) or not 0 <= additional_seconds <= MAX_ADD_TOKENS:
-            raise ValueError('Additional working time must be a nonnegative, finite JSON-safe number')
+        check_time_change(self.state['settings'], additional_seconds)
         check_input_change(self.state, additional_input_tokens, remove_input_limit)
         if self.state['status'] in ('partial', 'budget_exhausted'):
             if (self.state.get('review_reference') or {}).get('followup'):
@@ -2324,6 +2323,7 @@ class PaperReviewRunner(ReviewBase):
         self.directory = _job_directory(self.agent.workspace.root, job_id, self.FOLDER)
         state = _read_state(self.directory, job_id)
         if state.get('pipeline') in LEGACY_PIPELINES and state.get('status') not in self.TERMINAL:
+            check_time_change(state['settings'], additional_seconds)
             # A job of the retired Review / Detailed review split continues as one review: its reading, scope and
             # checks are kept; the re-checks it made stay in its history and its findings are judged again.
             state.update(pipeline=self.PIPELINE, variant=self.VARIANT, adjudications={}, typo_check=None, packages=[],

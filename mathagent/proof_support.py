@@ -15,6 +15,7 @@ from . import briefs, images, litreview, project_index, refcheck
 from .agent import Agent
 from .ledger import ProofStore
 from .literature import DOC_ID, LiteratureError, LiteratureTools
+from .model_limits import remaining_work_time
 from .research import _job_directory, _read_state
 from .reporting import job_output_budget
 from .tools import Workspace
@@ -172,13 +173,13 @@ def _evidence(runner, request, view, *, investigation_view=None):
         # and native Proof ledgers, on the other hand, retain the pre-assessment allocations.
         output = request['remaining_tokens']
         inputs = request.get('remaining_input_tokens')
+        time_left = remaining_work_time(runner.state['settings']['max_seconds'], runner.state['seconds_used'])
+        time_left = min(time_left, request.get('remaining_seconds', math.inf))
         return (min(runner.turns.assistance_remaining(request['role']), getattr(client, 'remaining_tokens', math.inf),
                     (math.inf if output is None else output) - usage.get('tokens', 0)),
                 min(getattr(client, 'remaining_input_tokens', math.inf),
                     (math.inf if inputs is None else inputs) - usage.get('input_tokens', 0)),
-                min(getattr(client, 'remaining_seconds', math.inf),
-                    min(runner.state['settings']['max_seconds'] - runner.state['seconds_used'],
-                        request.get('remaining_seconds', math.inf)) - usage.get('seconds', 0)),
+                min(getattr(client, 'remaining_seconds', math.inf), remaining_work_time(time_left, usage.get('seconds', 0))),
                 min(library.max_chars - library.stats['returned_chars'], request.get('remaining_chars', math.inf))
                     - usage.get('returned_chars', 0))
 

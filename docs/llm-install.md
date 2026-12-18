@@ -527,7 +527,9 @@ default cumulative input, output and working time are unrestricted. To set
 limits explicitly use `--assistant-input-tokens`, `--assistant-tokens` and
 `--assistant-seconds` for the whole turn, `--research-input-tokens`,
 `--research-tokens` and `--research-seconds` for research jobs, or
-`--proof-tokens` and `--proof-seconds` for Proof. The scoped API key's
+`--proof-tokens` and `--proof-seconds` for Proof. These settings also apply
+inside Investigate. For example, `--assistant-seconds` limits the whole
+investigation and `--proof-seconds` limits each of its Proof tasks. The scoped API key's
 spending allowance is independent of workflow settings. Proof workers can search scholarly sources online directly and during delegated reference checks. Automatic Proof calculations use the same
 optional numerical sandbox as Explore. Both roles can still work by hand when
 the sandbox is unavailable.

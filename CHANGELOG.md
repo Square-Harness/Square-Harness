@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Investigate now respects the same explicit limits as ordinary workers.
+  New tasks, follow-ups and draft reports no longer inherit cumulative
+  limits from effort estimates. Saved plans retain their original allowances.
+- Proof prompts omit working time. Usage views show elapsed time without
+  a countdown when the job has no deadline.
+
 ## 1.3.1 — 2026-12-18
 
 - New conversations and workers no longer inherit cumulative token and

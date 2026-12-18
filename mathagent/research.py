@@ -31,7 +31,7 @@ from .tools import schema, unicode_source, is_source_archive
 from .worker_errors import WorkerInputError
 from .call_policy import (allocate_call, CallContextError, interrupted_charge, prefer_different_upstream,
                           retry_repeated_prompt, streamed_characters, wire_output_cap)
-from .model_limits import (input_limit, is_ds4, output_limit, substantive_output, UNLIMITED_SECONDS,
+from .model_limits import (input_limit, is_ds4, output_limit, substantive_output, UNLIMITED_SECONDS, check_time_change,
                            HOSTED_DS4, ProviderChanged)
 from .deepinfra import DeepInfraGenerationError, DeepInfraRateLimit, TesterAllowanceInsufficient, rejected_before_inference, retry_generation_call
 from . import images
@@ -486,20 +486,18 @@ class ResearchRunner:
             raise ProviderChanged('Resume with the original --host; saved source data is not implicitly sent elsewhere')
         if self.state['settings'].get('backend', 'ollama') != getattr(self.agent.client, 'backend', 'ollama'):
             raise ProviderChanged('Resume with the original --backend')
-        if isinstance(additional_seconds, bool) or not isinstance(additional_seconds, (int, float)) or not math.isfinite(additional_seconds) or not 0 <= additional_seconds <= MAX_ADD_TOKENS:
-            raise ValueError('Additional working time must be a nonnegative, finite JSON-safe number')
+        check_time_change(self.state['settings'], additional_seconds)
         if type(additional_tokens) is not int or not 0 <= additional_tokens <= MAX_ADD_TOKENS:
             raise ValueError(f'Additional output tokens must be an integer from 0 to {MAX_ADD_TOKENS}')
         if additional_tokens and self.state['settings'].get('max_tokens') is None:
             raise ValueError('This job has no cumulative output-token ceiling, so additional tokens do not apply')
-        if additional_seconds and self.state['settings'].get('max_seconds') is None:
-            raise ValueError('This job has no time limit, so additional seconds do not apply')
         check_input_change(self.state, additional_input_tokens, remove_input_limit)
         if additional_seconds or additional_tokens or additional_input_tokens or remove_input_limit:
             with self._lock():
                 self.state = _read_state(self.directory, job_id)
                 self._restore_literature()
                 settings = self.state['settings']
+                check_time_change(settings, additional_seconds)
                 check_input_change(self.state, additional_input_tokens, remove_input_limit)
                 before = {'tokens': settings.get('max_tokens'), 'seconds': settings.get('max_seconds')}
                 if additional_input_tokens or remove_input_limit:

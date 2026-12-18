@@ -16,6 +16,7 @@ from .call_policy import context_input, count_input, wire_output_cap
 from .deepinfra import generation_deadline
 from .explore_tasks import active_check, fork_cancellable
 from .ledger import MAX_STREAM_BYTES
+from .model_limits import remaining_work_time
 from .research import ResearchBudget, remaining_limit, usable_completion
 
 
@@ -63,7 +64,7 @@ class LiteratureBudget:
 
     @property
     def remaining_seconds(self):
-        left = self.runner.state['settings']['max_seconds'] - self.runner._elapsed()
+        left = remaining_work_time(self.runner.state['settings']['max_seconds'], self.runner._elapsed())
         return max(0, min(left, getattr(self.client, 'remaining_seconds', math.inf)))
 
     def _check(self):

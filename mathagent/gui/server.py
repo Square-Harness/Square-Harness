@@ -44,7 +44,7 @@ from ..orchestrator import TURN_BUTTONS
 from ..explore_samples import MAX_EXPLORE_SAMPLES
 from ..ledger import _directory
 from ..proof import MAX_ADD_ROUNDS, MAX_ADD_TOKENS
-from ..model_limits import HOSTED_DS4
+from ..model_limits import HOSTED_DS4, UNLIMITED_SECONDS
 from ..openrouter import MODEL_CHOICES, model_choices
 from .. import images, memory, notes, quotes, revisions
 from ..literature import DOC_ID, UNLIMITED_SOURCE
@@ -1775,7 +1775,9 @@ def _investigation_view(record, can_stop=False, *, current=False, usage=None):
             'target_reviews': sorted({v for s in record.get('tasks', {}).values()
                                       if record.get('target') and (v := exact_review(s, record['target']))}),
             'current': current, 'usage': totals, 'reading': (record.get('plan') or {}).get('reading', ''),
-            'statement': (record.get('target') or {}).get('statement', ''), 'ceiling': record.get('ceiling') or {},
+            'statement': (record.get('target') or {}).get('statement', ''),
+            'ceiling': {k: v for k, v in (record.get('ceiling') or {}).items()
+                        if v is not None and not (k == 'seconds' and v == UNLIMITED_SECONDS)},
             'can_stop': bool(can_stop and record['phase'] not in TERMINAL)}
 
 

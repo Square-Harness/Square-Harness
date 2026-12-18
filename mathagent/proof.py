@@ -26,7 +26,7 @@ from .call_policy import (CONTEXT_MARGIN, MIN_PROOF_REVIEW_TOKENS, CallContextEr
 from .deepinfra import DeepInfraGenerationError, rejected_before_inference, retry_generation_call
 from .reporting import output_summary
 from .ledger import MAX_FILE_BYTES, LedgerError, ProofStore
-from .model_limits import is_ds4, HOSTED_DS4, ProviderChanged, UNLIMITED_SECONDS
+from .model_limits import is_ds4, HOSTED_DS4, ProviderChanged, UNLIMITED_SECONDS, check_time_change
 from .numerics.artifacts import EXPERIMENT_ID
 from .proof_tools import ProofDesk
 from .proof_turns import EXECUTION_POLICY, EXECUTION_SCHEMA, EXECUTION_SUBMIT, ProofTurns, SUBMIT, review_evidence
@@ -662,6 +662,7 @@ class ProofRunner:
                              'Start a new proof instead.')
         if additions.get('tokens') and settings.get('max_tokens') is None:
             raise ValueError('This proof has no cumulative token ceiling, so add_tokens does not apply.')
+        check_time_change(settings, additions.get('seconds', 0))
         if settings['max_rounds'] + additions.get('rounds', 0) > MAX_ADD_ROUNDS:
             raise ValueError('The total attempt allowance must be a JSON-safe integer.')
         if status == 'attempts_exhausted' and not additions.get('rounds'):

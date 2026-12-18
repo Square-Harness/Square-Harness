@@ -114,7 +114,9 @@ effort level, historical benchmark or model capacity into a cumulative limit
 for a new job. Input and output use `None` when unrestricted. The numeric
 deadline field uses `UNLIMITED_SECONDS` for compatibility with saved jobs.
 Keep per-call context and transport guards, operator limits, spending checks,
-sandbox safeguards and user-approved investigation ceilings in force.
+sandbox safeguards and the numeric ceilings of saved investigations in force.
+Keep the no-limit marker intact when a nested worker inherits time. Omit
+working-time counts from Proof prompts and hide unbounded limits in usage views.
 Exercise admission with repeated prompts, simultaneous readers, explicit
 limits, historical workloads, and the actual production entry point.
 
@@ -2592,7 +2594,12 @@ Check or Literature task. An ordinary recap of saved results can use the
 project and conversation readers without launching a document job.
 The hub constructs `Investigation` for that turn. Its frame persists an exact
 target and validates a finite acyclic plan before starting its workers. Fresh tasks use
-High effort. Task count follows explicit action/child limits and the funds available
+High effort. A new plan inherits the Assistant's explicit limits. Save null
+for each unrestricted resource in the plan, worker allowances and writing budget.
+Apply explicit worker limits independently and share finite parent balances
+among the controller, workers and writer. Follow-ups draw on the same balances.
+Reserve only the writer's unspent share since its charges already count toward the total.
+Task count follows explicit action/child limits and the funds available
 for each worker. A separate fixed count of Proof slots is unnecessary. The GUI renders
 the plan as it runs. On open tasks, the frame can name follow-up modes.
 Use settled results to decide whether another task is needed. Validate new
@@ -2724,10 +2731,10 @@ and scoped index even when the index contains no results.
 An investigation has one background writer. It reads the native results of
 settled tasks through the scoped research index and saves a revised Markdown
 answer with the IDs of the steps it actually read. Revisions share the inference
-pool. Fresh plans assign a reusable cumulative writing budget alongside the workers,
-then fit each revision to the real available context, output and time. The writer
+pool. Reserve a share for writing only where the turn has an explicit limit.
+Fit each revision to the real available context, output and time. The writer
 receives full native findings whenever they fit and marks omissions in longer ones.
-Older approved plans retain the exact stored numeric ceiling and digest. Coalesce simultaneous completions,
+Older plans retain the exact stored numeric ceiling and digest. Coalesce simultaneous completions,
 keep the last complete draft across interruptions, and append the final answer
 once to the originating chat. A draft that finishes while another task
 completes, or while a pause is requested, is saved with the steps it read, and
@@ -4603,7 +4610,7 @@ loopback-only test switch exists for the scripted HTTP/SSE integration test;
 the real launcher removes it.
 
 `model_limits.py` separates context capacity, per-role output allowances and
-cumulative effort budgets. API status supplies the DS4 effort table to the
+cumulative operator limits. API status supplies the DS4 effort table to the
 frontend, so standalone forms and Assistant workers use the same values.
 Explicit launch/form limits take precedence; existing local-model defaults
 are preserved. Keep hardware/sandbox security limits separate from model

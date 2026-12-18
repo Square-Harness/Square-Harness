@@ -3875,10 +3875,11 @@ def _agent_receipts(root, chat, lanes):
 
 def budget_view(budget, running=False):
     reserved = budget.get('reserved_tokens', 0) if running else 0
+    seconds = budget.get('max_seconds')
     return {'tokens': output_totals(budget.get('tokens', 0), budget.get('max_tokens'),
                                     reserved, budget.get('measured_tokens', 0)),
             'input_tokens': _budget(budget.get('input_tokens', 0), budget.get('max_input_tokens')),
-            'seconds': _budget(round(budget.get('seconds', 0), 1), budget.get('max_seconds', 900))}
+            'seconds': _budget(round(budget.get('seconds', 0), 1), None if seconds == UNLIMITED_SECONDS else seconds)}
 
 
 def assistant_view(chat, root=None):

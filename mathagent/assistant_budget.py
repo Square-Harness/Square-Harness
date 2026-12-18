@@ -13,7 +13,7 @@ from .backends import MeasuredStreamCancellation, RepetitionLoop, TokenBudgetErr
 from .deepinfra import DeepInfraGenerationError, check_dispatch, generation_deadline, rejected_before_inference
 from .call_policy import context_input, interrupted_charge, wire_output_cap
 from .proof import count_input
-from .model_limits import UNLIMITED_SECONDS
+from .model_limits import UNLIMITED_SECONDS, remaining_work_time
 
 
 class AssistantBudget(AgentError):
@@ -124,17 +124,20 @@ class BudgetClient:
                             input_allowance=input_allowance, slots=slots)
 
     def adopt(self, *, tokens, input_tokens, seconds, commit=True):
-        """Validate and optionally freeze absolute approved totals, including framing.
+        """Validate and optionally freeze the plan's absolute totals, including framing.
 
         Absolute limits make this idempotent across an interrupted approval checkpoint.
         """
-        caps = dict(max_tokens=tokens, max_input_tokens=input_tokens, max_seconds=seconds)
+        caps = dict(max_tokens=tokens, max_input_tokens=input_tokens,
+                    max_seconds=UNLIMITED_SECONDS if seconds is None else seconds)
         with self.pool.lock:
             budget = self.pool.state
             for key, value in caps.items():
+                ceiling = budget.get('adaptive_limits', {}).get(key, budget[key])
+                if value is None and ceiling is None:
+                    continue
                 if isinstance(value, bool) or not isinstance(value, (float, int)) or not math.isfinite(value) or value <= 0:
                     raise ValueError('Invalid investigation ceiling: ' + key)
-                ceiling = budget.get('adaptive_limits', {}).get(key, budget[key])
                 if ceiling is not None and value > ceiling:
                     raise AssistantBudget(f'Plan requires {value:g} {key[4:]} in total; the configured ceiling is {ceiling:g}.')
             if commit:
@@ -180,7 +183,7 @@ class BudgetClient:
 
     @property
     def remaining_seconds(self):
-        remaining = self.pool.state['max_seconds'] - self.snapshot()['seconds']
+        remaining = remaining_work_time(self.pool.state['max_seconds'], self.snapshot()['seconds'])
         if self.deadline is not None:
             waiting = getattr(self._admitted, 'waiting_since', None)
             extension = time.monotonic() - waiting if waiting is not None else 0

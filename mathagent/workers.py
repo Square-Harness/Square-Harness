@@ -25,7 +25,8 @@ from .litreview import ReviewRunner, review_outcome
 from .mode_calls import USER_MODES, routed_python_task
 from .prompts import MODES
 from .router import CODE_CHECKS
-from .model_limits import input_limit as model_input_limit, output_limit, is_ds4, ProviderChanged, UNLIMITED_SECONDS, workflow_budget
+from .model_limits import (input_limit as model_input_limit, output_limit, is_ds4, ProviderChanged,
+                           UNLIMITED_SECONDS, remaining_work_time, workflow_budget)
 from .numerics import SandboxUnavailable
 from .numerics.executor import PROTOCOL_BYTES
 from .orchestrator import (CUT_MARK, FINAL_PREDICT, PROOF_OUTCOMES, TALK_WRITE,
@@ -53,18 +54,19 @@ ANSWER_MODES = ('explore', 'web_research') + USER_MODES
 REVIEW_MODES = {'referee': 'review', 'detailed_review': 'review', 'typo_check': 'typos', 'quick_review': 'quick'}
 
 def worker_limits(mode, level_name, args):
-    """Concrete native reservations for a bounded investigation task."""
+    """Only configured totals constrain a new investigation task before sharing."""
     from .gui import effort
     level = effort.level(mode, level_name, args)
-    limits = effort.limits(mode, level_name, args)
-    if mode != 'prove':
-        limits.update(workflow_budget(args))
-    values = dict(tokens=level['tokens'], input_tokens=level['input'], seconds=level['minutes'] * 60,
-                  requests=level['requests'], tries=level['tries'])
-    for key in values:
-        if limits.get(key) is not None:
-            values[key] = min(values[key], limits[key])
-    return values
+    if mode == 'prove':
+        limits = dict(tokens=getattr(args, 'proof_tokens', None), input_tokens=None,
+                      seconds=getattr(args, 'proof_seconds', None))
+        if getattr(args, 'proof_min_solve_tokens', None):
+            limits['min_tokens'] = args.proof_min_solve_tokens + MIN_PROOF_REVIEW_TOKENS
+    else:
+        limits = workflow_budget(args)
+    if limits['seconds'] == UNLIMITED_SECONDS:
+        limits['seconds'] = None
+    return dict(limits, requests=level['requests'], tries=level['tries'])
 
 
 def _answer_path(root, chat_id, ident, *, create=False):
@@ -797,11 +799,11 @@ def run_worker(host, parent, budget, action, child, save):
     if mode in ('prove', 'literature') and child.get('job_id'):
         saved = (ProofStore.load(root, child['job_id']).state if mode == 'prove'
                  else _read_state(_job_directory(root, child['job_id']), child['job_id']))
-        worker_seconds = max(0, saved['settings']['max_seconds'] - saved['seconds_used'])
+        worker_seconds = max(0, remaining_work_time(saved['settings']['max_seconds'], saved['seconds_used']))
     if kind == 'explore' and agent.client.backend == 'openai' and getattr(agent.client, 'profile', 'default') == 'default':
         agent.client.thinking_budget_policy.setdefault('ordinary', 0.6)
     limits = child.get('investigation_limits') or {}
-    if limits:
+    if limits.get('seconds') is not None:
         seconds = min(worker_seconds, budget.remaining_seconds, limits['seconds'] - child['usage'].get('seconds', 0))
     elif budget.pool.state['max_seconds'] == UNLIMITED_SECONDS:
         seconds = worker_seconds
@@ -851,7 +853,7 @@ def run_worker(host, parent, budget, action, child, save):
     configured_input = getattr(host.args, 'research_input_tokens', None)
     if configured_input is not None:
         input_limit = configured_input if input_limit is None else min(input_limit, configured_input)
-    if limits:
+    if limits.get('input_tokens') is not None:
         input_limit = min(input_limit, limits['input_tokens']) if input_limit is not None else limits['input_tokens']
     worker_input = input_limit if kind in ANSWER_MODES else limits.get('input_tokens')
     agent.client = budget.fork(agent.client, allowance=allocation, usage=child['usage'],
@@ -993,8 +995,7 @@ def run_worker(host, parent, budget, action, child, save):
                 # No text was written: there is no proof file to point to, and read_result holds what was saved.
                 del result['artifact']
         elif mode == 'check':
-            # A quick verified lookup: its own small budgets (refcheck.EFFORTS), capped by
-            # this worker's share. Reference context preserves the hypotheses; public queries must omit private source text.
+            # Reference context preserves the hypotheses. Public queries must omit private source text.
             runner = CheckRunner(agent, emit)
             if child.get('job_id'):
                 result = runner.resume(child['job_id'])
@@ -1087,8 +1088,12 @@ def run_worker(host, parent, budget, action, child, save):
                 if not WriteupRunner.reopen_for_repair(root, binding['job'], hint=context['query'],
                         request_id=request_id, package=binding['package'], expected_digest=binding['sha256']):
                     raise WorkerInputError('The saved build no longer matches the requested repair or missing package.')
+                if seconds != UNLIMITED_SECONDS:
+                    prior = _read_state(_job_directory(root, binding['job']), binding['job'])
+                    if prior['settings']['max_seconds'] != UNLIMITED_SECONDS:
+                        extra = seconds
                 with state_lock:
-                    child['job_id'], extra = binding['job'], max(0.1, seconds)
+                    child['job_id'] = binding['job']
                     save()
             if operation == 'compile':
                 result = runner.compile_saved(binding['job'], request_id, expected_digest=binding['sha256'])

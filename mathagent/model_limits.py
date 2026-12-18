@@ -19,6 +19,24 @@ PROOF_CALL_SECONDS = 10_800
 # the largest exactly representable JSON integer denotes no configured cumulative limit.
 UNLIMITED_SECONDS = (1 << 53) - 1
 
+
+def remaining_work_time(limit, elapsed):
+    """Keep the saved no-limit marker intact when a child inherits working time."""
+    return limit if limit == UNLIMITED_SECONDS else limit - elapsed
+
+
+def check_time_change(settings, extra):
+    """Validate before reopening a paused job or recording its new limit."""
+    if isinstance(extra, bool) or not isinstance(extra, (int, float)) or not 0 <= extra < UNLIMITED_SECONDS:
+        raise ValueError('Additional working time must be a nonnegative, finite JSON-safe number')
+    if extra:
+        limit = settings.get('max_seconds')
+        if limit is None or limit == UNLIMITED_SECONDS:
+            raise ValueError('This job has no time limit, so additional seconds do not apply')
+        if limit + extra >= UNLIMITED_SECONDS:
+            raise ValueError('The extended time limit must be below the reserved unlimited value.')
+
+
 # These roles generate mathematical content. Compact control messages have separate limits.
 OUTPUTS = dict.fromkeys((
     'assistant', 'assistant_final', 'assistant_recovery', 'review_check', 'review_confirm',

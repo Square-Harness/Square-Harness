@@ -265,16 +265,20 @@ def write_answer(agent, context, *, budget=None, usage=None, shares=1, emit=lamb
         limits = {}
         for key, available in (('tokens', pool.remaining_tokens), ('input_tokens', pool.remaining_input_tokens),
                                ('seconds', pool.remaining_seconds)):
-            limits[key] = math.floor(min(budget[key] - usage.get(key, 0), available) / shares)
-    if limits['tokens'] < 128 or limits['input_tokens'] < 1 or limits['seconds'] <= 0:
+            limits[key] = (None if budget[key] is None else
+                           math.floor(min(budget[key] - usage.get(key, 0), available) / shares))
+    if any(n is not None and n < (128 if key == 'tokens' else 1) for key, n in limits.items()):
         raise AgentError('The research answer has exhausted its remaining writing allowance.')
-    client = pool.fork(copy.copy(pool.client), allowance=usage['tokens'] + limits['tokens'],
-                       input_allowance=usage['input_tokens'] + limits['input_tokens'],
+
+    def allowance(key):
+        return None if limits[key] is None else usage[key] + limits[key]
+
+    client = pool.fork(copy.copy(pool.client), allowance=allowance('tokens'), input_allowance=allowance('input_tokens'),
                        usage=usage, max_seconds=limits['seconds'])
     # A revision can use its own remaining share for a replacement. Each physical call
     # still has the model's output limit, and no partial draft has been published.
-    cap = limits['tokens'] if budget is None else min(limits['tokens'], writer_output_limit(agent))
-    payload, allocation = _writing_payload(agent, client, context, cap, limits['input_tokens'])
+    cap = limits['tokens'] if budget is None else min(limits['tokens'] or math.inf, writer_output_limit(agent))
+    payload, allocation = _writing_payload(agent, client, context, cap, limits['input_tokens'] or math.inf)
 
     # Start the clock after admission. Release the slot before backoff. Each replacement
     # goes through client.stream's own admission under the original deadline.

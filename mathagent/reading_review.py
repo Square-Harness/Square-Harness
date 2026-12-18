@@ -18,7 +18,7 @@ from .explore_samples import _combined_goal, _reference_checks, _reference_docum
 from .ledger import _atomic_write, _bytes, _read
 from .literature import LiteratureError
 from .proof_tools import outbound_terms
-from .model_limits import substantive_output
+from .model_limits import remaining_work_time, substantive_output
 from .refcheck import nested_checker
 from .referee import MeteredClient, _public_words, copies_manuscript
 from .research import ResearchBudget, ResearchRunner, _job_directory, _read_state, _reference_prompt
@@ -151,7 +151,7 @@ class ReadingClient(MeteredClient):
 
     @property
     def remaining_seconds(self):
-        job = self.runner.state['settings']['max_seconds'] - self.runner._elapsed()
+        job = remaining_work_time(self.runner.state['settings']['max_seconds'], self.runner._elapsed())
         return max(0, min(job, getattr(self.client, 'remaining_seconds', float('inf'))))
 
     def _round_capacity(self, cap, count):

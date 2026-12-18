@@ -166,9 +166,9 @@ or queueing a message records the displayed level for the turn. Its workers use 
 they reason, including after you resume. Changing the picker sets a new
 default for later turns. Each Proof call can use up
 to three hours by default, configurable with `--proof-call-seconds`.
-New jobs have no default cumulative input, output or working-time ceiling.
-A limit you or the server operator choose, an approved investigation plan or
-the account spending allowance can still stop the job. With limited output,
+New jobs, including investigations, have no default cumulative input, output
+or working-time ceiling. You and the server operator can set limits. The
+account spending allowance also applies. With limited output,
 Proof gives both the solver and verifier a share.
 The verifier must receive the exact task and the entire candidate. If they cannot
 fit, Proof retains the candidate and reports that verification was unavailable.
@@ -1563,8 +1563,9 @@ Older messages show a neutral source label because they did not record how
 the file was selected.
 
 An investigation can combine Explore, Check, Literature, Proof and Quick review.
-All new tasks use High effort. Workers and the writer share the available
-output, input and working time. The plan can contain multiple Proof tasks, and
+All new tasks use High effort. If you limit the whole turn, the workers and
+the writer share that allowance. Follow-up tasks use what remains. A limit
+on Proof alone applies to each Proof task. The plan can contain multiple Proof tasks, and
 independent tasks can run together when the model server supports it.
 Proof waits for the preceding steps listed in its plan. When the plan calls
 for a special case, the controller selects a precise statement from the evidence
@@ -1929,9 +1930,8 @@ The workspace can reuse a cached paper. A request for a specific arXiv
 revision must match that version.
 
 An operator can set a source-request or evidence allowance. With the defaults,
-source access continues until the workflow deadline, cancellation or another
-configured budget stops it. Local profiles normally allow 20 minutes. Hosted
-DS4 uses the workflow allowance described above. Saved reviews keep their
+source access continues until the review finishes, you cancel it or a
+configured limit stops it. Saved reviews keep their
 original search breadth and budget.
 The job report shows the time spent at each step, including waits between
 requests to arXiv.
@@ -3155,9 +3155,8 @@ Both skills operate within the limits of the sandbox.
 
 High is the workflow profile for all new jobs, whether you start one in the
 interface, in the terminal or through the Assistant. In Proof it allows five
-solver attempts by default. On a local model the general High time allowance
-is 30 minutes. Whole-manuscript Review and Typo check allow up to an hour by
-default. Each mode uses its own working method. You can set numeric limits for a
+solver attempts by default. Effort sets no working-time limit on local or
+hosted models. Each mode uses its own working method. You can set numeric limits for a
 particular job or launch. The model context still limits each request, and
 research tools respect any explicit request and source-character budgets.
 
