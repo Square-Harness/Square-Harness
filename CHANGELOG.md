@@ -33,6 +33,9 @@
   warning. `python -m mathagent.numerics show` and `rerun` report an unknown
   id as "Unknown experiment id", and `list` shows control characters in a
   purpose escaped.
+
+## 1.3.2 — 2026-12-18
+
 - Literature Check now uses one reader to investigate a reference and write
   the answer, including what it could not verify. Topic searches now
   return leads without downloading every paper. The saved job lists
@@ -43,8 +46,15 @@
   The reader can now check quoted wording against the exact lines it read.
   An unmatched extract goes back to the reader for correction. The answer
   flags any unresolved quotation and retains the other findings.
-  Bibliography audits still compare entries with registry records.
   Existing jobs retain their original workflow on resume.
+- Literature Check can audit pasted and attached bibliography entries
+  together. It preserves source locations and duplicate entries, reports
+  unresolved items and saves the registry evidence behind each decision.
+  DOI and arXiv lookups can run in batches. Bibliography exports preserve
+  chapter titles, publication details and numbered preprint revisions.
+  The reader can now verify a journal volume year against a second record
+  for the same DOI, review repeated author names and flag withdrawals.
+  Exported records retain name suffixes and original scripts.
 - Explicit arXiv PDF links open the requested version. When the HTML page
   lacks article text, the reader can try the corresponding PDF. Excluded
   sources remain blocked on cache hits.

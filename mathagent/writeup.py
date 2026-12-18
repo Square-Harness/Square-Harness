@@ -36,13 +36,14 @@ import tempfile
 import time
 import unicodedata
 import zlib
-from urllib.parse import unquote
 import zipfile
 
+from .author_names import bibtex_name, latin_key, surname
 from .call_policy import CONTEXT_MARGIN, count_input
 from .jsonutil import loads as json_loads, loads_single
 from .format_request import can_recover_previous_markdown, conversion_source, package_removal_target
 from .ledger import _atomic_write, _bytes, _directory, _now, _regular
+from .literature import ARXIV_ID, registry_identifier
 from . import texcheck, texfiles
 from . import poster
 from . import tikz
@@ -485,35 +486,32 @@ def bibtex_entries(body):
 
 def entry_identifiers(text, *, editions=False):
     """Complete, typed identifiers in notes or BibTeX. A passage check may require an exact arXiv edition."""
-    # Separate Markdown's DOI label from its URL; the two are not one identifier.
-    # Strip paired Markdown wrappers, preserving punctuation inside the DOI itself.
-    text = re.sub(r'(?<!\w)(\*{1,3}|`+|_{1,2})((?:doi(?:\s*:\s*|\s+))?10\.\d{4,9}/[^\s]+?)\1(?=[\s.,;:!?)\]]|$)',
-                  r'\2', text, flags=re.I)
-    text = re.sub(r'\[((?:doi:)?10\.\d{4,9}/[^\n]*?)\]\((?=https?://)', r'\1 (', text, flags=re.I)
-    def decode_url(match):
-        value = unquote(match.group(0))
-        return match.group(0) if re.search(r'[\s<>{}"]', value) else value
-    text = re.sub(r'https?://[^\s<>{}"]+', decode_url, text, flags=re.I)
     found = set()
-    # Wiley SICI DOIs hold balanced angle brackets: 10.1002/(SICI)1097-0312(199601)49:1<1::AID-CPA1>3.0.CO;2-Q.
-    for identifier in re.findall(r'\b10\.\d{4,9}/(?:[^\s<>{}"]|<[^\s<>{}"]*>)+', text, re.I):
-        identifier = re.sub(r'\\([_%&#])', r'\1', identifier)
-        identifier = identifier.lower().rstrip('.,;:')
-        while identifier.endswith((')', ']')):
-            closing = identifier[-1]
-            opening = '(' if closing == ')' else '['
-            if identifier.count(closing) <= identifier.count(opening):
-                break
-            identifier = identifier[:-1].rstrip('.,;:')
-        found.add('doi:' + identifier)
-    arxiv = r'(?<![\w.])(?:\d{4}\.\d{4,5}|[a-z-]+/\d{7})(?:v\d+)?(?![\w/-]|\.\w)'
-    for identifier in re.findall(r'(?:arxiv\s*:\s*|arxiv\.org/(?:abs|html|pdf)/|eprint\s*=\s*[{"]\s*)(' + arxiv + ')',
-                                 re.sub(r'\.pdf\b', '', text, flags=re.I), re.I):
-        number = identifier.lower()
-        found.add('arxiv:' + (number if editions else re.sub(r'v\d+$', '', number)))
-    for pattern in (r'\bzbl\s*(?:=\s*[{"]\s*|:\s*|\s+)([\d.]+)',
-                    r'zbmath\.org/(?:\?q=an:)?([\d.]+)'):
-        found |= {'zbl:' + identifier.rstrip('.') for identifier in re.findall(pattern, text, re.I)}
+
+    def add(raw):
+        key = registry_identifier(raw, 'url')
+        if key:
+            found.add(re.sub(r'v\d+$', '', key) if not editions and key.startswith('arxiv:') else key)
+        return ' '
+
+    # A discretionary line break can split even the registry prefix in text copied from a PDF.
+    text = text.replace('\u00ad', '')
+    # Handle a Markdown label independently from its target. Never scan an unrelated URL's query.
+    text = re.sub(r'\[((?:doi:)?10\.\d{4,9}/[^\n]*?)\]\((?=https?://)', r'\1 (', text, flags=re.I)
+    text = re.sub(r'(?<!\w)(\*{1,3}|`+|_{1,2})((?:doi(?:\s*:\s*|\s+))?(?:10\.\d{4,9}/|https?://)'
+                  r'[^\s]+?)\1(?=[\s.,;:!?)\]]|$)', r'\2', text, flags=re.I)
+    # SICI DOIs can contain balanced angle brackets.
+    tail = r'(?:[^\s<>{}"]|<[^\s<>{}"]*>)+'
+    text = re.sub(r'https?://' + tail, lambda m: add(m[0]), text, flags=re.I)
+    bare = r'(?<![\w./@])(?:(?:www\.|export\.)?arxiv\.org|(?:www\.)?zbmath\.org|(?:dx\.)?doi\.org)/'
+    text = re.sub(bare + tail, lambda m: add('https://' + m[0]), text, flags=re.I)
+    for identifier in re.findall(r'\b10\.\d{4,9}/' + tail, text, re.I):
+        add(identifier)
+    for number in re.findall(r'(?:arxiv\s*:\s*|eprint\s*=\s*[{"]\s*)(' + ARXIV_ID.pattern + r')(?![\w/-]|\.\w)',
+                             text, re.I):
+        add('arxiv:' + number)
+    for number in re.findall(r'\bzbl\s*(?:=\s*[{"]\s*|:\s*|\s+)([\d.]+)', text, re.I):
+        add('zbl:' + number)
     return found
 
 
@@ -577,45 +575,86 @@ def _bibtex_title(text):
     return ''.join(parts) + plain_text(text[end:]) if closing is None else plain_text(text)
 
 
+CHAPTER_TYPES = frozenset(('book-chapter', 'book-section', 'book-part', 'reference-entry'))
+
+
+def imprint_fields(record):
+    """BibTeX names for the issue and page fields supplied by different registries."""
+    return [(field, str(value)) for field, value in (
+        ('volume', record.get('volume')), ('number', record.get('number') or record.get('issue')),
+        ('pages', record.get('pages') or record.get('page'))) if value]
+
+
+def record_identifiers(record):
+    """Use explicit registry fields before ancillary links. Keep numbered preprint revisions distinct."""
+    keys = {}
+    for field, kind in (('identifier', ''), ('doi', 'doi'), ('arxiv_id', 'arxiv'),
+                        ('arxiv', 'arxiv'), ('zbl', 'zbl'), ('url', '')):
+        key = registry_identifier(record.get(field), kind)
+        if not key:
+            continue
+        name = key.partition(':')[0]
+        if name == 'arxiv' and keys.get(name) == re.sub(r'v\d+$', '', key):
+            keys[name] = key
+        else:
+            keys.setdefault(name, key)
+    return list(keys.values())
+
+
 def record_bibliography(records, *, math_titles=False):
     """A deterministic BibTeX catalog of source-bound records, never model-recalled works."""
     prepared = []
     for record in records or ():
-        if not isinstance(record, dict):
+        if not isinstance(record, dict) or any(record.get(k) for k in ('withdrawn', 'status_unverified', 'byline_review')):
             continue
         title = ' '.join(str(record.get('title') or '').split())
         authors = record.get('authors')
         if not title or not isinstance(authors, (list, tuple)) or not authors or any(not isinstance(a, str) or not a.strip() for a in authors):
             continue
-        identifiers = entry_identifiers(' '.join(str(record.get(k) or '') for k in ('identifier', 'doi', 'url'))
-            + '\narxiv:' + str(record.get('arxiv_id') or record.get('arxiv') or '')
-            + '\nzbl:' + str(record.get('zbl') or ''))
-        doi = next((i[4:] for i in sorted(identifiers) if i.startswith('doi:')), '')
-        arxiv = next((i[6:] for i in sorted(identifiers) if i.startswith('arxiv:')), '')
-        zbl = next((i[4:] for i in sorted(identifiers) if i.startswith('zbl:')), '')
         url = str(record.get('url') or '').strip()
+        identifiers = record_identifiers(record)
+        doi = next((i[4:] for i in identifiers if i.startswith('doi:')), '')
+        arxiv = next((i[6:] for i in identifiers if i.startswith('arxiv:')), '')
+        zbl = next((i[4:] for i in identifiers if i.startswith('zbl:')), '')
         identity = 'doi:' + doi if doi else 'arxiv:' + arxiv if arxiv else 'zbl:' + zbl if zbl else url
+        if arxiv and re.search(r'v\d+$', arxiv):
+            identity = 'arxiv:' + arxiv
         if not identity or not (identifiers or re.fullmatch(r'https://[^\s<>{}"]+', url)):
             continue
-        year = re.search(r'\b(?:1[5-9]|20)\d\d\b', str(record.get('year') or record.get('published') or ''))
+        # arXiv's published date is the first submission. A numbered later edition uses its update date.
+        edition = re.search(r'v([1-9]\d*)$', arxiv)
+        revised = record.get('updated') if edition and edition[1] != '1' else None
+        year = re.search(r'\b(?:1[5-9]|20)\d\d\b', str(record.get('year') or revised or record.get('published') or ''))
         year = year[0] if year else ''
-        surname = authors[0].split(',')[0] if ',' in authors[0] else authors[0].split()[-1]
-        surname = unicodedata.normalize('NFKD', surname).encode('ascii', 'ignore').decode()
-        base = (re.sub(r'[^A-Za-z0-9]', '', surname) or 'Reference') + (year or 'Undated')
+        family = latin_key(surname(authors[0]))
+        base = (re.sub(r'[^A-Za-z0-9]', '', family) or 'Reference') + (year or 'Undated')
         kind = str(record.get('type') or '').lower()
-        kind = 'book' if kind in ('book', 'monograph', 'reference-book', 'edited-book', 'book / book article') else 'article' if 'article' in kind else 'misc'
-        fields = [('author', ' and '.join(a.strip() for a in authors)), ('title', title)]
+        if kind in CHAPTER_TYPES:
+            kind = 'incollection' if record.get('venue') else 'misc'
+        elif kind == 'proceedings-article':
+            kind = 'inproceedings' if record.get('venue') else 'misc'
+        elif kind in ('book', 'monograph', 'reference-book', 'edited-book', 'book / book article'):
+            kind = 'book'
+        else:
+            kind = 'article' if 'article' in kind else 'misc'
+        fields = [('author', ' and '.join(map(bibtex_name, authors))), ('title', title)]
         fields += [('year', year)] if year else []
         if kind == 'article' and record.get('venue'):
             fields.append(('journal', str(record.get('journal') or record['venue'])))
-            fields.extend((k, str(record[k])) for k in ('volume', 'number', 'pages') if record.get(k))
+            fields.extend(imprint_fields(record))
+        elif kind in ('incollection', 'inproceedings'):
+            fields.append(('booktitle', str(record['venue'])))
+            fields.extend(imprint_fields(record))
         elif kind == 'misc' and record.get('venue') and 'year_from' in record:
             fields.append(('howpublished', str(record['venue'])))
+        if kind == 'book' and record.get('venue') and record['venue'] != record.get('publisher'):
+            fields.append(('note', str(record['venue'])))
         if not year and record.get('preprint_year'):
             fields.append(('note', 'arXiv version ' + str(record['preprint_year'])))
         elif math_titles and arxiv and doi and record.get('year_from') == 'arxiv' and not record.get('venue'):
             fields.append(('note', 'Year of the arXiv version'))
-        fields += [('publisher', str(record['publisher']))] if record.get('publisher') and kind == 'book' else []
+        if record.get('publisher') and kind in ('book', 'incollection', 'inproceedings'):
+            fields.append(('publisher', str(record['publisher'])))
         fields += [('doi', doi)] if doi else []
         fields += [('eprint', arxiv), ('archivePrefix', 'arXiv')] if arxiv else []
         fields += [('zbl', zbl)] if zbl else []
@@ -1066,14 +1105,20 @@ def typesettable(text, *, legacy=False):
     return ''.join(out)
 
 
+def _unicode_fallback(chars):
+    """Keep original characters in the source and report any unavailable glyphs at compilation."""
+    chars = dict.fromkeys(chars)
+    declarations = ''.join(r'\sqhfallback{' + c + '}{' + f'{ord(c):04X}' + '}\n' for c in chars)
+    return _CONVERSION_FALLBACK + declarations if declarations else ''
+
+
 def _conversion_document(document):
     """Use the loaded inputenc mappings, as for listings. Keep the original text even for missing glyphs."""
     document = typesettable(document)
     if document.isascii():
         return document
-    chars = dict.fromkeys(c for c in document if not c.isascii())
-    declarations = ''.join(r'\sqhfallback{' + c + '}{' + f'{ord(c):04X}' + '}\n' for c in chars)
-    return document.replace(r'\begin{document}', _CONVERSION_FALLBACK + declarations + r'\begin{document}', 1)
+    fallback = _unicode_fallback(c for c in document if not c.isascii())
+    return document.replace(r'\begin{document}', fallback + r'\begin{document}', 1)
 
 
 def prepare_listing_document(document, assets):
@@ -4465,21 +4510,35 @@ class WriteupRunner(ResearchRunner):
             return '', '', ''
         name = Path(catalog['path']).name if catalog else self._bibliography_file()
         contents = catalog['content'].rstrip('\n') if catalog else '\n\n'.join(e['text'] for e in entries)
-        # A retrieved record may hold a character pdfLaTeX cannot print (a replacement character from a broken
-        # encoding, a non-Latin letter): one of them in the .bbl stops the whole document.
-        contents = ''.join(ch for ch in contents if ch in '\n\t' or (' ' <= ch and ord(ch) < 0x250) or ch in '–—‘’“”')
+        # Preserve non-Latin bylines and titles in the embedded catalog. Use the same compiler
+        # diagnostics as document conversion if the loaded font encodings cannot print a glyph.
+        mapped = ''
+        if catalog:
+            contents = ''.join(c for c in contents if c in '\n\t' or unicodedata.category(c) != 'Cc')
+            fallback = _unicode_fallback(c for c in contents if ord(c) >= 0x250 and c not in '–—‘’“”')
+            if fallback:
+                mapped = '\n\\ifdefined\\DeclareUnicodeCharacter\n' + fallback + '\\fi\n'
+        else:
+            contents = ''.join(ch for ch in contents if ch in '\n\t' or (' ' <= ch and ord(ch) < 0x250) or ch in '–—‘’“”')
         label = ('% Bibliography supplied from retrieved records.\n' if catalog else
                  '% The bibliography made from the identifiers in the material (check each entry).\n')
         head = (label +
                 f'\\begin{{filecontents*}}[overwrite]{{{name}}}\n' + contents +
                 '\n\\end{filecontents*}\n')
         if re.search(r'\\begin\s*\{thebibliography\}', _uncommented(body)):
-            return head, '', ''
+            return head, mapped, ''
         if re.search(r'\\(?:printbibliography|bibliography)\b', body):
-            return head, '', ''
+            return head, mapped, ''
         if re.search(_LOADED % 'biblatex', preamble):
-            return head, f'\n\\addbibresource{{{name}}}', '\n\\printbibliography\n'
-        return head, '', f'\n\\bibliographystyle{{amsplain}}\n\\bibliography{{{name[:-len(".bib")]}}}\n'
+            return head, mapped + f'\n\\addbibresource{{{name}}}', '\n\\printbibliography\n'
+        output = f'\\bibliography{{{name[:-len(".bib")]}}}\n'
+        if mapped:
+            # A loaded secondary encoding may declare a symbol unavailable in the current
+            # font. Confine this fallback to the generated catalog, leaving user text alone.
+            output = (r'\begingroup' '\n'
+                      r'\renewcommand{\TextSymbolUnavailable}[1]{\PackageWarning{Bibliography}{Missing symbol \string#1}?}'
+                      '\n' + output + '\\endgroup\n')
+        return head, mapped, '\n\\bibliographystyle{amsplain}\n' + output
 
     def _bibliography(self):
         """The entries of the template .bib files."""

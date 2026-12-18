@@ -15,7 +15,7 @@ The model runs on your computer or on a GPU in your lab. The assistant proves
 statements and checks the proofs, finds and verifies references, builds reading
 lists, referees manuscripts, explains results, writes up notes in LaTeX and runs
 numerical experiments. You use it in a web app (on a computer or a phone) or in
-the terminal. The current release is version 1.3.1.
+the terminal. The current release is version 1.3.2.
 
 Self-hosting on your own computer or research GPU is the primary setup. For a
 temporary hosted-model test, `--backend openai --api-profile deepinfra`
@@ -1860,11 +1860,32 @@ The log records what the reader consulted. It cannot certify the reader's
 interpretation. A result with no confirmed passage or bibliographic record
 carries an evidence warning.
 
-To audit a bibliography, ask for an entry-by-entry check and paste the list
-or attach a `.bib` file. You can mix BibTeX and numbered entries. The
-audit compares each entry with registry records and reports differences or
-missing evidence. A valid identifier alone may leave the title or authors
-unconfirmed. The audit does not check the theorems inside those papers.
+To audit a bibliography, ask for a check of each entry. Paste the list in
+the current message, attach files, or do both. You can mix BibTeX with
+numbered or wrapped references. For a long list, attach a file so the
+reader can work through it in parts. For a question about one result,
+specify the claim or location to check.
+
+The audit shows the supplied entry, the reader's finding and the registry
+records it used. It distinguishes a conflicting identifier from a difference
+in publication details. Unresolved entries or missing decisions leave the
+audit partial. The report identifies unchecked locations and lists material
+the reader classified as outside the bibliography. Check those choices when the formatting is
+ambiguous. A matching identifier alone cannot confirm authorship or the
+content of a theorem.
+
+An online publication date can differ from the journal volume year. The
+reader can check another record for the same DOI. When a registry lists
+several spellings of a name, the reader can identify which belong to one
+author. The saved audit keeps the supplied spellings and the decision.
+
+An individual arXiv lookup can check the download panel for the revision
+described by the registry. List audits use the available notices in the
+registry records and any previously checked status. A clean list audit
+does not guarantee that every preprint is still available. Known withdrawals
+and unresolved bylines are left out of the automatic Write-Up catalog.
+BibTeX preserves the original script. A PDF may show a question mark if
+the document's fonts cannot print a character.
 
 Resuming a paused check keeps its source snapshots and saved observations.
 Checks started under the earlier workflow retain their original verification
