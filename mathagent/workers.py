@@ -13,7 +13,7 @@ import threading
 import time
 import uuid
 
-from . import bibcheck, briefs, documents, images, memory, notes, revisions, tikz
+from . import briefs, documents, images, memory, notes, revisions, tikz
 from .agent import AgentError
 from .assistant_budget import AssistantBudget
 from .backends import TokenBudgetError
@@ -29,8 +29,8 @@ from .model_limits import (input_limit as model_input_limit, output_limit, is_ds
                            UNLIMITED_SECONDS, remaining_work_time, workflow_budget)
 from .numerics import SandboxUnavailable
 from .numerics.executor import PROTOCOL_BYTES
-from .orchestrator import (CUT_MARK, FINAL_PREDICT, PROOF_OUTCOMES, TALK_WRITE,
-                           calculation_context, check_calculation_inputs, talk_step)
+from .orchestrator import (CUT_MARK, FINAL_PREDICT, POSTER, PROOF_OUTCOMES, TALK_DRAW, TALK_WRITE,
+                           calculation_context, check_calculation_inputs, talk_kind, talk_step)
 from .proof import ProofRunner
 from .proof_support import complete_proof_evidence
 from .refcheck import CheckRunner, nested_checker
@@ -40,7 +40,7 @@ from .source_tasks import exclude_urls, explore_sources, named_explore_sources, 
 from .tools import CODE, ENCODING_NAMES, source_suffix
 from .worker_errors import WorkerInputError
 from .web_research import data_sources, run_public_web, turn_date
-from .writeup import WriteupRunner
+from .writeup import WriteupRunner, template_preamble
 
 # Characters of output shown for each sandbox run that did not finish (timeout, error, memory).
 FAILED_RUN_OUTPUT = 1000
@@ -531,7 +531,8 @@ def run_worker(host, parent, budget, action, child, save):
         name = documents.requested_name(context['query'], action.get('output_name'))
         goal += documents.instructions(documents.valid_format(source_suffix(name) if name else action.get('format')))
     elif mode == 'tikz':
-        goal += tikz.instructions()
+        # A drawing of the slides or the poster written beside it, or a figure the user asked for.
+        goal += tikz.instructions(talk_kind(action) if talk_step(action) == TALK_DRAW else None)
     with state_lock:
         pending = [c for c in parent.state['children'] if c.get('status') != 'complete' and 'allocation' not in c]
         if pending:
@@ -1006,7 +1007,6 @@ def run_worker(host, parent, budget, action, child, save):
                 evidence = action.get('evidence') or 'auto'
                 result = runner.start(action['request'], effort=action['effort'], reference_context=child['context'],
                     job_id=native, max_requests=level['requests'], max_chars=level['chars'], source_files=local_files,
-                    material=bibcheck.attached_material(agent.workspace, local_files) if evidence in ('auto', 'bibliography') else '',
                     lookup=evidence,
                     max_tokens=allocation,
                     max_input_tokens=input_limit,
@@ -1072,6 +1072,8 @@ def run_worker(host, parent, budget, action, child, save):
                           if issubclass(review_type, ReviewBase) else review_type(agent, emit))
             runner.cancel = host.cancel
             runner.sandbox = getattr(host, 'sandbox', None)  # the Review's referees compute in it (policy "review")
+            if mode == 'writeup':
+                runner.receive_drawings = host.drawings
             extra = 0
             operation, previous_markdown, binding = None, None, {}
             if mode == 'writeup':
@@ -1111,18 +1113,31 @@ def run_worker(host, parent, budget, action, child, save):
                     kwargs['kind'] = mode
                 elif mode in ('writeup', 'summarize'):
                     append = operation == 'append'
-                    slides = talk_step(action) == TALK_WRITE
+                    # This write-up is the slides of a talk or a poster when the controller marked it so.
+                    presented = talk_step(action) == TALK_WRITE
+                    poster = presented and talk_kind(action) == POSTER
+                    slides = presented and not poster
                     # A file is material, what the document is written from, unless the plan lists it in the task's
                     # `templates` (a file that only gives the form), as the write-up form does with its two lists.
                     # Style, class and bibliography files are templates by their type. A complete .tex document was
                     # taken for a template whatever the request made of it: a write-up asked to use the results of
                     # two such files received neither, and stopped for missing material.
                     declared = set(action.get('templates') or ()) if not append else set()
+                    if poster:
+                        # The page of a poster is the controller's: a complete document cannot give it its preamble.
+                        # It stays material, and a command its preamble defines is taken from it there.
+                        declared = {f for f in declared if not f.lower().endswith('.tex')
+                                    or template_preamble(agent.workspace.text(agent.workspace.path(f))) is None}
                     templates = [f for f in files if Path(f).suffix.lower() in ('.sty', '.cls', '.bib') or f in declared]
                     kwargs['append_requested'] = append
                     if mode == 'writeup':
                         kwargs['slides_requested'] = slides
+                        kwargs['poster_requested'] = poster
                         kwargs['writeup_operation'] = operation
+                        # The drawings that tikz workers make beside it (Orchestrator._plan_drawings), and how it gets
+                        # them when it assembles (the run's host).
+                        talk = action.get('talk')
+                        kwargs['drawings'] = (talk.get('drawings') or []) if presented and isinstance(talk, dict) else []
                     kwargs['template_files'] = templates
                     kwargs['source_files'] = [f for f in selected_files if f not in templates]
                     kwargs['explain_templates'] = any(f.lower().endswith('.tex') for f in templates)
@@ -1452,7 +1467,8 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
     try:
         if agent.last_stop_reason and not truncated:
             raise ValueError(agent.last_stop_reason)
-        text, fmt = (tikz.take_figure(answer), 'tex') if figure else documents.take_document(answer, fmt)
+        text, fmt = (((tikz.take_drawing if talk_step(action) == TALK_DRAW else tikz.take_figure)(answer), 'tex')
+                     if figure else documents.take_document(answer, fmt))
         if not text.strip():
             raise ValueError('The worker returned no figure' if figure else 'The worker returned no document')
         if fmt == 'csv':
@@ -1588,7 +1604,13 @@ def _publish_document(root, host, child, record, state_lock, save):
     lines = text.count('\n')
     saved = outputs['document'] + (' and ' + outputs['pdf'] if 'pdf' in outputs else '')
     outcome = 'Saved ' + saved + '.' + (' ' + warnings[-1] if warnings else '')
-    if (child.get('action') or {}).get('mode') == 'tikz':
+    if talk_step(child.get('action')) == TALK_DRAW:
+        placed = (f'available for the {talk_kind(child["action"])}. The write-up reports any missing placements'
+                  if 'pdf' in outputs else 'without a usable PDF. The write-up will report the missing drawing')
+        answer = (f'The drawing {child["action"]["talk"]["id"]} is saved as {saved} ({lines} lines of TikZ), {placed}. '
+                  'The user sees it on its card. ' + ' '.join(warnings) + ' The reply is about the write-up: do not '
+                  'describe this drawing. What it contains:\n' + tikz.outline(text))
+    elif (child.get('action') or {}).get('mode') == 'tikz':
         answer = (f'The figure is saved as {saved} ({lines} lines of TikZ). The user sees it with this result and can '
                   'open it. ' + ' '.join(warnings) + ' Reply in one or two sentences: what the figure shows and where '
                   'it is saved; never repeat its code. What it contains:\n' + tikz.outline(text))

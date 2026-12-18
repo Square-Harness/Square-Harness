@@ -56,12 +56,12 @@ from ..proof_routing import resolve_source_scope
 from ..mode_calls import ModeOrchestrator
 from ..router import JOB_MODES, reviewed_proof
 from ..orchestrator import (DEFAULT_ACTIONS, MAIN_PREDICT, TALK_DESIGN, WRITEUP_NEEDS, WorkerInterrupted, assistant_transport,
-                            check_assistant_transport, talk_step)
+                            check_assistant_transport, talk_kind, talk_step)
 from ..numerics import PythonSandbox
 from ..tools import Workspace, decode_text, is_project_notebook, source_suffix
 from ..writeup import WriteupRunner, requested_package_removal
 from ..worker_errors import WorkerInputError
-from .. import bibcheck, briefs, images, memory, notes, quotes as reply_quotes, revisions
+from .. import briefs, images, memory, notes, quotes as reply_quotes, revisions
 from . import effort, memory_review, office, personalization, projects, store, thinking
 from .uploads import PendingUploads
 from .inference import MAX_CAPACITY, InferencePool
@@ -156,6 +156,10 @@ class _ChatWorkerHost:
         project_id = store.load_chat(self.root, self.chat_id).get('project_id')
         return projects.read_project(self.root, project_id)['folder'] if project_id else ''
 
+    def drawings(self, children):
+        """The drawings that tikz runs of this conversation made beside a write-up (Hub.drawings)."""
+        return self.hub.drawings(self.chat_id, children, self.cancel)
+
     def writeup_inputs(self, state, previous, material_files):
         root, chat = self.root, self.chat_id
         saved = store.load_chat(root, chat)
@@ -188,6 +192,7 @@ class _ChatWorkerHost:
             item['run'] = self.run.run_id  # the card names its run: later updates find it by this field
         if talk_step(action) == TALK_DESIGN:
             item['talk_design'] = True  # the reply that shows this design gets a button that answers yes
+            item['talk_kind'] = talk_kind(action)  # which button: the slides of a talk, or a poster
         index, job = store.start_worker_card(self.root, self.chat_id, item, child.get('card_index'))
         child['card_index'] = index
         if job and not child.get('job_id'):
@@ -3042,8 +3047,12 @@ class Hub:
                       if runner_class is ReviewRunner or issubclass(runner_class, ReviewBase)
                       else runner_class(agent, styles_root=self.base) if runner_class in (StyleRunner, WriteupRunner)
                       else runner_class(agent))
+            owner = self.job_run('research', job_id, scan=True) if runner_class is WriteupRunner else None
             if runner_class is WriteupRunner:
                 runner.previous_markdown = store.previous_markdown_for_job(self.root, state)
+                if owner is not None:
+                    # The drawings made beside it are runs of its conversation, as for the turn's worker.
+                    runner.receive_drawings = lambda children: self.drawings(owner[0], children, task.cancel)
             runner.cancel = task.cancel
             runner.sandbox = self.sandbox
             runner.emit = self._job_emit(task, runner, 'research')
@@ -3055,6 +3064,68 @@ class Hub:
                            model=self._saved_job_model(state))
         task.ready.set()
         return task
+
+    def drawings(self, chat_id, children, cancel):
+        """The drawings of a write-up (Orchestrator._plan_drawings), by the id of the child that drew each: its text
+        or, for a standalone figure requested by filename, its PDF, or {child: {'error': why it was not made}} for a run that
+        ended without its file, for a drawing that does not compile (its PDF was never made: pasted, it would stop the
+        presentation from compiling) and for a child that has no run. Waits while any of them is open (queued, running
+        or paused), on its run's end, until the worker that asks (`cancel`, its stop signal) is paused or stopped
+        (KeyboardInterrupt)."""
+        filenames = children if isinstance(children, dict) else {}
+        children = set(children)
+        while True:
+            chat = store.load_chat(self.root, chat_id)
+            found = {}
+            for record in sorted(store.run_records(chat).values(), key=lambda r: store._rid_number(r.get('id'))):
+                if record.get('skill') == 'tikz' and (record.get('origin') or {}).get('child') in children:
+                    found[record['origin']['child']] = record  # the latest run of each child
+            waiting = [r for r in found.values() if r.get('state') not in runs.FINAL]
+            if not waiting:
+                break
+            carrier = self.runs.carriers(chat_id).get(waiting[0]['id'])
+            done = getattr(carrier, 'done', None)
+            if done is not None:
+                while not done.wait(0.25):
+                    if cancel.is_set() or self._closing:
+                        raise KeyboardInterrupt
+            elif cancel.wait(2) or self._closing:
+                raise KeyboardInterrupt  # a paused run has no carrier: its record is read again
+        received = {}
+        for child in children:
+            record = found.get(child)
+            if record is None:
+                received[child] = {'error': 'The drawing was not started.'}
+            elif record.get('state') == 'finished':
+                # The chain consumes the run value on completion. Its creation revision stays with the
+                # conversation, including when the author continues a budget-stopped write-up from its page.
+                try:
+                    version = str(uuid.UUID(child.removeprefix('child_')))
+                    saved = revisions.load(self.root, chat_id, version)
+                    if (saved.get('kind') != 'create' or saved.get('child_id') != child or saved.get('chat_id') != chat_id
+                            or not isinstance(saved.get('path'), str) or Path(saved['path']).suffix.lower() != '.tex'):
+                        raise ValueError('Wrong creation record')
+                    data = revisions.blob(self.root, chat_id, version, 'after')
+                    if not data or revisions.sha256(data) != saved.get('after_sha'):
+                        raise ValueError('Incomplete drawing')
+                    if not saved.get('after_pdf_sha'):
+                        received[child] = {'error': (record.get('result') or {}).get('outcome')
+                                           or 'The drawing does not compile.'}
+                        continue
+                    pdf = revisions.blob(self.root, chat_id, version, 'after.pdf')
+                    if not pdf or revisions.sha256(pdf) != saved['after_pdf_sha']:
+                        raise ValueError('Incomplete PDF')
+                    if filename := filenames.get(child):
+                        if filename != str(Path(saved['path']).with_suffix('.pdf')):
+                            raise ValueError('Different drawing')
+                        received[child] = {'pdf': pdf}
+                    else:
+                        received[child] = {'text': data.decode('utf-8')}
+                except (ValueError, OSError):
+                    received[child] = {'error': 'The saved drawing could not be verified.'}
+            else:
+                received[child] = {'error': (record.get('result') or {}).get('outcome') or f'Its run {record["state"]}.'}
+        return received
 
     def writeup_needs(self, job_id, action):
         """The author's answer, on its page, to a write-up waiting for material: write it anyway, or stop it."""
@@ -3508,9 +3579,7 @@ class Hub:
             runner = CheckRunner(agent, emit=emit)
             try:
                 limits = {'max_' + key: value for key, value in workflow_budget(self.model_args(task.model)).items()}
-                # Pin candidate entries. The Check objective decides whether to audit the list.
-                material = bibcheck.attached_material(Workspace(root, read_types=store.read_types(root)), files)
-                result = runner.start(question, effort='high', **limits, material=material, source_files=files,
+                result = runner.start(question, effort='high', **limits, source_files=files,
                                       max_requests=self.args.research_requests, max_chars=self.args.research_chars,
                     lookup='auto')
             except BaseException as exc:

@@ -12,15 +12,15 @@ import re
 import unicodedata
 from html import unescape
 
-from .litreview import PIPELINE, ReviewRunner, _arxiv_identity, _publication_record, _surname
-from .writeup import _bibtex_title, latex_text
+from .author_names import bibtex_name, latin_key, surname
+from .litreview import PIPELINE, ReviewRunner, _arxiv_identity, _publication_record
+from .writeup import CHAPTER_TYPES, _bibtex_title, imprint_fields, latex_text
 
 # Words that never make a citation key's title word.
 _KEY_STOP = frozenset('a an the on of in for and to with from by at as is are its into über uber zur zum der die das '
                       'des den dem ein eine einer sur les la le une un des du et de sulla sui una il lo some new note '
                       'remarks remark'.split())
 _BOOK_TYPES = frozenset(('book', 'monograph', 'reference-book', 'edited-book', 'book / book article', 'book-set'))
-_CHAPTER_TYPES = frozenset(('book-chapter', 'book-section', 'book-part', 'reference-entry'))
 _MEETING = re.compile(r'\b(?:conference|conf|symposium|symp|workshop|congress|colloquium|'
                       r'\d+(?:st|nd|rd|th) (?:international|annual|british|european))\b', re.I)
 # A zbMATH-style imprint: "Bull. Am. Math. Soc. 53, 292-294 (1947)", "Ann. Math. (2) 203, No. 3, 869-932 (2026)".
@@ -98,31 +98,34 @@ def _entry(record, title):
     venue = ' '.join(str(record.get('venue') or '').replace('{\\$}', '$').split())
     year = re.search(r'\b(?:1[5-9]|20)\d\d\b', str(record.get('year') or record.get('preprint_year') or ''))
     year = year[0] if year else ''
-    fields = [('author', ' and '.join(' '.join(a.split()) for a in record['authors'])), ('title', title)]
-    journal, volume, number, pages = record.get('journal'), record.get('volume'), record.get('number'), record.get('pages')
+    fields = [('author', ' and '.join(bibtex_name(' '.join(a.split())) for a in record['authors'])), ('title', title)]
+    journal = record.get('journal')
+    details = dict(imprint_fields(record))
     imprint = _ZB_IMPRINT.fullmatch(venue) if venue and not journal else None
     if imprint:
-        journal, volume, number = imprint['journal'].rstrip(', '), imprint['volume'], imprint['number']
-        pages = imprint['first'] and (imprint['first'] + ('--' + imprint['last'] if imprint['last'] else ''))
+        journal = imprint['journal'].rstrip(', ')
+        details.setdefault('volume', imprint['volume'])
+        if imprint['number']:
+            details.setdefault('number', imprint['number'])
+        if imprint['first']:
+            details.setdefault('pages', imprint['first'] + ('--' + imprint['last'] if imprint['last'] else ''))
         year = year or imprint['year']
     if kind in _BOOK_TYPES and not (kind == 'book / book article' and venue and _MEETING.search(venue)):
         entry = 'book'
         if record.get('publisher'):
             fields.append(('publisher', str(record['publisher'])))
-        elif venue:
+        if venue and venue != record.get('publisher'):
             fields.append(('note', venue))
-    elif kind in _CHAPTER_TYPES and venue:
+    elif kind in CHAPTER_TYPES and venue:
         entry = 'incollection'
         fields.append(('booktitle', venue))
         fields += [('publisher', str(record['publisher']))] if record.get('publisher') else []
     elif venue and (kind == 'proceedings-article' or _MEETING.search(str(journal or venue))):
         entry = 'inproceedings'
         fields.append(('booktitle', str(journal or venue)))
-        fields += [(name, str(value)) for name, value in (('volume', volume), ('pages', pages)) if value]
     elif venue and kind not in ('preprint', 'posted-content', 'dissertation', 'other'):
         entry = 'article'
         fields.append(('journal', str(journal or venue)))
-        fields += [(name, str(value)) for name, value in (('volume', volume), ('number', number), ('pages', pages)) if value]
     else:
         entry = 'misc'
         if kind == 'dissertation':
@@ -131,6 +134,8 @@ def _entry(record, title):
             fields.append(('howpublished', venue))
         elif record.get('arxiv'):
             fields.append(('howpublished', 'arXiv:' + record['arxiv']))
+    if entry in ('article', 'incollection', 'inproceedings'):
+        fields.extend(details.items())
     if year:
         fields.insert(2, ('year', year))
     if record.get('doi'):
@@ -166,16 +171,24 @@ def review_bibtex(state, *, header=True):
         if not authors and not matched:
             continue
         kind, fields, year = _entry(record, title)
-        if authors:
-            surname = unicodedata.normalize('NFKD', _surname(authors[0])).encode('ascii', 'ignore').decode()
+        if authors and not record.get('byline_review'):
+            family = latin_key(surname(authors[0]))
         else:
             # An opened paper can supply a title and stable link without a byline.
             # Keep only verified metadata. No invented author or guessed edition.
-            kind, surname = 'misc', 'ref'
+            kind, family = 'misc', 'ref'
             fields = [(k, v) for k, v in fields if k in ('title', 'year', 'doi', 'eprint', 'archivePrefix', 'url')]
             if not any(k in ('doi', 'eprint', 'url') for k, _ in fields):
                 continue
-        base = (re.sub(r'[^A-Za-z]', '', surname).lower() or 'anon') + (year or 'nd') + _key_word(title)
+        notes = []
+        if record.get('byline_review'):
+            notes.append('Repeated author names in the registry need verification')
+        if record.get('withdrawn'):
+            notes.append('Withdrawn')
+        if notes:
+            notes.extend(v for k, v in fields if k == 'note')
+            fields = [(k, v) for k, v in fields if k != 'note'] + [('note', '. '.join(notes))]
+        base = (re.sub(r'[^A-Za-z]', '', family).lower() or 'anon') + (year or 'nd') + _key_word(title)
         key, suffix = base, 0
         while key in used:
             suffix += 1

@@ -27,6 +27,7 @@ from xml.etree.ElementTree import ParseError
 from .agent import AgentError
 from .backends import RepetitionLoop, TokenBudgetError
 from .call_policy import allocate_call, CallContextError, prefer_different_upstream, REPETITION_RECOVERY, wire_output_cap
+from .author_names import latin_key, surname as _surname
 from .jsonutil import complete_fields, loads, loads_single
 from .ledger import _atomic_write, _bytes
 from .literature import ARXIV_ID, UNLIMITED_SOURCE, LiteratureError, _fold, _crossref_title
@@ -519,14 +520,9 @@ def _section_heading(value):
                   r'\d+(?:\.\d+)*[.)]|[IVXLCDM]+[.)])\s+)+', '', heading).strip().rstrip('.')
 
 
-def _surname(author):
-    author = str(author).strip()
-    return (author.split(',')[0] if ',' in author else (author.split() or [''])[-1]).strip()
-
-
 def _names_author(text, author):
-    name = _fold(_surname(author))
-    return bool(name and re.search(r'(?<!\w)' + re.escape(name) + r'(?!\w)', _fold(text)))
+    name = latin_key(_surname(author)).casefold()
+    return bool(name and re.search(r'(?<!\w)' + re.escape(name) + r'(?!\w)', latin_key(text).casefold()))
 
 
 def _entry_title(text, title):

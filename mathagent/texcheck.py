@@ -298,7 +298,7 @@ def check(document, body_line, log='', material='', kind=None, points_total=None
         add('PROSE', 'markdown', 'Markdown leftover', m.group(0), m.start())
     for m in re.finditer(r'(?<![\w\\])(?:' + _SHORTHAND + r')(?![\w])', prose):
         add('PROSE', 'shorthand', 'shorthand of rough notes', around(prose, m), m.start())
-    for m in re.finditer(_HAND_HEADING, body):
+    for m in re.finditer(_HAND_HEADING, body) if kind != 'poster' else ():  # a poster's lead-ins (Setting., Question.) are its form
         add('PROSE', 'hand-heading', 'heading typed by hand instead of an environment', m.group(0), m.start())
     for m in re.finditer(r'\b(?:Theorem|Lemma|Proposition|Corollary|Definition|Remark|Section|Figure|Table|Exercise'
                          r'|Th[ée]or[èe]me|Lemme|Exercice) \\ref\b', body):

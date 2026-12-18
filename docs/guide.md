@@ -1860,11 +1860,32 @@ The log records what the reader consulted. It cannot certify the reader's
 interpretation. A result with no confirmed passage or bibliographic record
 carries an evidence warning.
 
-To audit a bibliography, ask for an entry-by-entry check and paste the list
-or attach a `.bib` file. You can mix BibTeX and numbered entries. The
-audit compares each entry with registry records and reports differences or
-missing evidence. A valid identifier alone may leave the title or authors
-unconfirmed. The audit does not check the theorems inside those papers.
+To audit a bibliography, ask for a check of each entry. Paste the list in
+the current message, attach files, or do both. You can mix BibTeX with
+numbered or wrapped references. For a long list, attach a file so the
+reader can work through it in parts. For a question about one result,
+specify the claim or location to check.
+
+The audit shows the supplied entry, the reader's finding and the registry
+records it used. It distinguishes a conflicting identifier from a difference
+in publication details. Unresolved entries or missing decisions leave the
+audit partial. The report identifies unchecked locations and lists material
+the reader classified as outside the bibliography. Check those choices when the formatting is
+ambiguous. A matching identifier alone cannot confirm authorship or the
+content of a theorem.
+
+An online publication date can differ from the journal volume year. The
+reader can check another record for the same DOI. When a registry lists
+several spellings of a name, the reader can identify which belong to one
+author. The saved audit keeps the supplied spellings and the decision.
+
+An individual arXiv lookup can check the download panel for the revision
+described by the registry. List audits use the available notices in the
+registry records and any previously checked status. A clean list audit
+does not guarantee that every preprint is still available. Known withdrawals
+and unresolved bylines are left out of the automatic Write-Up catalog.
+BibTeX preserves the original script. A PDF may show a question mark if
+the document's fonts cannot print a character.
 
 Resuming a paused check keeps its source snapshots and saved observations.
 Checks started under the earlier workflow retain their original verification
@@ -2136,10 +2157,24 @@ frames and what each one shows, the slides are written at once from your plan;
 when you ask for other work in the same message, such as a proof or a picture the
 talk uses, that work is done first and the talk is planned after it; work you
 ask for on the finished slides, such as a typo check, starts by itself once
-they are written). It
-is exposition, not research: every statement, hypothesis and constant of the
-material is kept as it is, and nothing reviews the mathematics, so write up
-results you have checked. What the request asks for beyond the material (an
+they are written), or a research poster for a
+poster session (one large page, A0 portrait unless you ask for another size:
+it keeps the title of the paper, one main block states the main result and
+five to eight blocks give the problem, the setting, the other results, the
+method and what follows). For a paper you attach or name, the Assistant
+reads it and shows you a plan. Press **Yes, write the poster** or answer in
+your own words. You can also ask to change the plan or start a different
+presentation. If you give the full block-by-block design, writing can start
+directly. A proof you require must succeed before the presentation can proceed.
+
+Each new drawing in an approved plan gets its own TikZ worker, card and
+file. An existing drawing made for that plan can be reused. A missing
+drawing keeps the presentation in draft, even if its placeholder disappears.
+When several presentations need planning, the Assistant asks which to plan first.
+
+Write-up preserves the statements, hypotheses and constants in your
+material. It does not review the mathematics, so write up results you
+have checked. What the request asks for beyond the material (an
 introduction, exercises, solutions, exam questions) is written in sections of
 its own, and any new mathematics in them is marked as generated: a document
 that contains some is a draft until it has been checked.
@@ -2400,6 +2435,11 @@ How it works:
    The report counts the PDF pages checked, including overlays. If pages
    remain unchecked or a layout problem remains, the deck stays a draft.
    Check the mathematics yourself and fill in any missing title details.
+   For a poster, Write-up measures the blocks, balances the columns and
+   checks the rendered page. A poster stays in draft if it spans several
+   pages, cannot be measured or checked, or still has a layout defect.
+   Asking to keep the supplied LaTeX prevents layout rewrites while retaining
+   these checks. You still need to check the mathematics.
    For a written document, a fresh check compares it with your material and request. It looks for a result,
    hypothesis or constant that changed, something left out, mathematics added
    where the text restates your notes, a generated exercise or solution that is

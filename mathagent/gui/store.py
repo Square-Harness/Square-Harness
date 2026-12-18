@@ -50,7 +50,7 @@ from ..tools import (ATTACHMENT_TEXT, FALLBACK, OFFICE_SUFFIXES, READ_GROUPS, SK
 from ..style import (delete_profile, edit_profile, list_profiles, load_choice, macro_definitions, public_profile, read_template,
                      rename_profile, save_choice, scan, set_template)
 from ..writeup import (SOURCE_BUNDLE_BYTES, TEMPLATE_SUFFIXES, before_review, delivered_bundle, delivery_folder,
-                       download_name, entry_identifiers, review_pending, unverified_figures)
+                       download_name, entry_identifiers, record_identifiers, review_pending, unverified_figures)
 from .. import images, memory
 from .source_lines import PaperSourceLines
 from . import agent_views, chat_format, personalization, projects, runs
@@ -4844,7 +4844,7 @@ def _shown_experiments(items):
 
 def conversation_references(root, chat, before=None):
     """Metadata for selected works actually identified in this conversation's material."""
-    mentioned = entry_identifiers(conversation_record(root, chat, before=before))
+    mentioned = entry_identifiers(conversation_record(root, chat, before=before), editions=True)
     references, seen = [], set()
     for item in chat['transcript'][:before]:
         if item.get('role') != 'route' or item.get('status') != 'done':
@@ -4893,19 +4893,21 @@ def conversation_references(root, chat, before=None):
         for record in chosen:
             if not isinstance(record, dict) or not isinstance(record.get('title'), str) or not record['title'].strip():
                 continue
-            arxiv, zbl = record.get('arxiv_id') or record.get('arxiv'), record.get('zbl')
-            identity = [record.get(key) for key in ('identifier', 'doi', 'url')]
-            identity += ['arXiv:' + arxiv] if isinstance(arxiv, str) else []
-            identity += ['Zbl ' + zbl] if isinstance(zbl, str) else []
-            identifiers = entry_identifiers('\n'.join(value for value in identity if isinstance(value, str)))
-            if not identifiers.intersection(mentioned) or identifiers.intersection(seen):
+            if any(record.get(k) for k in ('withdrawn', 'status_unverified', 'byline_review')):
+                continue
+            identifiers = record_identifiers(record)
+            matches = mentioned.intersection(identifiers)
+            for key in identifiers:
+                if key.startswith('arxiv:') and re.sub(r'v\d+$', '', key) in mentioned:
+                    matches.add(key)
+            if not matches.difference(seen):
                 continue
             authors = record.get('authors') or []
             if not isinstance(authors, list) or any(not isinstance(name, str) for name in authors):
                 continue
-            normalized = {key: record[key] for key in ('title', 'type', 'venue', 'publisher', 'volume', 'issue', 'pages', 'url')
+            normalized = {key: record[key] for key in ('title', 'type', 'venue', 'publisher', 'published', 'updated', 'volume', 'issue', 'number', 'page', 'pages', 'url')
                           if isinstance(record.get(key), str) and record[key].strip()}
-            normalized.update(authors=list(authors), identifier=sorted(identifiers)[0])
+            normalized.update(authors=list(authors), identifier=identifiers[0])
             if type(record.get('year')) in (int, str):
                 normalized['year'] = record['year']
             for prefix, key in (('doi:', 'doi'), ('arxiv:', 'arxiv_id'), ('zbl:', 'zbl')):

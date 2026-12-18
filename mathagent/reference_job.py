@@ -31,7 +31,7 @@ def _assignment(runner):
             parts.append('Parent task (context only):\n' + state[key])
     if state['candidates']:
         parts.append('Unverified leads from the caller:\n' + json.dumps([
-            {k: c[k] for k in ('authors', 'title', 'year', 'locator', 'why') if c.get(k)}
+            {k: c[k] for k in ('authors', 'title', 'year', 'locator', 'why', 'source_type') if c.get(k)}
             for c in state['candidates']], ensure_ascii=False))
     origin = state['check'].get('proof_source')
     if origin:
@@ -230,7 +230,7 @@ def _quote_check(runner, workspace):
 
         def invalid(problem):
             errors.append(problem)
-            return '(unverified quotation omitted)'
+            return '⚠ […]'
 
         def render(match):
             spec, sep, body = match[1].partition(']]')
@@ -318,14 +318,19 @@ def _sources(runner, workspace):
         cited_record = record['n'] in cited and identity and item['title'] and item.get('authors')
         if not documents and not web and not cited_record:
             continue
-        if cited_record:
+        flags = ('byline_review', 'withdrawn', 'status_unverified')
+        eligible = cited_record and not any(record.get(k) for k in flags)
+        if eligible:
             selected.append(dict({k: v for k, v in record.items() if k not in ('abstract', 'review')},
                                  identifier=identity))
         label = record['title']
         if identity:
             label += ' · ' + identity
         evidence = dict(level='located', record=identity, url=record.get('url'), cited=record['n'] in cited,
-                        metadata_confirmed=bool(cited_record))
+                        metadata_confirmed=bool(eligible))
+        for flag in flags:
+            if record.get(flag):
+                evidence[flag] = True
         if web:
             evidence['web_pages'] = web
         status = 'source passage consulted' if documents else 'web passage consulted' if web else 'bibliographic record'
@@ -361,6 +366,8 @@ def result_for_agent(runner):
                   answer=state.get('answer', ''), references=references, stop_reason=state.get('stop_reason', ''),
                   note='The answer is a model assessment. Source handles record what was consulted. '
                        'Check the passages before relying on an exact statement.')
+    if state.get('evidence_scope'):
+        result['evidence_scope'] = state['evidence_scope']
     if result['lookup'] == 'standard':
         result['disposition'] = 'answer_with_qualification'
     def encode():
@@ -392,19 +399,22 @@ def result_for_agent(runner):
     return encode()
 
 
-def investigate(runner):
+def reader(runner, workspace_type=ManuscriptWorkspace):
     state, base = runner.state, runner.agent
     check = state['check']
     runner._cancel()
 
     private = [s['content'] for s in state['sources']]
-    for key in ('reference_context', 'reading_request', 'explore_request'):
+    if 'audit' in state:
+        private.extend((state['goal'], state.get('bibliography_material', '')))
+    for key in ('reference_context', 'reading_request', 'explore_request', 'candidates'):
         private.extend(_private_text(state.get(key)))
     words = ' ' + ' '.join(' '.join(_public_words(text)) for text in private) + ' '
-    workspace = ManuscriptWorkspace(base.workspace, state['sources'], runner.literature, None,
-                                    lambda *_: None, words, {})
+    workspace = workspace_type(base.workspace, state['sources'], runner.literature, None,
+                               lambda *_: None, words, {})
     workspace.capture_evidence = _observe(runner)
-    workspace.check_answer = _quote_check(runner, workspace)
+    if workspace.literature:
+        workspace.literature.verify_arxiv_status = 'audit' not in state
     if runner.literature and runner.literature.online and runner.literature.assigned_sources is None:
         workspace.tool_feedback = _search_feedback()
     workspace.compact_literature = True
@@ -415,6 +425,30 @@ def investigate(runner):
     agent.document_output_cap = getattr(base, 'document_output_cap', None)
     agent.turn_image_refs = state.get('images', [])
     agent.notebook_source = (state.get('reference_context') or {}).get('notebook_source', '')
+    return agent, workspace
+
+
+def run_reader(runner, agent, query):
+    def display(kind, text):
+        if kind in ('tool', 'notice'):
+            runner.emit(kind, text)
+
+    answer = agent.run(query, display, fresh=True, recover_empty_tool_answer=True, replay_private=True)
+    if 'audit' not in runner.state:
+        runner.state['draft'] = answer
+    if agent.last_stop_reason or not answer.strip():
+        runner._check_time()
+        if agent.client.remaining_tokens < MIN_CALL_OUTPUT:
+            raise ResearchBudget('The check needs additional output tokens.', resource='tokens')
+        raise AgentError(agent.last_stop_reason or 'The reader did not finish its answer.')
+    return answer
+
+
+def investigate(runner):
+    state = runner.state
+    check = state['check']
+    agent, workspace = reader(runner)
+    workspace.check_answer = _quote_check(runner, workspace)
     query = _assignment(runner)
     if state['evidence']:
         # Resume from observations, never interrupted calls, stale background tickets or reasoning.
@@ -426,18 +460,7 @@ def investigate(runner):
         elif prior:
             runner.emit('notice', 'Earlier results exceed the available context. Reopening sources as needed.')
 
-    def display(kind, text):
-        if kind in ('tool', 'notice'):
-            runner.emit(kind, text)
-
-    answer = agent.run(query, display, fresh=True, recover_empty_tool_answer=True, replay_private=True)
-    state['draft'] = answer
-    if agent.last_stop_reason or not answer.strip():
-        runner._check_time()
-        if client.remaining_tokens < MIN_CALL_OUTPUT:
-            raise ResearchBudget('The check needs additional output tokens.', resource='tokens')
-        raise AgentError(agent.last_stop_reason or 'The reader did not finish its answer.')
-    state['answer'] = answer
+    state['answer'] = run_reader(runner, agent, query)
     _sources(runner, workspace)
     rows = state['reference_rows']
     limitations = [state['qualification']] if state.get('qualification') else []
@@ -447,12 +470,11 @@ def investigate(runner):
         # A registered title, date or byline can answer an exact attribution question.
         # A statement needs a passage. Keep the scope visible without guessing from the prose.
         web = any(row['evidence'].get('web_pages') for row in rows)
+        state['evidence_scope'] = ('Web excerpts only. No original passage verified.' if web
+                                   else 'Bibliographic metadata only. No source passage verified.')
         if check['evidence'] == 'statement' or (check['asker'] and check['evidence'] == 'precise'):
-            limitations.append('Web excerpts were read. No passage was verified as part of the original paper.'
-                               if web else 'Only bibliographic metadata was found. No source passage was verified.')
-        elif check['evidence'] != 'standard' and not web:
-            state['answer'] += '\n\n*Evidence available for this check covers bibliographic metadata only.*'
+            limitations.append(state['evidence_scope'])
     if limitations:
         state['qualification'] = ' '.join(limitations)
-        state['answer'] = '**Evidence limitation.** ' + state['qualification'] + '\n\n' + state['answer']
+        state['answer'] = '⚠ ' + state['answer']
     state['phase'] = 'done'
