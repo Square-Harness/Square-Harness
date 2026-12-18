@@ -4413,6 +4413,13 @@ tasks, including those waiting only for an intervening task to finish.
 A `prerequisite_failed` job cannot start automatically or through Run now.
 Independent branches can continue.
 
+For an explicitly selected skill, keep the supporting research for a single
+answer with its owner. A planned task in the same delegation batch can start
+alongside the selected worker, regardless of launch order. Use the pending
+call's saved batch only after matching the assignment and its prerequisites.
+A failed selection still blocks a substitute in a later batch. Record a
+refused preallocated child as complete only if the adapter never started.
+
 The rules for the workers that write files (writeup, document, tikz, revise) are
 one text, `router.WRITING_SCOPE`, read by the routing step and by the Assistant
 (`orchestrator.POLICY`). It states principles (which worker by what the user

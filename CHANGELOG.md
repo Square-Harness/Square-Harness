@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Keep supporting research with the selected skill for a single answer.
+  Independent tasks can start together even while that skill is starting.
+
 - Proof Check distinguishes repeated statement numbers and checks nested
   arguments in context. It reports when a requested proof cannot be located.
   Attach the matching TeX `.aux` file to supply printed statement numbers.

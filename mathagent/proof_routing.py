@@ -1302,7 +1302,9 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
     if selected_mode:
         material['explicit_selection'] = (
             f'The user explicitly selected {selected_mode}. Use route workers with that exact mode. '
-            'Include necessary prerequisites. If the subject is missing, use a clarify task instead.')
+            'For one answer, give that worker the full request verbatim, including supporting research. '
+            'Separate only independent deliverables or necessary prerequisites. '
+            'If the subject is missing, use a clarify task instead.')
     if prior_review:
         material['previous_review'] = ('There is a saved review for the selected paper. Set review_followup=true '
                                        'to discuss or continue it, false for a fresh review.')

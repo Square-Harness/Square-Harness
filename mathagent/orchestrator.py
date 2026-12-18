@@ -3221,6 +3221,12 @@ class Orchestrator:
         return bool(self.state.get('document_gaps') or decision.get('undelivered') or decision.get('unrunnable'))
 
     def _append_result(self, pending, result, extra=None):
+        # Revalidation can refuse a saved child before launch, including on a serial resume.
+        if (pending.get('child_id') and pending['call']['function']['name'] == 'delegate'
+                and result.get('status') in ('invalid_action', 'blocked')):
+            child = next((c for c in self.state['children'] if c['id'] == pending['child_id']), None)
+            if child and child['status'] == 'pending' and not child.get('job_id') and not child.get('run'):
+                child.update(status='complete', result=copy.deepcopy(result))
         value = result.get('result') or {}
         # A write-up that stopped for missing material goes back to the main agent once in a turn; the second time,
         # its needs are the reply (see _document_answer). What to do next is told to the model in its tool result.
@@ -3357,6 +3363,8 @@ class Orchestrator:
 
     def _reference_only_request(self):
         route = self.state.get('proof_routing') or {}
+        if route.get('route') == 'workers' and (len(route.get('tasks', ())) > 1 or route.get('later')):
+            return False
         return (self.state.get('automatic_reference_mode') is True or self.state.get('required_mode') == 'check'
                 or (route.get('route') == 'workers' and len(route.get('tasks', ())) == 1
                     and route['tasks'][0]['mode'] == 'check' and not route.get('later') and not route.get('question')

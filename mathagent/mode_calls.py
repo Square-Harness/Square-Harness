@@ -379,18 +379,6 @@ class ModeOrchestrator(Orchestrator):
                       or (self.state or {}).get('proof_routing', {}).get('effort') or 'high')
             if args.get('effort') != chosen:
                 raise ValueError(f'The selected Proof effort is {chosen}; preparation cannot change it')
-        selected = (self.required_mode or (self.state or {}).get('required_mode') or
-                    ('prove' if (self.state or {}).get('proof_routing_required') else None))
-        if selected and mode and mode != selected and not self._companion_call(args):
-            ran = [child for child in (self.state or {}).get('children', [])
-                   if (child.get('action') or {}).get('mode') == selected]
-            if ran and not any(child.get('status') == 'complete' and isinstance(child.get('result'), dict)
-                               and child['result'].get('status') not in ('failed', 'error', 'incomplete') for child in ran):
-                # The user chose this worker: after it failed, retry it or answer; never swap in another one.
-                selected_note = ('Proof mode is required for this request' if (self.state or {}).get('proof_routing_required')
-                                 else f'@{selected} was selected')
-                raise ValueError(f'{selected_note} and its worker did not finish. Retry @{selected} with a '
-                                 'narrower objective, or answer with what it saved and say that it did not finish.')
         route = (self.state or {}).get('proof_routing') or {}
         # A new delegation must not bypass a scheduled prerequisite, including on a recovery turn.
         # (The reading that designs a talk is no task of the plan, which _plan_talk took the slides out of.)
@@ -407,6 +395,24 @@ class ModeOrchestrator(Orchestrator):
             if not any(matches(t) and self._ready_inputs(t) is not None for t in deferred) or self.state.get('later_runs'):
                 raise ValueError('This task is controlled by its saved prerequisites. Do not start a second copy.')
             planned = True
+        selected = (self.required_mode or (self.state or {}).get('required_mode') or
+                    ('prove' if (self.state or {}).get('proof_routing_required') else None))
+        if selected and mode and mode != selected and not self._companion_call(args):
+            # A planned sibling is part of this dispatch, even if it finishes before we
+            # validate again. Only earlier batches can make this a fallback attempt.
+            batch = next((p.get('batch_id') for p in (self.state or {}).get('pending_calls', ())
+                          if p['call']['function']['arguments'] is args), None) if planned else None
+            ran = [child for child in (self.state or {}).get('children', [])
+                   if (child.get('action') or {}).get('mode') == selected
+                   and (not batch or child.get('batch_id') != batch)]
+            if ran and not any(child.get('status') == 'complete' and isinstance(child.get('result'), dict)
+                               and child['result'].get('status') not in (
+                                   'failed', 'error', 'incomplete', 'invalid_action', 'blocked') for child in ran):
+                # The user chose this worker: after it failed, retry it or answer; never swap in another one.
+                selected_note = ('Proof mode is required for this request' if (self.state or {}).get('proof_routing_required')
+                                 else f'@{selected} was selected')
+                raise ValueError(f'{selected_note} and its worker did not finish. Retry @{selected} with a '
+                                 'narrower objective, or answer with what it saved and say that it did not finish.')
         if mode in USER_MODES:
             if (mode == 'python_lab' and mode != (self.required_mode or self.state.get('required_mode'))
                     and route.get('policy_version', 0) < 32 and not is_ds4(self.agent)):

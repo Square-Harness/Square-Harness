@@ -1726,6 +1726,10 @@ readable without an upgrade.
 
 ### Explore
 
+When you select Explore for one answer, it can research the supporting
+questions itself. If you also request an independent check, the two
+tasks can start together.
+
 When you ask for an explanation and reading suggestions, Explore can deliver
 both together. It can check the identity and relevance of a recommended work,
 or look for a primary passage when a claim depends on its wording or hypotheses.
