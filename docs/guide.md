@@ -847,8 +847,9 @@ refused with a short message and the buttons redraw to the current state.
   window to add them to the folder (`.tex .sty .cls .bib .md .txt .log .pdf`, code
   such as `.py .jl .rs .c .h .cpp .cc .cxx .hpp .hh .hxx .edp .idp .r .m .js .sh`,
   build files (`Makefile`, `GNUmakefile`, `Dockerfile`, `Containerfile`,
-  `.mk .cmake .dockerfile`), data in `.json .yaml .toml .csv`,
-  and `.png .jpg` figures for write-ups, up to 20 MB). **Attach files** lets you
+  `.mk .cmake .dockerfile`), data in `.json .yaml .toml .csv`, Jupyter notebooks (`.ipynb`),
+  and `.png .jpg` figures for write-ups, up to 20 MB). A notebook is read and
+  changed as its JSON text, with the outputs saved in it; it is never run. **Attach files** lets you
   choose any file and explains why an unsupported upload is refused. When a
   name is taken, the new file gets a number. For example, another `Makefile`
   is saved as `Makefile-2`. A further copy can become `Makefile-3`. A name such
@@ -907,7 +908,7 @@ refused with a short message and the buttons redraw to the current state.
   The file viewer shows a PDF in the browser's PDF viewer, fitted to the
   viewer's width (the PDF of a LaTeX source: see below), Markdown rendered with its mathematics, an image as is, and
   other text files as text, coloured as in VS Code for TeX, BibTeX, Python,
-  Julia, Rust, JavaScript, C, C++ (a `.h` header as C++), FreeFEM, shell, JSON, TOML and YAML. Archives and
+  Julia, Rust, JavaScript, C, C++ (a `.h` header as C++), FreeFEM, shell, JSON (Jupyter notebooks too), TOML and YAML. Archives and
   other files are marked as not supported. The viewer can open and save text
   files up to the 20 MiB per-file upload allowance. To edit text, click in the text, type, then **Save**
   or Ctrl+S (⌘S on a Mac). Markdown is shown rendered, block by block (see
@@ -2862,7 +2863,7 @@ conversation", with a link to the latest changes. You can also ask for a new
 revision that undoes or adjusts the latest change, for example “undo the
 change to the conclusion and keep the new introduction”.
 
-A Python or JSON revision must pass its syntax check before it can replace
+A Python or JSON revision (a Jupyter notebook is JSON) must pass its syntax check before it can replace
 the file, even if the original already had errors. Python is compiled without
 execution. JSON is parsed and nonstandard numbers such as `NaN` are refused.
 These checks cannot establish whether the program works or the data is correct.

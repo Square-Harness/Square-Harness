@@ -153,7 +153,7 @@ def encode_as(text, original, name):
 # -- the working copy and its tools -------------------------------------------------------------------------------
 
 # Formats checked without running the code. A change that breaks a passing check is refused.
-PARSED_FORMATS = ('py', 'json')
+PARSED_FORMATS = ('py', 'json', 'ipynb')  # a notebook is JSON
 
 
 class Draft:
@@ -849,7 +849,7 @@ class Checker:
             except (RecursionError, MemoryError):
                 return None, nested
             return True, ''
-        if self.fmt == 'json':
+        if self.fmt in ('json', 'ipynb'):
             try:
                 json.loads(text, parse_constant=_invalid_constant)
             except json.JSONDecodeError as exc:

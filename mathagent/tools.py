@@ -31,14 +31,15 @@ CODE = {'.jl', '.rs', '.c', '.h', '.cpp', '.cc', '.cxx', '.hpp', '.hh', '.hxx', 
 NAMED_FILES = {'makefile': '.mk', 'gnumakefile': '.mk', 'dockerfile': '.dockerfile', 'containerfile': '.dockerfile'}
 _COPY_NUMBER = re.compile(r'-\d+$')
 # Build logs are readable as explicit attachments, outside the ordinary workspace read groups.
-TEXT = {'.tex', '.bib', '.sty', '.cls', '.md', '.txt', '.log', '.py', '.json', '.yaml', '.yml', '.toml', '.csv'} | CODE
+# A Jupyter notebook (.ipynb) is read, searched and revised as its JSON text; it is never run.
+TEXT = {'.tex', '.bib', '.sty', '.cls', '.md', '.txt', '.log', '.py', '.json', '.ipynb', '.yaml', '.yml', '.toml', '.csv'} | CODE
 # Compiled labels are evidence for a manuscript, never an output or revision format.
 ATTACHMENT_TEXT = TEXT | {'.aux'}
 OFFICE_SUFFIXES = {'.docx', '.xlsx'}
 # File groups a workspace discovers and reads. An unrestricted workspace allows every group.
 # Explicit attachments stay readable even when their group is disabled.
 READ_GROUPS = {'tex': {'.tex', '.bib', '.sty', '.cls'}, 'pdf': {'.pdf'}, 'py': {'.py'},
-               'text': {'.md', '.txt', '.json', '.yaml', '.yml', '.toml', '.csv'}, 'code': CODE}
+               'text': {'.md', '.txt', '.json', '.ipynb', '.yaml', '.yml', '.toml', '.csv'}, 'code': CODE}
 SKIP = {'__pycache__', 'node_modules', 'venv', 'build', 'dist'}
 MAX_BYTES = 20 * 1024 * 1024  # Same per-file storage guard as GUI uploads.
 MAX_RESULT = 6000

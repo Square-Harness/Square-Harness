@@ -389,7 +389,7 @@ export function FilesDialog({ onClose, onBack }: { onClose: () => void; onBack?:
 }
 
 /** The kinds of files an upload accepts: only those can be copied into the open folder. */
-const COPYABLE = /\.(tex|sty|cls|bib|md|txt|py|json|ya?ml|toml|csv|jl|rs|c|h|cpp|hpp|r|m|js|sh|ini|cfg|pdf|png|jpe?g|webp|tar\.gz|tgz|tar|gz)$/i
+const COPYABLE = /\.(tex|sty|cls|bib|md|txt|py|json|ipynb|ya?ml|toml|csv|jl|rs|c|h|cpp|hpp|r|m|js|sh|ini|cfg|pdf|png|jpe?g|webp|tar\.gz|tgz|tar|gz)$/i
 
 /**
  * Choose files and attach them to the next message. A file of another folder is copied into the open folder

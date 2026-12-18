@@ -1553,7 +1553,7 @@ interface and verify the version in the wheel, CLI, status API and start page.
     Match the requested text literally after newline normalization.
     Never strip a possible line number from either side of an edit.
     A mismatch follows the usual refusal and retry path.
-    For Python and JSON, `Draft._guarded` refuses a change that breaks a
+    For Python and JSON (`.ipynb` included), `Draft._guarded` refuses a change that breaks a
     passing syntax check. An invalid source can be repaired in stages.
     The final changed file must pass. Standalone TeX is compiled and a
     regression must be repaired before publication.
