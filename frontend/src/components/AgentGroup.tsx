@@ -444,15 +444,17 @@ export function ReviewOffer({ job }: { job: string }) {
   </div>
 }
 
-/** The design of a talk asks whether to write its slides, under the Assistant's reply. Yes sends the button's own
- * label as the user's message, with the button itself as data (api's TurnButton): the server starts the write-up on
- * that, not on the words. Changes, or another design, are typed instead. */
-const WRITE_SLIDES = 'Yes, write the slides'
-export function SlidesAnswer({ onYes }: { onYes: (label: string) => Promise<void> }) {
+/** The design of a talk asks whether to write its slides, under the Assistant's reply; the plan of a poster,
+ * whether to write the poster. Yes sends the button's own label as the user's message, with the button itself as
+ * data (api's TurnButton): the server starts the write-up on that, not on the words. Changes, or another design,
+ * are typed instead. */
+const WRITE_LABELS = { slides: 'Yes, write the slides', poster: 'Yes, write the poster' }
+export function SlidesAnswer({ kind = 'slides', onYes }: { kind?: 'slides' | 'poster'; onYes: (label: string) => Promise<void> }) {
   const [sending, setSending] = useState(false)
+  const label = WRITE_LABELS[kind]
   return <div className="review-offer">
     <button type="button" className="btn btn-primary" disabled={sending}
-      onClick={() => { setSending(true); void onYes(WRITE_SLIDES).finally(() => setSending(false)) }}>{WRITE_SLIDES}</button>
+      onClick={() => { setSending(true); void onYes(label).finally(() => setSending(false)) }}>{label}</button>
   </div>
 }
 
