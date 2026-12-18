@@ -15,6 +15,9 @@ PROFILE_VERSION = 3
 DEFAULT_TEMPERATURE = 1.0
 MODEL_OUTPUT_TOKENS = 384_000
 PROOF_CALL_SECONDS = 10_800
+# The saved-job schema needs finite seconds for deadlines and JSON. Like UNLIMITED_SOURCE,
+# the largest exactly representable JSON integer denotes no configured cumulative limit.
+UNLIMITED_SECONDS = (1 << 53) - 1
 
 # These roles generate mathematical content. Compact control messages have separate limits.
 OUTPUTS = dict.fromkeys((
@@ -40,10 +43,6 @@ DEFAULTS = {
     'ctx': 1_048_576, 'predict': MODEL_OUTPUT_TOKENS,
     'proof_solve_tokens': MODEL_OUTPUT_TOKENS, 'proof_verify_tokens': MODEL_OUTPUT_TOKENS,
     'proof_call_seconds': PROOF_CALL_SECONDS,
-    'proof_tokens': 5_760_000, 'proof_seconds': 15 * PROOF_CALL_SECONDS,
-    'research_tokens': 15 * MODEL_OUTPUT_TOKENS, 'research_input_tokens': 33_554_432,
-    'research_seconds': 15 * PROOF_CALL_SECONDS,
-    'assistant_tokens': 12_568_576, 'assistant_input_tokens': 33_554_432,
     'assistant_concurrency': 5,
 }
 EFFORTS = {
@@ -68,52 +67,33 @@ LEGACY_EFFORTS = {
 
 
 def proof_limits(name, args):
-    """Requested per-call ceilings and the cumulative working allowance.
-
-    One solver pass may have one review-format retry, so its durable allowance
-    covers a solve and two reviews. A repair is itself another solver pass.
-    """
+    """Solve and review ceilings apply to each pass. Only explicit totals limit the job."""
     effort = EFFORTS.get(name, LEGACY_EFFORTS.get(name, EFFORTS['high']))
     solve = min(args.proof_solve_tokens, effort['solve_tokens'])
     verify = min(args.proof_verify_tokens, effort['verify_tokens'])
     rounds = args.proof_rounds if getattr(args, 'proof_rounds_explicit', False) else effort['tries']
-    tokens = rounds * (solve + 2 * verify)
-    configured = getattr(args, 'proof_tokens', None)
-    if configured is not None:
-        tokens = min(tokens, configured)
-    seconds = 3 * rounds * getattr(args, 'proof_call_seconds', PROOF_CALL_SECONDS)
-    configured_seconds = getattr(args, 'proof_seconds', None)
-    if configured_seconds is not None:
-        seconds = min(seconds, configured_seconds)
+    tokens = getattr(args, 'proof_tokens', None)
+    seconds = getattr(args, 'proof_seconds', None) or UNLIMITED_SECONDS
     return dict(rounds=rounds, tokens=tokens, seconds=seconds,
                 solve_tokens=solve, verify_tokens=verify,
                 repair_tokens=min(solve, getattr(args, 'proof_repair_tokens', None) or solve))
 
 
-def workflow_budget(name, args=None, *, output=None):
-    """Cumulative inference allowance for a hosted worker at its selected effort.
-
-    The allowance is a number of full calls. A model that generates less per call (``output``, or the
-    launch settings scoped by ``for_model``) keeps that number of calls.
-    """
-    effort = EFFORTS.get(name, LEGACY_EFFORTS.get(name, EFFORTS['high']))
-    output = output or getattr(args, 'model_output_tokens', MODEL_OUTPUT_TOKENS)
-    tokens, seconds = effort['research_tokens'] * output // MODEL_OUTPUT_TOKENS, effort['minutes'] * 60
-    configured = getattr(args, 'research_tokens', None)
-    if configured is not None:
-        tokens = min(tokens, configured)
-    if getattr(args, 'research_seconds', None) is not None:
-        seconds = min(seconds, args.research_seconds)
-    return dict(tokens=tokens, seconds=seconds)
+def workflow_budget(args=None):
+    """The same operator settings apply to new research jobs on every model."""
+    return dict(tokens=getattr(args, 'research_tokens', None),
+                input_tokens=getattr(args, 'research_input_tokens', None),
+                seconds=getattr(args, 'research_seconds', None) or UNLIMITED_SECONDS)
 
 
 def effort_presets(args):
     """Server-provided presets, keeping non-Proof budgets and times separate."""
     from .literature import UNLIMITED_SOURCE
     proof = proof_limits('high', args)
-    work = workflow_budget('high', args)
+    work = workflow_budget(args)
     requests = getattr(args, 'research_requests', None)
-    return {'high': {**EFFORTS['high'], 'research_tokens': work['tokens'], 'minutes': work['seconds'] / 60,
+    return {'high': {**EFFORTS['high'], 'research_tokens': work['tokens'],
+                     'input': work['input_tokens'], 'minutes': work['seconds'] / 60,
                      'tokens': proof['tokens'], 'solve_tokens': proof['solve_tokens'], 'verify_tokens': proof['verify_tokens'],
                      'requests': UNLIMITED_SOURCE if requests is None else requests,
                      'chars': getattr(args, 'research_chars', None) or UNLIMITED_SOURCE,
@@ -159,9 +139,8 @@ def model_capacity(subject):
     return DEFAULTS['ctx'], MODEL_OUTPUT_TOKENS
 
 
-# Launch settings that are one call's output, and those that are a number of such calls.
+# Launch settings for a single call. Explicit totals belong to the job, independent of model.
 _PER_CALL = ('predict', 'proof_solve_tokens', 'proof_verify_tokens', 'proof_repair_tokens')
-_CUMULATIVE = ('proof_tokens', 'research_tokens', 'assistant_tokens')
 
 
 def _within_context(predict, ctx):
@@ -172,9 +151,7 @@ def _within_context(predict, ctx):
 def for_model(args, context, output):
     """The hosted launch settings as they apply to a model with this context and output per call.
 
-    The DS4 defaults are multiples of DS4's output per call. A model that generates less per call gets
-    the same number of calls: a per-call ceiling is capped at its output, a cumulative output allowance
-    keeps its ratio to it. A model with DS4's capacity or more gets ``args`` itself, unchanged.
+    Scale per-call ceilings to the selected model. Keep explicit cumulative allowances unchanged.
     """
     if not ds4_args(args) or (output >= MODEL_OUTPUT_TOKENS and context >= args.ctx):
         return args
@@ -185,9 +162,6 @@ def for_model(args, context, output):
         if getattr(args, name, None) is not None:
             setattr(scoped, name, min(getattr(args, name), output))
     scoped.predict = _within_context(scoped.predict, scoped.ctx)
-    for name in _CUMULATIVE:
-        if getattr(args, name, None) is not None:
-            setattr(scoped, name, getattr(args, name) * output // MODEL_OUTPUT_TOKENS)
     return scoped
 
 
@@ -215,9 +189,3 @@ def apply_defaults(args, arguments):
         args.predict = _within_context(args.predict, args.ctx)
     if '--request-timeout' not in explicit:
         args.request_timeout = args.proof_call_seconds
-    # Both entry points derive their cumulative ceiling from the actual pass count.
-    rounds = args.proof_rounds
-    if '--proof-tokens' not in explicit:
-        args.proof_tokens = rounds * (args.proof_solve_tokens + 2 * args.proof_verify_tokens)
-    if '--proof-seconds' not in explicit:
-        args.proof_seconds = 3 * rounds * args.proof_call_seconds

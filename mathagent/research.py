@@ -31,14 +31,16 @@ from .tools import schema, unicode_source, is_source_archive
 from .worker_errors import WorkerInputError
 from .call_policy import (allocate_call, CallContextError, interrupted_charge, prefer_different_upstream,
                           retry_repeated_prompt, streamed_characters, wire_output_cap)
-from .model_limits import (input_limit, is_ds4, model_capacity, output_limit, substantive_output, workflow_budget,
+from .model_limits import (input_limit, is_ds4, output_limit, substantive_output, UNLIMITED_SECONDS,
                            HOSTED_DS4, ProviderChanged)
 from .deepinfra import DeepInfraGenerationError, DeepInfraRateLimit, TesterAllowanceInsufficient, rejected_before_inference, retry_generation_call
 from . import images
 
 
 class ResearchBudget(AgentError):
-    pass
+    def __init__(self, message, *, resource=None):
+        super().__init__(message)
+        self.resource = resource
 
 
 BASE_POLICY = """You are the local mathematical research assistant. Follow the saved skill.
@@ -206,6 +208,42 @@ def remaining_limit(settings, key, used=0):
     return math.inf if limit is None else max(0, limit - used)
 
 
+def exhausted_resource(state):
+    """The saved job limit that stopped dispatch, if known. Read old jobs without modifying them."""
+    if state.get('status') != 'budget_exhausted':
+        return None
+    if state.get('budget_resource'):
+        return state['budget_resource']
+    settings = state['settings']
+    # The v3 literature meter in 1.3.0 used one fixed stop code for two failed checks.
+    if ((state.get('survey') or {}).get('version') == 3 and
+            state.get('stop_reason') == 'The literature review cannot fund another model call.'):
+        if remaining_limit(settings, 'max_tokens', state['tokens_charged']) < 128:
+            return 'tokens'
+        if settings.get('max_input_tokens') is not None:
+            return 'input_tokens'
+    for key, used in (('seconds', 'seconds_used'), ('tokens', 'tokens_charged'), ('input_tokens', 'input_tokens_charged')):
+        if remaining_limit(settings, 'max_' + key, state.get(used, 0)) <= 0:
+            return key
+    return None
+
+
+def check_input_change(state, extra, remove, ceiling=None):
+    if type(extra) is not int or not 0 <= extra <= MAX_ADD_TOKENS or type(remove) is not bool:
+        raise ValueError('Additional input tokens must be a nonnegative, JSON-safe integer.')
+    if not extra and not remove:
+        return
+    if extra and remove:
+        raise ValueError('Choose either a larger input allowance or no cumulative input limit.')
+    limit = state['settings'].get('max_input_tokens')
+    if limit is None:
+        raise ValueError('This job already has no cumulative input limit.')
+    if ceiling is not None and (remove or limit + extra > ceiling):
+        raise ValueError(f'The server allows at most {ceiling:,} cumulative input tokens for this job.')
+    if not remove and limit + extra > MAX_ADD_TOKENS:
+        raise ValueError('The new input limit must be a JSON-safe integer.')
+
+
 WHITESPACE_RUN = 400  # characters of whitespace in a row: a structured answer stuck between two tokens
 
 
@@ -303,14 +341,8 @@ class ResearchRunner:
             raise WorkerInputError('The research goal exceeds the saved job storage allowance',
                                    code='goal_too_large', details={'field': 'goal', 'limit_bytes': PINNED_SOURCE_BYTES})
         reference = _reference_snapshot(reference_context) if reference_context is not None else None
-        if is_ds4(self.agent) and type(max_rounds) is int:
-            budget = workflow_budget('high', output=model_capacity(self.agent)[1])
-            if max_tokens is None:
-                max_tokens = budget['tokens']
-            if max_seconds is None:
-                max_seconds = budget['seconds']
         if max_seconds is None:
-            max_seconds = 900
+            max_seconds = UNLIMITED_SECONDS
         settings = dict(max_rounds=max_rounds, max_tokens=max_tokens,
                         max_input_tokens=max_input_tokens, max_seconds=max_seconds,
                         max_requests=max_requests, max_chars=max_chars)
@@ -440,7 +472,8 @@ class ResearchRunner:
         self.emit('notice', f'Research {job_id}: {kind}; report in {self.directory / "report.md"}')
         return self._run()
 
-    def resume(self, job_id, *, additional_seconds=0, additional_tokens=0, caller_output_cap=None):
+    def resume(self, job_id, *, additional_seconds=0, additional_tokens=0, additional_input_tokens=0,
+               remove_input_limit=False, caller_output_cap=None):
         """Continue a saved job. ``additional_*`` is an explicit extra allowance, recorded in the job and its report."""
         self.directory = _job_directory(self.agent.workspace.root, job_id, self.FOLDER)
         self.state = _read_state(self.directory, job_id)
@@ -461,12 +494,17 @@ class ResearchRunner:
             raise ValueError('This job has no cumulative output-token ceiling, so additional tokens do not apply')
         if additional_seconds and self.state['settings'].get('max_seconds') is None:
             raise ValueError('This job has no time limit, so additional seconds do not apply')
-        if additional_seconds or additional_tokens:
+        check_input_change(self.state, additional_input_tokens, remove_input_limit)
+        if additional_seconds or additional_tokens or additional_input_tokens or remove_input_limit:
             with self._lock():
                 self.state = _read_state(self.directory, job_id)
                 self._restore_literature()
                 settings = self.state['settings']
+                check_input_change(self.state, additional_input_tokens, remove_input_limit)
                 before = {'tokens': settings.get('max_tokens'), 'seconds': settings.get('max_seconds')}
+                if additional_input_tokens or remove_input_limit:
+                    before['input_tokens'] = settings['max_input_tokens']
+                    settings['max_input_tokens'] = None if remove_input_limit else before['input_tokens'] + additional_input_tokens
                 if additional_seconds:
                     settings['max_seconds'] += additional_seconds
                     self.state.setdefault('time_extensions', []).append({'seconds': additional_seconds, 'time': _now()})
@@ -475,6 +513,8 @@ class ResearchRunner:
                 self.state.setdefault('allowance_additions', []).append(
                     {'time': _now(), **({'tokens': additional_tokens} if additional_tokens else {}),
                      **({'seconds': additional_seconds} if additional_seconds else {}),
+                     **({'input_tokens': additional_input_tokens} if additional_input_tokens else {}),
+                     **({'remove_input_limit': True} if remove_input_limit else {}),
                      'before': before, 'status_before': self.state['status']})
                 if self.state['status'] == 'budget_exhausted':
                     self.state['status'] = 'paused'
@@ -583,6 +623,7 @@ class ResearchRunner:
             self.state['status'] = 'running'
             self.state.pop('worker_error', None)
             self.state.pop('stop_reason', None)
+            self.state.pop('budget_resource', None)
             self._restore_literature()
             old_callback = getattr(self.literature, 'on_budget_change', None) if self.literature else None
             old_deadline = getattr(self.literature, 'deadline', None) if self.literature else None
@@ -620,14 +661,20 @@ class ResearchRunner:
             except ResearchBudget as exc:
                 self.state['status'] = 'budget_exhausted'
                 self.state['stop_reason'] = str(exc)
+                if exc.resource:
+                    self.state['budget_resource'] = exc.resource
             except TokenBudgetError as exc:
                 self.state['status'], self.state['stop_reason'] = 'budget_violation', str(exc)
             except CallContextError as exc:
-                # The request cannot fit the context: retrying the same request cannot help.
-                self.state['status'] = 'error'
                 self.state['stop_reason'] = str(exc)
-                self.state['worker_error'] = {'code': 'context_overflow', 'message': str(exc), 'retryable': False,
-                                              'scope': 'context', 'details': {'phase': self.state['phase']}}
+                if exc.details.get('budget_resource'):
+                    self.state['status'] = 'budget_exhausted'
+                    self.state['budget_resource'] = exc.details['budget_resource']
+                else:
+                    # An actual context overflow cannot be fixed by granting more cumulative input.
+                    self.state['status'] = 'error'
+                    self.state['worker_error'] = {'code': 'context_overflow', 'message': str(exc), 'retryable': False,
+                                                  'scope': 'context', 'details': {'phase': self.state['phase']}}
             except AgentError as exc:
                 from .assistant_budget import AssistantBudget
                 if isinstance(exc, AssistantBudget):
@@ -845,7 +892,7 @@ class ResearchRunner:
 
     def _check_time(self):
         if self._elapsed() >= self.state['settings']['max_seconds']:
-            raise ResearchBudget('Elapsed-time budget exhausted; preserved evidence is reported below.')
+            raise ResearchBudget('Elapsed-time budget exhausted; preserved evidence is reported below.', resource='seconds')
 
     def _finish_research(self):
         settings = self.state['settings']
@@ -1096,7 +1143,7 @@ class ResearchRunner:
             remaining -= min(reserve, (settings['max_tokens'] or reserve * 5) // 5)
         cap = int(min(cap, remaining))
         if cap < 128:
-            raise ResearchBudget('Generated-token budget exhausted (including review and recovery calls)')
+            raise ResearchBudget('Generated-token budget exhausted (including review and recovery calls)', resource='tokens')
         fixed, optional = (('', []) if role == 'image_read' else self._material(role))
         payload = {'model': self.agent.model, 'stream': True, 'think': think,
                    'options': {'num_ctx': self.agent.ctx, 'num_predict': cap, 'temperature': self.agent.temperature}}
@@ -1155,7 +1202,8 @@ class ResearchRunner:
         if role in {'plan', 'investigate'}:
             input_remaining -= self._report_reserves()[1]
         if estimated > input_remaining:
-            raise ResearchBudget('Input-token budget exhausted; all supplied context and tool schemas count toward the limit')
+            raise ResearchBudget('Input-token budget exhausted; all supplied context and tool schemas count toward the limit',
+                                 resource='input_tokens')
         # Native tool continuation belongs only to the active turn. Never copy it
         # into request artifacts or put it back in the conversation on resume.
         journal = payload

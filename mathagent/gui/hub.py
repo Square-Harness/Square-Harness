@@ -36,13 +36,13 @@ from ..backends import LlamaCpp, MeasuredStreamCancellation, OpenAICompatible, R
 from ..api_profiles import MLX, DeepInfra, create_profile_client, resolve_api_profile
 from ..deepinfra import TITLE_OUTPUT_TOKENS, TITLE_SECONDS
 from ..openrouter import LEGACY_MODEL as LEGACY_OPENROUTER_MODEL, SUPPORTED_MODELS, OpenRouter
-from ..model_limits import (MODEL_OUTPUT_TOKENS, substantive_output, output_limit, is_ds4, PROOF_CALL_SECONDS, workflow_budget,
+from ..model_limits import (MODEL_OUTPUT_TOKENS, substantive_output, output_limit, is_ds4, UNLIMITED_SECONDS, workflow_budget,
                             HOSTED_DS4, ProviderChanged, for_model)
 from ..ledger import LedgerError, ProofStore
 from ..literature import LiteratureTools, UNLIMITED_SOURCE
 from ..proof import TERMINAL as PROOF_TERMINAL, ProofRunner, budget_stop, unsettled_interrupts
 from ..proof_support import complete_proof_evidence
-from ..research import _job_directory, _read_state
+from ..research import _job_directory, _read_state, check_input_change, exhausted_resource
 from ..prompts import FRESH_REVIEW
 from ..litreview import ReviewRunner, review_outcome as _review_outcome
 from ..workers import REVIEW_MODES, run_worker
@@ -2093,19 +2093,59 @@ class Hub:
         self.loop.poke(chat_id)  # a message saved behind the stopped reply starts now
         return {'status': 'stopped'}
 
+    def extension_limit(self, kind, resource, conversation):
+        """An explicit operator ceiling still applies when a user extends a smaller job limit."""
+        if resource == 'rounds' and not getattr(self.args, 'proof_rounds_explicit', False):
+            return None
+        limits = [getattr(self.args, kind + '_' + resource, None)]
+        if conversation:
+            limits.append(getattr(self.args, 'assistant_' + resource, None))
+        return min((n for n in limits if n is not None and not (resource == 'seconds' and n == UNLIMITED_SECONDS)), default=None)
+
+    def _check_extension(self, kind, state, additions, conversation):
+        if kind == 'research':
+            check_input_change(state, additions.get('input_tokens', 0), additions.get('remove_input_limit', False),
+                               self.extension_limit(kind, 'input_tokens', conversation))
+            if state['status'] == 'budget_exhausted':
+                resource = exhausted_resource(state)
+                if resource == 'input_tokens' and not (additions.get('input_tokens') or additions.get('remove_input_limit')):
+                    raise ValueError('Resume this job from its page with a larger input allowance.')
+                if resource in ('tokens', 'seconds') and not additions.get(resource):
+                    unit = 'output tokens' if resource == 'tokens' else 'working time'
+                    raise ValueError(f'Resume this job from its page with more {unit}.')
+                if not additions and state.get('kind') != 'referee':
+                    raise ValueError('This job stopped on its allowance. Check the stop reason before resuming.')
+        for key, name in (('seconds', 'seconds'), ('tokens', 'output tokens'), ('rounds', 'attempts')):
+            if not additions.get(key):
+                continue
+            current = state['settings'].get('max_' + key)
+            if current is None or (key == 'seconds' and current == UNLIMITED_SECONDS):
+                raise ValueError(f'This job has no cumulative limit on {name}.')
+            ceiling = self.extension_limit(kind, key, conversation)
+            if ceiling is not None and current + additions[key] > ceiling:
+                raise ValueError(f'The server allows at most {ceiling:,} {name} for this job.')
+
     def resume_job(self, kind, job_id, *, version=None, chat_hint=None, queue=True, additions=None):
         """A job page's Resume. A job a conversation owns: Resume all of that conversation, and, when the job's run has
         ended while the job can go on, continue it as a new page run (the only use of budget additions). A standalone
         job resumes as before. Returns {'task', 'state'}."""
         additions = {k: v for k, v in (additions or {}).items() if v}
         found = self.job_run(kind, job_id, chat_hint, scan=True)
+        # Reject ineffective resumes before waking other runs or repointing the existing card.
+        if found is not None and found[1].get('state') in runs.FINAL:
+            saved = ProofStore.load(self.root, job_id).state if kind == 'proof' else store.research_state(self.root, job_id)
+            self._check_extension(kind, saved, additions, True)
+            if kind == 'proof' and budget_stop(saved) and not additions and not unsettled_interrupts(saved):
+                raise ValueError('Resume this proof from its page with more tokens, time or attempts.')
         if found is None:
             if kind == 'proof':
                 task = self.resume_proof(job_id, queue=queue, add_tokens=additions.get('tokens', 0),
                                          add_seconds=additions.get('seconds', 0), add_rounds=additions.get('rounds', 0))
             else:
                 task = self.resume_research(job_id, queue=queue, additional_seconds=additions.get('seconds', 0),
-                                            additional_tokens=additions.get('tokens', 0))
+                                            additional_tokens=additions.get('tokens', 0),
+                                            additional_input_tokens=additions.get('input_tokens', 0),
+                                            remove_input_limit=additions.get('remove_input_limit', False))
             return {'task': task.summary(), 'state': None}
         chat_id, record = found
         if record.get('state') in runs.ACTIVE:
@@ -2745,8 +2785,8 @@ class Hub:
                     solve_tokens=None, verify_tokens=None, ctx=None, queue=False, on_update=None, model=None):
         args = self.model_args(model)
         rounds = args.proof_rounds if rounds is None else rounds
-        tokens = args.proof_tokens if tokens is None else tokens
-        seconds = args.proof_seconds if seconds is None else seconds
+        tokens = min((n for n in (args.proof_tokens, tokens) if n is not None), default=None)
+        seconds = min(args.proof_seconds, seconds) if seconds is not None else args.proof_seconds
         solve = args.proof_solve_tokens if solve_tokens is None else solve_tokens
         verify = args.proof_verify_tokens if verify_tokens is None else verify_tokens
         repair = args.proof_repair_tokens
@@ -2821,6 +2861,7 @@ class Hub:
                 raise Busy(f'This proof stopped on its allowance ({state["status"].replace("_", " ")}). '
                            'Resume it with more budget (tokens, time or attempts) to continue.')
         if additions:
+            self._check_extension('proof', state, additions, on_update is not None)
             ProofRunner.check_additions(state, additions)
 
         def work(task):
@@ -2858,9 +2899,9 @@ class Hub:
     def _research_budgets(self, rounds=None, tokens=None, input_tokens=None, seconds=None, requests=None, chars=None, *, model=None):
         args = self.model_args(model)
         return dict(max_rounds=args.research_rounds if rounds is None else rounds,
-                    max_tokens=args.research_tokens if tokens is None else tokens,
-                    max_input_tokens=args.research_input_tokens if input_tokens is None else input_tokens,
-                    max_seconds=args.research_seconds if seconds is None else seconds,
+                    max_tokens=min((n for n in (args.research_tokens, tokens) if n is not None), default=None),
+                    max_input_tokens=min((n for n in (args.research_input_tokens, input_tokens) if n is not None), default=None),
+                    max_seconds=min(args.research_seconds, seconds) if seconds is not None else args.research_seconds,
                     max_requests=min(n for n in (requests, args.research_requests, UNLIMITED_SOURCE) if n is not None),
                     max_chars=min(n for n in (chars, args.research_chars, UNLIMITED_SOURCE) if n is not None))
 
@@ -2982,9 +3023,13 @@ class Hub:
             return runner.start(goal, name=name, source_files=list(source_files), template_files=list(template_files), **budgets)
         return self._started(self._begin('research', None, LABELS['style'], goal or name, work, queue=queue, on_update=on_update, model=model))
 
-    def resume_research(self, job_id, queue=False, additional_seconds=0, additional_tokens=0, *, on_update=None):
+    def resume_research(self, job_id, queue=False, additional_seconds=0, additional_tokens=0, *,
+                        additional_input_tokens=0, remove_input_limit=False, on_update=None):
         self._job_owner_refusal(job_id, on_update, 'job')  # one run per job: never beside the conversation's
         state = store.research_state(self.root, job_id)
+        additions = {k: v for k, v in (('tokens', additional_tokens), ('seconds', additional_seconds),
+                                      ('input_tokens', additional_input_tokens), ('remove_input_limit', remove_input_limit)) if v}
+        self._check_extension('research', state, additions, on_update is not None)
         # Old reading lists go to ReviewRunner too: it keeps them readable and refuses to resume them.
         runner_class = (WriteupRunner if state['kind'] == 'writeup' else StyleRunner if state['kind'] == 'style' else
                         ReviewRunner if state.get('pipeline') in (ReviewRunner.PIPELINE, ReviewRunner.LEGACY_PIPELINE)
@@ -3002,7 +3047,8 @@ class Hub:
             runner.cancel = task.cancel
             runner.sandbox = self.sandbox
             runner.emit = self._job_emit(task, runner, 'research')
-            return runner.resume(job_id, additional_seconds=additional_seconds, additional_tokens=additional_tokens)
+            return runner.resume(job_id, additional_seconds=additional_seconds, additional_tokens=additional_tokens,
+                                 additional_input_tokens=additional_input_tokens, remove_input_limit=remove_input_limit)
         label = (LABELS['summarize'] if state.get('variant') == 'summary' else
                  VARIANT_LABELS.get(store._variant(state)) or LABELS.get(state['kind'], LABELS['writeup']))
         task = self._begin('research', job_id, label, state['goal'], work, queue=queue, on_update=on_update,
@@ -3265,6 +3311,14 @@ class Hub:
         """Resume a research job from its page's own buttons: through its conversation's run when one owns it (a new
         page run once that run has ended), on its own otherwise."""
         found = self.job_run('research', job_id, scan=True)
+        if additional_tokens or additional_seconds:
+            # The optional write-up review may request extra room up to the configured server limits.
+            settings = store.research_state(self.root, job_id)['settings']
+            def available(key, amount):
+                limit = self.extension_limit('research', key, found is not None)
+                return amount if limit is None or not amount else min(amount, max(0, limit - settings['max_' + key]))
+            additional_tokens = available('tokens', additional_tokens)
+            additional_seconds = available('seconds', additional_seconds)
         if found is None:
             return self.resume_research(job_id, additional_seconds=additional_seconds, additional_tokens=additional_tokens)
         chat_id, record = found
@@ -3450,11 +3504,7 @@ class Hub:
                     capture.emit(kind, value)
             runner = CheckRunner(agent, emit=emit)
             try:
-                limits = {}
-                if is_ds4(agent):
-                    work_limit = workflow_budget('high', self.model_args(task.model))
-                    limits = dict(max_tokens=work_limit['tokens'], max_seconds=work_limit['seconds'],
-                                  max_input_tokens=self.args.research_input_tokens)
+                limits = {'max_' + key: value for key, value in workflow_budget(self.model_args(task.model)).items()}
                 # Pin candidate entries. The Check objective decides whether to audit the list.
                 material = bibcheck.attached_material(Workspace(root, read_types=store.read_types(root)), files)
                 result = runner.start(question, effort='high', **limits, material=material,
@@ -5005,18 +5055,12 @@ class Hub:
                            'project': (project_snapshot or {}).get('id') if event['scope'] == 'project' else None}}
 
     def _assistant_limits(self, model, agent, *, investigate=False):
-        """The Assistant's configured limits and time allowance (no new caps): (configured, initial seconds,
-        adaptive limits, investigation seconds)."""
+        """Use an explicit parent ceiling when set. Approved investigation plans may narrow it."""
         configured = {key: getattr(self.model_args(model), argument, None) for key, argument in (
             ('max_tokens', 'assistant_tokens'), ('max_input_tokens', 'assistant_input_tokens'),
             ('max_seconds', 'assistant_seconds'))}
-        adaptive_seconds = max(effort.level(mode, 'high', self.args)['minutes'] * 60 for mode in JOB_MODES) + 300
-        investigation_seconds = 6 * adaptive_seconds + 600
-        if investigate:
-            adaptive_seconds = investigation_seconds
-        initial_seconds = configured['max_seconds'] or (PROOF_CALL_SECONDS if is_ds4(agent) else 900)
-        adaptive = {'max_seconds': max(initial_seconds, adaptive_seconds)} if configured['max_seconds'] is None else {}
-        return configured, initial_seconds, adaptive, investigation_seconds
+        seconds = configured['max_seconds'] or UNLIMITED_SECONDS
+        return configured, seconds, {}, seconds
 
     def _delegate_run(self, step, chat_id, parent, action, child, save, *, frozen):
         """Start a step's delegated run (runs.start_delegated) and return at once (5.1): {'status': 'started', 'run'}.

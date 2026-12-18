@@ -29,7 +29,7 @@ export type Defaults = {
   literature_presets?: Partial<Record<EffortLevel, { seconds: number; requests: number }>>
   budget_profile?: string
   effort_presets?: Partial<Record<EffortLevel, {
-    tries: number; minutes: number; tokens: number; research_tokens: number; input: number
+    tries: number; minutes: number; tokens: number | null; research_tokens: number | null; input: number | null
     requests: number; chars: number; solve_tokens: number; verify_tokens: number
     repair_tokens?: number; proof_seconds?: number; proof_call_seconds?: number
   }>> | null
@@ -619,6 +619,8 @@ export type ReviewCoverage = {
 
 export type ResearchDetail = {
   owner_task?: TaskSummary | null
+  budget_resource?: 'tokens' | 'input_tokens' | 'seconds' | null
+  server_input_limit?: number | null
   /** The run of the conversation that owns this job (null for a standalone job), and that conversation's state. */
   run?: JobRun | null
   conversation_state?: ConversationState | null
@@ -948,7 +950,7 @@ export type WorkspaceFolder = { name: string; path: string; project: boolean; it
 export type FolderFiles = { path: string; crumbs: { name: string; path: string }[]; folders: WorkspaceFolder[]; files: WorkspaceFile[]; truncated: boolean }
 export type ProjectFile = { path: string; name: string; size: number; updated_at: string }
 /** An explicit extra allowance for resuming a job: recorded in its state and report. */
-export type AllowanceAdditions = { add_tokens?: number; add_seconds?: number; add_rounds?: number }
+export type AllowanceAdditions = { add_tokens?: number; add_input_tokens?: number; remove_input_limit?: boolean; add_seconds?: number; add_rounds?: number }
 export type JobResumeOptions = { version?: number; chat?: string }
 /** `task` is null when a conversation job's Resume only resumed its conversation's turn later or waits for it. */
 export type JobResumeResult = { task: TaskSummary | null; id: string; conversation_state?: ConversationState | null }

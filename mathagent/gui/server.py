@@ -104,7 +104,8 @@ class Unauthorized(Exception):
 # How a limit is named in the forms, for messages about a request's fields.
 LABELS = {'ctx': 'Context', 'rounds': 'Attempts', 'tokens': 'Total output', 'solve_tokens': 'Solve ceiling',
           'verify_tokens': 'Review ceiling', 'input_tokens': 'Total input', 'requests': 'Search requests',
-          'chars': 'Source characters', 'add_tokens': 'Extra output tokens', 'add_rounds': 'Extra attempts'}
+          'chars': 'Source characters', 'add_tokens': 'Extra output tokens', 'add_input_tokens': 'Extra input tokens',
+          'add_rounds': 'Extra attempts'}
 
 
 def _int(body, key, low=None, high=None):
@@ -626,20 +627,24 @@ def research_start(h, body):
 @route('GET', '/api/research/' + UUID)
 def research(h, body, id):
     result = store.research_detail(h.server.hub.root, id, h.active('research'), compact=h.query.get('compact') == ['1'])
-    return _job_run(h, result, 'research', id)
+    result = _job_run(h, result, 'research', id)
+    result['server_input_limit'] = h.server.hub.extension_limit('research', 'input_tokens', bool(result['run']))
+    return result
 
 
 @route('POST', '/api/research/' + UUID + '/resume')
 def research_resume(h, body, id):
     if body.get('add_rounds') is not None:
-        raise ValueError('add_rounds applies to proofs; a research job takes add_tokens and add_seconds')
+        raise ValueError('add_rounds applies only to proofs')
     if body.get('add_seconds') is not None and body.get('additional_seconds') is not None:
         raise ValueError('Give add_seconds or additional_seconds, not both')
     seconds = _added_seconds(body, 'add_seconds') or _seconds(body, 'additional_seconds') or 0
     version, chat = _resume_options(body)
     result = h.server.hub.resume_job('research', id, version=version, chat_hint=chat, queue=bool(_flag(body, 'queue')),
                                      additions={'seconds': seconds,
-                                                'tokens': _int(body, 'add_tokens', 0, MAX_ADD_TOKENS) or 0})
+                                                'tokens': _int(body, 'add_tokens', 0, MAX_ADD_TOKENS) or 0,
+                                                'input_tokens': _int(body, 'add_input_tokens', 0, MAX_ADD_TOKENS) or 0,
+                                                'remove_input_limit': bool(_flag(body, 'remove_input_limit'))})
     return {'task': result['task'], 'id': id, 'conversation_state': result['state']}
 
 

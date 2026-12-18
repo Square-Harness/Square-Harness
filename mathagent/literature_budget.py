@@ -92,8 +92,11 @@ class LiteratureBudget:
                 if left <= 0:
                     raise AssistantAdmissionRefused('Time elapsed waiting for another literature call.')
                 runner._budget_changed.wait(timeout=min(.5, left))
-            if available < 128 or inputs < count:
-                raise AssistantAdmissionRefused('The literature review cannot fund another model call.')
+            if available < 128:
+                raise ResearchBudget('The review has insufficient output tokens for another call.', resource='tokens')
+            if inputs < count:
+                raise ResearchBudget(f'The next literature call needs {count:,} input tokens. '
+                                     f'Only {inputs:,} remain in the cumulative input allowance.', resource='input_tokens')
             cap = int(min(wire, available, room, getattr(runner.agent, 'document_output_cap', None) or wire))
             if cap < 1:
                 raise AssistantAdmissionRefused('No context remains for the literature review answer.')
@@ -146,7 +149,7 @@ class LiteratureBudget:
             with slot(deadline=deadline) if slot else nullcontext():
                 yield from self._stream(payload)
         except TimeoutError as exc:
-            raise ResearchBudget('The literature review ran out of time waiting for inference.') from exc
+            raise ResearchBudget('The literature review ran out of time waiting for inference.', resource='seconds') from exc
 
     def _stream(self, payload):
         runner, client = self.runner, self.client

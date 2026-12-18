@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 1.3.1 — 2026-12-18
+
+- New conversations and workers no longer inherit cumulative token and
+  working-time ceilings from the chosen model or effort. Explicit limits,
+  approved investigation plans and hosted account allowances still apply.
+- Research jobs can resume with additional input tokens. The saved job keeps
+  its evidence. A failed background job no longer causes the Assistant to
+  silently delegate the same work again after hitting a limit.
+- The conversation view pairs background results with their original calls.
+
 ## 1.3.0 — 2026-12-18
 
 - Large conversations store repeated answers once. New work accounts for

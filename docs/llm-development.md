@@ -41,11 +41,9 @@ Proof may resume with the exact previous Kimi policy. Rebuild that policy
 from the catalog after checking the whole saved policy, including JSON types.
 Never copy an endpoint list from a checkpoint into a request.
 
-Limits follow the selected model. `model_limits.py` holds the DS4 deployment
-values, which are multiples of DS4's output per call. For a model that
-generates less per call, `Hub.model_args` gives each task the launch settings
-scoped by `model_limits.for_model`: a per-call ceiling is capped at the
-model's output, a cumulative output allowance keeps the same number of calls.
+For each model, `Hub.model_args` uses `model_limits.for_model` to fit
+individual calls to the selected model. Explicit cumulative limits retain their
+original values when the model changes.
 Workers read their budgets from `host.args`, which is that scoped view.
 `output_limit` and `substantive_output` cap at the capacity of the agent's own
 model, and `allocate_call` caps a required floor the same way. A model with
@@ -110,6 +108,26 @@ Both receive `reasoning.effort` without client sampling fields, so a launch
 `--seed` has no effect on either model.
 
 ## Worker limits
+
+Keep usage accounting independent of limits. Never turn a workload estimate,
+effort level, historical benchmark or model capacity into a cumulative limit
+for a new job. Input and output use `None` when unrestricted. The numeric
+deadline field uses `UNLIMITED_SECONDS` for compatibility with saved jobs.
+Keep per-call context and transport guards, operator limits, spending checks,
+sandbox safeguards and user-approved investigation ceilings in force.
+Exercise admission with repeated prompts, simultaneous readers, explicit
+limits, historical workloads, and the actual production entry point.
+
+A stopped worker reports the exhausted resource. A new model-authored
+delegation cannot replace that skill in the same turn. Preserve independently
+planned siblings, explicit recovery and later user turns. Use
+`add_input_tokens` or `remove_input_limit` on a research resume to adjust
+the saved limit explicitly. Validate the server ceiling before changing any
+card. For a resumed online review before the draft, each independent reader
+can reuse its own earlier public passage results if they fit without reducing
+answer room. Do not replay private reasoning or unfinished tool calls.
+A background `read_result` can carry a `delegate` receipt with the same
+work update ID.
 
 An explicit `sanity.max_runs: null` allows unlimited automatic Python runs.
 The policy loader distinguishes an omitted field so existing ordinary chat
@@ -229,7 +247,7 @@ propose a simpler version first.
 
 ### Release version
 
-The current release is 1.3.0. Before deploying a new application revision,
+The current release is 1.3.1. Before deploying a new application revision,
 compare it with the last version shipped. Give each new live release a
 distinct version. Increment the patch number for fixes alone (1.2.1 to
 1.2.2). For new features, increment the minor number and reset the patch
@@ -509,7 +527,7 @@ interface and verify the version in the wheel, CLI, status API and start page.
     child returns an explicit retirement result without running the old skill.
   - Saved budgets and caps are kept on resume. Never grant a new allowance
     silently: extra time, tokens or attempts are explicit (`--resume-add-seconds`,
-    `--resume-add-tokens`, `--resume-add-rounds`, the resume routes' `add_*` fields,
+    `--resume-add-tokens`, `--resume-add-input-tokens`, `--resume-add-rounds`, the resume routes' `add_*` fields,
     the interface's "Resume (+N min)") and recorded in `allowance_additions`.
 - **Effort profiles.** The legacy tables in `mathagent/gui/effort.py` and
   `frontend/src/effort.ts` must stay identical. DS4 limits come from
@@ -4596,8 +4614,7 @@ as estimates, not as exact server counts.
 DS4 substantive generation uses the common 384,000-token ceiling. The per-call
 allocator fits available context and explicit caps. Fixed control protocols such as
 routing and file selection have role-specific ceilings. New work uses High by default, with five solver passes in Proof.
-The nominal cumulative allowance is `N * (solve + 2 * review)`; the second
-review permits one retry on malformed or truncated verification. Each new
+A malformed or truncated review permits one retry. Each new
 solver call fits the real available context and cumulative budget, keeping
 room for an independent whole-candidate review. The verifier fits its output
 after the solver's actual charge. Explicit solver minima remain binding.
@@ -4605,11 +4622,8 @@ Benchmarks can request strict per-call budgets for comparable arms. Jobs saved
 with the earlier admission policy retain their numeric budgets and behavior.
 
 The common DS4 Proof per-call time guard defaults to 10,800 seconds through
-`--proof-call-seconds`; the workflow time derives from three possible
-calls per permitted solver pass. Align the
-shared Assistant allowance and request timeout with those values so the old
-short time limits cannot stop a new full-budget job. Explicit overrides remain
-authoritative and saved jobs retain their original allowances on resume.
+`--proof-call-seconds`. The number of passes does not set a cumulative time
+limit. Saved jobs retain their original allowances on resume.
 
 `scripts/setup-deepinfra.py` reads the parent API key invisibly and saves only a
 short-lived, model-restricted, capped credential under ignored `.local/`.

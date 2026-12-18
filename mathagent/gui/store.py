@@ -39,7 +39,8 @@ from ..worker_errors import WorkerInputError
 from ..literature import LiteratureError, LiteratureTools, UNLIMITED_SOURCE
 from ..litreview import ReviewRunner, STATEMENT, _has_locator, _publication_record
 from ..reporting import job_output_budget, output_totals, reported_output
-from ..research import PINNED_SOURCE_BYTES, _job_directory, _read_state as _read_research
+from ..model_limits import UNLIMITED_SECONDS
+from ..research import PINNED_SOURCE_BYTES, _job_directory, _read_state as _read_research, exhausted_resource
 from ..review import READINGS_PIPELINE, variant_for_state
 from ..review_position import manuscript_has_title
 from ..review_export import review_bibtex, review_markdown
@@ -333,7 +334,8 @@ def _working_time(state, running):
     checkpoint = state.get('active_checkpoint_wall')
     if running and isinstance(checkpoint, (int, float)):
         used += max(0, time.time() - checkpoint)
-    return _budget(round(used, 1), state['settings']['max_seconds'])
+    limit = state['settings']['max_seconds']
+    return _budget(round(used, 1), None if limit == UNLIMITED_SECONDS else limit)
 
 
 def _review_counts(state):
@@ -631,6 +633,7 @@ def research_detail(root, job_id, active=None, *, compact=False):
         evidence = [dict(entry, result='') for entry in evidence]
     return {
         **({'survey': True} if survey else {}),
+        'budget_resource': exhausted_resource(s),
         'id': s['id'], 'kind': s['kind'], 'goal': s['goal'], 'status': s['status'], 'phase': s['phase'],
         'stop_reason': s.get('stop_reason'), 'created_at': s['created_at'], 'updated_at': s['updated_at'],
         'settings': settings,

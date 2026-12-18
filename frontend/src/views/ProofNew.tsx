@@ -23,7 +23,7 @@ export function ProofNew() {
   const [files, setFiles] = useState<string[]>([])
   const [rounds, setRounds] = useState(5)
   const [tokens, setTokens] = useState<number | null>(null)
-  const [minutes, setMinutes] = useState(30)
+  const [minutes, setMinutes] = useState<number | null>(null)
   const [solveTokens, setSolveTokens] = useState(32768)
   const [verifyTokens, setVerifyTokens] = useState(16384)
   const [ctx, setCtx] = useState(40960)
@@ -42,7 +42,7 @@ export function ProofNew() {
     const limits = effortLimits('proof', defaults)
     setRounds(limits.rounds!)
     setTokens(limits.tokens)
-    setMinutes(Math.round(limits.seconds / 60))
+    setMinutes(limits.seconds == null ? null : limits.seconds / 60)
     setSolveTokens(limits.solve_tokens!)
     setVerifyTokens(limits.verify_tokens!)
     setCtx(defaults.ctx)
@@ -63,7 +63,7 @@ export function ProofNew() {
   const invalid = (value: number, low: number, high = Number.MAX_SAFE_INTEGER) => !Number.isInteger(value) || value < low || value > high
   const limitError = invalid(rounds, 1) ? 'Attempts must be a positive whole number.'
     : tokens !== null && invalid(tokens, 512) ? 'The total output token limit must be at least 512 tokens, or blank for no limit.'
-    : invalid(minutes, 1) ? 'Time must be at least 1 minute.'
+    : minutes !== null && (!Number.isFinite(minutes) || minutes <= 0) ? 'Working time must be positive or blank.'
     : invalid(solveTokens, 128) ? 'The solve output ceiling must be at least 128 tokens.'
     : invalid(verifyTokens, 128) ? 'The review output ceiling must be at least 128 tokens.'
     : invalid(ctx, 2048) ? 'Context must be at least 2,048 tokens.' : ''
@@ -77,7 +77,7 @@ export function ProofNew() {
     try {
       const result = await api.startProof({
         model: selectedModel?.id,
-        goal, source_files: files, rounds, tokens, seconds: minutes * 60,
+        goal, source_files: files, rounds, tokens, seconds: minutes === null ? undefined : minutes * 60,
         solve_tokens: solveTokens, verify_tokens: verifyTokens, ctx: ctx !== defaults?.ctx ? ctx : undefined,
         queue: true,
       })
@@ -148,14 +148,14 @@ export function ProofNew() {
         <div className="entry">
           <span className="in-margin" />
           <div>
-            <p className="field-hint">{describeLimits('proof', { rounds, tokens, seconds: minutes * 60, solve_tokens: solveTokens, verify_tokens: verifyTokens })}.</p>
+            <p className="field-hint">{describeLimits('proof', { rounds, tokens, seconds: minutes === null ? undefined : minutes * 60, solve_tokens: solveTokens, verify_tokens: verifyTokens })}.</p>
             <Collapse summary="Advanced limits">
               <div className="field-grid">
                 <NumberField label="Attempts" value={rounds} onChange={setRounds} min={1}
                   hint="The initial solve and each repair or continuation" />
                 <OptionalNumberField label="Total output token limit" value={tokens} onChange={setTokens}
                   hint="Optional. Includes thinking across all calls; leave blank for no cumulative limit." />
-                <NumberField label="Time" value={minutes} onChange={setMinutes} min={1} suffix="min" />
+                <OptionalNumberField label="Working time (minutes)" value={minutes} onChange={setMinutes} min={0.001} step={0.001} />
                 <NumberField label="Solve output ceiling" value={solveTokens} onChange={setSolveTokens} min={128} step={128}
                   hint="Tokens per solve, including thinking" />
                 <NumberField label="Review output ceiling" value={verifyTokens} onChange={setVerifyTokens} min={128} step={128}

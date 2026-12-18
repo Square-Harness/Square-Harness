@@ -1142,6 +1142,26 @@ class Orchestrator:
         return {'status': 'blocked', 'error': copy.deepcopy(blocker['error']),
                 'message': 'This unchanged permanent failure was already reported. No repeated worker or request was started.'}
 
+    def _budget_stopped_modes(self):
+        """A reworded objective is not authority to replace a stopped job. Scope this to the current
+        chain's results, excluding siblings requested together before the stop was known."""
+        current = {p.get('child_id') for p in self.state['pending_calls']}
+        spent = set()
+        lookups = self.state.get('web_lookups', {})
+        if lookups:
+            batch = {p['call']['id'] for p in self.state['pending_calls']}
+            if any(run.get('web_budget_stop') for key, run in lookups.items() if key not in batch):
+                spent.add('web_research')
+        for child in self.state['children']:
+            if child['status'] != 'complete' or child['id'] in current:
+                continue
+            result = child.get('result') or {}
+            error = result.get('error')
+            if (result.get('status') in BUDGET_STOPS
+                    or isinstance(error, dict) and error.get('code') == 'worker_budget_exhausted'):
+                spent.add(child['action']['mode'])
+        return spent
+
     def _delegate_blocker(self, pending):
         # A durable result belongs to this native tool transaction even when
         # it failed. Reusing it after a crash is not another worker launch.
@@ -1149,6 +1169,11 @@ class Orchestrator:
                for child in self.state['children']):
             return None
         args = pending['call']['function']['arguments']
+        # A saved transaction or independent task of the validated graph may still run. A new
+        # model-authored delegate cannot restart this skill by changing its wording or effort.
+        if not pending.get('child_id') and not pending.get('routed') and args['mode'] in self._budget_stopped_modes():
+            return {'error': {'code': 'worker_budget_exhausted', 'retryable': False, 'scope': 'budget',
+                              'message': 'Report the stopped job and its saved work. Only the user can extend it.'}}
         return self._blocked(args.get('mode'), self._delegate_target(args, pending.get('manuscript')))
 
     def _identified(self, filename):
@@ -1344,7 +1369,8 @@ class Orchestrator:
     def _proposable(self):
         """Optional follow-ups only. Python Lab starts from the checked plan or an explicit selection."""
         from .router import OFFERED_MODES
-        return list(OFFERED_MODES)
+        spent = self._budget_stopped_modes()
+        return [mode for mode in OFFERED_MODES if mode not in spent]
 
     def _planned_tools(self):
         """The run-state tools offered in this step (6.2); none with a skill the user selected. propose_run in every
@@ -1383,6 +1409,8 @@ class Orchestrator:
         if first and callable(run_tools.get('cancel')):
             tools.append(schema('cancel_run', 'Cancel a proposed or scheduled run. Only when the user asks for it.',
                                 {'run': copy.deepcopy(run)}, ['run']))
+        if not skills:
+            return [t for t in tools if t['function']['name'] in ('start_run', 'cancel_run')]
         return tools
 
     def _planned_action(self, args, name):
@@ -1633,6 +1661,20 @@ class Orchestrator:
                     or last.get('final_recovery') is True) and output_cap is None and not last.get('preparation')
         if recovery or self.state.get('force_final') and output_cap is None:
             tools = []  # Reuse saved evidence instead of delegating completed work again.
+        spent = self._budget_stopped_modes()
+        if spent:
+            instruction += ('\nA task reached its allowance. Explain the stated limit and what was saved. '
+                            'Leave recovery to the user. Do not retry or replace the stopped task.')
+            if self.state.get('required_mode') in spent:
+                tools = []
+            if 'web_research' in spent:
+                tools = [t for t in tools if t['function']['name'] != 'web_lookup']
+            for tool in tools:
+                if tool['function']['name'] == 'delegate':
+                    modes = tool['function']['parameters']['properties']['mode']
+                    modes['enum'] = [mode for mode in modes['enum'] if mode not in spent]
+                    if not modes['enum']:
+                        tools = [item for item in tools if item is not tool]
         synthesis = not tools or has_results
         final_predict = output_limit(self.agent, 'assistant_final', FINAL_PREDICT)
         main_predict = output_limit(self.agent, 'assistant', MAIN_PREDICT)
@@ -2064,7 +2106,7 @@ class Orchestrator:
             return {'role': 'assistant', 'content': '', 'tool_calls': [retry]}, ''
         return assistant, ''
 
-    def _prepare_calls(self, assistant, *, manuscripts=None):
+    def _prepare_calls(self, assistant, *, manuscripts=None, routed=False):
         calls = assistant['tool_calls']
         previous_ids = {call.get('id') for message in self.state['messages']
                         for call in message.get('tool_calls', [])}
@@ -2098,6 +2140,8 @@ class Orchestrator:
             elif batch_id is None:
                 batch_id = f"{self.state['id']}-b{self.state['main_calls']}-{len(previous_ids)}"
             pending.append({'call': copy.deepcopy(call), 'status': 'pending', 'child_id': None, 'batch_id': batch_id})
+            if routed:
+                pending[-1]['routed'] = True
             if manuscripts and call_id in manuscripts:
                 # Only the controller can bind a delivered document. Keep it out of tool arguments.
                 pending[-1]['manuscript'] = manuscripts[call_id]
@@ -2741,6 +2785,8 @@ class Orchestrator:
                 return {'status': 'incomplete', 'answer': 'Public web lookup is unavailable for this request.'}
             runs = self.state.setdefault('web_lookups', {})
             call_id = pending['call']['id']
+            if call_id not in runs and 'web_research' in self._budget_stopped_modes():
+                return {'status': 'blocked', 'error': 'The earlier web search reached its allowance. Use its saved work.'}
             def checkpoint(state):
                 runs[call_id] = state
                 self._save()

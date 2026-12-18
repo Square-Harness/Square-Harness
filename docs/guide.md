@@ -15,7 +15,7 @@ The model runs on your computer or on a GPU in your lab. The assistant proves
 statements and checks the proofs, finds and verifies references, builds reading
 lists, referees manuscripts, explains results, writes up notes in LaTeX and runs
 numerical experiments. You use it in a web app (on a computer or a phone) or in
-the terminal. The current release is version 1.3.0.
+the terminal. The current release is version 1.3.1.
 
 Self-hosting on your own computer or research GPU is the primary setup. For a
 temporary hosted-model test, `--backend openai --api-profile deepinfra`
@@ -143,12 +143,11 @@ limits. Research workers fit each request to its available context, explicit lim
 remaining budget. Proof fits each solve and independent verification to the available
 context and remaining output. New jobs use the High workflow profile.
 
-| Proof effort | Solver passes | Solve / repair | Review | Total output allowance |
-| --- | ---: | ---: | ---: | ---: |
-| High | 5 | 384,000 | 384,000 | 5,760,000 |
+| Proof effort | Solver passes | Solve / repair | Review |
+| --- | ---: | ---: | ---: |
+| High | 5 | 384,000 | 384,000 |
 
-These are ceilings, not target lengths. The total allows one solve and up to
-two reviews per pass: a review may be retried once if its response format is
+The token counts apply to each call. A review may be retried once if its response format is
 invalid or it is truncated. A repair or output-limit continuation consumes another solver
 pass. Resuming an interrupted call keeps the same solver pass; interrupted
 reviews do not consume the one format retry. A call you pause (or that a
@@ -166,10 +165,11 @@ defaults to High and is separate from workflow limits. In the interface, the
 or queueing a message records the displayed level for the turn. Its workers use that level whenever
 they reason, including after you resume. Changing the picker sets a new
 default for later turns. Each Proof call can use up
-to three hours by default, configurable with `--proof-call-seconds`. Five
-passes allow up to 5,760,000 generated tokens and 45 hours of active work.
-Explicit numeric budgets and the provider's spending allowance can stop the job
-earlier. With a smaller budget, Proof gives both the solver and verifier a share.
+to three hours by default, configurable with `--proof-call-seconds`.
+New jobs have no default cumulative input, output or working-time ceiling.
+A limit you or the server operator choose, an approved investigation plan or
+the account spending allowance can still stop the job. With limited output,
+Proof gives both the solver and verifier a share.
 The verifier must receive the exact task and the entire candidate. If they cannot
 fit, Proof retains the candidate and reports that verification was unavailable.
 A paused job keeps its saved allowances.
@@ -981,8 +981,8 @@ refused with a short message and the buttons redraw to the current state.
 - **Job pages** show live output, every attempt and review, sources, budgets and
   saved files. **Pause** saves at the next checkpoint and **Resume** continues with
   the remaining budget. When a proof or literature job stopped on a limit,
-  **Resume with more budget…** lets you add output tokens, working time and (for
-  a proof) attempts; the page says what will be added, and the addition is
+  open the job to adjust its allowance. You can add working time, output
+  tokens, research input tokens or proof attempts. The change is
   recorded in the job and its report. **Delete…** on a proof page moves an idle
   proof to the workspace trash after a confirmation. A job started by a
   conversation belongs to it: **Pause all** and **Stop all** on its page pause or
@@ -1722,8 +1722,14 @@ or attempts) can continue with an explicit extra allowance: more output tokens,
 seconds or attempts (`POST /api/proofs/<id>/resume` with `add_tokens`,
 `add_seconds` or `add_rounds`; in the terminal, `--resume-add-tokens`,
 `--resume-add-seconds` and `--resume-add-rounds` with `/resume`). Literature and
-review jobs accept extra tokens and seconds the same way. Each addition is
-recorded in the job and its report; nothing is added otherwise. Resuming a proof
+review jobs also accept `add_input_tokens` (in the terminal,
+`--resume-add-input-tokens` with `/research-resume`). Input counts the
+material sent on every call, including repeated text. Open the stopped job
+and select **Resume** to add input or, when permitted, choose **Resume without
+input limit**. This changes only the saved job. The account allowance and
+model context still apply. The job keeps saved passages and completed stages.
+An unfinished reading pass may need to read sources again. The report records
+each change. Resuming a proof
 that finished with a result is refused, as is resuming a proof that a running
 conversation is using: pause the conversation first.
 

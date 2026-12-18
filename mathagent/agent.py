@@ -418,7 +418,8 @@ class Agent:
                 try:
                     payload, allocation = allocate_call(self.client, payload, predict)
                     if allocation['input_tokens'] > getattr(self.client, 'remaining_input_tokens', float('inf')):
-                        raise CallContextError('The remaining input allowance does not cover this request.', allocation)
+                        raise CallContextError('The remaining input allowance does not cover this request.',
+                                               dict(allocation, budget_resource='input_tokens'))
                     break
                 except CallContextError:
                     if notice_indexes:

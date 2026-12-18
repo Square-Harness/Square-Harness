@@ -13,6 +13,7 @@ from .backends import MeasuredStreamCancellation, RepetitionLoop, TokenBudgetErr
 from .deepinfra import DeepInfraGenerationError, check_dispatch, generation_deadline, rejected_before_inference
 from .call_policy import context_input, interrupted_charge, wire_output_cap
 from .proof import count_input
+from .model_limits import UNLIMITED_SECONDS
 
 
 class AssistantBudget(AgentError):
@@ -54,7 +55,7 @@ class _Pool:
 
 class BudgetClient:
     def __init__(self, client, *, state=None, max_tokens=None, max_input_tokens=None,
-                 max_seconds=900, checkpoint=lambda: None, concurrency=2, pool=None,
+                 max_seconds=UNLIMITED_SECONDS, checkpoint=lambda: None, concurrency=2, pool=None,
                  allowance=None, usage=None, adaptive_limits=None, deadline=None, input_allowance=None, slots=None):
         self.client = client
         self.deadline = deadline

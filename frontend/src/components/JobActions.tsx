@@ -13,7 +13,10 @@ import { applyConversationState, getState, refreshLists } from '../store'
 import { ErrorNote, Modal, NumberField } from './common'
 import { PlayIcon, StopIcon, TrashIcon } from './Icons'
 
-type Usage = { tokens: Budget; seconds: Budget; rounds?: Budget }
+type Usage = {
+  tokens: Budget; seconds: Budget; rounds?: Budget; input_tokens?: Budget
+  exhausted?: 'tokens' | 'input_tokens' | 'seconds' | null; serverInputLimit?: number | null
+}
 
 const nearLimit = (budget: Budget) => budget.limit !== null && budget.limit > 0
   && budget.used + (budget.reserved ?? 0) + (budget.uncertain ?? 0) >= 0.8 * budget.limit
@@ -21,18 +24,18 @@ const nearLimit = (budget: Budget) => budget.limit !== null && budget.limit > 0
 // The server's bounds for one addition (proof.py, research.py).
 const MAX_TOKENS = Number.MAX_SAFE_INTEGER, MAX_MINUTES = Math.floor(Number.MAX_SAFE_INTEGER / 60), MAX_ROUNDS = Number.MAX_SAFE_INTEGER
 
-/** A sensible first proposal: one more solve and review for a proof, a quarter of the allowance for research.
-    Without a cumulative token ceiling there is nothing to raise, so no tokens are proposed. */
+/** Only suggest an addition for the exhausted resource. A proof can request one more solve and review. */
 function proposal(kind: 'proof' | 'research', usage: Usage, tokenStep: number) {
   const roundUp = (value: number) => Math.min(MAX_TOKENS, Math.max(1000, Math.ceil(value / 1000) * 1000))
   return {
-    tokens: usage.tokens.limit === null ? 0 : kind === 'proof' ? roundUp(tokenStep) : roundUp(usage.tokens.limit / 4),
-    minutes: nearLimit(usage.seconds) ? 30 : 0,
+    tokens: usage.tokens.limit === null ? 0 : kind === 'proof' ? roundUp(tokenStep)
+      : usage.exhausted === 'tokens' ? usage.tokens.limit : 0,
+    minutes: usage.seconds.limit !== null && (kind === 'proof' ? nearLimit(usage.seconds) : usage.exhausted === 'seconds') ? 30 : 0,
     rounds: kind === 'proof' && usage.rounds && usage.rounds.limit !== null && usage.rounds.used >= usage.rounds.limit ? 1 : 0,
   }
 }
 
-/** `tokenStep`: what one solve and its review can take, for a proof; research proposes a quarter of its allowance. */
+/** `tokenStep`: what one solve and its review can take, for a proof. */
 export function ResumeMore({ kind, id, usage, tokenStep = 0, disabled, run }: {
   kind: 'proof' | 'research'; id: string; usage: Usage; tokenStep?: number; disabled?: boolean
   /** A job a conversation owns: offered only once its run has ended and it can continue; resumes in that conversation. */
@@ -43,7 +46,7 @@ export function ResumeMore({ kind, id, usage, tokenStep = 0, disabled, run }: {
     <button type="button" className="btn" disabled={disabled || (!!run && !run.actions.continue)} onClick={() => setOpen(true)}
       title={run && !run.actions.continue ? 'Available once this job has ended, or after Stop all'
         : 'Continue the saved work with a larger allowance that you choose'}>
-      <PlayIcon size={16} /> Resume with more budget…
+      <PlayIcon size={16} /> {usage.exhausted === 'input_tokens' ? 'Review input limit…' : 'Resume with more budget…'}
     </button>
     {open && <ResumeMoreDialog kind={kind} id={id} usage={usage} tokenStep={tokenStep} run={run} onClose={() => setOpen(false)} />}
   </>
@@ -53,6 +56,10 @@ function ResumeMoreDialog({ kind, id, usage, tokenStep, run, onClose }: {
   kind: 'proof' | 'research'; id: string; usage: Usage; tokenStep: number; run?: { chat: string; version: number } | null; onClose: () => void
 }) {
   const initial = proposal(kind, usage, tokenStep)
+  const input = usage.input_tokens
+  const inputStopped = usage.exhausted === 'input_tokens'
+  const extraRoom = Math.max(0, (usage.serverInputLimit ?? MAX_TOKENS) - (input?.limit ?? MAX_TOKENS))
+  const [extraInput, setExtraInput] = useState(inputStopped ? Math.min(extraRoom, input?.limit ?? 0) : 0)
   const [tokens, setTokens] = useState(initial.tokens)
   const [minutes, setMinutes] = useState(initial.minutes)
   const [rounds, setRounds] = useState(initial.rounds)
@@ -60,47 +67,62 @@ function ResumeMoreDialog({ kind, id, usage, tokenStep, run, onClose }: {
   const [error, setError] = useState('')
   const whole = (value: number, max: number) => Number.isInteger(value) && value >= 0 && value <= max
   const ceiling = usage.tokens.limit !== null
-  const valid = whole(tokens, ceiling ? MAX_TOKENS : 0) && whole(minutes, MAX_MINUTES) && whole(rounds, MAX_ROUNDS) && tokens + minutes + rounds > 0
+  const valid = whole(tokens, ceiling ? MAX_TOKENS : 0) && whole(minutes, MAX_MINUTES) && whole(rounds, MAX_ROUNDS)
+    && whole(extraInput, extraRoom) && (!inputStopped || extraInput > 0) && tokens + minutes + rounds + extraInput > 0
+  const canRemove = inputStopped && input?.limit != null && usage.serverInputLimit == null
   const additions: AllowanceAdditions = {
     ...(tokens > 0 ? { add_tokens: tokens } : {}),
+    ...(extraInput > 0 ? { add_input_tokens: extraInput } : {}),
     ...(minutes > 0 ? { add_seconds: minutes * 60 } : {}),
     ...(kind === 'proof' && rounds > 0 ? { add_rounds: rounds } : {}),
   }
   const parts = [
+    extraInput > 0 && `${count(extraInput)} input tokens`,
     tokens > 0 && `${count(tokens)} output tokens`,
     minutes > 0 && `${duration(minutes * 60)} of working time`,
     kind === 'proof' && rounds > 0 && `${rounds} ${rounds === 1 ? 'attempt' : 'attempts'}`,
   ].filter(Boolean) as string[]
   const limit = (budget: Budget | undefined, show: (value: number) => string) =>
     budget ? `${show(budget.used)} used${budget.limit === null ? '' : ` of ${show(budget.limit)}`}` : ''
-  async function resume() {
-    if (!valid || saving) return
+  async function resume(removeInputLimit = false) {
+    if (saving || (removeInputLimit ? !canRemove : !valid)) return
     setSaving(true); setError('')
     try {
       const options = run ? { version: getState().conversationStates[run.chat]?.version ?? run.version, chat: run.chat } : {}
-      const result = await (kind === 'proof' ? api.resumeProof(id, true, additions, options) : api.resumeResearch(id, true, 0, additions, options))
+      const result = await (kind === 'proof' ? api.resumeProof(id, true, additions, options)
+        : api.resumeResearch(id, true, 0, removeInputLimit ? { remove_input_limit: true } : additions, options))
       applyConversationState(result.conversation_state)
       refreshLists()
       onClose()
     } catch (reason) { setError((reason as Error).message); setSaving(false) }
   }
-  return <Modal title="Resume with more budget" icon={<PlayIcon />} onClose={saving ? undefined : onClose}>
+  return <Modal title={inputStopped ? 'Resume after an input limit' : 'Resume with more budget'} icon={<PlayIcon />} onClose={saving ? undefined : onClose}>
     <form onSubmit={(event) => { event.preventDefault(); void resume() }}>
-      <p className="modal-lede">The {kind === 'proof' ? 'proof' : 'job'} continues from its saved work with the extra allowance below. Nothing is added unless you resume here.{ceiling ? '' : ' It has no cumulative output limit, so only time' + (kind === 'proof' ? ' and attempts' : '') + ' can be added.'}</p>
+      <p className="modal-lede">{inputStopped
+        ? 'The next call needed more input than the job had left. Each call counts the conversation and sources sent to the model.'
+        : 'Continue this saved job with the extra allowance you choose below.'}</p>
+      {input?.limit != null && usage.serverInputLimit != null && <p className="muted small">
+        The server allows up to {count(usage.serverInputLimit)} input tokens for this job.
+        {!extraRoom && inputStopped && ' The server limit needs to be raised before this job can continue.'}
+      </p>}
       <div className="field-grid">
-        {ceiling && <NumberField label="Extra output tokens" value={tokens} onChange={setTokens} min={0} max={MAX_TOKENS} step={1000}
+        {input?.limit != null && <NumberField label="Extra input tokens" value={extraInput} onChange={setExtraInput}
+          min={0} max={extraRoom} hint={limit(input, count) + '.'} />}
+        {!inputStopped && ceiling && <NumberField label="Extra output tokens" value={tokens} onChange={setTokens} min={0} max={MAX_TOKENS}
           hint={limit(usage.tokens, count) + (kind === 'proof' ? `. One solve and review take up to ${count(tokenStep)}.` : '.')} />}
-        <NumberField label="Extra working time" suffix="min" value={minutes} onChange={setMinutes} min={0} max={MAX_MINUTES} step={5}
-          hint={limit(usage.seconds, duration) + '.'} />
+        {!inputStopped && usage.seconds.limit !== null && <NumberField label="Extra working time" suffix="min" value={minutes}
+          onChange={setMinutes} min={0} max={MAX_MINUTES} hint={limit(usage.seconds, duration) + '.'} />}
         {kind === 'proof' && <NumberField label="Extra attempts" value={rounds} onChange={setRounds} min={0} max={MAX_ROUNDS}
           hint={limit(usage.rounds, (value) => String(value)) + (usage.rounds && usage.rounds.limit !== null && usage.rounds.used >= usage.rounds.limit ? '. All attempts are used: add at least one.' : '.')} />}
       </div>
       <p className="muted small" role="status">{parts.length
         ? `Adds ${parts.join(', ')} to this ${kind === 'proof' ? 'proof' : 'job'}'s allowance. The addition is recorded in its saved state and report.`
-        : 'Choose at least one addition.'}</p>
+        : extraRoom || !inputStopped ? 'Choose at least one addition.' : ''}</p>
+      {canRemove && <p className="muted small">You can also remove this job’s cumulative input limit. Account and model limits still apply.</p>}
       <ErrorNote>{error}</ErrorNote>
       <div className="modal-actions">
         <button type="button" className="btn" disabled={saving} onClick={onClose}>Cancel</button>
+        {canRemove && <button type="button" className="btn" disabled={saving} onClick={() => void resume(true)}>Resume without input limit</button>}
         <button type="submit" className="btn btn-primary" disabled={!valid || saving}>{saving ? 'Resuming…' : 'Resume with this budget'}</button>
       </div>
     </form>

@@ -84,7 +84,7 @@ export function ResearchNew({ kind }: { kind: Kind }) {
   const [files, setFiles] = useState<string[]>([])
   const [rounds, setRounds] = useState(5)
   const [tokens, setTokens] = useState<number | null>(null)
-  const [minutes, setMinutes] = useState(30)
+  const [minutes, setMinutes] = useState<number | null>(null)
   const [inputTokens, setInputTokens] = useState<number | null>(null)
   const [requests, setRequests] = useState<number | null>(null)
   const [chars, setChars] = useState<number | null>(null)
@@ -95,25 +95,25 @@ export function ResearchNew({ kind }: { kind: Kind }) {
   const uploading = useDropTarget(!review ? 'Pinned as sources for the report' : manuscript ? 'Pinned as the manuscript' : 'Pinned as the source',
     (paths) => setFiles((items) => [...new Set([...items, ...paths])]))
 
-  const applyLimits = (kind: ReviewVariant) => {
+  const applyLimits = () => {
     if (!d) return
-    const limits = effortLimits(review ? 'research' : 'literature', d, review && FIXED_VARIANTS.includes(kind))
+    const limits = effortLimits(review ? 'research' : 'literature', d)
     setRounds(limits.rounds!)
     setTokens(limits.tokens)
-    setMinutes(limits.seconds / 60)
+    setMinutes(limits.seconds == null ? null : limits.seconds / 60)
     setInputTokens(limits.input_tokens!)
     setRequests(limits.requests ?? null)
     setChars(limits.chars ?? null)
   }
   useEffect(() => {
     if (!d) return
-    applyLimits(variant)
+    applyLimits()
     // Only when the launch defaults arrive: `variant` and `applyLimits` are left out on purpose (choosing a variant
     // applies its limits itself, and applyLimits is new at every render).
   }, [d])
   const chooseVariant = (next: ReviewVariant) => {
     setVariant(next)
-    applyLimits(next)
+    applyLimits()
     setError('')
     try { window.localStorage.setItem(VARIANT_KEY, next) } catch { /* a convenience only */ }
   }
@@ -139,7 +139,7 @@ export function ResearchNew({ kind }: { kind: Kind }) {
     try {
       const result = await api.startResearch({
         model: selectedModel?.id,
-        kind, goal: request, source_files: files, rounds, tokens, seconds: minutes * 60,
+        kind, goal: request, source_files: files, rounds, tokens, seconds: minutes === null ? undefined : minutes * 60,
         input_tokens: inputTokens, requests, chars, queue: true,
         ...(review ? { variant, target: files.length ? target.trim() : '' } : {}),
       })
@@ -216,14 +216,14 @@ export function ResearchNew({ kind }: { kind: Kind }) {
           <div>
             {d && !review && <div className="effort">
               <span className="field-label">High effort</span>
-              <p className="field-hint effort-summary">{describeLimits('literature', { seconds: minutes * 60, requests, tokens })}.</p>
+              <p className="field-hint effort-summary">{describeLimits('literature', { seconds: minutes === null ? undefined : minutes * 60, requests, tokens })}.</p>
             </div>}
             {manuscript && <p className="field-hint">{variant === 'typos' ? 'A typo check' : 'A review'} has a fixed checking depth.</p>}
             <Collapse summary="Advanced limits">
               <div className="field-grid">
                 {pasted && <NumberField label="Tries (sets passes and depth)" value={rounds} onChange={setRounds} min={1} />}
                 <OptionalNumberField label="Total output token limit" value={tokens} onChange={setTokens} hint="Optional. Leave blank for no cumulative limit." />
-                <NumberField label="Time" value={minutes} onChange={setMinutes} min={0.001} step={0.001} suffix="min" />
+                <OptionalNumberField label="Working time (minutes)" value={minutes} onChange={setMinutes} min={0.001} step={0.001} />
                 <OptionalNumberField label="Total input token limit" value={inputTokens} onChange={setInputTokens} step={10000} hint="Optional. Repeated input counts again; this is not the context size." />
                 {paperReview && <OptionalNumberField label="Evidence characters" value={chars} onChange={setChars} step={1000} hint="Returned by literature tools" />}
                 {(!review || paperReview) && <OptionalNumberField label="Web requests" value={requests} onChange={setRequests} min={0} step={1} hint="External retrievals" />}

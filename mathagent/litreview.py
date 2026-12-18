@@ -30,7 +30,7 @@ from .call_policy import allocate_call, CallContextError, prefer_different_upstr
 from .jsonutil import complete_fields, loads, loads_single
 from .ledger import _atomic_write, _bytes
 from .literature import ARXIV_ID, UNLIMITED_SOURCE, LiteratureError, _fold, _crossref_title
-from .model_limits import is_ds4, substantive_output, workflow_budget, HOSTED_DS4
+from .model_limits import is_ds4, substantive_output, UNLIMITED_SECONDS, HOSTED_DS4
 from .deepinfra import (DeepInfraGenerationError, DeepInfraRateLimit, DeepInfraSilentStart, generation_window,
                         refusal_notices, rejected_before_inference)
 from .assistant_budget import AssistantBudget
@@ -760,7 +760,7 @@ class ReviewRunner(SurveyRunner):
         if budgets.get('max_chars') is None:
             budgets['max_chars'] = getattr(self.literature, 'max_chars', UNLIMITED_SOURCE)
         if budgets.get('max_seconds') is None:
-            budgets['max_seconds'] = workflow_budget('high')['seconds'] if is_ds4(self.agent) else breadth(rounds)['seconds']
+            budgets['max_seconds'] = UNLIMITED_SECONDS
         # A delegated worker also shares the enclosing Assistant's deadline.
         deadline = getattr(self.agent.client, 'deadline', None)
         if isinstance(deadline, (int, float)) and not isinstance(deadline, bool):
@@ -793,7 +793,8 @@ class ReviewRunner(SurveyRunner):
                 return state.get('id')
         return None
 
-    def resume(self, job_id, *, additional_seconds=0, additional_tokens=0, caller_output_cap=None):
+    def resume(self, job_id, *, additional_seconds=0, additional_tokens=0, additional_input_tokens=0,
+               remove_input_limit=False, caller_output_cap=None):
         saved = _read_state(_job_directory(self.agent.workspace.root, job_id, self.FOLDER), job_id)
         if saved.get('pipeline') == LEGACY_PIPELINE:
             raise ValueError('This reading list was made by an earlier version of Square Harness. It stays readable, '
@@ -802,6 +803,7 @@ class ReviewRunner(SurveyRunner):
             raise ValueError('This survey needs a compatible version of Square Harness to resume.')
         self._companion = saved.get('companion', saved.get('settings', {}).get('max_rounds') == 1)
         return super().resume(job_id, additional_seconds=additional_seconds, additional_tokens=additional_tokens,
+                              additional_input_tokens=additional_input_tokens, remove_input_limit=remove_input_limit,
                               caller_output_cap=caller_output_cap)
 
     def _skill_folder(self, kind):
@@ -1050,7 +1052,7 @@ class ReviewRunner(SurveyRunner):
             self._check_time()
             cap = int(min(cap, self._tokens_left()))
             if cap < 256:
-                raise ResearchBudget('Generated-token budget exhausted')
+                raise ResearchBudget('Generated-token budget exhausted', resource='tokens')
             # Routine evidence handling can use the model's lightest mode. Substantive judgments,
             # disputed material and recovery use the selected effort. The transport handles
             # providers whose lowest supported level still includes reasoning.
@@ -1086,13 +1088,14 @@ class ReviewRunner(SurveyRunner):
                 self._cancel()
                 remaining = self._seconds_for_phase(self.state['phase'])
                 if remaining <= 0 or not any(c['status'] == 'running' for c in self.state['calls']):
-                    raise ResearchBudget('Input-token budget exhausted or phase deadline reached')
+                    raise ResearchBudget('Input-token budget exhausted or phase deadline reached',
+                                         resource='seconds' if remaining <= 0 else 'input_tokens')
                 self._budget_changed.wait(timeout=min(.5, remaining))
             if self._provider_pause:
                 raise self._provider_pause
             cap = int(min(cap, self._tokens_left()))
             if cap < allocation['minimum_output_tokens']:
-                raise ResearchBudget('Generated-token budget exhausted')
+                raise ResearchBudget('Generated-token budget exhausted', resource='tokens')
             allocation['output_tokens'] = payload['options']['num_predict'] = cap
             if callable(getattr(self.agent.client, 'wire_output_cap', None)):
                 # Some models add mandatory reasoning even on a routine call. The wire

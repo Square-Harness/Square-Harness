@@ -1020,6 +1020,13 @@ class ModeOrchestrator(Orchestrator):
                 if decision.get('assignment_recovery'):
                     instruction += (' Some proposed assignments could not be validated. Read the original request '
                                     'and use the available ordinary tools for its remaining objectives.')
+                # A sole stopped assignment is ready for an explanation. No replacement search,
+                # even via a different skill. Keep unrelated branches and scheduled starts available.
+                if (len(self.state['children']) == 1 and len(decision.get('tasks') or ()) == 1
+                        and decision['tasks'][0]['mode'] in self._budget_stopped_modes()
+                        and not any(decision.get(k) for k in ('later', 'question', 'assignment_recovery', 'chat_recap'))
+                        and not self.state.get('due') and not self._delivery_pending()):
+                    return super()._payload([], instruction=instruction)
                 attempts, waiting, unsure = routed_attempts(self.state)
                 can_start = bool(tools) and not self.state.get('force_final')
                 # Work of this request still running in the background: what needs its result starts after it (5.5).
@@ -1531,7 +1538,8 @@ class ModeOrchestrator(Orchestrator):
                               'function': {'name': 'delegate', 'arguments': self._task_action(task, route)}})
             if not batch:
                 return
-            self._prepare_calls({'role': 'assistant', 'content': '', 'tool_calls': batch}, manuscripts=manuscripts)
+            self._prepare_calls({'role': 'assistant', 'content': '', 'tool_calls': batch},
+                                manuscripts=manuscripts, routed=True)
             super()._complete_pending()
 
     def _start_ready_calculation(self):

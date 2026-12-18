@@ -350,7 +350,7 @@ Fallbacks:
 Check:
 
 ```bash
-.venv/bin/square-harness --version        # prints: Square Harness 1.3.0
+.venv/bin/square-harness --version        # prints: Square Harness 1.3.1
 ```
 
 If this fails with `ModuleNotFoundError: mathagent`, run the harness as
@@ -521,14 +521,13 @@ jobs or grants them new allowances on resume.
 
 DS4 uses 384,000 output tokens as the ceiling for substantive calls across its
 modes. All new jobs use High effort. Proof defaults to five solver passes,
-and operators can set `--proof-rounds` explicitly. The total output allowance
-includes one possible review-format retry per pass. See the budget table in
-[guide.md](guide.md). The common per-call time guard defaults to three hours;
-use `--proof-call-seconds SECONDS` for an explicit value in either the DS4
-launcher or a manual launch.
-The workflow time allowance is derived from the permitted calls instead of the
-old short effort-specific deadline. Explicit token and time flags remain hard
-limits; they may stop a job before its maximum pass count. The scoped API key's
+and operators can set `--proof-rounds` explicitly. The per-call guard defaults
+to three hours, configurable with `--proof-call-seconds`. For new work, the
+default cumulative input, output and working time are unrestricted. To set
+limits explicitly use `--assistant-input-tokens`, `--assistant-tokens` and
+`--assistant-seconds` for the whole turn, `--research-input-tokens`,
+`--research-tokens` and `--research-seconds` for research jobs, or
+`--proof-tokens` and `--proof-seconds` for Proof. The scoped API key's
 spending allowance is independent of workflow settings. Proof workers can search scholarly sources online directly and during delegated reference checks. Automatic Proof calculations use the same
 optional numerical sandbox as Explore. Both roles can still work by hand when
 the sandbox is unavailable.

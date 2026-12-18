@@ -30,7 +30,8 @@ from . import review_policy as P
 from .agent import AgentError
 from .backends import TokenBudgetError
 from .ledger import _atomic_write, _bytes, _read
-from .research import ResearchBudget, ResearchRunner, _estimate, _working_reference_prompt, _reference_snapshot, remaining_limit, usable_completion, _job_directory, _read_state
+from .research import (ResearchBudget, ResearchRunner, _estimate, _working_reference_prompt, _reference_snapshot,
+                       remaining_limit, usable_completion, _job_directory, _read_state, check_input_change, MAX_ADD_TOKENS)
 from .call_policy import allocate_call, CallContextError, prefer_different_upstream, retry_repeated_prompt, wire_output_cap
 from .proof import count_input
 from .worker_errors import WorkerInputError
@@ -323,7 +324,8 @@ class ReviewBase(ResearchRunner):
         self._writeup_source = None
         self._phase_limit = None
 
-    def resume(self, job_id, *, additional_seconds=0, additional_tokens=0):
+    def resume(self, job_id, *, additional_seconds=0, additional_tokens=0, additional_input_tokens=0,
+               remove_input_limit=False):
         self.directory = _job_directory(self.agent.workspace.root, job_id, self.FOLDER)
         self.state = _read_state(self.directory, job_id)
         self._restore_literature()
@@ -333,8 +335,9 @@ class ReviewBase(ResearchRunner):
             raise ProviderChanged('Resume with the original --host; saved source data is not implicitly sent elsewhere')
         if self.state['settings'].get('backend', 'ollama') != getattr(self.agent.client, 'backend', 'ollama'):
             raise ProviderChanged('Resume with the original --backend')
-        if isinstance(additional_seconds, bool) or not isinstance(additional_seconds, (int, float)) or not math.isfinite(additional_seconds) or not 0 <= additional_seconds <= 86400:
-            raise ValueError('Additional working time must be between 0 and 86400 seconds')
+        if isinstance(additional_seconds, bool) or not isinstance(additional_seconds, (int, float)) or not math.isfinite(additional_seconds) or not 0 <= additional_seconds <= MAX_ADD_TOKENS:
+            raise ValueError('Additional working time must be a nonnegative, finite JSON-safe number')
+        check_input_change(self.state, additional_input_tokens, remove_input_limit)
         if self.state['status'] in ('partial', 'budget_exhausted'):
             if (self.state.get('review_reference') or {}).get('followup'):
                 phase = 'followup'
@@ -345,7 +348,8 @@ class ReviewBase(ResearchRunner):
                 phase = 'verify'
             self.state.update(status='paused', phase=phase, active_checkpoint_wall=None)
             self._save()
-        return super().resume(job_id, additional_seconds=additional_seconds, additional_tokens=additional_tokens)
+        return super().resume(job_id, additional_seconds=additional_seconds, additional_tokens=additional_tokens,
+                              additional_input_tokens=additional_input_tokens, remove_input_limit=remove_input_limit)
 
     def _check_time(self):
         super()._check_time()
@@ -660,11 +664,11 @@ class ReviewBase(ResearchRunner):
             # Audit jobs have different output limits. Wait for actual reservations to settle under
             # the same lock that makes them. A lone call can still use the remaining allowance.
             while self.state['phase'] == 'audit' and self._in_flight and self._cap(cap) > self._tokens_left(reserve):
-                self._mutex.wait(timeout=settings['max_seconds'] - self._elapsed())
+                self._mutex.wait(timeout=min(threading.TIMEOUT_MAX, settings['max_seconds'] - self._elapsed()))
                 self._check_time()
             cap = int(min(self._cap(cap), self._tokens_left(reserve)))
             if cap < 128:
-                raise ResearchBudget('Generated-token budget exhausted')
+                raise ResearchBudget('Generated-token budget exhausted', resource='tokens')
             payload = {'model': self.agent.model, 'stream': True, 'think': think,
                        'options': {'num_ctx': self.agent.ctx, 'num_predict': cap, 'temperature': self.agent.temperature}}
             prefer_different_upstream(payload, repeated_provider)
@@ -687,7 +691,7 @@ class ReviewBase(ResearchRunner):
             estimated, counting_method = allocation['input_tokens'], allocation['method']
             self._admit_call(role, cap, estimated)
             if estimated > self._input_left():
-                raise ResearchBudget('Input-token budget exhausted')
+                raise ResearchBudget('Input-token budget exhausted', resource='input_tokens')
             saved = dict(payload, messages=[system, {'role': 'user', 'content': body}]) if notes else payload
             request = self._artifact(role + '-request', json.dumps(saved, ensure_ascii=False, indent=2))
             stream_name = self._artifact(role + '-stream', '')
@@ -2315,7 +2319,8 @@ class PaperReviewRunner(ReviewBase):
 
     # -- saved jobs ----------------------------------------------------------------------------
 
-    def resume(self, job_id, *, additional_seconds=0, additional_tokens=0):
+    def resume(self, job_id, *, additional_seconds=0, additional_tokens=0, additional_input_tokens=0,
+               remove_input_limit=False):
         self.directory = _job_directory(self.agent.workspace.root, job_id, self.FOLDER)
         state = _read_state(self.directory, job_id)
         if state.get('pipeline') in LEGACY_PIPELINES and state.get('status') not in self.TERMINAL:
@@ -2327,7 +2332,8 @@ class PaperReviewRunner(ReviewBase):
                 state['phase'] = 'audit'
             self.state = state
             self._save()
-        return super().resume(job_id, additional_seconds=additional_seconds, additional_tokens=additional_tokens)
+        return super().resume(job_id, additional_seconds=additional_seconds, additional_tokens=additional_tokens,
+                              additional_input_tokens=additional_input_tokens, remove_input_limit=remove_input_limit)
 
     def _resume_phase(self):
         return 'followup' if self._followup_mode() else 'audit'

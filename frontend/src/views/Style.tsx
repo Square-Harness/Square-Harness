@@ -3,7 +3,7 @@
 
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { api, type DomainStyle, type ResearchDetail, type StyleChoice, type StyleDescription, type StyleEdit, type StyleProfile } from '../api'
-import { Collapse, ErrorNote, FilePicker, Modal, NumberField, OptionalNumberField, UsageMeters, WorkProgressNote, useLoad } from '../components/common'
+import { Collapse, ErrorNote, FilePicker, Modal, OptionalNumberField, UsageMeters, WorkProgressNote, useLoad } from '../components/common'
 import { AverageSpeed, useLiveSeconds } from '../components/AgentGroup'
 import { SkillTab, viewOf, type SkillViews, type ViewId } from '../components/SkillTab'
 import { effortLimits } from '../effort'
@@ -56,7 +56,7 @@ export function StyleNew() {
   const [typedName, setTypedName] = useState<string | null>(null)
   const [goal, setGoal] = useState('')
   const [tokens, setTokens] = useState<number | null>(null)
-  const [minutes, setMinutes] = useState(30)
+  const [minutes, setMinutes] = useState<number | null>(null)
   const [inputTokens, setInputTokens] = useState<number | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -67,7 +67,7 @@ export function StyleNew() {
     if (!d) return
     const limits = effortLimits('style', d)
     setTokens(limits.tokens)
-    setMinutes(Math.max(1, Math.round(limits.seconds / 60)))
+    setMinutes(limits.seconds == null ? null : limits.seconds / 60)
     setInputTokens(limits.input_tokens!)
   }, [d])
   const uploading = useDropTarget('Use PDFs, TeX sources or screenshots as style examples', (paths) => {
@@ -90,7 +90,7 @@ export function StyleNew() {
     setQueuedNote('')
     try {
       const result = await api.startStyle({ model: selectedModel?.id, name, goal: goal.trim(), source_files: selected, template_files: templateFiles,
-        tokens, seconds: minutes * 60, input_tokens: inputTokens, queue: true })
+        tokens, seconds: minutes === null ? undefined : minutes * 60, input_tokens: inputTokens, queue: true })
       if (result.task.state === 'queued') {
         setQueuedNote(queuedMessage(result.task.title))
         setSelected([])
@@ -189,7 +189,7 @@ export function StyleNew() {
               <div className="field">
                 <span className="field-label">Limits</span>
                 <div className="field-grid">
-                  <NumberField label="Time" value={minutes} onChange={setMinutes} min={1} suffix="min" />
+                  <OptionalNumberField label="Working time (minutes)" value={minutes} onChange={setMinutes} min={0.001} step={0.001} />
                   <OptionalNumberField label="Total output token limit" value={tokens} onChange={setTokens} hint="Optional. Leave blank for no cumulative limit." />
                   <OptionalNumberField label="Total input token limit" value={inputTokens} onChange={setInputTokens} step={10000} hint="Each article is read once, then each field is merged and the macros are described." />
                 </div>

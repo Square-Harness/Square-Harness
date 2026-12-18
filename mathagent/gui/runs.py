@@ -1458,7 +1458,9 @@ class RunExecutor:
             if skill in RESEARCH_MODES and job:
                 return self.hub.resume_research(job, queue=True, on_update=on_update,
                                                 additional_seconds=additions.get('seconds', 0),
-                                                additional_tokens=additions.get('tokens', 0))
+                                                additional_tokens=additions.get('tokens', 0),
+                                                additional_input_tokens=additions.get('input_tokens', 0),
+                                                remove_input_limit=additions.get('remove_input_limit', False))
             return self._restart(chat_id, record)
         except Exception as exc:  # noqa: BLE001 - the run cannot resume: it fails with the reason, the others go on
             message = str(exc) or type(exc).__name__

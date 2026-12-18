@@ -25,14 +25,14 @@ from .litreview import ReviewRunner, review_outcome
 from .mode_calls import USER_MODES, routed_python_task
 from .prompts import MODES
 from .router import CODE_CHECKS
-from .model_limits import input_limit as model_input_limit, output_limit, is_ds4, HOSTED_DS4, ProviderChanged
+from .model_limits import input_limit as model_input_limit, output_limit, is_ds4, ProviderChanged, UNLIMITED_SECONDS, workflow_budget
 from .numerics import SandboxUnavailable
 from .numerics.executor import PROTOCOL_BYTES
 from .orchestrator import (CUT_MARK, FINAL_PREDICT, PROOF_OUTCOMES, TALK_WRITE,
                            calculation_context, check_calculation_inputs, talk_step)
 from .proof import ProofRunner
 from .proof_support import complete_proof_evidence
-from .refcheck import EFFORTS as REFCHECK_EFFORTS, CheckRunner, nested_checker
+from .refcheck import CheckRunner, nested_checker
 from .research import _read_state, _job_directory
 from .review import ReviewBase, runner_class as review_runner, runner_for_state
 from .source_tasks import exclude_urls, explore_sources, named_explore_sources, paper_candidates, pin_supplied_paper, restrict, stricter
@@ -57,13 +57,13 @@ def worker_limits(mode, level_name, args):
     from .gui import effort
     level = effort.level(mode, level_name, args)
     limits = effort.limits(mode, level_name, args)
+    if mode != 'prove':
+        limits.update(workflow_budget(args))
     values = dict(tokens=level['tokens'], input_tokens=level['input'], seconds=level['minutes'] * 60,
                   requests=level['requests'], tries=level['tries'])
     for key in values:
         if limits.get(key) is not None:
             values[key] = min(values[key], limits[key])
-    if mode == 'check' and getattr(args, 'api_profile', None) not in HOSTED_DS4:
-        values['seconds'] = min(values['seconds'], REFCHECK_EFFORTS['high']['seconds'])
     return values
 
 
@@ -114,7 +114,7 @@ def _save_answer(root, chat_id, child, result, agent, ident):
                   experiments=list(dict.fromkeys(experiments)), checks=tools['checks'], trail=tools['trail'],
                   launch_project=(child['context'].get('project_snapshot') or {}).get('id'),
                   result_fields={k: result[k] for k in ('source_excerpt', 'source_coverage', 'shown_files', 'recorded_measurements',
-                                                        'experiments', 'web_sources', 'web_sources_only')
+                                                        'experiments', 'web_sources', 'web_sources_only', 'stop_reason')
                                  if k in result})
     data = _bytes(json.dumps(record, ensure_ascii=False, allow_nan=False))
     _atomic_write(_answer_path(root, chat_id, ident, create=True), data)
@@ -248,7 +248,8 @@ def worker_error(exc, mode):
                 'scope': 'transport', 'details': {'mode': mode}}
     if isinstance(exc, ValueError):
         return WorkerInputError(str(exc), details={'mode': mode}).as_dict()
-    if isinstance(exc, (AssistantBudget, TokenBudgetError, TesterAllowanceInsufficient)):
+    if (isinstance(exc, (AssistantBudget, TokenBudgetError, TesterAllowanceInsufficient))
+            or isinstance(exc, CallContextError) and exc.details.get('budget_resource')):
         return {'code': 'worker_budget_exhausted', 'message': str(exc), 'retryable': False,
                 'scope': 'budget', 'details': {'mode': mode}}
     if isinstance(exc, DeepInfraGenerationError):
@@ -560,12 +561,6 @@ def run_worker(host, parent, budget, action, child, save):
                 cap = getattr(host.args, 'proof_tokens' if candidate['action']['mode'] == 'prove' else 'research_tokens', None)
                 if cap is not None:
                     allocation = cap if allocation is None else min(allocation, cap)
-                if getattr(host.args, 'api_profile', None) in HOSTED_DS4:
-                    preset = effort.limits(candidate['action']['mode'], candidate['action']['effort'], host.args,
-                                           saved=saved_effort)
-                    preset_cap = preset.get('tokens', level['tokens'])
-                    if preset_cap is not None:
-                        allocation = preset_cap if allocation is None else min(allocation, preset_cap)
                 candidate['allocation'] = allocation
                 candidate.setdefault('usage', {'tokens': 0, 'input_tokens': 0})
             save()
@@ -597,7 +592,7 @@ def run_worker(host, parent, budget, action, child, save):
             answer_sha = hashlib.sha256(saved['answer'].encode()).hexdigest()
             if saved.get('answer_sha256', answer_sha) != answer_sha:
                 raise ValueError('Saved answer digest mismatch')
-            incomplete = saved['status'] == 'incomplete'
+            incomplete = saved['status'] in ('incomplete', 'budget_exhausted')
             outcome = (saved.get('warnings') or ['The worker answer is incomplete.'])[-1] if incomplete else 'Worker answer restored.'
             host.update_card(child, status='failed' if incomplete else 'done', outcome=outcome,
                              native_status=saved['status'], error=outcome if incomplete else None,
@@ -797,20 +792,22 @@ def run_worker(host, parent, budget, action, child, save):
             agent.think = False
     review_companion = mode == 'literature' and child.get('companion') == 'review'
     level = effort.level(kind, action['effort'], host.args, saved=saved_effort)
+    seconds_key = 'proof_seconds' if mode == 'prove' else 'research_seconds'
+    worker_seconds = getattr(host.args, seconds_key, None) or UNLIMITED_SECONDS
     if mode in ('prove', 'literature') and child.get('job_id'):
         saved = (ProofStore.load(root, child['job_id']).state if mode == 'prove'
                  else _read_state(_job_directory(root, child['job_id']), child['job_id']))
-        # New selectable profiles must not shorten a paused worker's saved
-        # time allowance (including the retired seven/ten-pass profiles).
-        level['minutes'] = max(0, saved['settings']['max_seconds'] - saved['seconds_used']) / 60
+        worker_seconds = max(0, saved['settings']['max_seconds'] - saved['seconds_used'])
     if kind == 'explore' and agent.client.backend == 'openai' and getattr(agent.client, 'profile', 'default') == 'default':
         agent.client.thinking_budget_policy.setdefault('ordinary', 0.6)
-    reserve = min(300, 0.1 * budget.pool.state['max_seconds'])
-    worker_seconds = (REFCHECK_EFFORTS.get(action['effort'], REFCHECK_EFFORTS['high'])['seconds']
-                      if mode == 'check' and not is_ds4(agent) else level['minutes'] * 60)
     limits = child.get('investigation_limits') or {}
-    seconds = (min(worker_seconds, budget.remaining_seconds, limits['seconds'] - child['usage'].get('seconds', 0)) if limits
-               else max(0.1, min(worker_seconds, budget.remaining_seconds - reserve)))
+    if limits:
+        seconds = min(worker_seconds, budget.remaining_seconds, limits['seconds'] - child['usage'].get('seconds', 0))
+    elif budget.pool.state['max_seconds'] == UNLIMITED_SECONDS:
+        seconds = worker_seconds
+    else:
+        reserve = min(300, 0.1 * budget.pool.state['max_seconds'])
+        seconds = min(worker_seconds, max(.1, budget.remaining_seconds - reserve))
     if seconds <= 0:
         raise AssistantBudget('No time remains for this worker')
     literature_mode = getattr(host.args, 'explore_literature', None)
@@ -854,13 +851,11 @@ def run_worker(host, parent, budget, action, child, save):
     configured_input = getattr(host.args, 'research_input_tokens', None)
     if configured_input is not None:
         input_limit = configured_input if input_limit is None else min(input_limit, configured_input)
-    if getattr(host.args, 'api_profile', None) in HOSTED_DS4:
-        input_limit = level['input'] if input_limit is None else min(input_limit, level['input'])
     if limits:
         input_limit = min(input_limit, limits['input_tokens']) if input_limit is not None else limits['input_tokens']
-    worker_input = input_limit if mode == 'web_research' else limits.get('input_tokens')
-    agent.client = budget.fork(agent.client, allowance=allocation, usage=child['usage'], max_seconds=seconds,
-                               slots=slots, input_allowance=worker_input)
+    worker_input = input_limit if kind in ANSWER_MODES else limits.get('input_tokens')
+    agent.client = budget.fork(agent.client, allowance=allocation, usage=child['usage'],
+                               max_seconds=None if seconds == UNLIMITED_SECONDS else seconds, slots=slots, input_allowance=worker_input)
     runner = None
 
     def clear_progress():
@@ -913,11 +908,10 @@ def run_worker(host, parent, budget, action, child, save):
             host.activity(mode, child.get('job_id'), item)
 
     if kind == 'explore' and online:
-        # As in an Explore chat: check_reference, charged to this worker's share and
-        # given at most the time of a reference check at the worker's own effort.
+        # Share the worker's configured allowance with nested reference checks.
         agent.workspace.checker = nested_checker(
             agent, emit, share_source_budget=bool(limits or experiment), request=action['request'], explore_request=context['query'],
-            max_seconds=seconds if is_ds4(agent) else min(seconds, REFCHECK_EFFORTS['high']['seconds']))
+            max_seconds=seconds)
     try:
         if sandbox_error:
             raise ValueError(sandbox_error)
@@ -1051,7 +1045,7 @@ def run_worker(host, parent, budget, action, child, save):
                                     previous_sources=child['context'].get('previous_public_sources'),
                                     leads=child['context'].get('web_leads'))
             result['job_id'] = answer_id
-            outcome = 'Web research finished.' if result['status'] == 'complete' else 'Web research has gaps.'
+            outcome = result.get('stop_reason') or ('Web research finished.' if result['status'] == 'complete' else 'Web research has gaps.')
         elif kind in ('literature', 'writeup', 'summarize') or kind in REVIEW_MODES:
             # Literature writes a review from verified records; the exact conversation sets its scope.
             # Independent review calls use the same bounded global inference pool.
@@ -1169,6 +1163,8 @@ def run_worker(host, parent, budget, action, child, save):
             coverage = result.get('coverage')
             result = {'status': result['status'], 'answer': answer, 'job_id': result['id'],
                       'artifact': str(Path(result['report_path']).relative_to(root))}
+            if result['status'] in ('budget_exhausted', 'budget_violation') and runner.state.get('stop_reason'):
+                outcome = result['stop_reason'] = runner.state['stop_reason']
             if coverage:
                 # What a quick review did and did not check: one proof is never a verdict on the document.
                 result['coverage'] = coverage['summary']

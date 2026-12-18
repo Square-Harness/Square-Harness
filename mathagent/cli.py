@@ -20,7 +20,7 @@ from .call_policy import MIN_PROOF_REVIEW_TOKENS
 from .api_profiles import API_PROFILES, create_profile_client, profile_class, resolve_api_profile
 from .format_request import markdown_conversion_request
 from .explore_samples import MAX_EXPLORE_SAMPLES
-from .model_limits import DEFAULT_TEMPERATURE, MODEL_OUTPUT_TOKENS, apply_defaults, hosted_profile
+from .model_limits import DEFAULT_TEMPERATURE, MODEL_OUTPUT_TOKENS, apply_defaults, hosted_profile, UNLIMITED_SECONDS
 from .prompts import FRESH_REVIEW, MODES, SANDBOX_MODES
 from .numerics import IMAGE, PythonSandbox, SandboxUnavailable
 from . import skill_catalog
@@ -193,14 +193,13 @@ def parser():
                    help='Simultaneous Assistant workers (1–5 for DS4, 1–4 for other OpenAI-compatible servers; other backends use 1)')
     p.add_argument('--assistant-tokens', type=int, help='Optional hard shared generated-token ceiling (default: no cumulative ceiling)')
     p.add_argument('--assistant-input-tokens', type=int, help='Optional hard shared input-token ceiling (default: no cumulative ceiling)')
-    p.add_argument('--assistant-seconds', type=float, help='Hard shared active-time ceiling (default: adaptive to worker effort and model profile)')
+    p.add_argument('--assistant-seconds', type=float, help='Hard shared active-time ceiling (default: no cumulative ceiling)')
     p.add_argument('--proof-rounds', type=int, default=5, help='Maximum proof attempts, including the initial solve and revisions')
     p.add_argument('--proof-tokens', type=int, help='Optional cumulative generated-token ceiling, including thinking and verification '
-                   '(default: no cumulative ceiling; hosted DS4 profiles: proof-rounds x (solve + 2 x verify) tokens)')
-    p.add_argument('--proof-seconds', type=float, default=1800, help='Time budget in seconds per new proof '
-                   '(default: 1800; hosted DS4 profiles: 3 x proof-rounds x --proof-call-seconds)')
+                   '(default: no cumulative ceiling)')
+    p.add_argument('--proof-seconds', type=float, default=UNLIMITED_SECONDS, help='Optional total working time per proof')
     p.add_argument('--proof-call-seconds', type=float, default=10800,
-                   help='DS4 per-call working-time allowance; new Proof totals allow three calls per solver pass (default: 10800)')
+                   help='DS4 per-call timeout in seconds (default: 10800)')
     p.add_argument('--proof-solve-tokens', type=int, default=32768,
                    help=f'Output ceiling for each full solve or revision, including thinking (default: 32768; hosted DS4 profiles: {MODEL_OUTPUT_TOKENS})')
     p.add_argument('--proof-verify-tokens', type=int, default=16384,
@@ -219,12 +218,14 @@ def parser():
     p.add_argument('--template-file', action='append', default=[], metavar='PATH',
                    help='Write-up template (.sty, .cls, .tex or .bib) whose macros and style must be used; repeatable')
     p.add_argument('--research-rounds', type=int, default=5, help='Maximum report rounds (default: 5, High).')
-    p.add_argument('--research-tokens', type=int, help='Cumulative generated-token ceiling per report (default: effort-based for DS4, unlimited for local profiles)')
+    p.add_argument('--research-tokens', type=int, help='Cumulative generated-token ceiling per report (default: no cumulative ceiling)')
     p.add_argument('--research-input-tokens', type=int, help='Optional cumulative input-token ceiling per report (default: no cumulative ceiling)')
     p.add_argument('--resume-add-seconds', type=float, default=0, help='Explicit additional working seconds for /resume and /research-resume, recorded in the job')
+    p.add_argument('--resume-add-input-tokens', type=int, default=0,
+                   help='Additional input tokens for a saved research job on /research-resume')
     p.add_argument('--resume-add-tokens', type=int, default=0, help='Explicit additional output tokens for /resume and /research-resume, recorded in the job')
     p.add_argument('--resume-add-rounds', type=int, default=0, help='Explicit additional proof attempts for /resume, recorded in the job')
-    p.add_argument('--research-seconds', type=float, default=1800, help='Total time budget per new report')
+    p.add_argument('--research-seconds', type=float, default=UNLIMITED_SECONDS, help='Optional total working time per report')
     p.add_argument('--research-requests', type=int, default=None, help='Maximum external HTTP requests per new report (default: no cumulative source-request limit)')
     p.add_argument('--research-chars', type=int, default=UNLIMITED_SOURCE, help='Maximum response characters for model-invoked literature tools (survey synthesis uses the input-token budget)')
     p.add_argument('--output', metavar='PATH', help='Export the research/referee Markdown report inside the workspace')
@@ -324,6 +325,8 @@ def main():
         p.error('Use ctx >= 2048, 128 <= predict < ctx - 1024, and a positive explicit --max-rounds')
     if args.specialist_output_tokens is not None and args.specialist_output_tokens < 128:
         p.error('Use specialist-output-tokens >= 128')
+    if not 0 <= args.resume_add_input_tokens <= (1 << 53) - 1:
+        p.error('Use a nonnegative JSON-safe integer for resume-add-input-tokens')
     if not 0 <= args.resume_add_tokens <= (1 << 53) - 1 or not 0 <= args.resume_add_rounds <= (1 << 53) - 1:
         p.error('Use nonnegative JSON-safe integers for resume-add-tokens and resume-add-rounds')
     if (not 1 <= args.proof_rounds <= (1 << 53) - 1 or args.proof_tokens is not None and args.proof_tokens < 512
@@ -703,7 +706,8 @@ def main():
                     else:
                         runner = (WriteupRunner if writeup else ResearchRunner)(agent, ui.emit)
                     extra = {k: v for k, v in (('additional_seconds', args.resume_add_seconds),
-                                               ('additional_tokens', args.resume_add_tokens)) if v}
+                                               ('additional_tokens', args.resume_add_tokens),
+                                               ('additional_input_tokens', args.resume_add_input_tokens)) if v}
                     result = runner.resume(job_id, **extra)
                     research_running = False
                     model_checked = False

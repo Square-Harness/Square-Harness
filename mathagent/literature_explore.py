@@ -469,6 +469,9 @@ def review(author, files, goal, emit, state, checkpoint, *, requested, coverage_
             raise WorkerInputError('A selected source changed. Restore the original files to resume.',
                                    code='changed_source')
 
+    # Take the pre-resume snapshot once. Neither reader may inherit the other's live work.
+    previous = state.get('visible_sources') if sources is not None and not files and 'draft' not in state else None
+
     def read(agent, key):
         def save(page):
             verify(page)
@@ -498,7 +501,15 @@ def review(author, files, goal, emit, state, checkpoint, *, requested, coverage_
                 objective += 'Submit discoveries through record_discovery and finish with DONE.'
             else:
                 objective += 'Send consequential findings with send_finding. Return only unsent findings or NO_CHANGE.'
-        return _read(agent, files, objective, emit, state.get(key), save, requested, coverage_mode, locator)
+        if previous:
+            # Optional leads are fitted to the actual model and allowance without displacing the
+            # question or reducing answer room. Do not copy stale private reasoning or tool calls.
+            agent.optional_leads = sources.previous_reads(previous, 'author' if agent is author else 'researcher')
+        try:
+            return _read(agent, files, objective, emit, state.get(key), save, requested, coverage_mode, locator)
+        finally:
+            if previous:
+                agent.optional_leads = ''
 
     if not parallel:
         return read(author, 'source')

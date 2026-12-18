@@ -5,7 +5,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { api, type Template } from '../api'
 import { WorkspaceSwitch } from '../components/Shell'
 import { IMAGE_SUFFIXES } from '../components/ImageAttachments'
-import { Collapse, ErrorNote, FilePicker, NumberField, OptionalNumberField } from '../components/common'
+import { Collapse, ErrorNote, FilePicker, OptionalNumberField } from '../components/common'
 import { describeLimits, effortLimits } from '../effort'
 import { useDropTarget } from '../drop'
 import { go } from '../router'
@@ -27,7 +27,7 @@ export function WriteupNew() {
   const [remember, setRemember] = useState('')
   const [output, setOutput] = useState('')
   const [tokens, setTokens] = useState<number | null>(null)
-  const [minutes, setMinutes] = useState(30)
+  const [minutes, setMinutes] = useState<number | null>(null)
   const [inputTokens, setInputTokens] = useState<number | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -37,7 +37,7 @@ export function WriteupNew() {
     if (!d) return
     const limits = effortLimits('writeup', d)
     setTokens(limits.tokens)
-    setMinutes(Math.max(1, Math.round(limits.seconds / 60)))
+    setMinutes(limits.seconds == null ? null : limits.seconds / 60)
     setInputTokens(limits.input_tokens!)
   }, [d])
   useEffect(() => { api.templates().then((result) => setTemplates(result.templates), () => undefined) }, [])
@@ -61,7 +61,7 @@ export function WriteupNew() {
         goal: goal.trim() || 'Write up the pinned notes as a clean LaTeX document.',
         source_files: sources, notes, template_files: templateFiles, template: saved || undefined,
         save_template: remember.trim() || undefined, output: output.trim() || undefined,
-        tokens, seconds: minutes * 60, input_tokens: inputTokens, queue: true, ask_review: true,
+        tokens, seconds: minutes === null ? undefined : minutes * 60, input_tokens: inputTokens, queue: true, ask_review: true,
       })
       if (result.task.state === 'queued') {
         setQueuedNote(queuedMessage(result.task.title))
@@ -159,11 +159,11 @@ export function WriteupNew() {
               <span className="field-input"><input type="text" value={output} onChange={(event) => setOutput(event.target.value)} placeholder="notes-writeup.tex" /></span>
               <span className="field-hint">Created in this folder; an existing file is never replaced.</span>
             </label>
-            <p className="field-hint">{describeLimits('writeup', { seconds: minutes * 60, tokens })}.</p>
+            <p className="field-hint">{describeLimits('writeup', { seconds: minutes === null ? undefined : minutes * 60, tokens })}.</p>
             <Collapse summary="Advanced limits">
               <div className="field-grid">
                 <OptionalNumberField label="Total output token limit" value={tokens} onChange={setTokens} hint="Optional. Leave blank for no cumulative limit." />
-                <NumberField label="Time" value={minutes} onChange={setMinutes} min={1} suffix="min" />
+                <OptionalNumberField label="Working time (minutes)" value={minutes} onChange={setMinutes} min={0.001} step={0.001} />
                 <OptionalNumberField label="Total input token limit" value={inputTokens} onChange={setInputTokens} step={10000} hint="Optional. Repeated input counts again; this is not the context size." />
               </div>
             </Collapse>

@@ -62,19 +62,26 @@ export function ResearchView({ id, tab, embedded }: { id: string; tab: string | 
   if (!data) return <JobLoading error={error} />
   const issues = [...new Set([...data.citation_issues, ...data.review_context_issues, ...data.warnings])]
   const look = researchLook(data.status, data.running, data.kind)
-  const additionalSeconds = resumeAdditionalSeconds(data.budget.seconds)
+  const exhausted = data.status === 'budget_exhausted'
+  const additionalSeconds = exhausted ? 0 : resumeAdditionalSeconds(data.budget.seconds)
   const additionalMinutes = additionalSeconds / 60
   const extensionLabel = Number.isInteger(additionalMinutes) ? additionalMinutes : additionalMinutes.toFixed(1)
-  const standalone = (data.progress?.resumable ?? researchResumable(data.status)) || (data.status === 'budget_exhausted' && additionalSeconds > 0)
+  const standalone = data.progress?.resumable ?? researchResumable(data.status)
   // A job a conversation owns resumes with its conversation (Resume all), or continues once its run has ended.
   const resumable = control.resumable(standalone)
-  const extendable = !ours && !data.running && (standalone || data.status === 'budget_exhausted') && data.kind !== 'style'
+  const canExtend = [data.budget.tokens, data.budget.input_tokens, data.budget.seconds].some(b => b.limit != null)
+  const extendable = !ours && !data.running && canExtend && (standalone || exhausted) && data.kind !== 'style'
+  const extension = extendable && <ResumeMore kind="research" id={data.id} disabled={queued} run={data.run}
+    usage={{ ...data.budget, exhausted: data.budget_resource, serverInputLimit: data.server_input_limit }} />
   const kindName = data.variant ? VARIANT_NAMES[data.variant] : data.kind === 'referee' ? 'Review' : data.pipeline === REVIEW_PIPELINE ? 'Literature review' : data.pipeline ? 'Reading list' : 'Literature report'
-  const sentence = jobSentence(control, 'Working', resumable && look.variant === 'paused', look.label)
+  const reason = { input_tokens: 'Input limit reached', tokens: 'Output limit reached', seconds: 'Working time used up' }
+  const sentence = jobSentence(control, 'Working', resumable && look.variant === 'paused',
+    data.budget_resource ? reason[data.budget_resource] : look.label)
   const partialReview = !['complete', 'reviewed'].includes(data.status)
   const download = data.outputs?.review ? <a className="btn" href={api.reviewMarkdownUrl(data.id)} download>{partialReview ? 'Download partial review (.md)' : 'Download review (.md)'}</a>
     : data.outputs?.bib ? <a className="btn" href={api.researchBibDownloadUrl(data.id)} download>BibTeX (.bib)</a> : null
   const action = ours ? null
+    : exhausted && extension ? extension
     : resumable ? control.run ? <ResumeButton queued={queued} busy={busy} onResume={() => control.resume(() => api.resumeResearch(data.id, true))}
         what="work" label={control.resumeLabel} conversation={control.run.chat_title} />
       : <ResumeButton queued={queued} busy={busy} onResume={() => act(api.resumeResearch(data.id, true, additionalSeconds))}
@@ -95,7 +102,7 @@ export function ResearchView({ id, tab, embedded }: { id: string; tab: string | 
       {evidence > 0 && <section><h3 className="section-title">Evidence</h3>
         {data.pipeline === REVIEW_PIPELINE ? <ReviewEvidenceList key={data.id} data={data} /> : <EvidenceList evidence={data.evidence} />}</section>}
     </> } : null,
-    details: { content: <ResearchDetails data={data} kindName={kindName} queued={queued} extendable={extendable} onArtifact={setArtifact} /> },
+    details: { content: <ResearchDetails data={data} kindName={kindName} extension={exhausted ? false : extension} onArtifact={setArtifact} /> },
   }
   return (
     <JobFrame embedded={embedded}
@@ -172,7 +179,7 @@ function Workflow({ data }: { data: ResearchDetail }) {
 }
 
 /** Details: what it cost, how it ran, what was asked, and every file of the run. */
-function ResearchDetails({ data, kindName, queued, extendable, onArtifact }: { data: ResearchDetail; kindName: string; queued: boolean; extendable: boolean; onArtifact: (name: string) => void }) {
+function ResearchDetails({ data, kindName, extension, onArtifact }: { data: ResearchDetail; kindName: string; extension: ReactElement | false; onArtifact: (name: string) => void }) {
   const [files, setFiles] = useState(false)
   return <>
     <div className="sk-figures"><SkillStats job={data.id} mode={data.kind} bare /></div>
@@ -189,7 +196,7 @@ function ResearchDetails({ data, kindName, queued, extendable, onArtifact }: { d
     </dl>
     <Request goal={data.goal} label="The request" more="Show all of it" />
     <div className="sk-acts">
-      {extendable && <ResumeMore kind="research" id={data.id} disabled={queued} run={data.run} usage={{ tokens: data.budget.tokens, seconds: data.budget.seconds }} />}
+      {extension}
       {data.artifacts.length > 0 && <button type="button" className="btn" aria-expanded={files} onClick={() => setFiles(!files)}>All files of this run ({data.artifacts.length})</button>}
     </div>
     {files && <Files names={data.artifacts} onOpen={onArtifact} />}

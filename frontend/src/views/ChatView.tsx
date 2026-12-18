@@ -1246,7 +1246,7 @@ function uniqueBy<T>(items: T[], key: (item: T) => string | undefined) {
 
 // Planned tools may finish after later reads. Match within one batch only. Older saved
 // results lack IDs; a name alone is useful only when unique on both sides.
-function pairTools(calls: NonNullable<TranscriptItem['tool_calls']>, results: TranscriptItem[]) {
+function pairTools(calls: NonNullable<TranscriptItem['tool_calls']>, results: TranscriptItem[], update?: string) {
   const unused = new Set(results)
   const callIds = uniqueBy(calls, call => call.id)
   const resultIds = uniqueBy(results, item => item.tool_call_id)
@@ -1260,7 +1260,11 @@ function pairTools(calls: NonNullable<TranscriptItem['tool_calls']>, results: Tr
       const legacy = resultNames.get(name)
       if (legacy && !legacy.tool_call_id) result = legacy
     }
-    if (!result || result.tool_name !== name) return
+    if (!result) return
+    // A background work update reads a delegated receipt. Both sides must carry the same run and unique call ID.
+    const receipt = update && result.work_update === update && call.id && result.tool_call_id === call.id
+      && name === 'read_result' && result.tool_name === 'delegate'
+    if (result.tool_name !== name && !receipt) return
     unused.delete(result)
     return result
   })
@@ -1329,7 +1333,7 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
       const calls = item.tool_calls || []
       const batch: TranscriptItem[] = []
       while (steps[i + 1]?.item.role === 'tool' && steps[i + 1].item.chain === item.chain) batch.push(steps[++i].item)
-      const { paired: results, unused } = pairTools(calls, batch)
+      const { paired: results, unused } = pairTools(calls, batch, item.work_update)
       // A step that only started work draws nothing (its card says it): no empty Assistant mark under the card.
       const hidden = (call: NonNullable<TranscriptItem['tool_calls']>[number]) => groups.size > 0 && call.function?.name === 'delegate'
       if (!item.thinking && !item.content && calls.length && calls.every(hidden) && !unused.size
@@ -1456,7 +1460,7 @@ function RouteCard({ chatId, chatMode, index, item, run }: { chatId: string; cha
   // cancelled before running, can be started (again) as the model chose them.
   const start = (activeMode: RouteMode) => act(() => {
     const effort = effortKind(activeMode)
-    const limits = effort && app.status ? effortLimits(effort, app.status.defaults, !!FIXED_EFFORT[activeMode]) : undefined
+    const limits = effort && app.status ? effortLimits(effort, app.status.defaults) : undefined
     return api.startRoute(chatId, index, { model: app.selectedModel?.id, mode: activeMode, request: item.request || '', files: item.files || [], limits: limits as Record<string, number> | undefined })
   })
 

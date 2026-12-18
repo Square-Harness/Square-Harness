@@ -9,6 +9,10 @@ export type NewsAction = 'personalization' | 'new-project'
 export type NewsItem = { title: string; text: string; action?: { label: string; opens: NewsAction } }
 
 export const WHATS_NEW: Record<string, NewsItem[]> = {
+  '1.3.1': [
+    { title: 'Long reviews', text: 'Reading more sources no longer triggers a hidden token limit.' },
+    { title: 'Resume saved work', text: 'If a research job reaches an input limit, open the job to adjust it and continue.' },
+  ],
   '1.3.0': [
     { title: 'Literature review', text: 'In unrestricted online reviews, an author and an independent researcher work in parallel. The researcher looks for missing papers and checks the draft.' },
     { title: 'Check the evidence', text: 'Open Sources to read the passages behind a review. Download the review as Markdown and the matched references as BibTeX.' },
