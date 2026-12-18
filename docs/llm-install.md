@@ -273,6 +273,14 @@ restarting a backend. An in-flight generation can be interrupted by a restart;
 its unfinished output and any usage the provider has yet to report may be lost.
 Do not automatically replay a request to hide that interruption.
 
+Allow only one version to write a workspace. The first save of a conversation
+with repeated long messages can change its file from version 1 to version 2.
+Readers in this release accept both. Before switching back to a version 1
+reader, stop writes and preserve the current workspace too. Test rollback
+on a separate copy. Use the current reader to expand version 2 chats there
+as described in the development guide. Restoring only the pre-update backup
+would lose later work.
+
 For each new application revision going live, check that its version has
 advanced since the previous deployment. Follow the [release instructions](llm-development.md#release-version).
 After the update, compare the full version in the installed package, the
@@ -1019,6 +1027,9 @@ Install the parts the user chose in step 1:
 - **Write-up compilation**: `latexmk` with a TeX distribution (TeX Live, or MacTeX
   on macOS); bibliographies also use BibTeX or Biber, which both include. Without
   `latexmk`, write-ups produce `.tex` files that are not compiled.
+  On Linux, provide writable disk space for compiler output. If the temporary
+  directory uses tmpfs or ramfs, the app tries `/var/tmp` and `/tmp`. Set
+  `TMPDIR` to a disk-backed directory if neither is suitable.
   On Ubuntu, templates using Latin Modern need the `lmodern` package.
   The `bbold` and `dsfont` LaTeX packages are in `texlive-fonts-extra`.
   Use `kpsewhich lmodern.sty`, `kpsewhich bbold.sty` and `kpsewhich dsfont.sty`

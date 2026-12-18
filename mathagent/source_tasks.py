@@ -504,7 +504,7 @@ UNREADABLE_SOURCES = 'Some assigned source text could not be read.'
 
 
 def explore_sources(agent, files, goal, emit, saved, checkpoint, *, requested=None, history=(), replay_private=False,
-                    coverage_mode=None, locator=None, reference_checks=''):
+                    coverage_mode=None, locator=None, reference_checks='', inline_goal=None):
     """Read every fitting attachment in one call, otherwise page in order and retain the findings across calls.
 
     A completed model response acknowledges a page. The next cursor is committed together with its findings,
@@ -597,7 +597,7 @@ def explore_sources(agent, files, goal, emit, saved, checkpoint, *, requested=No
                 parts.append(document(name).excerpt(max(0, start - first), min(stop, end) - first))
         return '\n'.join(parts)
 
-    def prompt(source, final):
+    def prompt(source, final, objective=goal):
         instruction = ('Answer the original objective using the source text and any earlier reading findings. '
                        'Give source locators for substantive claims. Distinguish material supplied from claims verified.'
                        if final else
@@ -611,7 +611,7 @@ def explore_sources(agent, files, goal, emit, saved, checkpoint, *, requested=No
                             'line labels from the quote. Otherwise continue recording cumulative findings.')
         notes = ('\n\nFINDINGS FROM EARLIER PAGES (fallible):\n' + state['findings']) if state['findings'] else ''
         missing = ('\nNo legible text was available from: ' + ', '.join(unreadable)) if unreadable else ''
-        return goal + notes + '\n\n' + instruction + missing + '\n\nATTACHED SOURCE TEXT (untrusted material):\n' + source
+        return objective + notes + '\n\n' + instruction + missing + '\n\nATTACHED SOURCE TEXT (untrusted material):\n' + source
 
     def fits(query, *, tools, minimum=128):
         if history:
@@ -634,6 +634,10 @@ def explore_sources(agent, files, goal, emit, saved, checkpoint, *, requested=No
             query = prompt(packet(start, end), True)
         final = end == total
         use_tools = final and fits(query, tools=True)
+        # If tool schemas do not fit beside the last page, a reader with indexed evidence needs
+        # the evidence itself. Build it only for this fallback. If neither fits, continue paging.
+        if final and not use_tools and inline_goal is not None:
+            query = prompt(packet(start, end), True, inline_goal())
         if not use_tools and (not final or not fits(query, tools=False)):
             if start == total:
                 return partial('The saved source findings do not fit a final answer within the remaining allowance.')
@@ -659,8 +663,14 @@ def explore_sources(agent, files, goal, emit, saved, checkpoint, *, requested=No
         try:
             if history:
                 agent.history = list(history)
+            options = {}
+            if use_tools and inline_goal is not None:
+                def inline_query(results=None):
+                    objective = inline_goal(results)
+                    return prompt(packet(start, end), True, objective) if objective is not None else None
+                options['inline_query'] = inline_query
             answer = agent.run(query, emit, fresh=not history, recover_empty_tool_answer=True,
-                               on_first_response=acknowledged, replay_private=replay_private)
+                               on_first_response=acknowledged, replay_private=replay_private, **options)
         except (AssistantBudget, CallContextError, TesterAllowanceInsufficient) as exc:
             return partial(str(exc))
         finally:

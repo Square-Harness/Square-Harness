@@ -9,7 +9,7 @@ the conversation to survive a reload.
 """
 import codecs
 from dataclasses import dataclass
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 import copy
 import fcntl
@@ -28,6 +28,7 @@ import time
 import unicodedata
 import uuid
 import zipfile
+import zlib
 from urllib.parse import unquote, urlsplit
 
 from ..reporting import one_line
@@ -51,7 +52,7 @@ from ..writeup import (SOURCE_BUNDLE_BYTES, TEMPLATE_SUFFIXES, before_review, de
                        download_name, entry_identifiers, review_pending, unverified_figures)
 from .. import images, memory
 from .source_lines import PaperSourceLines
-from . import agent_views, personalization, projects, runs
+from . import agent_views, chat_format, personalization, projects, runs
 
 CHAT_MODES = ('explore', 'free')
 SAVED_CHAT_MODES = (*CHAT_MODES, 'critic')
@@ -115,11 +116,8 @@ UPLOAD_SUFFIXES = ATTACHMENT_TEXT | BINARY_UPLOADS  # what the model reads (arch
 UPLOAD_BYTES = 20 * 1024 * 1024
 _chat_lock = threading.RLock()
 # Two bounds on a conversation's file, with two jobs.
-# CHAT_BYTES: from this size a conversation takes no new work (admit), refused before anything is saved or sent to a
-# model. Provisional value: it is owed a derivation from the process's memory limit and the measured memory per
-# megabyte of a turn, once a whole turn has been measured.
-# MAX_FILE_BYTES limits reads and writes. Turns already in flight can take the file past CHAT_BYTES
-# up to this limit. Neither bound limits the memory used while processing a turn.
+# Highest tested admission range, also the fallback on a host without a memory controller.
+# MAX_FILE_BYTES separately bounds saved work, including work already in flight.
 CHAT_BYTES = 16 * 1024 * 1024
 STREAM_BYTES = 4 * 1024 * 1024
 _RESEARCH_ARTIFACT = re.compile(r'[0-9]{4,}-[A-Za-z0-9_-]+\.md\Z')
@@ -140,11 +138,30 @@ class _CachedView:
     file_version: tuple
     revision: object
     value: object = _UNREAD
+    index: bytes = b''
 
     def read(self, load):
         if self.value is _UNREAD:
             self.value = load()
         return self.value
+
+    def keep_index(self, data):
+        """Bound the combined search and recall indexes to one search pass's worth
+        of ASCII bytes. Expiring an index never invalidates its row or last answer."""
+        if len(data) > SEARCH_BUDGET:
+            return
+        packed = zlib.compress(data, level=1)
+        if len(packed) > SEARCH_BUDGET:
+            return
+        with _cache_lock:
+            total = len(packed) + sum(len(v.index) for v in _cache.values() if v is not self)
+            for other in _cache.values():
+                if total <= SEARCH_BUDGET:
+                    break
+                if other is not self and other.index:
+                    total -= len(other.index)
+                    other.index = b''
+            self.index = packed
 
 
 def _forget_cached_file(path):
@@ -165,15 +182,20 @@ def _forget_use(use):
         group = _cached_files.get(key[0])
         if group is not None:
             group[1].discard(key)
+            if not group[1]:
+                del _cached_files[key[0]]
     _cache_counts[use] = 0
+
+
+def _file_version(info):
+    return info.st_dev, info.st_ino, info.st_ctime_ns, info.st_mtime_ns, info.st_size
 
 
 def _cache_view(path, use, revision=None, *, create=True):
     """Keep the current view for each use of a file. Parse outside the lock."""
     key = (path, use)
     with _cache_lock:
-        info = path.lstat()
-        version = (info.st_dev, info.st_ino, info.st_ctime_ns, info.st_mtime_ns, info.st_size)
+        version = _file_version(path.lstat())
         view = _cache.get(key)
         if view is not None and view.file_version == version and view.revision == revision:
             return view
@@ -194,7 +216,7 @@ def _cache_view(path, use, revision=None, *, create=True):
         return view
 
 
-def _cached(path, load, use='state', *, revision=None):
+def _cached(path, load, use, *, revision=None):
     return _cache_view(path, use, revision).read(load)
 
 
@@ -357,6 +379,32 @@ def _proof_active(state, directory, active):
     return state['id'] == active or locked(directory, 'evidence-service.lock' if status == 'waiting_for_evidence' else 'run.lock')
 
 
+def _job_counters(state):
+    """Only what a row needs to track usage. A lock can change without a state write,
+    so cache both token totals and keep the clock live."""
+    return {'seconds_used': state['seconds_used'], 'active_checkpoint_wall': state.get('active_checkpoint_wall'),
+            'settings': {'max_seconds': state['settings']['max_seconds']},
+            'tokens': {running: job_output_budget(state, running) for running in (False, True)}}
+
+
+def _job_row(state):
+    """The static part of a job listing. Leave manuscript text, drafts and calls out of the cache."""
+    return {'id': state['id'], 'status': state['status'], 'updated_at': state['updated_at'],
+            'created_at': state['created_at'], 'sources': [s['path'] for s in state['sources']]}
+
+
+def _listed_job(row, counters, running):
+    return {**row, 'running': running, 'tokens': dict(counters['tokens'][running]),
+            'seconds': _working_time(counters, running)}
+
+
+def _proof_listing(state):
+    return {**_job_row(state), 'kind': 'proof', 'version': state['version'],
+            'title': one_line(proof_request_text(state), 140),
+            'rounds': _budget(state['rounds_started'], state['settings']['max_rounds']),
+            'reviews': _review_counts(state)}, _job_counters(state)
+
+
 def list_proofs(root, active=None):
     root = Path(root)
     base = root / '.mathagent' / 'proofs'
@@ -367,18 +415,11 @@ def list_proofs(root, active=None):
         if not _ID.fullmatch(path.name) or path.is_symlink():
             continue
         try:
-            state = _cached(path / 'state.json', lambda: ProofStore.load(root, path.name).state)
+            row, counters = _cached(path / 'state.json', lambda: _proof_listing(ProofStore.load(root, path.name).state),
+                                    'job-list')
         except (OSError, ValueError):
             continue
-        running = _proof_active(state, path, active)
-        jobs.append({'id': state['id'], 'kind': 'proof', 'version': state['version'], 'status': state['status'],
-                     'title': one_line(proof_request_text(state), 140), 'updated_at': state['updated_at'],
-                     'created_at': state['created_at'], 'running': running,
-                     'sources': [s['path'] for s in state['sources']],
-                     'rounds': _budget(state['rounds_started'], state['settings']['max_rounds']),
-                     'tokens': job_output_budget(state, running),
-                     'seconds': _working_time(state, running),
-                     'reviews': _review_counts(state)})
+        jobs.append(_listed_job(row, counters, _proof_active(row, path, active)))
     return sorted(jobs, key=lambda job: job['updated_at'], reverse=True)
 
 
@@ -394,8 +435,9 @@ def _evidence_usage(root, state, running):
     try:
         job_id, folder = evidence_job(state['id'], request)
         directory = _job_directory(root, job_id, folder)
-        job = _cached(directory / 'state.json', lambda: _read_research(directory, job_id, verify=False))
-        return {'job_id': job_id, 'tokens': job_output_budget(job, running), 'seconds': _working_time(job, running)['used']}
+        job = _cached(directory / 'state.json', lambda: _job_counters(_read_research(directory, job_id, verify=False)),
+                      'evidence-usage')
+        return {'job_id': job_id, 'tokens': dict(job['tokens'][running]), 'seconds': _working_time(job, running)['used']}
     except (LookupError, OSError, ValueError, TypeError, NotFound):
         return None  # Not started yet, or unreadable: the Proof's own counters are shown.
 
@@ -526,6 +568,29 @@ def _variant(state):
     return 'typos' if variant_for_state(state) == 'typos' else state.get('variant')
 
 
+def _research_listing(state):
+    # A style is listed under its name: its goal is a note about the articles, or a default sentence.
+    title = state.get('style_name') if state['kind'] == 'style' else None
+    if state['kind'] == 'writeup' and state.get('conversion_source'):
+        source = next((s for s in state['sources'] if s['id'] == state['conversion_source']), {})
+        title = one_line(state.get('title') or Path(source.get('path', '')).stem, 140)
+    job = {**_job_row(state), 'kind': state['kind'], 'phase': state['phase'],
+           'title': title or one_line(proof_request_text(state), 140),
+           'variant': _variant(state), 'verdict': state.get('verdict') or None}
+    if state['kind'] == 'literature':
+        outputs = state.get('outputs') or {}
+        # Older reading lists saved the review in the draft without publishing separate files.
+        job.update(has_review=bool(outputs.get('review') or (state.get('draft') or '').strip()), outputs=outputs)
+    elif state['kind'] == 'writeup':
+        job.update(review_offer=state.get('review_offer'))
+        if state.get('outputs'):
+            job['outputs'] = state['outputs']  # A later compile can add a PDF to an existing chat card.
+    elif state.get('pipeline') == READINGS_PIPELINE:
+        job.update(has_preliminary=bool(state.get('preliminary') and state.get('draft')),
+                   outputs=state.get('outputs') or {})
+    return job, _job_counters(state)
+
+
 def list_research(root, active=None):
     root = Path(root)
     base = root / '.mathagent' / 'research'
@@ -536,32 +601,14 @@ def list_research(root, active=None):
         if not _ID.fullmatch(path.name) or path.is_symlink():
             continue
         try:
-            state = _cached(path / 'state.json', lambda: research_state(root, path.name, verify=False))
+            row, counters = _cached(path / 'state.json',
+                                    lambda: _research_listing(research_state(root, path.name, verify=False)), 'job-list')
         except (OSError, ValueError, KeyError, NotFound):
             continue
-        running = state['status'] == 'running' and (path.name == active or locked(path))
-        # A style is listed under its name: its goal is a note about the articles, or a default sentence.
-        title = state.get('style_name') if state['kind'] == 'style' else None
-        if state['kind'] == 'writeup' and state.get('conversion_source'):
-            source = next((s for s in state['sources'] if s['id'] == state['conversion_source']), {})
-            title = one_line(state.get('title') or Path(source.get('path', '')).stem, 140)
-        job = {'id': state['id'], 'kind': state['kind'], 'status': state['status'],
-               'phase': state['phase'], 'title': title or one_line(proof_request_text(state), 140),
-               'updated_at': state['updated_at'], 'created_at': state['created_at'],
-               'running': running, 'sources': [s['path'] for s in state['sources']],
-               'variant': _variant(state), 'verdict': state.get('verdict') or None,
-               'tokens': job_output_budget(state, running), 'seconds': _working_time(state, running)}
-        if state['kind'] == 'literature':
-            outputs = state.get('outputs') or {}
-            # Older reading lists saved the review in the draft without publishing separate files.
-            job.update(has_review=bool(outputs.get('review') or (state.get('draft') or '').strip()), outputs=outputs)
-        elif state['kind'] == 'writeup':
-            job.update(review_offer=state.get('review_offer'))
-            if state.get('outputs'):
-                job['outputs'] = state['outputs']  # A later compile can add a PDF to an existing chat card.
-        elif state.get('pipeline') == READINGS_PIPELINE:
-            job.update(has_preliminary=bool(running and state.get('preliminary') and state.get('draft')),
-                       outputs=state.get('outputs') or {})
+        running = row['status'] == 'running' and (path.name == active or locked(path))
+        job = _listed_job(row, counters, running)
+        if 'has_preliminary' in job and not running:
+            job['has_preliminary'] = False
         jobs.append(job)
     return sorted(jobs, key=lambda job: job['updated_at'], reverse=True)
 
@@ -960,39 +1007,103 @@ def _chats(root, create=False):
     return base / 'chats'
 
 
-def _read_chat(path):
+@contextmanager
+def _open_chat(path):
+    """Validate the opened file too, in case the directory entry changed during open."""
     _regular(path)
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, 'rb') as stream:
-        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode):
             raise ValueError('Refusing non-regular chat file')
-        data = stream.read(MAX_FILE_BYTES + 1)
-    if len(data) > MAX_FILE_BYTES:
-        raise ValueError('Chat file is too large')
-    text = data.decode('utf-8')
+        if info.st_size > MAX_FILE_BYTES:
+            raise ValueError('Chat file is too large')
+        yield stream, info
+
+
+def _read_chat(path, *, size_only=False):
+    # A list or detail view already decoded this version in the common case.
+    # Retain just the byte count for admission. A concurrent replacement must
+    # never inherit the old file's count.
+    view = _cache_view(path, 'chat-size')
+    with _open_chat(path) as (stream, info):
+        same = view.file_version == _file_version(info)
+        if size_only and same and view.value is not _UNREAD:
+            return view.value
+        size = info.st_size
+        data = stream.read(size + 1)
+    if len(data) != size:
+        raise ValueError('Chat file changed during read')
+    text = chat_format.json_text(data)
     del data  # the file's bytes are not kept beside its text while it is parsed
-    return json.loads(text)
+    chat = json.loads(text)
+    del text
+    chat, size = chat_format.unpack(chat, size, MAX_FILE_BYTES)
+    if same:
+        view.value = size
+    return size if size_only else chat
 
 
 class ChatFull(ValueError):
     """A conversation's file has reached a bound of its size: no new work (admit), or no write at all (_save_chat)."""
 
 
+def _memory_headroom():
+    """Bytes still available under the process's cgroup v2 limits, including enclosing slices."""
+    if sys.platform != 'linux':
+        return None
+    try:
+        group = next(row[3:] for row in Path('/proc/self/cgroup').read_text().splitlines() if row.startswith('0::'))
+    except (OSError, StopIteration):
+        return None
+    root = Path('/sys/fs/cgroup')
+    folder = root / group.lstrip('/') if '..' not in Path(group).parts else root
+    available = []
+    while True:
+        try:
+            maximum = (folder / 'memory.max').read_text().strip()
+            if maximum != 'max':
+                current = int((folder / 'memory.current').read_text())
+                # Recently read files can occupy the entire group without putting its processes under pressure.
+                stats = dict(line.split() for line in (folder / 'memory.stat').read_text().splitlines())
+                used = max(0, current - int(stats.get('inactive_file', 0)))
+                available.append(max(0, int(maximum) - used))
+        except (OSError, ValueError):
+            pass
+        if folder == root:
+            return min(available, default=None)
+        folder = folder.parent
+
+
+def _admission_limit():
+    """A pressure guard, not a reservation. See the VM measurements in the development guide."""
+    free = _memory_headroom()
+    if free is None:
+        return CHAT_BYTES
+    # Allow for two turns racing admission. Budget a small turn's peak above idle
+    # and 32 bytes per restored byte (including wide Unicode and parallel readers).
+    return min(CHAT_BYTES, max(0, free // 2 - 32 * 1024 * 1024) // 32)
+
+
 def admit(root, chat_id):
-    """Refuse new work asked by a person (a message, a card's Start, a review) in a conversation whose file has
-    reached CHAT_BYTES. Called by the request that asks, before anything is saved, published or sent to a model;
-    never by work the conversation has already accepted (a wake-up, a resume, a scheduled task that became due),
-    which is saved up to MAX_FILE_BYTES (_save_chat). The size is the file's as it is: it includes the working copies
-    of the last chain, which the next chain's first save releases, so a conversation can read as full one turn
-    early, and can accept again after a save that made it smaller."""
+    """Check new requests before saving or calling a model. Wakes, resumes and already accepted schedules
+    bypass this check. Count the restored JSON so sharing a long answer cannot bypass admission."""
     base = _chats(root)
     path = base / (chat_id + '.json') if base is not None and _ID.fullmatch(chat_id) else None
+    if path is None:
+        return
+    limit = _admission_limit()
     try:
-        size = path.lstat().st_size if path is not None else 0
+        size = path.lstat().st_size
+        if size < limit:
+            size = _read_chat(path, size_only=True)
     except FileNotFoundError:
         return  # the request then says that the conversation does not exist
     if size >= CHAT_BYTES:
         raise ChatFull(f'This chat reached the {CHAT_BYTES // (1024 * 1024)} MB storage limit; start a new chat')
+    if size >= limit:
+        raise ChatFull('There is too little available memory to start work in this chat. '
+                       'Wait for other work to finish or start a smaller chat.')
 
 
 def _paused_cards(chat):
@@ -1019,9 +1130,22 @@ def _release_ended(chat):
     (a run of another process), keeps everything it resumes with."""
     records = chat.get('runs') if isinstance(chat.get('runs'), dict) else {}
     for record in records.values():
-        frozen = record.get('frozen') if isinstance(record, dict) else None
-        if isinstance(frozen, dict) and record.get('state') in runs.FINAL:
+        if not isinstance(record, dict) or record.get('state') not in runs.FINAL:
+            continue
+        frozen = record.get('frozen')
+        if isinstance(frozen, dict):
             record['frozen'] = {key: frozen[key] for key in runs.ENDED_FROZEN if key in frozen}
+        # A stop never wakes its chain (_wake_event). A finish or failure still needs
+        # the checkpoint until _set_chain records the result, even if Stop raced it.
+        if record['state'] in ('stopped', 'cancelled'):
+            child = record.pop('checkpoint', None)
+            if isinstance(child, dict):
+                _archive_experiments(chat, {'children': [child]})
+                record['agent_view'] = agent_views.stopped_view(child)
+            # Once the chain is archived its cards already hold the same fields.
+            origin = record.get('origin') or {}
+            if 'agent_view' in record and not chain_state(chat, origin.get('chain') or origin.get('turn') or record.get('for')):
+                del record['agent_view']
 
 
 def without_notes(snapshot):
@@ -1058,23 +1182,22 @@ def _save_chat(root, chat, touch=True):
 
 
 def _write_chat(path, chat):
-    """Replace a conversation's file by `chat`: the bytes of `json.dumps(chat, ensure_ascii=False, indent=1)`, written
-    piece by piece, so that the file is never whole in memory as one string and then as bytes. Nothing past
-    MAX_FILE_BYTES is written, and the old file stays when the new one would pass it."""
+    """Atomically save a chat in pieces. Bound both the file and its restored JSON."""
+    packed, saved = chat_format.pack(chat)
     full = ChatFull(f'This chat reached the storage limit of a document ({MAX_FILE_BYTES // (1024 * 1024)} MB) '
                     'and cannot be saved any more')
 
     def write(raw):
         stream = io.TextIOWrapper(raw, encoding='utf-8', newline='')
         try:
-            characters = 0
-            for piece in json.JSONEncoder(ensure_ascii=False, indent=1).iterencode(chat):
+            characters = saved
+            for piece in json.JSONEncoder(ensure_ascii=False, indent=1).iterencode(packed):
                 characters += len(piece)
                 if characters > MAX_FILE_BYTES:  # a character is at least one byte
                     raise full
                 stream.write(piece)
             stream.flush()
-            if raw.tell() > MAX_FILE_BYTES:
+            if raw.tell() + saved > MAX_FILE_BYTES:
                 raise full
         finally:
             stream.detach()  # the file stays open for its caller
@@ -1140,63 +1263,76 @@ def _without_listings(value):
     return value
 
 
-def _cites(root, relative):
-    """Whether a conversation refers to this file: its path appears in the conversation's record (a message's files,
-    a tool call, a worker's record), the lists of the whole folder its turns were given apart."""
-    base = _chats(root)
-    needle = json.dumps(relative, ensure_ascii=False)[1:-1]
-    for path in base.iterdir() if base is not None else ():
-        if path.name.endswith('.json') and _ID.fullmatch(path.name[:-5]) and not path.is_symlink():
-            try:
-                raw = path.read_bytes()
-                if (needle.encode('utf-8') in raw
-                        and needle in json.dumps(_without_listings(json.loads(raw)), ensure_ascii=False)):
-                    return True
-            except (OSError, ValueError):
-                continue
+def _mentions(path, needles):
+    """Scan JSON bytes for candidate file names, including a name spanning two reads."""
+    longest = max(map(len, needles))
+    with _open_chat(path) as (stream, info):
+        remaining = info.st_size
+        tail = b''
+        while piece := stream.read(min(remaining, max(io.DEFAULT_BUFFER_SIZE, longest))):
+            remaining -= len(piece)
+            window = tail + piece
+            if any(needle in window for needle in needles):
+                return True
+            tail = window[-(longest - 1):] if longest > 1 else b''
     return False
 
 
-def chats_naming(root, names, exclude=None):
-    """The saved conversations, other than `exclude`, whose file names one of `names` somewhere (a path, as JSON
-    writes it): those that can have run records given one of these files. A quick filter by bytes; the caller checks
-    the records."""
+def _naming_paths(root, names, exclude=None):
+    """Files of candidate conversations. The caller checks their actual records."""
     base = _chats(root)
     needles = [json.dumps(name, ensure_ascii=False)[1:-1].encode('utf-8') for name in names if name]
-    found = []
     for path in base.iterdir() if base is not None and needles else ():
         if (not path.name.endswith('.json') or not _ID.fullmatch(path.name[:-5]) or path.is_symlink()
                 or path.name[:-5] == exclude):
             continue
         try:
-            data = path.read_bytes()
-            if any(needle in data for needle in needles):
-                found.append(load_chat(root, path.name[:-5]))
+            if _mentions(path, needles):
+                yield path
+        except (OSError, ValueError):
+            continue
+
+
+def chats_naming(root, names, exclude=None):
+    """Read one matching conversation at a time, including when many share the same attachment."""
+    for path in _naming_paths(root, names, exclude):
+        try:
+            yield load_chat(root, path.stem)
         except (OSError, ValueError, NotFound):
             continue
-    return found
+
+
+def _cites(root, relative):
+    """Whether a conversation refers to this file: its path appears in the conversation's record (a message's files,
+    a tool call, a worker's record), the lists of the whole folder its turns were given apart."""
+    needle = json.dumps(relative, ensure_ascii=False)[1:-1]
+    for path in _naming_paths(root, [relative]):
+        try:
+            if needle in json.dumps(_without_listings(_read_chat(path)), ensure_ascii=False):
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
+def _notes_source(chat):
+    """What settling the project reads, including the attachments for notes_projects.conversation_files."""
+    return {'id': chat['id'], 'title': chat.get('title'), 'project_id': chat.get('project_id'),
+            'transcript': [{'role': 'user', 'attached_files': item['attached_files']}
+                           for item in chat.get('transcript') or [] if isinstance(item, dict)
+                           and item.get('role') == 'user' and item.get('attached_files') and not item.get('discarded')]}
 
 
 def _attachers(root, relative):
     """The conversations given this file as an attachment (one of their messages attached it), the first to attach it
     first. A notes conversation is not one of them."""
-    base = _chats(root)
-    needle = json.dumps(relative, ensure_ascii=False)[1:-1].encode('utf-8')
     found = []
-    for path in base.iterdir() if base is not None else ():
-        if not path.name.endswith('.json') or not _ID.fullmatch(path.name[:-5]) or path.is_symlink():
-            continue
-        try:
-            if needle not in path.read_bytes():
-                continue
-            chat = load_chat(root, path.name[:-5])
-        except (OSError, ValueError, NotFound):
-            continue
+    for chat in chats_naming(root, [relative]):
         times = [item.get('time') or '' for item in chat.get('transcript') or []
                  if isinstance(item, dict) and item.get('role') == 'user' and not item.get('discarded')
                  and relative in (item.get('attached_files') or [])]
         if times and not chat.get('notes'):
-            found.append((min(times), chat))
+            found.append((min(times), _notes_source(chat)))
     return [chat for _, chat in sorted(found, key=lambda pair: pair[0])]
 
 
@@ -1218,7 +1354,7 @@ def _settle_notes(root, relative, path, think, model, join, placement=None, proj
     sources = []
     for chat_id in notes_projects.writers(root, relative):
         try:
-            sources.append(load_chat(root, chat_id))
+            sources.append(_notes_source(load_chat(root, chat_id)))
         except (OSError, ValueError, NotFound):
             continue
     known = {chat['id'] for chat in sources}
@@ -1530,15 +1666,23 @@ def update_chat_settings(root, chat_id, *, think=None, samples=None):
     return chat
 
 
-# Conversation search reads every saved transcript once per change (cached with the file's
-# stat) and stops folding new transcripts after SEARCH_BUDGET characters in one request.
+# Search keeps one answer per file version and a byte-bounded index of folded
+# messages. Read the original text again only when a new excerpt is needed.
 SEARCH_ROLES = ('user', 'assistant', 'review')
 SEARCH_BUDGET = 40_000_000
 
 
 def search_fold(text):
     """Case- and accent-insensitive form of text for search."""
-    return ''.join(c for c in unicodedata.normalize('NFKD', text) if not unicodedata.combining(c)).casefold()
+    if text.isascii():
+        return text.casefold()
+    # A join over the whole message first allocates a list of all its characters.
+    # Only combining marks can reorder across a boundary, and we omit them.
+    def pieces():
+        for i in range(0, len(text), io.DEFAULT_BUFFER_SIZE):
+            part = unicodedata.normalize('NFKD', text[i:i + io.DEFAULT_BUFFER_SIZE])
+            yield ''.join(c for c in part if not unicodedata.combining(c)).casefold()
+    return ''.join(pieces())
 
 
 def _search_texts(chat):
@@ -1572,45 +1716,74 @@ def _excerpt(text, folded, query):
     return ' '.join(excerpt.split())
 
 
-def _chat_match(path, title, read_texts, file_version, query, search):
-    """'' for a title match, an excerpt for a message match, None for no match. On an index miss,
+def _chat_match(path, title, read_texts, file_version, query, search, shown):
+    """'' for a title match, an excerpt for a message match, None for no match. On a cache miss,
     `read_texts()` returns the title and searchable texts from the same read as the row."""
     if query in search_fold(title):
         return ''
     remaining = SEARCH_BUDGET - search.get('folded', 0)
     within_budget = remaining > 0
+    use = 'search-' + shown
     try:
-        view = _cache_view(path, 'search', create=within_budget)
+        view = _cache_view(path, use, create=within_budget)
     except OSError:
         search['truncated'] = True
         return None
     # A save between listing and search must not index the old transcript as the new one.
     if view is not None and view.file_version != file_version:
         view = None
-    index = view.value if view is not None else _UNREAD
-    if index is _UNREAD:
-        if not within_budget:
-            # The allowance is spent: nothing more is read for this request.
-            search['truncated'] = True
+    answer = view.value if view is not None else _UNREAD
+    if answer is not _UNREAD:
+        previous, match = answer
+        # Extending a query cannot turn a miss into a hit.
+        if previous == query or (match is None and previous in query):
+            return match
+    packed = view.index if view is not None else None
+    if packed:
+        # 0xff cannot occur in UTF-8. A query cannot bridge adjacent messages.
+        index = zlib.decompress(packed)
+        at = index.find(query.encode('utf-8', 'surrogatepass'))
+        if at < 0:
+            view.value = query, None
             return None
-        current_title, texts = read_texts()
-        if current_title != title and query in search_fold(current_title):
-            return ''
-        # Never cache an incomplete index.
-        size = sum(map(len, texts))
-        if size > remaining:
-            search['truncated'] = True
-            return None
-        search['folded'] = search.get('folded', 0) + size
-        # Another search can fill the old view while we read a newer file. Use our own index
-        # for this row, and share it only if the file still has the version we started with.
-        index = [(text, search_fold(text)) for text in texts]
-        if view is not None and _cache_view(path, 'search', create=False) is view:
-            view.value = index
-    for text, folded in index:
-        if query in folded:
-            return _excerpt(text, folded, query)
-    return None
+        _, texts = read_texts()
+        if _cache_view(path, use, create=False) is view:
+            hit = index.count(b'\xff', 0, at)
+            start = index.rfind(b'\xff', 0, at) + 1
+            end = index.find(b'\xff', at)
+            folded = index[start:end if end >= 0 else None].decode('utf-8', 'surrogatepass')
+            match = _excerpt(texts[hit], folded, query)
+            view.value = query, match
+            return match
+        # A concurrent save may have changed the text. Recheck the version
+        # read with this call's row, without sharing it under the old version.
+    if not within_budget:
+        search['truncated'] = True
+        return None
+    current_title, texts = read_texts()
+    if current_title != title and query in search_fold(current_title):
+        return ''
+    size = sum(map(len, texts))
+    if size > remaining:
+        search['truncated'] = True
+        return None
+    search['folded'] = search.get('folded', 0) + size
+    match, blocks = None, bytearray()
+    for text in texts:
+        folded = search_fold(text)
+        if match is None and query in folded:
+            match = _excerpt(text, folded, query)
+        if blocks is not None:
+            blocks.extend(folded.encode('utf-8', 'surrogatepass'))
+            blocks.append(0xff)
+            if len(blocks) > SEARCH_BUDGET:
+                blocks = None
+    # Never cache a partial index, a stale row or the original transcript.
+    if view is not None and _cache_view(path, use, create=False) is view:
+        if blocks is not None:
+            view.keep_index(blocks)
+        view.value = query, match
+    return match
 
 
 def chat_work(chat, live=None):
@@ -1711,7 +1884,7 @@ def list_chats(root, templates_root=None, *, query=None, search=None, live=None,
             if listing is _UNREAD:
                 listing = load()
                 view.value = listing
-            match = (_chat_match(path, listing[shown]['title'], read_texts, view.file_version, folded_query, search)
+            match = (_chat_match(path, listing[shown]['title'], read_texts, view.file_version, folded_query, search, shown)
                      if folded_query else None)
             if read:
                 # What this call read gives the row too: a save between a kept row and the search's read of the
@@ -1742,7 +1915,7 @@ def conversation_text(root, chat_id):
     """A saved conversation for the Assistant's memory tool, as (text, blocks): what the user wrote, what the
     Assistant answered and which skills ran, each under a heading line; a block is (first line, last line,
     folded text) of the title or of one message, for search. Thinking, tool payloads, notices and discarded
-    turns are left out. Kept per saved version of the file, like the search text."""
+    turns are left out. Shares the byte budget of conversation search."""
     if not isinstance(chat_id, str) or not _ID.fullmatch(chat_id):
         raise ValueError('Invalid chat ID')
     base = _chats(root)
@@ -1791,7 +1964,15 @@ def conversation_text(root, chat_id):
             if role in SEARCH_ROLES and isinstance(text, str) and text.strip():
                 add([f"## {_SPEAKERS[role]}" + (f' ({day})' if day else ''), *text.splitlines()])
         return '\n'.join(lines), blocks
-    return _cache_view(path, 'memory-text').read(render)
+    view = _cache_view(path, 'memory-text')
+    packed = view.index
+    if packed:
+        text, blocks = json.loads(zlib.decompress(packed))
+        return text, [tuple(block) for block in blocks]
+    text, blocks = render()
+    if len(text) <= memory.SEARCH_CHARS:
+        view.keep_index(json.dumps([text, blocks], ensure_ascii=False).encode('utf-8', 'surrogatepass'))
+    return text, blocks
 
 
 @_locked_chat
@@ -3130,22 +3311,11 @@ def _stop_turn_runs(chat, turn_id, live=None):
 def find_job_chat(root, job_id):
     """The conversation whose runs own a job, by reading only the chat files whose bytes name it. Rare: a job page
     opened outside its conversation."""
-    base = _chats(root)
-    if base is None or not isinstance(job_id, str) or not job_id:
+    if not isinstance(job_id, str) or not job_id:
         return None
-    needle = job_id.encode()
-    for path in sorted(base.glob('*.json')):
-        try:
-            with open(path, 'rb') as stream:
-                raw = stream.read(MAX_FILE_BYTES + 1)
-            if needle not in raw:
-                continue
-            chat = json.loads(raw.decode('utf-8'))
-        except (OSError, ValueError):
-            continue
-        if isinstance(chat, dict) and any((r.get('job') or {}).get('id') == job_id for r in run_records(chat).values()):
-            return chat.get('id')
-    return None
+    # Preserve the old deterministic tie-break if a job is linked from several conversations.
+    return min((chat['id'] for chat in chats_naming(root, [job_id])
+                if any((r.get('job') or {}).get('id') == job_id for r in run_records(chat).values())), default=None)
 
 
 def _archive_experiments(chat, previous):
@@ -3451,7 +3621,7 @@ def child_view(chat, child):
     if record is None:
         record = next((r for r in reversed(list(records.values()))
                        if (r.get('origin') or {}).get('child') == child.get('id')), None)
-    checkpoint = (record or {}).get('checkpoint')
+    checkpoint = (record or {}).get('checkpoint') or (record or {}).get('agent_view')
     if not isinstance(checkpoint, dict):
         return child
     # The stub's transaction state wins; the worker's own fields (job id, card index, progress…) are newer in the
@@ -3638,18 +3808,20 @@ def assistant_accounting(root, state, transcript=()):
             continue
         seen.add(job)
         try:
-            if (child.get('action') or {}).get('mode') == 'prove':
-                directory = _proof_directory(root, job)
-                journal = _cached(directory / 'state.json', lambda: ProofStore.load(root, job).state)
-            else:
-                directory = _job_directory(root, job)
-                journal = _cached(directory / 'state.json', lambda: research_state(root, job, verify=False))
+            proof = (child.get('action') or {}).get('mode') == 'prove'
+            directory = _proof_directory(root, job) if proof else _job_directory(root, job)
+
+            def read_usage():
+                journal = ProofStore.load(root, job).state if proof else research_state(root, job, verify=False)
+                return journal['tokens_charged'], sum(map(reported_output, journal['calls']))
+
+            charged, reported = _cached(directory / 'state.json', read_usage, 'assistant-accounting')
         except (OSError, ValueError, KeyError, NotFound):
             continue
         # A later turn can reopen a job. Do not attribute another turn's calls
         # to this one when the job no longer matches its saved worker charge.
-        if journal['tokens_charged'] == (child.get('usage') or {}).get('tokens'):
-            measured += sum(map(reported_output, journal['calls']))
+        if charged == (child.get('usage') or {}).get('tokens'):
+            measured += reported
     budget['measured_tokens'] = min(measured, max(0, budget.get('tokens', 0) - budget.get('reserved_tokens', 0)))
     return budget
 

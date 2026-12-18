@@ -72,6 +72,16 @@ def _run_view(run):
             **({'after': list(view['after'])} if view.get('after') and view.get('state') == 'scheduled' else {})}
 
 
+def stopped_view(child):
+    """Fields read by _lane after a stop. A stopped worker cannot be resumed."""
+    view = {key: child[key] for key in ('card_index', 'job_id', 'usage', 'allocation', 'agent_timeline') if key in child}
+    if child.get('progress'):
+        view['progress'] = _progress(child['progress'])
+    if isinstance(child.get('result'), dict):
+        view['result'] = {'error': _error(child['result'].get('error'))}
+    return view
+
+
 def _lane(child, card, index, turn, batch, parent_status=None, run=None):
     action = child.get('action') or {}
     result = child.get('result') or {}

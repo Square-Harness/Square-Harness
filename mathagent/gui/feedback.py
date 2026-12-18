@@ -20,7 +20,7 @@ import urllib.request
 import uuid
 import zipfile
 
-from . import store
+from . import chat_format, store
 
 MAX_IMAGES = 3
 MAX_IMAGE_BYTES = 3 * 1024 * 1024
@@ -395,12 +395,14 @@ def _trace(root, chat_id):
     chat_path = _directory(base / 'chats') / (chat_id + '.json')
     raw = _read(chat_path, MAX_TRACE_BYTES)
     try:
-        chat = json.loads(raw)
+        chat, size = chat_format.unpack(json.loads(raw), len(raw), store.MAX_FILE_BYTES)
     except (ValueError, UnicodeError):
         raise ValueError('Cannot export an invalid saved conversation') from None
     if not isinstance(chat, dict) or chat.get('id') != chat_id or not isinstance(chat.get('transcript'), list):
         raise ValueError('Cannot export an invalid saved conversation')
-    remaining = MAX_TRACE_BYTES - len(raw)
+    if size > MAX_TRACE_BYTES:
+        raise ValueError('Full trace exceeds the 32 MiB export limit; send without the trace or choose a smaller conversation')
+    remaining = MAX_TRACE_BYTES - size
     omissions = []
     related = set()
     entries = list(chat['transcript'])

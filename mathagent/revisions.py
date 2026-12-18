@@ -21,6 +21,7 @@ import difflib
 import errno
 import gzip
 import hashlib
+import io
 import json
 import os
 import re
@@ -32,7 +33,7 @@ import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import texcheck
+from . import texcheck, texfiles
 from .ledger import _ID, _atomic_write, _directory, _read, _regular
 from .tools import (FALLBACK, SKIP, TEXT, _WRITE_LOCK, _declared_encoding, decode_text, is_source_archive, schema,
                     source_suffix, unicode_source)
@@ -470,10 +471,18 @@ _HIDDEN = ('\\leavevmode\\setbox0=\\hbox\\bgroup ', '\\egroup\\hbox to\\wd0{\\vr
 
 
 def _synctex_rows(synctex):
-    try:
-        return gzip.decompress(synctex or b'').decode('utf-8', errors='replace').splitlines()
-    except (OSError, EOFError, zlib.error):
-        return []
+    """Read one gzip record at a time. Reject the whole map on a gzip or checksum failure."""
+    with (synctex.reader() if isinstance(synctex, texfiles.PinnedFile) else io.BytesIO(synctex or b'')) as data:
+        with gzip.GzipFile(fileobj=data, mode='rb') as stream:
+            # Split batches, not the whole expansion. Only the boundary record needs a second read.
+            # Records carry numbers and at most one local path. Missing separators in even a full
+            # copy buffer beyond that boundary indicate a malformed map, not a document size limit.
+            while piece := stream.read(shutil.COPY_BUFSIZE):
+                if not piece.endswith(b'\n'):
+                    piece += stream.readline(shutil.COPY_BUFSIZE)
+                    if not piece.endswith(b'\n') and stream.peek(1):
+                        raise ValueError('Malformed SyncTeX record')
+                yield from piece.decode('utf-8', errors='replace').splitlines()
 
 
 def page_of(synctex, line):
@@ -481,19 +490,20 @@ def page_of(synctex, line):
     page with output from that line, or from the first line after it that produced any. Beamer records a whole frame
     at its \\end{frame}; of a frame shown in steps, the last page is the one with every step. None when no line from
     there on produced output."""
-    rows = _synctex_rows(synctex)
-    main = next((row.split(':', 2)[1] for row in rows if row.startswith('Input:') and row.endswith('/document.tex')), None)
-    if main is None:
+    record, best, page, found = None, None, 0, None
+    try:
+        for row in _synctex_rows(synctex):
+            if record is None and row.startswith('Input:') and row.endswith('/document.tex'):
+                tag = row.split(':', 2)[1]
+                record = re.compile(r'[\[(vhxkg$]' + re.escape(tag) + r',(\d+)[,:]')
+            elif row[:1] == '{' and row[1:].isdigit():
+                page = int(row[1:])
+            elif page and record:
+                match = record.match(row)
+                if match and line <= int(match.group(1)) and (best is None or int(match.group(1)) <= best):
+                    best, found = int(match.group(1)), page
+    except (OSError, EOFError, zlib.error, ValueError):
         return None
-    record = re.compile(r'[\[(vhxkg$]' + main + r',(\d+)[,:]')
-    best, page, found = None, 0, None
-    for row in rows:
-        if row[:1] == '{' and row[1:].isdigit():
-            page = int(row[1:])
-        elif page:
-            match = record.match(row)
-            if match and line <= int(match.group(1)) and (best is None or int(match.group(1)) <= best):
-                best, found = int(match.group(1)), page
     return found
 
 
@@ -607,17 +617,20 @@ def shipped(synctex):
     shipped the page, from the SyncTeX data; `file` is None for the main source, the name of an \\input file
     otherwise. Beamer ships the pages of a frame at the frame's end."""
     files, pages, page = {}, [], None
-    for row in _synctex_rows(synctex):
-        if row.startswith('Input:'):
-            tag, _, path = row[6:].partition(':')
-            files[tag] = None if path.endswith('/document.tex') else path.rsplit('/', 1)[-1]
-        elif row[:1] == '{' and row[1:].isdigit():
-            page = int(row[1:])
-        elif page is not None and row[:1] == '[':
-            box = re.match(r'\[(\d+),(\d+)[,:]', row)
-            if box:
-                pages.append((page, files.get(box.group(1), '?'), int(box.group(2))))
-            page = None
+    try:
+        for row in _synctex_rows(synctex):
+            if row.startswith('Input:'):
+                tag, _, path = row[6:].partition(':')
+                files[tag] = None if path.endswith('/document.tex') else path.rsplit('/', 1)[-1]
+            elif row[:1] == '{' and row[1:].isdigit():
+                page = int(row[1:])
+            elif page is not None and row[:1] == '[':
+                box = re.match(r'\[(\d+),(\d+)[,:]', row)
+                if box:
+                    pages.append((page, files.get(box.group(1), '?'), int(box.group(2))))
+                page = None
+    except (OSError, EOFError, zlib.error, ValueError):
+        return []
     return pages
 
 

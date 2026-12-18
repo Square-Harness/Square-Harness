@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Large conversations store repeated answers once. New work accounts for
+  available memory on Linux. Stopped jobs, search and job lists keep less
+  data in memory. Back up workspaces before upgrading as older releases
+  cannot open conversations saved in the new format.
+- Whole-paper Review can look up earlier replies and tool results as needed.
+  When a reader has to finish without tools, it keeps the conversation
+  or the excerpts it retrieved within the remaining allowance.
+  LaTeX builds use disk-backed scratch space on Linux and stream SyncTeX maps.
+- Investigations keep the original request when handling model replies.
+  An interrupted planning call can be resumed after a provider error.
 - Typo checks and reviews planned for a new Write-up now read its delivered
   LaTeX source, including when you approve a slide plan in a later turn.
 - Ask for changes to a Write-up in its conversation without uploading it

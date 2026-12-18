@@ -10,7 +10,8 @@ conversation's controls (Pause all, Resume all, Stop all) read it. Only ``transi
 
 A step's delegated run keeps its worker's child in ``checkpoint`` while it is open (the chain keeps a stub, 2.4 of
 the stage-2 specification) and what it needs from its chain in ``frozen``. The checkpoint leaves the record when the
-chain records the run; ``frozen`` leaves it when the run has ended, except ``ENDED_FROZEN``. ``summary`` never shows
+chain records the run. A stop wakes no chain and leaves only the fields of the worker lane in ``agent_view``
+until the chain is archived. ``frozen`` leaves it when the run has ended, except ``ENDED_FROZEN``. ``summary`` never shows
 them. An investigation's workers keep their child in its state.
 """
 import collections
@@ -51,7 +52,7 @@ EVENTS = ('create', 'admit', 'pause', 'stop', 'interrupted', 'finish', 'fail', '
 # Fields a record may hold. A record never carries context, notes or tool results (see the module docstring).
 FIELDS = ('id', 'kind', 'skill', 'request', 'effort', 'files', 'model', 'origin', 'for', 'state', 'reason', 'error',
           'stop_requested', 'boot', 'job', 'value', 'result', 'created_at', 'started_at', 'running_since', 'ended_at',
-          'updated_at', 'seconds', 'target', 'checkpoint', 'frozen', 'usage',
+          'updated_at', 'seconds', 'target', 'checkpoint', 'frozen', 'usage', 'agent_view',
           'after', 'action', 'brief', 'exact', 'offer', 'version', 'plan_id', 'requires', 'proof_override', 'wait_only',
           'manuscript_run')
 

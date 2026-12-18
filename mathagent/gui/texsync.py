@@ -10,7 +10,6 @@ leaves citations or references undefined that the PDF it would replace resolves 
 
 import hashlib
 import json
-import os
 import re
 import shutil
 import subprocess
@@ -20,8 +19,8 @@ import threading
 from difflib import SequenceMatcher
 from pathlib import Path
 
-from .. import revisions
-from ..ledger import LedgerError, _atomic_write, _directory, _read, _regular
+from .. import revisions, texfiles
+from ..ledger import LedgerError, _atomic_write, _directory, _read
 from ..tools import decode_text, unicode_source
 from ..writeup import compile_latex
 from . import store
@@ -84,9 +83,7 @@ def _record(root, tex):
     try:
         folder = _folder(root, tex)
         meta = json.loads(_read(folder / 'meta.json'))
-        _regular(folder / 'document.synctex.gz')
-        with os.fdopen(os.open(folder / 'document.synctex.gz', os.O_RDONLY | os.O_NOFOLLOW), 'rb') as stream:
-            data = stream.read()
+        data = texfiles.PinnedFile(folder / 'document.synctex.gz')
     except (OSError, ValueError, LedgerError):
         return None, None
     return (meta, data) if isinstance(meta, dict) and meta.get('tex') == tex else (None, None)
@@ -130,42 +127,48 @@ def newly_unresolved(base, root, source, pdf_bytes, keys):
     return _lost(keys, meta, _sha(pdf_bytes))
 
 
-def _query(data, arguments):
-    """The `synctex` command's answer about the kept data, as a list of result blocks ({field: value})."""
+def _query(data, requests):
+    """Stream SyncTeX's result blocks. All the candidate lines of one lookup use one copy of the same map."""
     exe = shutil.which('synctex')
     if exe is None:
-        return []
-    with tempfile.TemporaryDirectory(prefix='square-synctex-') as folder:
-        Path(folder, 'document.synctex.gz').write_bytes(data)
-        output = str(Path(folder, 'document.pdf'))
-        command = [exe, *[part.replace('{pdf}', output) for part in arguments]]
-        try:
-            done = subprocess.run(command, capture_output=True, text=True, timeout=QUERY_SECONDS, cwd=folder)
-        except (OSError, subprocess.TimeoutExpired):
-            return []
-    blocks, block = [], {}
-    for line in done.stdout.splitlines():
-        key, _, value = line.partition(':')
-        if key in ('Output', 'Input') and block:
-            blocks.append(block)
-            block = {}
-        if key in ('Output', 'Input', 'Page', 'x', 'y', 'h', 'v', 'W', 'H', 'Line', 'Column'):
-            block[key] = value.strip()
-    if block:
-        blocks.append(block)
-    return blocks
+        return
+    try:
+        with tempfile.TemporaryDirectory(prefix='square-synctex-', dir=texfiles.scratch()) as folder:
+            with Path(folder, 'document.synctex.gz').open('wb') as stream:
+                if isinstance(data, texfiles.PinnedFile):
+                    data(stream)
+                else:
+                    stream.write(data)
+            output = str(Path(folder, 'document.pdf'))
+            for arguments in requests:
+                command = [exe, *[part.replace('{pdf}', output) for part in arguments]]
+                with tempfile.TemporaryFile(dir=folder, mode='w+', encoding='utf-8', errors='replace') as result:
+                    subprocess.run(command, stdout=result, stderr=subprocess.DEVNULL, timeout=QUERY_SECONDS, cwd=folder)
+                    result.seek(0)
+                    block = {}
+                    for line in result:
+                        key, _, value = line.partition(':')
+                        if key in ('Output', 'Input') and block:
+                            yield block
+                            block = {}
+                        if key in ('Output', 'Input', 'Page', 'x', 'y', 'h', 'v', 'W', 'H', 'Line', 'Column'):
+                            block[key] = value.strip()
+                    if block:
+                        yield block
+    except (OSError, subprocess.TimeoutExpired):
+        return
 
 
 def _place(data, line, count):
     """Where SyncTeX puts a line of the main source in the PDF: page, point and box (PDF points from the page's top
     left), from the line or the nearest one after it, then before it, that produced output."""
-    for candidate in [*range(line, min(count, line + NEARBY) + 1), *range(line - 1, max(0, line - NEARBY), -1)]:
-        for block in _query(data, ['view', '-i', f'{candidate}:0:document.tex', '-o', '{pdf}']):
-            try:
-                found = {key: float(block[key]) for key in ('x', 'y', 'h', 'v', 'W', 'H')}
-                return {'page': int(block['Page']), **found}
-            except (KeyError, ValueError):
-                continue
+    nearby = [*range(line, min(count, line + NEARBY) + 1), *range(line - 1, max(0, line - NEARBY), -1)]
+    for block in _query(data, (['view', '-i', f'{candidate}:0:document.tex', '-o', '{pdf}'] for candidate in nearby)):
+        try:
+            found = {key: float(block[key]) for key in ('x', 'y', 'h', 'v', 'W', 'H')}
+            return {'page': int(block['Page']), **found}
+        except (KeyError, ValueError):
+            continue
     return None
 
 
@@ -374,7 +377,7 @@ def _estimate(fraction, count):
 def _source_at(data, page, x, y):
     """(file, line) of the source SyncTeX gives for a point of a page, the file as named in the compile's folder
     (document.tex, or an \\input file); None when it gives none."""
-    for block in _query(data, ['edit', '-o', f'{page}:{x:.2f}:{y:.2f}:{{pdf}}']):
+    for block in _query(data, [['edit', '-o', f'{page}:{x:.2f}:{y:.2f}:{{pdf}}']]):
         found = _SCRATCH.search(block.get('Input', ''))
         if found and block.get('Line', '').isdigit() and int(block['Line']) >= 1:
             return found.group(1), int(block['Line'])
@@ -404,8 +407,7 @@ def _job_map(root, job_id):
     try:
         meta = json.loads(_read(folder / 'compiled.synctex.json'))
         pdf = store.research_pdf(root, job_id, state=state)
-        with os.fdopen(os.open(folder / 'compiled.synctex.gz', os.O_RDONLY | os.O_NOFOLLOW), 'rb') as stream:
-            data = stream.read()
+        data = texfiles.PinnedFile(folder / 'compiled.synctex.gz')
     except (OSError, ValueError, LedgerError, LookupError):
         return text, None, None
     if isinstance(meta, dict) and isinstance(meta.get('tex'), str) and meta.get('pdf_sha256') == _sha(pdf):

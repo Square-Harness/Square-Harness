@@ -1332,9 +1332,12 @@ it, and what you change in it.
    **Resume** continues it. A job whose progress cannot be saved (a full
    disk) pauses the same way before its next model call. Once a conversation
    reaches 16 MiB, the interface refuses new messages, card starts and reviews
-   before calling the model. Your draft stays in the box so you can copy it
-   into a new chat. Work already in progress can still be saved up to the
-   64 MiB file limit. If a reply would exceed that limit, it may not appear
+   before calling the model. This counts the full conversation after restoring
+   repeated text, so the file on disk may be smaller. A Linux server running
+   low on memory can refuse a request earlier. You can try again after other
+   work finishes. Your draft stays in the box so you can copy it into a new
+   chat. Work already in progress can still be saved up to 64 MiB, counting
+   the full conversation. If a reply would exceed that limit, it may not appear
    in the conversation even after you click **Resume**.
    After a restart, work that was running comes
    back paused and nothing starts until **Resume**; work begun on another
@@ -2006,6 +2009,12 @@ references to the assembled text.
   problem. Offline, the paper must already be cached or attached.
   You can specify a focus such as “check the proof of Theorem 1.4”.
   Two readers independently read the same manuscript with your question in view.
+  When Review starts from a conversation, readers see your earlier instructions
+  and can look up earlier replies and tool results in the copy saved for this
+  review. Later messages do not change that copy. If the reader has to
+  finish without tools, it receives the full conversation when it fits.
+  Otherwise it can use the excerpts it retrieved. If those are missing or
+  exceed the remaining allowance, the reading is marked partial.
   A notice immediately above the first finished reading identifies it as
   preliminary. When both readings are ready, a final reader checks their
   findings against the manuscript, including
@@ -3160,6 +3169,10 @@ The web app's access token is in the
 `.mathagent/` folder of `--gui-root` (the workspace by default). Git ignores
 `.mathagent/`, but a backup or a copied folder still contains your unpublished
 work.
+
+Back up the workspace before updating. Conversations in the old format
+remain readable. On the next save, the app may store repeated text once.
+Earlier releases cannot open files saved in this new format.
 
 What leaves your computer:
 

@@ -644,11 +644,16 @@ class Investigation(Orchestrator):
         def publish(snapshot):
             with self._state_lock:
                 self.state.update({key: copy.deepcopy(snapshot[key]) for key in fields})
+                for warning in snapshot['warnings']:
+                    if warning not in self.state['warnings']:
+                        self.state['warnings'].append(warning)
                 self._save()
         stream = Orchestrator(agent, self.delegate, emit=self.emit, checkpoint=publish)
         with self._state_lock:
             self.state['next_allocation'] = allocation
             stream.state = {key: copy.deepcopy(self.state[key]) for key in fields}
+            # The stream uses the original request to distinguish literal examples from control packets.
+            stream.state.update(query=self.state['query'], warnings=[])
         try:
             # As in an ordinary turn, a request the provider ends before any output is sent once more.
             with generation_attempts(client, self.emit, replay=False) as attempts:

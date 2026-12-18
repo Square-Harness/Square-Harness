@@ -43,7 +43,7 @@ from .call_policy import CONTEXT_MARGIN, count_input
 from .jsonutil import loads as json_loads, loads_single
 from .format_request import can_recover_previous_markdown, conversion_source, package_removal_target
 from .ledger import _atomic_write, _bytes, _directory, _now, _regular
-from . import texcheck
+from . import texcheck, texfiles
 from .texcheck import (CODE_BLOCK as _CODE_BLOCK, LISTING_INLINE as _LISTING_INLINE, POSITIONAL as _POSITIONAL,
                        mask_tex as _mask_tex)
 from .research import PINNED_SOURCE_BYTES, ResearchBudget, ResearchRunner, _job_directory, _read_state, remaining_limit
@@ -1226,17 +1226,17 @@ def compile_latex(tex, files=(), timeout=60, assets=(), cancel=None, synctex=Fal
 
     `files` are template texts, written under their base names; `assets` are (relative path, bytes)
     pairs such as figures, written at that path so that \\includegraphics{figures/x} finds them.
-    With `synctex`, the result also has the SyncTeX data ('synctex', gzip bytes) of a successful compile."""
+    With `synctex`, the result also has the SyncTeX data ('synctex', a file-backed gzip map) of a successful compile."""
     exe = shutil.which('latexmk')
     if exe is None:
         return {'available': False, 'ok': False, 'errors': [], 'log': '', 'pdf': None}
-    with tempfile.TemporaryDirectory(prefix='square-writeup-') as folder:
+    with tempfile.TemporaryDirectory(prefix='square-writeup-', dir=texfiles.scratch()) as folder:
         contents = _compile_files(tex, files, assets)
         for name, data in contents.items():
             target = Path(folder, name)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
-        env = dict(os.environ, openin_any='p', openout_any='p', shell_escape='f', max_print_line='1000')
+        env = dict(os.environ, TMPDIR=folder, openin_any='p', openout_any='p', shell_escape='f', max_print_line='1000')
         # -norc: a user's latexmkrc may move document.log (for example $aux_dir), and the log is read below.
         command = [exe, '-norc', '-pdf', '-recorder', '-interaction=nonstopmode', '-halt-on-error', '-file-line-error',
                    '-no-shell-escape', *(['-synctex=1'] if synctex else []), 'document.tex']
@@ -1292,7 +1292,7 @@ def compile_latex(tex, files=(), timeout=60, assets=(), cancel=None, synctex=Fal
         too_large = produced and pdf_path.stat().st_size >= PDF_LIMIT
         pdf = pdf_path.read_bytes() if produced and not too_large else None
         sync_path = Path(folder, 'document.synctex.gz')
-        sync = sync_path.read_bytes() if synctex and pdf is not None and sync_path.is_file() else None
+        sync = texfiles.PinnedFile(sync_path) if synctex and pdf is not None and sync_path.is_file() else None
         # A large PDF can still have a deliverable source ZIP. SyncTeX is optional.
         used = _recorded_inputs(folder, contents) if produced else None
         figures = None if used is None else {
@@ -9275,8 +9275,7 @@ class WriteupRunner(ResearchRunner):
                 # The review kept the original text without a new compile.
                 for name in ('compiled.pdf', 'compiled.synctex.gz', 'compiled.synctex.json'):
                     if (original / name).exists():
-                        _regular(original / name)
-                        _atomic_write(artifacts / name, (original / name).read_bytes())
+                        _atomic_write(artifacts / name, texfiles.PinnedFile(original / name))
             _regular(artifacts / 'compiled.pdf')
         _atomic_write(artifacts / 'body.tex', body)
         _atomic_write(artifacts / 'source.zip', source_bytes)

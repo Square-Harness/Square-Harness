@@ -285,15 +285,16 @@ class Agent:
         return assistant, calls, thinking, stats
 
     def run(self, query, emit=lambda kind, value: None, fresh=False, *, instruction=None, recover_empty_tool_answer=False,
-            on_first_response=None, replay_private=False):
+            on_first_response=None, replay_private=False, inline_query=None):
         from .explore_tasks import ExploreTasks
         if replay_private:
             emit = ActivityOnly(emit)
         with (ExploreTasks(self.workspace) if self.mode == 'explore' else nullcontext()) as tasks:
             return self._run(query, emit, fresh, instruction, recover_empty_tool_answer, tasks, on_first_response,
-                             replay_private)
+                             replay_private, inline_query)
 
-    def _run(self, query, emit, fresh, instruction, recover_empty_tool_answer, tasks, on_first_response, replay_private):
+    def _run(self, query, emit, fresh, instruction, recover_empty_tool_answer, tasks, on_first_response, replay_private,
+             inline_query):
         # Only commit history when a full turn completes; interruptions cannot
         # leave a dangling assistant tool call in the next API request.
         messages = copy.deepcopy([] if fresh else self.history)
@@ -338,8 +339,23 @@ class Agent:
             # The complete native request is counted, including tool schemas.
             # Context fitting adjusts output room, never mathematical premises.
             from .call_policy import allocate_call, CallContextError, prefer_different_upstream, REPETITION_RECOVERY
+            final_request = None
+            excerpts_only = False
             while True:
-                visible = [dict(item, content=projected[i]) if i in projected else item for i, item in enumerate(messages)]
+                if not tools and inline_query is not None:
+                    # Every route to a tool-free answer loses access to the index and to read cursors.
+                    # Restore raw results, omitting only exact duplicates of the full conversation.
+                    if final_request is None:
+                        final_request = list(messages)
+                        final_request[user_index] = dict(message, content=inline_query())
+                        included = getattr(self.workspace, 'inline_reads', ())
+                        for i, row in enumerate(messages):
+                            if (row.get('role') == 'tool' and row.get('tool_name') == 'read_file'
+                                    and row.get('content') in included):
+                                final_request[i] = dict(row, content='[Included in full in the request.]')
+                    visible = final_request
+                else:
+                    visible = [dict(item, content=projected[i]) if i in projected else item for i, item in enumerate(messages)]
                 if tools and tool_reasoning:
                     visible = [dict(item, thinking=tool_reasoning[i]) if i in tool_reasoning else item
                                for i, item in enumerate(visible)]
@@ -372,8 +388,28 @@ class Agent:
                                 payload.pop('tools', None)
                             continue
                     if not recovery_notes:
+                        if final_request is not None:
+                            if excerpts_only:
+                                raise
+                            reduced = inline_query(messages)
+                            if reduced is None:
+                                raise
+                            excerpts_only = True
+                            final_request = list(messages)
+                            final_request[user_index] = dict(message, content=reduced)
+                            emit('notice', 'Only retrieved excerpts of the indexed conversation fit with the findings.')
+                            continue
                         if (self.mode in ('free', 'explore', 'document', 'revise', 'tikz', 'python_lab', 'sanity_check') and
                                 _fit_read_history(messages, projected, seen_messages)):
+                            continue
+                        if tools and round_no and inline_query is not None:
+                            # A lookup may leave too little room for further tools. Collect pending checks first.
+                            if tasks:
+                                tasks.deliver(messages, final=True, can_revise=False)
+                            messages.append({'role': 'user', 'content': RESULTS_ONLY})
+                            tools, forced_final = [], True
+                            payload.pop('tools', None)
+                            emit('notice', 'No room for further tools. Requesting the findings.')
                             continue
                         raise
                     # Only generated scratch notes may be omitted, never the task or source text.

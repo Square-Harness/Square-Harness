@@ -1423,6 +1423,11 @@ interface and verify the version in the wheel, CLI, status API and start page.
     before compiling. A stale confirmation is refused. Unsaved source drafts
     stay in the editor. A failed build keeps the existing PDF. Source and
     input digests are rechecked before replacing a PDF after a build.
+    On Linux `texfiles.scratch` checks mount devices to keep compiler logs off
+    tmpfs and ramfs. Without mount information it respects the default temporary
+    directory. Keep recorder and log reads incremental. `texfiles.PinnedFile`
+    holds one opened map across scratch cleanup and atomic replacement.
+    Stream copies and gzip records so page queries never expand a whole map.
     A write-up compiles with SyncTeX (`writeup._record_compile`): beside
     `artifacts/compiled.pdf` it keeps `compiled.synctex.gz` and
     `compiled.synctex.json` (the PDF's digest and the text compiled, since
@@ -1703,17 +1708,23 @@ holds them, which would otherwise start a nested workspace.
 `GET /api/chats?q=` (`store.list_chats(query=…)`) filters conversations by
 title, user and Assistant messages, reviews and route requests, case- and
 accent-insensitively (`store.search_fold`), and adds `match`, an excerpt ('' for
-a title match). The GUI caches one view per file and use, including the folded
-transcript for search. The list's own view is `store._listing`: the row as shown,
+a title match). The GUI caches one view per file and use. Compressed folded
+indexes and the memory tool's compressed text share a `SEARCH_BUDGET` byte
+allowance. Search keeps the latest match per version and visibility scope.
+A new hit reads the original file for its excerpt. A miss can be reused when
+the new query contains the old query. The list's own view is `store._listing`: the row as shown,
 the row as the memory tool reads it, and the runs not ended reduced to what
 `chat_work` reads (`_LISTED_RUN`). Never cache the conversation itself there: the
 list is asked for at every change, and an idle interface then holds every
 conversation of the folder in memory. A row field that needs more of the
-conversation is computed in `_list_row`; a search reads the file again only when
-this version of it has no index yet. If a save overlaps the search, use the row and
+conversation is computed in `_list_row`. If a save overlaps the search, use the row and
 excerpt from the same read. Share the new index only while that file version is current.
 Reading a new file version invalidates all its old views. A request stops folding new transcripts after `SEARCH_BUDGET` characters
 and reports `truncated`. It can still search transcripts already indexed.
+
+Job lists cache display fields and usage counters. Check locks and compute
+elapsed time on each request. When looking up a file or job, scan the saved
+bytes in chunks and inspect matching conversations one at a time.
 
 Capture the selected project notebook at turn submission, including queued
 turns, and persist it in the Assistant checkpoint and child context. Resume
@@ -1921,17 +1932,43 @@ The last checkpoint before a step is published records `pending_commit`. A faile
 holds only the owning chain. Resume retries the write with the saved answer or receipts, ahead
 of further events. Stop all clears this checkpoint and pending results, including the live chain's.
 
-A conversation's file has two size bounds with two jobs. `store.CHAT_BYTES` (16 MiB) is admission: `store.admit`
+A conversation has two size bounds. Both count the restored JSON including
+repeated text. `store.CHAT_BYTES` (16 MiB) is the upper admission limit. `store.admit`
 refuses new work asked by a person, in the request's own handler (`server.chat_route`, `chat_message`,
 `start_route`, `chat_review`, `run_action` for Start and Start after, and `research_review_offer` for the review
 of a write-up that a conversation owns), before anything is saved, published or sent to a model. Never call it from work the conversation has accepted (a wake-up, a resume, a scheduled task
 that became due through `Hub._start_due_messages`, Run now). The read and write limit for this work is
 `ledger.MAX_FILE_BYTES` (64 MiB). A checkpoint can fit even when adding the reply to the transcript would
 exceed this limit. Near the limit, recording the hold or queuing a resume can also fail.
-The 16 MiB threshold is provisional pending measurements of peak memory per turn. The 64 MiB file limit
-does not bound process memory. A size refusal raises `store.ChatFull`. Its notices promise no retry
-(`Hub._hold_commit`, `RunExecutor._execute`). A release older than this one does not list a conversation over
-16 MiB.
+On Linux, use the smallest available headroom under this cgroup v2 hierarchy.
+Subtract usage excluding inactive file cache from each finite `memory.max`.
+Allow for two simultaneous starts. For each, budget 32 MiB plus 32 bytes per
+restored byte. Bound the result by 16 MiB, also the fallback when no limit
+is readable. The safety margin comes from isolated Linux replays of a routed
+Review with parallel readers and direct turns including wide Unicode. A
+small turn used about 11 MiB above idle. A 16.5 MB wide-text example used
+about 20 additional bytes per byte, up to 23 in earlier trials. These observations cover specific
+workloads. More simultaneous starts, subprocesses and large replies can
+exceed the estimate. Admission makes no memory reservation. A size refusal
+raises `store.ChatFull`. Its notices promise no retry (`Hub._hold_commit`,
+`RunExecutor._execute`).
+
+`gui.chat_format` stores the first long answer or message inline. Repeated
+text in designated fields of history, transcript and chain state uses its
+position among long strings and a SHA-256 checksum. Only referenced strings
+need hashing on read. For sparse Unicode, JSON escapes in the temporary
+decoder input avoid widening the whole file in memory. Saved text stays
+UTF-8. A read validates references and restores the
+version 1 shape, preserving key order. Only an atomic save with savings
+switches to version 2. A missing reference fails the read. The file version
+used by the list cache also identifies the restored byte count for admission.
+Feedback counts the restored size against its own export limit.
+
+For rollback, work offline in a private copy. With this release read each chat
+using `store._read_chat(path)`. Write the returned version 1 object to a
+separate file with `json.dump(chat, stream, ensure_ascii=False, indent=1)`
+and UTF-8. Check the size against the target release's file limit and verify
+each file with that release before switching. Keep the original backup.
 
 A user item keeps the text of its project notebook (`project_snapshot.notes`) only while its message waits for
 its first step: every save reduces the others to `store.without_notes` (`store._release_notebooks`), and
@@ -1962,7 +1999,10 @@ its end. A run that has ended (a final saved state) keeps of `frozen` only `runs
 its `transport`, which `Hub._endpoint_refusal` still reads to keep its result away from another endpoint: every save
 drops the rest (`store._release_ended`), since one frozen chain view per run made the file grow with the square of the
 number of runs. Its `checkpoint` and `value` stay until the chain records it (`store._set_chain`): the wake-up step
-reads them. A record that only reads as ended or paused keeps everything. `transition` is the only code that changes a run's state:
+reads them. A stopped or cancelled run has no wake-up. Preserve its experiment
+links and keep only the fields needed to draw the worker until archival in
+`agent_view`. A record that only reads as ended or paused keeps everything.
+`transition` is the only code that changes a run's state:
 
 | # | From | Event | To | Actions |
 |---|---|---|---|---|
@@ -2745,6 +2785,17 @@ streamed characters plus 256). Proof gives every replacement a fresh dispatch ke
 New whole-paper Reviews use mode `referee` and pipeline `review-readings-v1`.
 Two independent Explore readers receive the same pinned source and the author's
 request. `reading_review.ReadingReviewRunner` saves the progress of each reader.
+Keep human messages and native identifiers inline. The readers can use
+`read_file` and `search_text` on private `.conversation` entries for long
+generated replies and tool results from the verified delegation snapshot.
+These entries live in memory and give no manuscript coverage. Whenever
+a reader loses its tools, including on an empty answer, a length stop or
+a round limit, restore the full conversation and the original tool results
+before measuring the request. Omit only duplicate conversation reads.
+If the full conversation exceeds the allowance, keep human messages,
+retrieved excerpts and completed checks, and identify unavailable entries.
+Without retrieved conversation text or enough room for those results,
+report a partial reading.
 Their tool histories are private to each reading. The combining reader
 receives the manuscript, the completed readings and their completed citation
 checks. It verifies findings against the manuscript even when only one reader
