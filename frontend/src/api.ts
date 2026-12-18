@@ -677,6 +677,7 @@ export type ResearchDetail = {
   candidates?: { round: number; score: number[]; readiness: string | null; compile_ok: boolean; selected: boolean }[]
   // Literature reviews (pipeline literature-review-v2) only.
   references?: ReviewReference[]
+  survey?: boolean
   review_evidence_count?: number
   coverage?: ReviewCoverage | null
   macros?: string[]
@@ -1186,7 +1187,9 @@ export const api = {
   deleteProof: (id: string) => request<{ ok: boolean }>('DELETE', `/api/proofs/${id}`),
 
   researches: () => get<{ jobs: ResearchListItem[] }>('/api/research'),
-  research: (id: string, chat?: string | null) => get<ResearchDetail>(`/api/research/${id}` + (chat ? '?chat=' + encodeURIComponent(chat) : '')),
+  research: (id: string, chat?: string | null) => get<ResearchDetail>(`/api/research/${id}?compact=1` + (chat ? '&chat=' + encodeURIComponent(chat) : '')),
+  // A passage can still be shown from the full tool journal if its original document is unavailable.
+  researchJournal: async (id: string) => (await get<ResearchDetail>(`/api/research/${id}`)).evidence,
   reviewEvidence: (id: string) => get<{ items: ReviewEvidence[] }>(`/api/research/${id}/review-evidence`),
   researchSources: (id: string) => get<{ sources: { id: string; path: string; sha256: string; content: string }[] }>(`/api/research/${id}/sources`),
   researchArtifact: (id: string, name: string) => get<Artifact>(`/api/research/${id}/artifacts/${name}`),

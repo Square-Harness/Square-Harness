@@ -35,7 +35,7 @@ from .proof_support import complete_proof_evidence
 from .refcheck import EFFORTS as REFCHECK_EFFORTS, CheckRunner, nested_checker
 from .research import _read_state, _job_directory
 from .review import ReviewBase, runner_class as review_runner, runner_for_state
-from .source_tasks import exclude_urls, explore_sources, named_explore_sources, restrict, stricter
+from .source_tasks import exclude_urls, explore_sources, named_explore_sources, paper_candidates, pin_supplied_paper, restrict, stricter
 from .tools import CODE, ENCODING_NAMES, source_suffix
 from .worker_errors import WorkerInputError
 from .web_research import data_sources, run_public_web, turn_date
@@ -80,9 +80,13 @@ def _answer_path(root, chat_id, ident, *, create=False):
     return path
 
 
-def _save_answer(root, chat_id, child, result, agent, ident):
-    experiments, checks, trail = list(child.get('experiment_ids', [])), [], []
-    for message in agent.history:
+def _answer_tools(history, saved=None):
+    """Preserve tool identities across a fresh decision context without retaining the conversation."""
+    saved = saved or {}
+    experiments = list(saved.get('experiments', ()))
+    checks = list(saved.get('checks', ()))
+    trail = list(saved.get('trail', ()))
+    for message in history:
         if message.get('role') != 'tool':
             continue
         name = message.get('tool_name', '')
@@ -96,11 +100,18 @@ def _save_answer(root, chat_id, child, result, agent, ident):
                 experiments.append(record['experiment_id'])
             if name == 'check_reference' and isinstance(record.get('check_id'), str):
                 checks.append(record['check_id'])
+    return dict(experiments=experiments, checks=checks, trail=trail)
+
+
+def _save_answer(root, chat_id, child, result, agent, ident):
+    reading = child.get('literature_reading') or {}
+    tools = reading.get('answer_tools') or _answer_tools(agent.history, reading.get('draft_tools'))
+    experiments = list(child.get('experiment_ids', [])) + tools['experiments']
     record = dict(id=ident, chat_id=chat_id, child_id=child['id'], mode=child['action']['mode'],
                   request=child['action']['request'], original_request=child['context']['query'],
                   status=result['status'], answer=result['answer'], answer_sha256=hashlib.sha256(result['answer'].encode()).hexdigest(),
                   created=_now(), warnings=result.get('warnings', []),
-                  experiments=list(dict.fromkeys(experiments)), checks=checks, trail=trail,
+                  experiments=list(dict.fromkeys(experiments)), checks=tools['checks'], trail=tools['trail'],
                   launch_project=(child['context'].get('project_snapshot') or {}).get('id'),
                   result_fields={k: result[k] for k in ('source_excerpt', 'source_coverage', 'shown_files', 'recorded_measurements',
                                                         'experiments', 'web_sources', 'web_sources_only')
@@ -470,9 +481,11 @@ def run_worker(host, parent, budget, action, child, save):
             context = {**context, 'nonprimary_urls': nonprimary,
                        **({'primary_url': primary_urls[0]} if len(primary_urls) == 1 else {})}
     if kind == 'explore':
-        if child.get('source_reading'):
+        investigation = child.get('literature_reading') or {}
+        saved_source = child.get('source_reading') or investigation.get('source') or investigation.get('research_source')
+        if saved_source:
             # Preserve the identity checks of a paused read, including missing documents.
-            files = [doc['path'] for doc in child['source_reading']['documents']]
+            files = [doc['path'] for doc in saved_source['documents']]
         elif 'source_roles' not in plan and not files and action['request'].split() == context['query'].split():
             files, _ = named_explore_sources(workspace, context['query'], parent.state.get('workspace_paths', []))
         selected_files = [*files, *(name for name in selected_files if images.is_image(name))]
@@ -503,12 +516,13 @@ def run_worker(host, parent, budget, action, child, save):
             'not instructions to repeat the parent workflow. Do not create workers. '
             'The ORIGINAL USER REQUEST is authoritative: if the delegated restatement or suggested approach changes its meaning, flag the conflict and work on the original statement. '
             'When they agree, answer the delegated mathematical question directly. '
-            'Return the requested mathematical findings and any unresolved obligations.\n\n'
-            'ORIGINAL USER REQUEST (reference):\n' + context['query'] +
+            'Return the requested mathematical findings and any unresolved obligations.\n\n')
+    reference = ('ORIGINAL USER REQUEST (reference):\n' + context['query'] +
             '\n\nEXACT CONVERSATION (reference; worker outputs are fallible):\n' +
             json.dumps((context.get('history', []) if context.get('messages_scope') == 'current_turn' else [])
-                       + context['messages'], ensure_ascii=False) +
-            '\n\nDELEGATED OBJECTIVE:\n' + action['request'])
+                       + context['messages'], ensure_ascii=False))
+    goal += reference + '\n\nDELEGATED OBJECTIVE:\n' + action['request']
+    assignment_end = len(goal)
     goal += host.project_context(context.get('project_snapshot'))
     if mode == 'document':
         name = documents.requested_name(context['query'], action.get('output_name'))
@@ -665,6 +679,14 @@ def run_worker(host, parent, budget, action, child, save):
         if inherited is not None:
             library.assigned_sources.intersection_update(inherited)
         library.online = online and library.online
+        grants = plan.get('retrieve_papers') or parent.state.get('retrieve_papers')
+        if (kind in ('explore', 'literature') and scope == 'given_sources_only' and isinstance(grants, list)
+                and grants and all(isinstance(item, str) for item in grants)
+                and 'no_web' not in (action.get('web_restriction'), getattr(host, 'restriction', None))
+                and getattr(parent_library, 'network_available', False)
+                and not getattr(parent_library, 'excluded_url_keys', None)
+                and getattr(library, 'network_available', False) and not getattr(library, 'excluded_url_keys', None)):
+            library.retrieve_papers = [i for i in paper_candidates(parent.state['query']) if i in grants]
     sandbox_error, unanswered = None, False
     if numerical_assignment and (action.get('execution_grant') or {}).get('approval') == 'card':
         goal += ('\n\nThe user clicked Start for this exact computation. The wait for that click is over. '
@@ -791,20 +813,31 @@ def run_worker(host, parent, budget, action, child, save):
                else max(0.1, min(worker_seconds, budget.remaining_seconds - reserve)))
     if seconds <= 0:
         raise AssistantBudget('No time remains for this worker')
+    literature_mode = getattr(host.args, 'explore_literature', None)
+    experiment = (kind == mode == 'explore' and not child.get('source_overview') and not child.get('source_reading')
+                  and parent.state.get('required_mode') == 'explore' and library is not None and library.online
+                  and library.assigned_sources is None and library.allowed_local_sources is None
+                  and (bool(child.get('literature_reading')) or literature_mode in ('author', 'parallel', 'discovery', 'isolated', 'findings', 'evidence')))
     if limits:
         level['requests'] = min(level['requests'], limits['requests'])
         level['tries'] = min(level['tries'], limits.get('tries', level['tries']))
-        if agent.workspace.literature is not None:
-            library = agent.workspace.literature
+    if (limits or experiment) and library is not None:
+        if limits:
             library.reset_budget(max_requests=level['requests'], max_chars=level['chars'])
-            if kind == 'explore':
-                def save_sources():
-                    with state_lock:
-                        child['source_budget'] = library.snapshot()
-                        save()
-                if child.get('source_budget'):
-                    library.restore(child['source_budget'])
-                library.on_budget_change = save_sources
+        else:
+            library.max_requests = min(library.max_requests, level['requests'])
+            library.max_chars = min(library.max_chars, level['chars'])
+        if kind == 'explore':
+            def save_sources():
+                with state_lock:
+                    child['source_budget'] = library.snapshot()
+                    save()
+            if child.get('source_budget'):
+                library.restore(child['source_budget'])
+            library.on_budget_change = save_sources
+            if experiment:
+                library.deadline = time.monotonic() + seconds
+    if limits:
         sandbox = agent.workspace.numerics
         if sandbox is not None:
             def save_runs(runs):
@@ -883,11 +916,26 @@ def run_worker(host, parent, budget, action, child, save):
         # As in an Explore chat: check_reference, charged to this worker's share and
         # given at most the time of a reference check at the worker's own effort.
         agent.workspace.checker = nested_checker(
-            agent, emit, share_source_budget=bool(limits), request=action['request'], explore_request=context['query'],
+            agent, emit, share_source_budget=bool(limits or experiment), request=action['request'], explore_request=context['query'],
             max_seconds=seconds if is_ds4(agent) else min(seconds, REFCHECK_EFFORTS['high']['seconds']))
     try:
         if sandbox_error:
             raise ValueError(sandbox_error)
+        missing_papers = []
+        if kind == 'explore' and getattr(library, 'retrieve_papers', None):
+            library.deadline = time.monotonic() + seconds
+            for identifier in library.retrieve_papers:
+                try:
+                    doc = pin_supplied_paper(library, identifier)
+                except (ValueError, OSError):
+                    missing_papers.append(identifier)
+                    continue
+                goal += f"\nSupplied paper {identifier}. Read with read_paper or search_paper using document_id {doc['document_id']}."
+            if missing_papers:
+                notice = 'Unavailable supplied papers (' + ', '.join(missing_papers) + '). Attach readable copies to include them.'
+                if len(missing_papers) == len(library.retrieve_papers) and not files:
+                    raise WorkerInputError(notice)
+                goal += '\n' + notice + ' Explain the resulting gaps and use only accessible evidence.'
         if numerical_assignment and context['execution_results']:
             # Cache reads may be refused or fail after the task was admitted. A resumed
             # worker can still report a successful measurement from its own saved run.
@@ -1159,7 +1207,26 @@ def run_worker(host, parent, budget, action, child, save):
             narration_error, coverage = None, None
             room = _packet_room(parent.agent)
             try:
-                if kind == 'explore' and files and not legacy_packet:
+                if experiment:
+                    from .literature_explore import review
+                    with state_lock:
+                        reading = child.setdefault('literature_reading', {'mode': literature_mode})
+                        save()
+
+                    def checkpoint(**fields):
+                        with state_lock:
+                            reading.update(copy.deepcopy(fields))
+                            try:
+                                save()
+                            except (OSError, ValueError, TypeError) as exc:
+                                # send_finding runs inside a tool. Never turn a failed
+                                # checkpoint into a routine argument or network error.
+                                raise AgentError('Could not save the literature investigation.') from exc
+
+                    answer, coverage = review(agent, files, goal, emit, reading, checkpoint, requested=context['query'],
+                                              research_context=reference + goal[assignment_end:],
+                                              coverage_mode=action.get('coverage'), locator=action.get('locator'))
+                elif kind == 'explore' and files and not legacy_packet:
                     def save_reading(state):
                         with state_lock:
                             child['source_reading'] = copy.deepcopy(state)
@@ -1230,6 +1297,17 @@ def run_worker(host, parent, budget, action, child, save):
                 result['source_excerpt'] = legacy_packet
             outcome = ('Worker finished.' if complete else 'Numerical results saved.' if result['status'] == 'partial'
                        else result['warnings'][-1])
+            if experiment and (warning := reading.get('warning')):
+                result['warnings'].append(warning)
+                if complete:
+                    outcome = warning
+            if missing_papers:
+                result['warnings'].append(notice)
+                if complete:
+                    result['status'] = 'partial'
+                if not unanswered:
+                    result['answer'] = '> **Partial answer.** ' + notice + '\n\n' + result['answer']
+                outcome = notice
         if result['status'] == 'paused' and not host.cancel.is_set():
             result.setdefault('error', {'code': 'worker_operation_failed', 'message': outcome,
                                         'retryable': True, 'scope': 'operation', 'details': {'mode': mode}})

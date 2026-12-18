@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
+import { REVIEW_PIPELINE } from './api'
 import type { Agent, AgentStatus, Chat, ProofListItem, ResearchListItem, RunSummary, TranscriptItem } from './api'
 import { proofLook, researchLook, type Variant } from './components/Square'
 import { conversationAnswers, literatureReviewLink, literatureReviewState, researchModeName } from './outputs'
@@ -90,8 +91,10 @@ export function deriveAgents(chat: Chat, proofs: ProofListItem[] = [], research:
       else if (agent.mode === 'check') look.label = 'Done'
     }
     const phaseId = agent.progress?.phase || job?.phase || ''
+    const survey = agent.mode === 'literature' && agent.progress?.unit === 'tools'
     const phase = (agent.mode === 'summarize' && summaryStages[phaseId]) ||
-      (agent.progress && agent.progress.total > 1 ? workProgressText(agent.progress, status, status === 'running') : PHASES[phaseId])
+      (agent.progress && (survey || agent.progress.total > 1)
+        ? workProgressText(agent.progress, status, status === 'running', survey ? REVIEW_PIPELINE : undefined) : PHASES[phaseId])
     const latest = agent.timeline?.map(activityCaption).filter(Boolean).at(-1)
     // A Proof that asked for a reference check: the card names the skill at work, then what it is doing.
     const nested = status === 'running' && agent.using ? 'Using ' + skillName(agent.using.mode) : ''

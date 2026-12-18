@@ -613,7 +613,7 @@ def list_research(root, active=None):
     return sorted(jobs, key=lambda job: job['updated_at'], reverse=True)
 
 
-def research_detail(root, job_id, active=None):
+def research_detail(root, job_id, active=None, *, compact=False):
     s = research_state(root, job_id)
     withheld = s['kind'] == 'writeup' and bool(s.get('outputs')) and unverified_figures(s)
     ReviewRunner.refresh_screening_preview(s)
@@ -623,7 +623,14 @@ def research_detail(root, job_id, active=None):
     settings = s['settings']
     usage = (s.get('literature_snapshot') or {}).get('stats', {})
     report = directory / 'report.md'
+    # The survey notebook opens results from their artifacts and reads citations via review_evidence.
+    # Preserve the full journal for ordinary API clients and exports.
+    survey = bool(s.get('survey')) and s.get('pipeline') == ReviewRunner.PIPELINE
+    evidence = s['evidence']
+    if survey and compact:
+        evidence = [dict(entry, result='') for entry in evidence]
     return {
+        **({'survey': True} if survey else {}),
         'id': s['id'], 'kind': s['kind'], 'goal': s['goal'], 'status': s['status'], 'phase': s['phase'],
         'stop_reason': s.get('stop_reason'), 'created_at': s['created_at'], 'updated_at': s['updated_at'],
         'settings': settings,
@@ -640,7 +647,7 @@ def research_detail(root, job_id, active=None):
         'progress': s.get('progress'),
         'sources': [{'id': src['id'], 'path': src['path'], 'sha256': src['sha256'],
                      'lines': len(src['content'].splitlines())} for src in s['sources']],
-        'plan': s['plan'], 'notes': s['notes'], 'evidence': s['evidence'], 'draft': s['draft'],
+        'plan': s['plan'], 'notes': s['notes'], 'evidence': evidence, 'draft': s['draft'],
         'pipeline': s.get('pipeline'), 'variant': _variant(s), 'verdict': s.get('verdict') or None,
         'level': s.get('level'), 'unit': (s.get('unit') or {}).get('name'),
         'review': s['review'], 'draft_complete': s.get('draft_complete'),
@@ -814,7 +821,8 @@ def discard_download(root, job_id):
 def _review_evidence_order(state):
     # Final citation numbers correspond to the report. Read cards have pool IDs until assembly.
     cited = state.get('bibliography') or [r['n'] for r in state.get('references') or [] if type(r.get('n')) is int]
-    if cited or state.get('phase') == 'done':
+    # A survey can finish without a draft. Keep its actual reads accessible, without citation numbers.
+    if cited or (state.get('phase') == 'done' and not state.get('survey')):
         return [(n, k) for k, n in enumerate(cited, 1)]
     cards = state.get('cards') or {}
     return [(n, None) for n in state.get('selected') or [] if str(n) in cards]

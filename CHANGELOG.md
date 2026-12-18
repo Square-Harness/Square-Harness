@@ -14,6 +14,49 @@
   An interrupted planning call can be resumed after a provider error.
 - Typo checks and reviews planned for a new Write-up now read its delivered
   LaTeX source, including when you approve a slide plan in a later turn.
+- New online Literature reviews with unrestricted sources start an author
+  and an independent researcher together. The author checks proposed
+  changes against saved passages. See both readers under Steps, inspect
+  evidence under Sources and download the review and matched references.
+  Paused reviews keep their original workflow.
+- Reuse verified arXiv editions within a workspace. Try the matching PDF
+  when ordinary arXiv HTML exceeds the download or extraction limit.
+  Backends sharing an arXiv queue can reuse the public crawler policy.
+- Keep the caller's own source restrictions and cancellation checks
+  when a reader is copied during or after a parallel literature review.
+- Group compatible arXiv identifier lookups and overlap independent reads
+  in Explore. Reuse shared search pages across concurrent requests. Keep
+  separate results and check each requested edition.
+- Pace arXiv through each transfer, share retry delays and let metadata
+  requests run during website pauses. Operators can coordinate multiple
+  backends on one host with `SH_ARXIV_GATE_DIR`.
+- Add an optional literature experiment for explicitly selected online
+  Explore jobs. The author can follow citations and read a paper directly.
+  A second researcher can check a draft or independently collect
+  sources and share original passages while the author works.
+  Surface independent leads automatically and check late arrivals against
+  the saved draft. Recheck host delays if another request was rate limited.
+  Add an isolated option that preserves the ordinary Explore draft until
+  its author accepts specific, source-backed changes.
+  With the findings option, show the author proposed changes in context
+  and let it inspect the researcher's saved passages and keep only the
+  supported edits. Preserve the draft and record a warning with the answer
+  if the independent check fails.
+  An evidence review can instead use the saved draft and its source
+  passages before making any additional searches.
+  Ordinary Explore and saved Literature jobs retain their existing defaults.
+
+- Let Explore and Literature read a paper explicitly requested as the
+  only source by arXiv identifier or DOI. Keep other lookups disabled
+  and preserve offline instructions.
+- Use one author for offline and source-restricted surveys. Independently
+  check a companion survey before using it in a Referee report.
+  Keep references and saved passages linked,
+  respect requested paper revisions and retain drafts after web errors.
+  Link HTML and PDF passages read on the web to matching papers and
+  check grouped citations across passages from the same work.
+- Recover supported deductions and account for missing answers when resuming older literature reviews.
+
 - Ask for changes to a Write-up in its conversation without uploading it
   again. Revise opens a working copy with the saved assets and uses that
   copy for subsequent edits.

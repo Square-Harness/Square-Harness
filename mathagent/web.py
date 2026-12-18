@@ -747,9 +747,11 @@ class WebTools:
                 raise WebError('Web tool arguments must be an object.', code='invalid_arguments')
             result = getattr(self, name)(**arguments)
             value = json.dumps(result, ensure_ascii=False)
-            if len(value) > self._cap():
-                raise WebError('The requested page result exceeds the remaining evidence output budget; '
-                               'request smaller source excerpts.', code='web_budget_exhausted')
+            with self.literature._budget_lock:
+                if len(value) > self._cap():
+                    raise WebError('The requested page result exceeds the remaining evidence output budget; '
+                                   'request smaller source excerpts.', code='web_budget_exhausted')
+                self.literature._charge('returned_chars', len(value))
         except (WorkerInputError, LiteratureError, OSError, ValueError, TypeError, UnicodeError, AttributeError, KeyError, IndexError) as exc:
             if isinstance(exc, (ValueError, TypeError)) and not isinstance(exc, (WorkerInputError, LiteratureError)):
                 exc = WebError('Invalid web tool arguments.', code='invalid_arguments')
@@ -758,11 +760,10 @@ class WebTools:
             return json.dumps({'error': _safe_error(exc)}, ensure_ascii=False)
         # Checkpoint failures are control-plane errors. Let them propagate after
         # charging, so a caller can atomically persist result plus this counter.
-        self.literature.stats['returned_chars'] += len(value)
         if on_result:
             on_result(result)
-        elif self.literature.on_budget_change:
-            self.literature.on_budget_change()
+        else:
+            self.literature._persist_usage()
         return value
 
     def _cap(self):

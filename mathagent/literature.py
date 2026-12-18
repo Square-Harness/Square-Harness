@@ -9,6 +9,7 @@ hostname for TLS, so a second DNS lookup cannot turn a public URL into localhost
 """
 from datetime import datetime, timezone
 from bisect import bisect_right
+from contextlib import nullcontext
 import hashlib
 from html import unescape
 from html.parser import HTMLParser
@@ -29,10 +30,12 @@ import tempfile
 import time
 import threading
 import zlib
+from weakref import WeakValueDictionary
 from urllib.parse import quote, unquote, urlencode, urljoin, urlsplit, urlunsplit
 from urllib.robotparser import RobotFileParser
 import xml.etree.ElementTree as ET
 
+from . import arxiv_gate
 from .tools import ENCODING_NAMES, decode_text, result_budget
 from .arxiv_source import SourceArchiveError, assemble_source_manuscript, extract_source, is_source_archive
 
@@ -781,6 +784,9 @@ class LiteratureTools:
         # An interactive check goes before background reviews at a shared rate gate (the pacing stays the same).
         self.urgent = False
         self._robots, self._robots_gates = {}, {}
+        self._search_gates = WeakValueDictionary()
+        self._arxiv_editions = {}
+        self.paper_opening = None
         self._transport_lock = threading.Lock()
         self.reset_budget(max_requests=max_requests, max_chars=max_chars)
 
@@ -1023,7 +1029,14 @@ class LiteratureTools:
         if self.assigned_sources is not None:
             raise LiteratureError('This request limits evidence to the assigned sources.')
         key = _digest(json.dumps([provider, query, limit] + ([offset] if offset else []) + ([window] if window else [])))
-        parts = ('searches', key + '.json')
+        # Distinct offsets can slice the same ranked provider page. Publish
+        # it once, then let each caller read and slice its own fresh copy.
+        with self._transport_lock:
+            gate = self._search_gates.setdefault(key, _Gate())
+        with gate.hold(self.urgent, self.cancelled):
+            return self._search_page(('searches', key + '.json'), provider, query, fetch, cache_only)
+
+    def _search_page(self, parts, provider, query, fetch, cache_only):
         try:
             raw = self._read(parts, MAX_BYTES)
         except UnicodeError:
@@ -1180,15 +1193,18 @@ class LiteratureTools:
         return self.search_papers(query, 'arxiv', limit, sort='newest')['results']
 
     def _arxiv_feed(self, params, limit, *, abstract=None, require_complete=False):
-        body, _, _ = self._fetch('https://export.arxiv.org/api/query?' + urlencode(params), max_bytes=4_000_000)
+        url = 'https://export.arxiv.org/api/query?' + urlencode(params)
+        body, _, final = self._fetch(url, max_bytes=4_000_000)
         atom = {'a': 'http://www.w3.org/2005/Atom', 'x': 'http://arxiv.org/schemas/atom'}
         feed = ET.fromstring(body)
         total = feed.findtext('{http://a9.com/-/spec/opensearch/1.1/}totalResults')
-        if not feed.findall('a:entry', atom) and total and total.isdigit() and int(total) > 0 and not params.get('id_list'):
+        entries = feed.findall('a:entry', atom)
+        if not entries and total and total.isdigit() and int(total) > 0:
             raise LiteratureError('arXiv returned an incomplete search feed; try later or another provider.', code='source_unavailable')
-        results = []
-        for entry in feed.findall('a:entry', atom)[:limit]:
-            identifier = (entry.findtext('a:id', '', atom)).rsplit('/abs/', 1)[-1]
+        results, editions = [], {}
+        for entry in entries[:limit]:
+            link = entry.findtext('a:id', '', atom)
+            identifier = link.rsplit('/abs/', 1)[-1]
             if not ARXIV_ID.fullmatch(identifier):
                 continue
             doi = entry.findtext('x:doi', '', atom).strip().lower() or None
@@ -1204,9 +1220,31 @@ class LiteratureTools:
                 **({'doi': doi} if doi and re.fullmatch(r'10\.\d{4,9}/\S+', doi) else {}),
                 'url': 'https://arxiv.org/abs/' + identifier,
                 'open_access_url': 'https://arxiv.org/pdf/' + identifier})
+            base = 'arxiv:' + re.sub(r'v\d+$', '', identifier)
+            if (base in editions or not re.search(r'v[1-9]\d*$', identifier)
+                    or upgrade_url(link) != results[-1]['url']):
+                editions[base] = None
+            else:
+                editions[base] = results[-1]['identifier']
+        if params.get('id_list') and (len(entries) > limit or not results and (entries or total != '0')):
+            # An error entry or an empty, uncounted response cannot prove that an ID is absent.
+            raise LiteratureError('arXiv returned an invalid identifier feed.', code='source_unavailable')
         if require_complete and (not total or not total.isdigit() or int(total) != len(results)
                                  or len({re.sub(r'v\d+$', '', r['identifier']) for r in results}) != len(results)):
             raise LiteratureError('The grouped arXiv search did not return every record; retry smaller title groups.')
+        # A fresh registry search or bare-ID lookup can establish the current
+        # edition. Never use cached search results or an explicit edition query.
+        if final == url and not re.search(r'\bid\s*:', params.get('search_query', ''), re.I):
+            requested = set(params['id_list'].split(',')) if 'id_list' in params else None
+            with self._transport_lock:
+                checked = time.time()
+                for base, edition in editions.items():
+                    if requested is not None and base[6:] not in requested:
+                        continue
+                    previous = self._arxiv_editions.get(base)
+                    if previous and checked - previous[1] < 86400 and previous[0] != edition:
+                        edition = None  # Conflicting replies require an ordinary open.
+                    self._arxiv_editions[base] = (edition, checked)
         return results
 
     def arxiv_search(self, query, *, limit=25, newest=False, categories=()):
@@ -1223,23 +1261,25 @@ class LiteratureTools:
         return self._cache_search('arxiv-recent' if newest else 'arxiv', expression, limit,
                                   lambda: self._arxiv_feed(params, limit))['results']
 
+    def _arxiv_ids(self, ids):
+        params = {'id_list': ','.join(ids), 'start': 0, 'max_results': len(ids)}
+        return self._arxiv_feed(params, len(ids))
+
     def arxiv_records(self, identifiers):
         """arXiv metadata and full abstracts for up to 100 identifiers in one request."""
         ids = list(dict.fromkeys(re.sub(r'v\d+$', '', str(i).strip()) for i in identifiers
-                                 if isinstance(i, str) and ARXIV_ID.fullmatch(i.strip())))[:100]
+                                 if isinstance(i, str) and ARXIV_ID.fullmatch(i.strip())))[:CATALOG_PAGE]
         if not ids:
             return []
-        params = {'id_list': ','.join(ids), 'start': 0, 'max_results': len(ids)}
-        result = self._cache_search('arxiv-ids', ','.join(sorted(ids)), len(ids),
-                                    lambda: self._arxiv_feed(params, len(ids)))
+        result = self._cache_search('arxiv-ids', ','.join(sorted(ids)), len(ids), lambda: self._arxiv_ids(ids))
         # Older cached feeds recorded the retrieval date only on the envelope.
         checked = datetime.fromisoformat(result['retrieved_at']).timestamp()
         for record in result['results']:
             record.setdefault('version_checked_at', checked)
         return result['results']
 
-    def lookup_identifier(self, identifier):
-        """The registry record of one DOI or arXiv identifier, or found=false when the registry has none."""
+    @staticmethod
+    def _registry_identifier(identifier):
         value = upgrade_url(str(identifier or '').strip())
         value = re.sub(r'^https://(?:www\.)?arxiv\.org/(?:abs|pdf|html)/', 'arxiv:', value, flags=re.I)
         value = re.sub(r'\.pdf$|/$', '', value, flags=re.I)
@@ -1248,14 +1288,59 @@ class LiteratureTools:
         if arxiv_doi:
             value = 'arxiv:' + arxiv_doi.group(1)
         bare = re.sub(r'^(?:arxiv|doi)\s*:\s*', '', value, flags=re.I)
+        return re.sub(r'V(?=\d+$)', 'v', bare) if ARXIV_ID.fullmatch(bare) else bare
+
+    def arxiv_lookup_key(self, identifier):
+        bare = self._registry_identifier(identifier)
+        if ARXIV_ID.fullmatch(bare) and not bare.startswith('10.'):
+            return re.sub(r'v\d+$', '', bare)
+
+    def prefetch_arxiv(self, identifiers):
+        """Warm only requested singleton caches from fresh, unambiguous records.
+
+        A missing entry in a batch is not evidence of absence. Leave misses for
+        ordinary lookup, which still checks each requested edition separately.
+        """
+        missing = []
+        for key in dict.fromkeys(identifiers):
+            try:
+                self._cache_search('arxiv-ids', key, 1, None, cache_only=True)
+            except LiteratureError as exc:
+                if exc.code == 'offline_uncached':
+                    missing.append(key)
+            except OSError:
+                return
+        for start in range(0, len(missing), CATALOG_PAGE):
+            ids = missing[start:start + CATALOG_PAGE]
+            if len(ids) < 2:
+                break
+            try:
+                unique = {}
+                for record in self._arxiv_ids(ids):
+                    key = self.arxiv_lookup_key(record['identifier'])
+                    if key in ids:
+                        unique[key] = record if key not in unique else None
+                for key, record in unique.items():
+                    if record and record['title'] and re.search(r'v[1-9]\d*$', record['identifier']):
+                        self._cache_search('arxiv-ids', key, 1, lambda: [record])
+            except (ValueError, LookupError, OSError, ET.ParseError, http.client.HTTPException):
+                return  # Fall back to the same per-call error and retry handling.
+
+    def lookup_identifier(self, identifier):
+        """The registry record of one DOI or arXiv identifier, or found=false when the registry has none."""
+        bare = self._registry_identifier(identifier)
         if ARXIV_ID.fullmatch(bare) and not bare.startswith('10.'):
             versioned = re.search(r'v(\d+)$', bare)
             records = self.arxiv_records([bare])
             if not records:
                 return {'identifier': 'arxiv:' + bare, 'registry': 'arXiv API', 'found': False,
                         'note': 'arXiv has no paper with this identifier.'}
+            if len(records) != 1 or self.arxiv_lookup_key(records[0]['identifier']) != self.arxiv_lookup_key(bare):
+                raise LiteratureError('arXiv returned an unexpected identifier.', code='source_unavailable')
             record = dict(records[0])
             latest = re.search(r'v(\d+)$', record['identifier'])
+            if versioned and not latest:
+                raise LiteratureError('arXiv did not confirm the requested edition.', code='source_unavailable')
             if latest:
                 record['latest_version'] = int(latest.group(1))
                 record['identifier'] = re.sub(r'v\d+$', '', record['identifier'])
@@ -1791,7 +1876,8 @@ class LiteratureTools:
         doc = metadata['document_id']
         if (metadata.get('original_file') != doc + '.html'
                 or metadata.get('extractor') != 'stdlib HTMLParser with math alttext'
-                or not self._bare_html_url(canonical, metadata.get('source_url'))):
+                or not (self._bare_html_url(canonical, metadata.get('source_url'))
+                        or metadata.get('source_url') == 'https://arxiv.org/html/' + canonical[6:])):
             return None
         body = self._read_bytes(('documents', doc + '.html'), MAX_BYTES)
         text = self._read(('documents', doc + '.txt'))
@@ -1800,29 +1886,42 @@ class LiteratureTools:
             return None
         return body, text
 
-    def _pin_legacy_arxiv_html(self, canonical, canonical_id):
-        """Copy a provably identical edition without changing the bare paper or any old document ID."""
+    def _reuse_arxiv_html(self, canonical, canonical_id, *, latest=None):
+        """Publish a separately reopenable copy only after proving which edition the HTML represents."""
         bare = re.sub(r'v\d+$', '', canonical)
+        edition = latest[0] if latest else canonical
+        source = edition if latest else bare
         try:
             for representation in ('html', None):
-                _, old_id, old = self._cached_document(bare, representation=representation)
-                data = self._verified_html_revision(canonical, old) if old else None
+                _, old_id, old = self._cached_document(source, representation=representation)
+                data = self._verified_html_revision(edition, old) if old else None
                 if data is not None:
                     break
             else:
                 return None
+            if latest:
+                age = (datetime.now(timezone.utc) - datetime.fromisoformat(old['retrieved_at'])).total_seconds()
+                if (not 0 <= age < 86400 or old['version'] != edition[len(bare):]
+                        or old_id != 'doc-' + _digest(edition + ':' + old['sha256'] + ':' + old['text_sha256'])[:24]
+                        or old['source_url'] != 'https://arxiv.org/html/' + edition[6:]):
+                    return None
             body, text = data
             # Two independently valid hashes are insufficient if a cache was assembled from mismatched files.
             if self._html(body, old['content_type'])[0] != text:
                 return None
-        except (KeyError, UnicodeError, OSError, ValueError) as exc:
+        except (KeyError, TypeError, AttributeError, OSError, ValueError) as exc:
             if isinstance(exc, LiteratureError) and exc.code == 'workflow_budget':
                 raise
             return None  # A damaged or old-format cache entry cannot establish a revision.
         doc = 'doc-' + _digest(canonical + ':' + old['sha256'] + ':' + old['text_sha256'])[:24]
-        evidence = {'method': 'arxiv-html-watermark-and-toolbar', 'identifier': canonical, 'original_document_id': old_id}
+        evidence = {'method': 'arxiv-html-watermark-and-toolbar', 'identifier': edition, 'original_document_id': old_id}
+        if latest:
+            with self._transport_lock:
+                if self._arxiv_editions.get(bare) != latest or not 0 <= time.time() - latest[1] < 86400:
+                    return None
+            evidence['version_checked_at'] = latest[1]
         pinned = dict(old, document_id=doc, canonical_identifier=canonical, original_file=doc + '.html',
-                      version=canonical[len(bare):], revision_evidence=evidence)
+                      version=edition[len(bare):], revision_evidence=evidence)
         self._write(('documents', doc + '.html'), body)
         self._write(('documents', doc + '.txt'), text)
         self._write(('documents', doc + '.json'), json.dumps(pinned, ensure_ascii=False))
@@ -1836,7 +1935,7 @@ class LiteratureTools:
         canonical = 'arxiv:' + identifier
         canonical_id, _, metadata = self._cached_document(canonical)
         if metadata is None:
-            metadata = self._pin_legacy_arxiv_html(canonical, canonical_id)
+            metadata = self._reuse_arxiv_html(canonical, canonical_id)
         elif not self._confirmed_revision(canonical, metadata):
             return None
         if metadata:
@@ -1849,6 +1948,10 @@ class LiteratureTools:
         if type(section_offset) is not int or section_offset < 0:
             raise LiteratureError('Give a nonnegative section offset', code='invalid_arguments')
         canonical, url, arxiv_id = self._canonical(identifier_or_url)
+        with self.paper_opening(self, canonical) if self.paper_opening else nullcontext():
+            return self._open_document(canonical, url, arxiv_id, cache_only, section_offset, _arxiv_format)
+
+    def _open_document(self, canonical, url, arxiv_id, cache_only, section_offset, _arxiv_format):
         source_request = canonical.startswith('arxiv-source:')
         versioned = bool(arxiv_id and re.search(r'v\d+$', arxiv_id))
         canonical_id, document_id, generic = self._cached_document(canonical)
@@ -1861,12 +1964,19 @@ class LiteratureTools:
                                   self._same_arxiv_paper(arxiv_id, m['source_url'], _arxiv_format))), None)
         if versioned and not source_request and metadata is None and _arxiv_format != 'pdf':
             pin_key = self._document_key(canonical, 'html') if review_render and generic else canonical_id
-            pinned = self._pin_legacy_arxiv_html(canonical, pin_key)
+            pinned = self._reuse_arxiv_html(canonical, pin_key)
             if pinned is not None:
                 return self._document_summary(dict(pinned, cached=True), section_offset)
         if metadata is not None and (review_render or not versioned or self._confirmed_revision(canonical, metadata)):
             try:
                 age = (datetime.now(timezone.utc) - datetime.fromisoformat(metadata['retrieved_at'])).total_seconds()
+                proof = metadata.get('revision_evidence') or {}
+                if not versioned and 'version_checked_at' in proof:
+                    with self._transport_lock:
+                        latest = self._arxiv_editions.get(canonical)
+                    if (not 0 <= time.time() - proof['version_checked_at'] < 86400
+                            or latest and latest[0] != proof['identifier']):
+                        age = float('inf')
             except (KeyError, ValueError, TypeError):
                 age = float('inf')
             stale = not versioned and age >= 86400
@@ -1877,7 +1987,16 @@ class LiteratureTools:
                 return self._document_summary(metadata, section_offset)
         if cache_only or not self.online:
             raise LiteratureError('Offline mode: paper is not cached. Online retrieval must be enabled explicitly.')
+        if (arxiv_id and not versioned and not source_request and not review_render and metadata is None
+                and self.allowed_local_sources is None and not getattr(self, 'outbound_guard', None)):
+            with self._transport_lock:
+                latest = self._arxiv_editions.get(canonical)
+            if latest and latest[0] and 0 <= time.time() - latest[1] < 86400:
+                current = self._reuse_arxiv_html(canonical, canonical_id, latest=latest)
+                if current is not None:
+                    return self._document_summary(dict(current, cached=True), section_offset)
         source_details = {}
+        html = None
         try:
             if source_request:
                 body, content_type, source_url = self._fetch(url, allowed_hosts=ARXIV_HOSTS)
@@ -1893,22 +2012,29 @@ class LiteratureTools:
                             or not _ArxivPageHeader().verifies(body, arxiv_id)):
                         raise LiteratureError('arXiv HTML unavailable for the requested version')
                     source_details['revision_evidence'] = {'method': 'arxiv-html-watermark-and-toolbar', 'identifier': canonical}
-                if review_render and not versioned and not self._same_arxiv_paper(arxiv_id, source_url, 'html'):
+                if arxiv_id and not versioned and not self._same_arxiv_paper(arxiv_id, source_url, 'html'):
                     raise LiteratureError('arXiv HTML redirect changed the requested paper or representation')
-                if arxiv_id and ('html' not in content_type or b'ltx_' not in body):
-                    raise LiteratureError('arXiv HTML unavailable')
+                if arxiv_id:
+                    if 'html' not in content_type or b'ltx_' not in body:
+                        raise LiteratureError('arXiv HTML unavailable')
+                    html = self._html(body, content_type)
+                    if len(html[0].encode('utf-8')) > MAX_TEXT:
+                        raise LiteratureError('Extracted document exceeds the 4 MB text limit', code='document_too_large')
         except LiteratureError as exc:
             if source_request:
                 if 'robots.txt' in str(exc):
                     raise LiteratureError('arXiv robots.txt disallows this automated source download. Download the source yourself and attach its .tar.gz, .tgz or .tex file; SH can read it safely without executing it.', code='source_access_denied') from None
                 raise
-            if _arxiv_format == 'html' or not arxiv_id or not ('HTTP 404' in str(exc) or 'HTML unavailable' in str(exc)
-                                    or versioned and str(exc).startswith('Source returned HTTP 410;')):
+            unavailable = (exc.code == 'document_too_large' or 'HTTP 404' in str(exc) or 'HTML unavailable' in str(exc)
+                           or versioned and str(exc).startswith('Source returned HTTP 410;'))
+            if _arxiv_format == 'html' or not arxiv_id or not unavailable:
                 raise
+            # A different rendering may fit. Keep the requested edition and all size and request limits.
+            source_details.clear()
             _arxiv_format = 'pdf'
         if _arxiv_format == 'pdf':
             try:
-                body, content_type, source_url = self._fetch('https://arxiv.org/pdf/' + arxiv_id)
+                body, content_type, source_url = self._fetch('https://arxiv.org/pdf/' + arxiv_id, allowed_hosts=ARXIV_HOSTS)
             except LiteratureError as pdf_error:
                 if versioned and str(pdf_error).startswith(('Source returned HTTP 404;', 'Source returned HTTP 410;')):
                     raise LiteratureError(str(pdf_error), code='arxiv_revision_unavailable') from pdf_error
@@ -1919,9 +2045,9 @@ class LiteratureTools:
                     code = 'arxiv_revision_unavailable' if self._revision_url_matches(bare, source_url, 'pdf') else 'source_error'
                     raise LiteratureError('arXiv PDF redirect changed the requested paper, version or representation',
                                           code=code)
-            elif review_render and not self._same_arxiv_paper(arxiv_id, source_url, 'pdf'):
+            elif not self._same_arxiv_paper(arxiv_id, source_url, 'pdf'):
                 raise LiteratureError('arXiv PDF redirect changed the requested paper or representation')
-            if (versioned or review_render) and not body.lstrip().startswith(b'%PDF'):
+            if not body.lstrip().startswith(b'%PDF'):
                 raise LiteratureError('arXiv did not return a PDF for the requested paper')
         title = ''
         if source_request:
@@ -1937,7 +2063,7 @@ class LiteratureTools:
             text, extractor = self._pdf(body)
             suffix = '.pdf'
         elif 'html' in content_type or body.lstrip().lower().startswith((b'<!doctype html', b'<html')):
-            text, title, article = self._html(body, content_type)
+            text, title, article = html or self._html(body, content_type)
             if review_render and not article['article_body']:
                 raise LiteratureError('The arXiv HTML has no identifiable article body')
             source_details.update(article)
@@ -2378,7 +2504,7 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
             raise LiteratureError('Source hostname resolves to a nonpublic address; retrieval refused')
         return addresses
 
-    def _request_once(self, url, headers, max_bytes, *, post_body=None):
+    def _request_once(self, url, headers, max_bytes, *, post_body=None, on_send=None):
         if self.cancelled():
             raise KeyboardInterrupt
         parts = self._url(url)
@@ -2440,12 +2566,31 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
                 raise KeyboardInterrupt
             path = urlunsplit(('', '', parts.path or '/', parts.query, ''))
             from . import __version__
-            conn.request('POST' if post_body is not None else 'GET', path, body=post_body,
-                         headers={'User-Agent': f'SquareHarness/{__version__} literature research',
-                                              'Accept-Encoding': 'gzip', **headers})
+            if on_send is not None:
+                self._remaining_timeout()
+                on_send()
+            try:
+                conn.request('POST' if post_body is not None else 'GET', path, body=post_body,
+                             headers={'User-Agent': f'SquareHarness/{__version__} literature research',
+                                      'Accept-Encoding': 'gzip', **headers})
+            finally:
+                # A blocked write can outlast the initial reservation. Space the
+                # next transfer from the write, without adding the response time.
+                if on_send is not None:
+                    on_send()
             response = conn.getresponse()
             status = response.status
-            response_headers = {k.lower(): v for k, v in response.getheaders()}
+            fields = response.getheaders()
+            response_headers = {k.lower(): v for k, v in fields}
+            if parts.hostname == 'arxiv.org' and path == '/robots.txt':
+                # A later field must never hide an earlier no-store or Vary restriction.
+                for key in ('cache-control', 'pragma', 'vary'):
+                    if key in response_headers:
+                        response_headers[key] = ','.join(v for k, v in fields if k.lower() == key)
+            if status == 429:
+                # A malformed or oversized error body must not hide Retry-After.
+                response.close()
+                return status, response_headers, b''
             length = response_headers.get('content-length', '')
             if length.isdigit() and int(length) > max_bytes:
                 raise LiteratureError(f'The document is larger than the {max_bytes // 1_000_000} MB download limit. Attach a smaller part '
@@ -2523,13 +2668,14 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
         with self._transport_lock:
             gate = self._robots_gates.setdefault(origin, _Gate())
         with gate.hold(self.urgent, self.cancelled):
-            if origin not in self._robots:
+            if origin not in self._robots or time.time() >= self._robots[origin].expires_at:
                 self._load_robots(origin)
         if not self._robots[origin].can_fetch('SquareHarness', url):
             raise LiteratureError('Source robots.txt disallows automated retrieval of this URL')
 
     def _load_robots(self, origin):
         rules = RobotFileParser()
+        rules.expires_at = float('inf')
         parts_cache = ('robots', _digest(origin) + '.json')
         try:
             cached = json.loads(self._read(parts_cache, 600_000) or '{}')
@@ -2539,7 +2685,12 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
         if age < 86400 and isinstance(cached.get('lines'), list):
             rules.parse(cached['lines'])
         else:
+            shared = origin == 'https://arxiv.org' and 'SH_ARXIV_GATE_DIR' in os.environ
             try:
+                if shared:
+                    rules.expires_at = arxiv_gate.robots(self._fetch, self._pause, rules)
+                    self._robots[origin] = rules
+                    return
                 body, _, _ = self._fetch(origin + '/robots.txt', max_bytes=512_000, _robots=False)
             except LiteratureError as exc:
                 if 'HTTP 404' in str(exc) or 'HTTP 410' in str(exc):
@@ -2548,13 +2699,18 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
                     lines = ['User-agent: *', 'Disallow: /']
                 else:
                     raise
+            except (OSError, ValueError):
+                if not shared:
+                    raise
+                raise LiteratureError('Cannot access the configured arXiv crawler policy.', code='source_admission') from None
             else:
                 lines = body.decode('utf-8', errors='replace').splitlines()
             rules.parse(lines)
             self._write(parts_cache, json.dumps({'retrieved_at': _stamp(), 'lines': lines}))
         self._robots[origin] = rules
 
-    def _fetch(self, url, *, headers=None, max_bytes=MAX_BYTES, _robots=True, allowed_hosts=None, post_json=None):
+    def _fetch(self, url, *, headers=None, max_bytes=MAX_BYTES, _robots=True, allowed_hosts=None, post_json=None,
+               _policy_headers=None):
         if not self.online:
             raise LiteratureError('Offline mode: internet access is disabled')
         headers = dict(headers or {})
@@ -2591,35 +2747,68 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
                 self._check_robots(url)
             if self._remaining('requests') <= 0:
                 raise LiteratureError('Literature HTTP request budget exhausted; use cached evidence')
-            interval = 3.0 if host.endswith('arxiv.org') else 0.25
-            if host == 'api.mwmbl.org':
-                interval = 1.0  # Anonymous plan: one request per second per IP.
-            origin = 'https://' + host
-            rules = self._robots.get(origin)
+            arxiv = host == 'arxiv.org' or host.endswith('.arxiv.org')
+            api = host == 'export.arxiv.org' and urlsplit(url).path == '/api/query'
+            interval = 1.0 if host == 'api.mwmbl.org' else 0.25
+            rules = self._robots.get('https://' + host)
             if rules:
                 interval = max(interval, rules.crawl_delay('SquareHarness') or 0)
-            # Share politeness across jobs in this server, rather than multiplying
-            # the allowed rate by the number of concurrent DS4 workers.
-            rate_host = 'arxiv.org' if host.endswith('arxiv.org') else host
+            rate_host = ('export.arxiv.org' if api else 'arxiv.org') if arxiv else host
             with _RATE_LOCK:
                 host_lock = _HOST_LOCKS.setdefault(rate_host, _Gate())
-            with host_lock.hold(self.urgent, self.cancelled):  # a pause stops waiting for other jobs' turns
-                delay = interval - (time.monotonic() - _LAST_REQUEST.get(rate_host, -1e9))
-                if delay > 0:
-                    self._pause(delay)
+
+            def reserve():
                 self._remaining_timeout()
-                if not self.online:
-                    raise LiteratureError('Offline mode: internet access is disabled')
-                # Different origins have different rate gates but one shared job allowance.
+                if self.cancelled():
+                    raise KeyboardInterrupt
                 with self._budget_lock:
+                    if not self.online:
+                        raise LiteratureError('Offline mode: internet access is disabled')
                     if self._remaining('requests') <= 0:
-                        raise LiteratureError('Literature HTTP request budget exhausted; use cached evidence', code='request_budget')
+                        raise LiteratureError('Literature HTTP request budget exhausted; use cached evidence',
+                                              code='request_budget')
                     self._charge('requests', 1)
-                _LAST_REQUEST[rate_host] = time.monotonic()
-            self._persist_usage()
-            self._last_request[host] = time.monotonic()
+
+            def send(on_send=None):
+                options = {**post, 'on_send': on_send} if on_send is not None else post
+                self._last_request[host] = time.monotonic()
+                return self._request_once(url, headers, max_bytes, **options)
+
+            def cancelled():
+                self._remaining_timeout()
+                return self.cancelled()
+
+            if not arxiv:
+                with host_lock.hold(self.urgent, cancelled):
+                    while True:
+                        with self._budget_lock, _RATE_LOCK:
+                            delay = _LAST_REQUEST.get(rate_host, -1e9) + interval - time.monotonic()
+                            if delay <= 0:
+                                reserve()
+                                _LAST_REQUEST[rate_host] = time.monotonic()
+                                break
+                        self._pause(delay)
+                self._persist_usage()
             try:
-                status, response_headers, body = self._request_once(url, headers, max_bytes, **post)
+                if arxiv:
+                    def admit():
+                        reserve()
+                        self._persist_usage()
+                    with host_lock.hold(self.urgent, cancelled):
+                        try:
+                            status, response_headers, body = arxiv_gate.transfer(
+                                api, interval, self._pause, admit, send, ARXIV_BACKOFF[min(retries, 1)])
+                        except arxiv_gate.RetryLater as exc:
+                            if self.deadline is not None and exc.args[0] >= self.deadline:
+                                raise LiteratureError('Literature workflow time budget insufficient for provider rate limit',
+                                                      code='workflow_budget') from None
+                            raise LiteratureError('arXiv requested a longer pause. Use cached evidence or another source.',
+                                                  code='source_admission') from None
+                        except OSError:
+                            raise LiteratureError('Cannot access the configured arXiv request queue.',
+                                                  code='source_admission') from None
+                else:
+                    status, response_headers, body = send()
             except LiteratureError as exc:
                 untrusted = 'certificate' in str(exc)
                 if exc.code == 'source_unavailable' and not untrusted and failures < 1:
@@ -2641,18 +2830,19 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
                 url, redirects = target, redirects + 1
                 continue
             if status == 429 and retries < 2:
-                # Shared key-less quotas (Semantic Scholar) refuse in bursts: back off twice before giving up.
-                # arXiv asks for at least 15 s between requests: wait that long (or its Retry-After), and hold
-                # every job of this process back at the shared gate meanwhile.
                 retry = response_headers.get('retry-after', '')
-                slow = rate_host == 'arxiv.org'
-                delay = float(retry) if retry.isdigit() else (ARXIV_BACKOFF if slow else (2.0, 6.0))[retries]
-                if delay <= (60 if slow else 15):
-                    delay = max(ARXIV_BACKOFF[0] if slow else 1, delay)
+                if arxiv:
+                    # Backoff has already been published to every waiter, even
+                    # when this job cannot retry within its own deadline.
+                    delay = arxiv_gate.retry_delay(retry, ARXIV_BACKOFF[retries])
+                else:
+                    delay = max(1, float(retry) if retry.isdigit() else (2.0, 6.0)[retries])
+                if delay <= (arxiv_gate.MAX_RETRY if arxiv else 15):
                     if self.deadline is not None and time.monotonic() + delay >= self.deadline:
                         raise LiteratureError('Literature workflow time budget insufficient for provider rate limit', code='workflow_budget')
-                    with _RATE_LOCK:  # the shared gate makes this request and every other one wait
-                        _LAST_REQUEST[rate_host] = max(_LAST_REQUEST.get(rate_host, 0), time.monotonic() + delay - interval)
+                    if not arxiv:
+                        with _RATE_LOCK:
+                            _LAST_REQUEST[rate_host] = max(_LAST_REQUEST.get(rate_host, 0), time.monotonic() + delay - interval)
                     retries += 1
                     continue
             if status >= 500 and failures < 1:
@@ -2667,6 +2857,12 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
             if provider:
                 with self._transport_lock:
                     self._strikes.pop(provider, None)
+            if _policy_headers is not None and not _robots and not redirects and status == 200:
+                # Only public policy freshness matters. Never retain cookies or replay response headers.
+                for field in ('cache-control', 'pragma', 'vary', 'age', 'date', 'expires',
+                              'content-range', 'content-length', 'content-encoding', 'content-type'):
+                    if field in response_headers:
+                        _policy_headers[field] = response_headers[field]
             return body, response_headers.get('content-type', '').lower(), url
 
     def _strike(self, provider, *, permanent=False):

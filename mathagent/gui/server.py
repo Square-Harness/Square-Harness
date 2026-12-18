@@ -625,7 +625,7 @@ def research_start(h, body):
 
 @route('GET', '/api/research/' + UUID)
 def research(h, body, id):
-    result = store.research_detail(h.server.hub.root, id, h.active('research'))
+    result = store.research_detail(h.server.hub.root, id, h.active('research'), compact=h.query.get('compact') == ['1'])
     return _job_run(h, result, 'research', id)
 
 

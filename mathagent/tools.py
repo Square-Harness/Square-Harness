@@ -797,6 +797,15 @@ resource.setrlimit(resource.RLIMIT_CPU, (20, 20))
                 arguments = json.loads(arguments)
             if not isinstance(arguments, dict):
                 raise ValueError('Tool arguments must be an object')
+            if getattr(self, 'review_role', None):
+                from . import survey_tools
+                if getattr(self, 'discovery', None) is not None and any(
+                        tool['function']['name'] == name for tool in self.discovery.tools(self.review_role)):
+                    return self.discovery.execute(self.review_role, name, arguments)
+                if name in survey_tools.NAMES:
+                    return survey_tools.execute(self.literature, name, arguments)
+                if name == 'send_finding' and self.review_role == 'researcher':
+                    return self.review_exchange.send(**arguments)
             if self.index is not None and name in self.index.names:
                 return self.index.execute(name, arguments, budget=self.result_chars)
             if self.notes is not None and name == 'memory':

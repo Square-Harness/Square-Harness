@@ -251,6 +251,9 @@ def parser():
     # Older service definitions still pass these options. GUI capacity is now fixed.
     p.add_argument('--gui-concurrency', type=int, help=argparse.SUPPRESS)
     p.add_argument('--gui-model-concurrency', type=int, help=argparse.SUPPRESS)
+    p.add_argument('--explore-literature', choices=('author', 'parallel', 'discovery', 'isolated', 'findings', 'evidence'),
+                   help='Experimental literature research for explicitly selected online Explore workers in the GUI. '
+                        'Choose an author, reviewer, live discovery, isolated amendments, grouped findings or an evidence audit. Off by default.')
     p.add_argument('--explore-samples', type=int, default=1, metavar='N',
                    help='Independent Explore readings of attached documents, combined by one more reading (1–5; '
                         'default: %(default)s). A conversation setting overrides it.')

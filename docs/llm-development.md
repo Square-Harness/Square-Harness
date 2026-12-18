@@ -992,13 +992,11 @@ interface and verify the version in the wheel, CLI, status API and start page.
   Source errors carry typed codes and do not masquerade as model outages.
   Source refusal prevents a false “not found” conclusion; other providers and
   usable cached queries remain eligible. Metadata caches expire after seven
-  days; ordinary pages and unversioned papers after one day. Rate gates are
-  shared across jobs in one process and respect robots crawl-delay; independent
-  server processes do not share a rate limiter. At a shared gate a check
-  (`LiteratureTools.urgent`) is let through before waiting review requests; the
-  pacing between requests is unchanged. An arXiv HTTP 429 waits at least 15 s
-  (or its Retry-After, up to 60 s) and holds every job of the process back at
-  the gate before the provider can be marked down. Plain-HTTP arXiv, doi.org
+  days. Ordinary pages and unversioned papers expire after one day.
+  Jobs in a backend share host pacing and respect robots crawl delays.
+  An interactive check (`LiteratureTools.urgent`) takes precedence over
+  waiting reviews within its local queue. See [shared arXiv access](#shared-arxiv-access)
+  for cross-process pacing and rate-limit recovery. Plain-HTTP arXiv, doi.org
   and zbMATH links are upgraded to HTTPS (`upgrade_url`); no other host is.
   `lookup_identifier` reads one DOI (Crossref, else the doi.org handle API, whose
   404 means the DOI does not exist) or arXiv ID (the export API, with comment,
@@ -1019,10 +1017,192 @@ interface and verify the version in the wheel, CLI, status API and start page.
   shortened passage does not.
   Source-only follow-ups return the worker's qualified answer directly, preserving
   its metadata and limits instead of inviting unverified bibliographic additions.
-- **Literature reviews.** `litreview.ReviewRunner` checkpoints the
-  `literature-review-v2` pipeline from scope, search, screen and citation
-  expansion through rank, read, outline, write, check and assembly. Saved v2
-  jobs remain readable and resumable. Old `reading-list-v1` jobs remain readable.
+- **Named papers in restricted tasks.** The source decision can select
+  exact identifiers from the current user instruction for Explore and
+  Literature. Retain the selection with the frozen turn. An absent grant
+  never enables access on resume. Recheck the assignment and inherited
+  restrictions before reading. Only the scoped reader can fetch the
+  selected paper, on the original counters. Check each request and the
+  cached edition. A DOI permits the resolver and its direct public HTTPS
+  destination. Add only the resulting document ID to the assigned
+  sources. Keep discovery and general web tools restricted.
+- **Opt-in literature investigation in Explore.** `--explore-literature`
+  selects `author`, `parallel`, `discovery`, `isolated`, `findings` or `evidence` for explicit online Explore
+  workers. Leave ordinary routes, restricted requests, saved source
+  readings and existing Literature jobs on their original paths.
+  `workers.run_worker` checkpoints the choice and completed stages in
+  `literature_reading`. `literature_explore.review` uses the ordinary agent
+  loop with `survey_tools` enabled for the investigator. Keep citation metadata separate from
+  passages. The second researcher has a private transport and history
+  with the same model, budget and source policy. Both use the same
+  document cache. Serialize matching opens and preserve the edition.
+  Deliver findings as untrusted evidence before a model request. In
+  `parallel`, recheck the draft and forward late findings, even when
+  the author has finished drafting. Keep the draft if reconciliation
+  fails. Save both source cursors against the same attachment versions.
+  Serialize retrieval across readers for a bounded source allowance.
+  Citation offsets within an active reader refer to the index and order
+  selected on the first page. Restart at zero to select an index again.
+  Give each researcher the original question and context with a separate
+  source-finding assignment, including when reading an attachment.
+  In `discovery`, the researcher never sees the draft and contributes
+  sources only. Publish each retrieval on completion, including background
+  reads. Keep the native reply order and inline source and passage IDs.
+  Ordinary Explore and its independent roles can batch foreground searches,
+  identifier lookups and immutable reads only with unrestricted online access
+  and unlimited source allowances. Keep tool order and barriers for pending
+  background work, repeated calls, document changes and restrictions.
+  Group uncached arXiv IDs within each batch. Attribute records by identifier
+  and retry missing or ambiguous ones individually. Keep the requested
+  revision check and normal per-call publication. Serialize concurrent reads
+  of the same search cache entry through publication. Distinct offsets may
+  share a single ranked page. Keep bare and versioned paper opens separate
+  so each successful open remains available offline by its own identifier.
+  Show author openings to the researcher. Deliver new titles, passages
+  and explicit selections to the author. Fit notices with the actual
+  request and acknowledge after the model responds. Preserve edition,
+  original tool payload and reading limitations. Copy selected numbered
+  lines or a search match in code. This checks provenance only.
+  Both readers can page through the catalog and inspect original results.
+  Close research admission on a complete author draft. Drain admitted
+  retrievals and save the catalog. Only when evidence remains undelivered
+  save the draft with that notice and ask the same author to check it.
+  Exact `NO_CHANGE` preserves the draft. Resume a pending check from
+  its checkpoint. There is no scheduled draft audit. If two full calls
+  cannot run together, let the author work alone.
+  In `isolated`, keep the author's original tools, prompt and conversation.
+  Run the investigator with a private catalog and no notifications. Save
+  the native answer before revealing it. Only then enable `propose_change`.
+  Copy the selected passage from the actual read. Reject partial quotes and
+  overlapping edits. Flag exact copies of adjacent lines outside the
+  selected range. A researcher can revise a proposal by ID. Completed
+  tool submissions go to the author unless explicitly withdrawn with
+  `NO_CHANGE`. Only the original author selects proposal IDs. Apply
+  them in reading order using the frozen line addresses. A skipped or inconclusive
+  comparison must remain visible without invalidating a completed draft.
+  Retain retryable interruptions for resume. The two searches still share
+  budgets, source pacing and the document cache.
+  In `findings`, the author drafts independently. After a successful
+  draft checkpoint, the researcher switches to comparison at the next
+  tool-enabled request following an independent response. Deliver the
+  numbered draft, comparison instructions and `propose_finding` together,
+  retaining outstanding checks, readings and the original question.
+  If the researcher finishes first or has no eligible request, resume
+  from the research notes. Never run both comparisons. Save the final
+  attachment cursor with the proposals when comparison occurs during
+  research. Resume saved proposals directly, even without separate notes.
+  Group related edits by result. Each edit references its supporting
+  excerpts by one-based `evidence_ids`. Check the indices, passage contents
+  and draft locations before asking the author for a decision. Show old
+  saved groups without `edit_evidence` as unlinked. Never infer a mapping.
+  Keep native tools available during deliberation and validate the JSON
+  locally. Enforcing a response format upstream can prevent the model
+  from requesting evidence before it decides. Only during this decision,
+  expose the researcher's read-only `review_sources` and `inspect_passage`
+  alongside native tools. Keep the two searches isolated and restore the
+  original workspace even on interruption. Show one preview in reading
+  order, marking changed lines by finding and edit number. Keep original
+  coordinates for revisions. A revision can reword a change, move an
+  insertion or omit individual edits. Keep unlisted edits. To omit the
+  whole finding require a reasoned decline. Reject incomplete, duplicate,
+  overlapping or out-of-range decisions before changing any text. Save
+  decisions with the result. A failed submission alone is not a clean review.
+  For incomplete independent checks, retain the original answer and
+  store the phase, category and available finite allowances without
+  copying exception messages. Include the warning in the answer record.
+  In `evidence`, record only the native author's tool evidence visible in
+  completed calls. Do not copy model reasoning or change the author's
+  prompt or tools. Save the source index with the attachment cursor and
+  draft. Start a fresh reviewer only after the draft is saved. Include
+  unopened leads in the index, distinguish them from actual readings and
+  require inspection before citing an author passage. Allow further
+  searches under the same permissions and budgets. Reuse the amendment
+  protocol. Build the author's decision from the assignment, saved draft
+  and supported proposals on both a live run and a resume.
+  The pilot has no separate research report or BibTeX output.
+- **Literature reviews.** `litreview.ReviewRunner` uses the
+  `literature-review-v2` job format. New unrestricted online reviews run
+  the `findings` workflow described above through `literature_job.investigate`.
+  The `survey.version = 3` marker selects this path on resume. It requires
+  no Explore flag. The assignment asks for public identifiers when available.
+  Use the saved skill, question and immutable attachments. Apply the review's
+  outbound checks to both readers and nested reference checks.
+  `literature_budget.LiteratureBudget` reserves each reader's call on the
+  shared review and caller allowances. Record calls under one job, with
+  separate transports. Checkpoint the draft before comparison, the proposals
+  before the author's decision, and the answer before assembly. Keep a draft
+  provisional if the check stops. Resume from the last saved stage.
+  `literature_sources.LiteratureSources` indexes results visible to the readers.
+  Validate saved lines against the opened copy before exposing them as
+  evidence. Preserve the author's Markdown and match public identifiers,
+  links or unambiguous full titles with authors to the saved records.
+  Leave unmatched citations alone. Keep the matched list's numbering
+  separate. Use `review_export.review_bibtex` for both downloads and the
+  saved bibliography, preserving distinct editions and omitting unavailable
+  authors. A completed check only covers the changes proposed.
+- **Restricted and companion surveys.** Keep `survey.version = 2` for
+  offline, source-restricted and Referee companion reviews. Resume existing
+  surveys using their stored version.
+  `survey.SurveyRunner` runs one author on the chosen model with High
+  workflow allowances. Keep the scope, selected model, budgets, evidence
+  and pending tool cursor in the research job. Preserve the user's
+  assignment and pinned reference context throughout.
+  The author chooses its searches, follows leads, reads sources and returns
+  a single Markdown draft. A search result contributes an identity to the
+  shared catalogue. Only an actual read of matched text can add a range to
+  the primary evidence for that work. Count a passage once its tool result
+  reaches a completed author turn, including via local retrieval. An omitted
+  batch remains available by evidence ID. Check copy identity before pinning the
+  first document. Keep public requests separate from private reading tools.
+  Use the existing host pacing, network policy and shared quotas.
+  For an alternate PDF, match the work and exact lines before attaching a
+  web read. An HTML landing page cannot establish a primary passage. An
+  explicit arXiv revision must survive identifier lookup and match the actual
+  document. Only unversioned requests may use the latest available copy.
+  In coverage and the job report, accept both web error objects and catalogue
+  error strings. A search that finds only unrelated records does not oblige
+  the author to cite them. A survey without cited primary passages is partial.
+  Keep a valid work citation if an optional label cannot be matched. Report
+  that omission in the report. A companion survey with
+  unresolved checks cannot supply a checked comparison for a Referee report.
+  Web and academic HTML extraction can number the same article differently.
+  Persist the exact web line edition when necessary. Check both document
+  identity and text, including for a web read made before registry lookup.
+  Give the author complete tool batches in order. In the repeated history of
+  a page open, keep external links and make internal navigation available by
+  evidence ID. Preserve the full result in the journal. A retry of an empty
+  author turn asks for a conclusion from existing evidence without tools.
+  The model's active tool continuation is transient as in Explore. On context
+  pressure, retain an index to omitted results for local retrieval. Stop
+  offering tools on repeated identical outcomes or when input is needed for
+  writing. Charge reasoning within each call's reservation. Resolve citation
+  keys against the catalogue entries supplied to the author and locators
+  against passages. For a list of numbered labels or a consecutive numeric
+  range, check each member in the same work, allowing separate saved passages.
+  A malformed
+  citation can go back to the author for correction. Assemble an ordinary
+  survey directly after these checks. Report unmatched standalone locators,
+  absent primary evidence and cuts as partial. Completion cannot certify coverage or mathematical truth.
+  Keep benchmark timings out of model instructions and tool feedback.
+  Record durations in the job log and enforce the configured allowances
+  in the controller.
+  For a companion that can inform a Referee judgment, and when resuming
+  `survey.version = 1`, retain the separate reading. A fresh call to the
+  selected model sees the draft, cited records, passages and pinned reads.
+  The author can investigate objections and revise the text before a final
+  check. Keep comments separate. Unconfirmed drafts and omitted reader
+  context leave the result partial.
+  Render the numbered references and BibTeX from the same identifiers.
+  `review_export` prepares standalone downloads while preserving the original
+  keys used by saved write-ups. Display a requested survey verbatim. Keep
+  a supporting survey on its card. The notebook polls the research endpoint
+  with `compact=1` for surveys, retaining evidence IDs and artifact links.
+  The default response still includes the full tool results.
+- **Earlier staged literature reviews.** Resume saved v2 jobs without a
+  `survey` marker on their original path from scope, search, screen and citation
+  expansion through rank, read, outline, write, check and assembly. Old
+  `reading-list-v1` jobs remain readable. The following phase-specific
+  instructions concern the staged path.
   Source excerpts can end inside a formula. In `litreview.MATH_SPANS`, the
   first dollar without a preceding backslash closes inline math. Keep the
   body unambiguous so a missing delimiter cannot cause exponential backtracking.
@@ -1041,9 +1221,15 @@ interface and verify the version in the wheel, CLI, status API and start page.
   need read evidence for each cited source and exact observed destinations.
   Record unfinished coverage independently of the prose. Offline cache misses
   are not provider failures.
-  The Assistant displays the review verbatim in the conversation.
-  New jobs use the High workflow profile across the Assistant, direct GUI and
-  CLI entry points. Use the same profile for discovery, screening and reading
+  The Assistant displays a requested review verbatim in the conversation.
+  A supporting review stays on its card. The locator distinguishes published
+  claims, givens, definitions, deductions and connections. Givens require a
+  matching excerpt of a pinned input. A second call verifies the classification
+  and checks each inference against its premises. A comparison that adds a
+  result needs the same check as any deduction. Keep claims of open status
+  tied to explicit source evidence. Recompute surviving dependencies after
+  corrections and after withholding a paragraph.
+  Keep the saved workflow profile for discovery, screening and reading
   when an explicit resource limit reduces the job budget. A saved v2 job
   resumes with its recorded allowances and search breadth. Time shares
   reserve capacity for writing and checking, and deterministic assembly can
@@ -1053,9 +1239,26 @@ interface and verify the version in the wheel, CLI, status API and start page.
   controller gave its answer, on a hosted model too (`_wave_cap`). A call cut
   off by a provider failure keeps its reservation; one cut off by a pause or a
   crash is charged its journal estimate (see Proof recovery).
-  Route all roles through the agent's reasoning setting and keep the
-  answer-only retry for an empty response at the output limit. Screening
-  order may use lexical relevance. Only the model judges subject fit.
+  Keep the chosen model throughout. First-pass screening, extraction, locating
+  and straightforward source comparisons can request the lightest supported
+  reasoning. Use the selected effort for strategy, synthesis, user premises,
+  inferences, objections, repeat judgments and recovery. Group disputed
+  comparisons by source while preserving the original batch's passages for
+  every group. If a reasoning call reaches its limit without an answer or
+  reports a normal stop after emitting only reasoning, retry once at the
+  lightest supported effort within the same budget. Enforce the final reservation
+  on the wire even for mandatory reasoning. Screening order may use lexical
+  relevance. Only the model judges subject fit.
+  Reuse extraction choices only from a completed review in this workspace
+  with a matching extraction key. It binds the document and its lines, the
+  assignment and pinned inputs, model settings, policy, skill and schema.
+  Resolve each `quote_line` inside the result range and copy the original
+  line. Revalidate cached ranges and quotations against current text.
+  For older quotation fields, spacing before standalone punctuation can
+  identify a unique original substring. Keep every supporting passage for
+  the same paper. Adjacent ranges can supply a condition and conclusion
+  when both exact passages reach the independent verifier. Never use a
+  previous review's prose as evidence.
   The model chooses numbered source spans. Check locations and quotations
   against the saved source. A contested claim requires a new comparison.
   Recheck dependent claims after a premise changes. Check table headings
@@ -1067,6 +1270,17 @@ interface and verify the version in the wheel, CLI, status API and start page.
   an earlier version keeps its `editorial_check` record, which the recovery of a
   core result still reads. When no prose survives, verified result numbers can
   still support a short primary-source reading guide.
+  Compare the rendered body with the original question and planned sections
+  before repair and again when that body changes. A coverage assessment can
+  request a repair, never validate it. Recheck new paragraphs separately
+  from accepted text. Repeated premises need fresh checks before deduplication.
+  Check recovery labels against the specific source, save usable proposals
+  before a correction, and verify exact candidate text before publication.
+  If an objective still needs an answer after a failed revision, reconsider
+  its assigned primary results even when a surviving sentence cites the same
+  work. The verifier checks the proposed result against both the evidence
+  and the surviving text to avoid repetition or contradiction.
+  Record unanswered objectives and count sections that survive rendering.
   `state['timings']` holds the active seconds of each step, each call record its
   `started` offset and `seconds`, each `sweep_log` row its `seconds`; the report
   prints the time by step.
@@ -1650,6 +1864,40 @@ interface and verify the version in the wheel, CLI, status API and start page.
   `frontend/public/` and `mathagent/numerics/docker/` synchronized with the root
   files; rebuild `mathagent/gui/static/` after changing the public copies.
 
+## Shared arXiv access
+
+The [API terms](https://info.arxiv.org/help/api/tou.html) limit the
+operator across machines. The [site rules](https://arxiv.org/robots.txt)
+apply a separate crawler delay. `arxiv_gate` admits one connection through
+response close and spaces HTTP dispatches at least three seconds apart.
+Website visits wait at least 15 seconds and honor longer crawler delays.
+An export API query can use that gap. A 429 holds both queues for at least
+15 seconds, including any longer Retry-After. A job skips its own automatic
+retry if the requested delay exceeds 60 seconds or its remaining time.
+
+By default the clocks are process-local. For several backend accounts
+on one POSIX host, provision a dedicated ephemeral directory at boot
+under a trusted path such as `/run/square-harness/arxiv`. Give root
+ownership and a service group containing only trusted backends. Set mode
+2770 on the directory and create an empty regular file named `clock`
+owned by root and that group with mode 0660. Set `SH_ARXIV_GATE_DIR`
+to its absolute path for every backend. Keep the directory out of user
+workspaces and sandboxes. Recreate it on reboot because it holds monotonic
+times. Never replace a live clock. Test access from every service account.
+
+Each process queues at most one website and one API transfer. Among
+eligible waiters, the oldest ticket goes first. Cancellation removes
+the ticket. Kernel locks release on process exit and a later waiter
+discards abandoned tickets. The directory also caches the public arXiv
+crawler policy in `robots` for up to one day, subject to response cache
+directives. The backends share no paper, search, prompt or account data
+there. The job refreshing the policy pays for the transfer. Each backend
+applies the policy to its own URLs. The service group needs to inherit read
+access to new files. Backend processes must share the same local filesystem,
+lock semantics and monotonic clock. Invalid configuration stops arXiv access.
+This coordinates a single host. Multiple hosts must route access through
+one coordinated service or provide their own operator-wide limit.
+
 ## Architecture
 
 ### Pilot projects, titles and reports
@@ -2212,7 +2460,7 @@ documented together when releasing these features.
 | | `jsonutil.py` | Decode model JSON (fences, prose, TeX escapes) without relying on server grammars |
 | Proof | `proof.py`, `proof_policy.py`, `ledger.py` | Solve → verify → repair, immutable candidates, `ProofStore` |
 | Research base | `research.py` | `ResearchRunner`: job directory, pinned sources, skill text, budgets, `_call`, provenance and citation checks, report |
-| Skills | `litreview.py`, `refcheck.py`, `reading_review.py` + `explore_samples.py` (whole-paper Review), `review.py` + `review_policy.py` + `manuscript.py`, `referee.py` (saved Review v4 jobs), `writeup.py`, `style.py` | One controller per skill (see the diagram); `style.py` also extracts macros and packages, checks the model's quotations against the articles and renders a style digest for write-ups |
+| Skills | `litreview.py` and `survey.py`, `refcheck.py`, `reading_review.py` + `explore_samples.py` (whole-paper Review), `review.py` + `review_policy.py` + `manuscript.py`, `referee.py` (saved Review v4 jobs), `writeup.py`, `style.py` | One controller per skill (see the diagram); `style.py` also extracts macros and packages, checks the model's quotations against the articles and renders a style digest for write-ups |
 | | `texcheck.py` | Write-up source checker: deterministic findings (BLOCKER, MATH, PROSE, LAYOUT, FIDELITY) on the body and the compile log, and the gate each rule belongs to |
 | Sources | `literature.py` | `LiteratureTools`: arXiv, Semantic Scholar, zbMATH, Crossref, OpenCitations, optional Brave; cache; request budgets; retries and the provider breaker (`down`); a wider CA-bundle fallback for TLS |
 | | `reference_search.py`, `web.py` | Bounded reference retrieval; web pages and paginated bibliographies |
@@ -3588,7 +3836,10 @@ from the job's id: `writeup.BEAMER_PALETTES`, `BEAMER_TEMPLATES` and a tint
 (`beamer_look`). Every template's foot ends its last line of text with
 "n / total", which the `look` phase reads (`pdf_figures.frame_numbers`).
 
-Literature review screens candidates in batches and keeps half of its screening
+### Resuming staged literature reviews
+
+The following applies only to checkpoints without a `survey` marker.
+The staged worker screens candidates in batches and keeps half of its screening
 allowance, in equal parts, for the papers each citation round discovers. A
 candidate that cites a paper on the topic itself, or that such a paper cites,
 is screened before a weaker query hit. It reconsiders records when a citation
@@ -3624,6 +3875,19 @@ both name the requested revision, the cached hashes match, and extracting the
 original bytes reproduces the saved text. The new entry records the original
 URL and document ID. If that evidence is missing, the reader uses its normal
 retrieval path.
+
+For ordinary online opens, the reverse direction also requires a fresh
+registry result for the latest edition from the same library session.
+Both observations must be less than a day old. Conflicting registry
+results disable reuse. The original paper and the unversioned record have
+separate document IDs. An Explore author and researcher wait for the same
+work to finish opening before checking which edition is reusable.
+The shared gate coordinates access only. A scoped copy still opens the
+paper through its own permissions, cancellation check and deadline.
+An oversized HTML download or extraction can fall back to PDF for the
+same paper and requested revision. Explicit format and source requests
+keep their original restrictions. Both transfers use the ordinary request
+budget, access checks and size limits.
 
 One reader handles uncached arXiv papers and two handle independent sources
 and local documents. Each queue can look ahead across model batches. The
@@ -4299,11 +4563,11 @@ The decisions, inspections and corrections share `REPLAYS` (two replacements).
 Discard the interrupted draft, retain executed reads and check budget admission
 again. Permission checks still need a complete response and do not replay.
 Connection and HTTP header waits retain the existing transport timeout.
-In Literature Review
+In a resumed staged literature review
 a stream that carries no model output `START_SECONDS` (25 s) after it was
 accepted is closed and submitted again, at most `RESUBMISSIONS` times per
 attempt; each submission passes budget admission and a closed stream keeps its
-reservation (under the tester ledger it is charged an estimate). Literature Review can defer an independent unit to another
+reservation (under the tester ledger it is charged an estimate). The staged worker can defer an independent unit to another
 wave. That unit still uses its saved phase and job allowances.
 An ordinary hosted worker stream that has started to answer and then carries no model output for
 `DeepInfra.stall_seconds` (180 s; keep-alive comments do not count) is ended by

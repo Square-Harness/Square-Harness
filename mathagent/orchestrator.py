@@ -2120,7 +2120,10 @@ class Orchestrator:
         scope = self.web_restriction()
         files = self.state.get('files') or ()
         if scope is None:
-            scope = resolve_source_scope(self.agent, self.state['query'], files)
+            grants = [] if self.state.get('required_mode') in ('explore', 'literature') else None
+            scope = resolve_source_scope(self.agent, self.state['query'], files, grants=grants)
+            if grants:
+                self.state['retrieve_papers'] = grants
             self.state['source_scope'] = scope
             self._save()
         else:

@@ -24,7 +24,7 @@ from . import notes
 from .router import CODE_SCOPE, DELIVERABLE_SCOPE, JOB_MODES, PUBLIC_WEB_SCOPE, WRITING_SCOPE, previous_web_objective
 from .tools import source_suffix
 from .source_tasks import (RESTRICTIONS, SOURCE_POLICY, SOURCE_SCHEMA,
-                           named_attachments, plan_inspection, restrict, source_flags, source_identities, stricter)
+                           named_attachments, paper_candidates, plan_inspection, restrict, source_flags, source_identities, stricter)
 
 
 REPLY_SCOPE = """On route workers, set each reply's producer to one task ID. Assign one owner for
@@ -555,25 +555,50 @@ def _permission(client, model, ctx, temperature, policy, schema, material, *, ca
         return answer
 
 
-def resolve_source_scope(agent, query, files=None):
+def _paper_scope(schema, material, candidates):
+    if not candidates:
+        return schema
+    material['paper_permission'] = (
+        'Use given_sources_only when limited to named papers. In retrieve_papers select only the listed '
+        'identifiers the user directs you to read from public sources in this request, including when '
+        'they are the sole permitted evidence. Return [] for a network ban, local or supplied text only, '
+        'a mere mention, exclusion, quotation, example, or uncertainty. Preserve exact editions.')
+    field = {'type': 'array', 'items': {'type': 'string', 'enum': list(candidates)}}
+    return {**schema, 'properties': {**schema['properties'], 'retrieve_papers': field},
+            'required': [*schema['required'], 'retrieve_papers']}
+
+
+def _paper_grant(decision, candidates):
+    selected = decision.get('retrieve_papers')
+    if (decision.get('web_restriction') == 'given_sources_only' and isinstance(selected, list)
+            and all(isinstance(item, str) and item in candidates for item in selected)):
+        return sorted(set(selected))
+    return []
+
+
+def resolve_source_scope(agent, query, files=None, *, grants=None):
     """Direct jobs have no planner. Resolve once from human instructions, before enabling retrieval."""
     library = getattr(agent.workspace, 'literature', None)
     if library is None:
         return 'given_sources_only'
     level = getattr(library, 'restriction', None)
     if level not in RESTRICTIONS and query and getattr(library, 'network_available', library.online):
-        policy = ("Classify the user's source restrictions in any language. Return only web_restriction. "
+        policy = ("Classify the user's source restrictions in any language. Return the requested source permissions. "
                   "Use given_sources_only for use of supplied material alone, no_web when outside lookup "
                   "is declined but cached material is allowed, none if the user permits or does not restrict "
                   "lookup. Judge permission, not necessity. Distinguish quotations, examples and reports of "
                   "past actions from actual instructions. If uncertain choose given_sources_only.")
         schema = {'type': 'object', 'properties': {'web_restriction': SCHEMA['properties']['web_restriction']},
                   'required': ['web_restriction'], 'additionalProperties': False}
+        material = {'current_user_message': query}
+        candidates = paper_candidates(query) if grants is not None and not getattr(agent, 'standing_restriction', None) else []
+        schema = _paper_scope(schema, material, candidates)
         from .deepinfra import busy_patience
         with busy_patience(ROUTING_PATIENCE):
-            decision = _permission(agent.client, agent.model, agent.ctx, agent.temperature, policy, schema,
-                                   {'current_user_message': query})
+            decision = _permission(agent.client, agent.model, agent.ctx, agent.temperature, policy, schema, material)
         level = (decision or {}).get('web_restriction')
+        if candidates:
+            grants.extend(_paper_grant(decision or {}, candidates))
     level = stricter(level if level in RESTRICTIONS else 'given_sources_only',
                      getattr(agent, 'standing_restriction', None))
     restrict(library, level, files)
@@ -1480,6 +1505,8 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
         policy += notes.routing_policy(notes_path)
         schema = copy.deepcopy(SCHEMA)
         schema['properties']['tasks']['items']['properties']['mode']['enum'].append(notes.MODE)
+    candidates = [] if (source_context or {}).get('standing_restriction') else paper_candidates(query)
+    schema = _paper_scope(schema, material, candidates)
     messages = [{'role': 'system', 'content': policy}]
     for item in history:
         if item.get('role') == 'user' and item.get('images'):
@@ -1595,6 +1622,8 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
     eligible_sources = source_identities(query, files, known_files) | set(edit_targets)
 
     def retain_limits(draft):
+        if candidates:
+            candidates[:] = _paper_grant(draft, candidates)
         level = draft.get('web_restriction')
         restrictions.append(level if level in RESTRICTIONS else 'given_sources_only')
         roles = draft.get('source_roles', [])
@@ -1879,6 +1908,8 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
     if flags.get('open_problem') and decision.get('requests_attempt') is True:
         flags['requests_attempt'] = True
     flags.update(scoped)
+    if candidates and stated == 'given_sources_only' and not exclusions:
+        flags['retrieve_papers'] = candidates
     # A corrected direct answer must not regain a refused computation through the parent's tools.
     if False in confirmed.values() and not any(t.get('execution_grant')
                                               for t in plan.get('tasks', []) + plan.get('later', [])):

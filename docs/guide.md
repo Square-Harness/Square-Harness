@@ -184,7 +184,7 @@ report, Square Harness can retry that response up to twice within the
 remaining time and token limits. The allowance includes required reasoning.
 It discards the partial response and keeps completed tool results. It never
 automatically restarts an answer you have already seen streaming.
-Literature can continue screening other sources and report gaps. If work
+Literature review saves the evidence collected so far. If work
 pauses, **Resume** continues from the saved state.
 When final usage is missing, the harness counts a streamed estimate (see above)
 or the full reservation after a provider failure. This conservative allowance
@@ -201,8 +201,7 @@ of a proof target skip the separate reasoning step. Kimi uses low reasoning
 for these two decisions. When the model checks
 whether independent jobs share a prerequisite, asks to inspect a file,
 receives images or corrects a plan, it uses the
-selected reasoning level. This shortcut applies only
-to routing. You can still select a skill explicitly or ask for a direct reply.
+selected reasoning level. You can still select a skill explicitly or ask for a direct reply.
 
 Each file can use different results. For example, when you request two notes with
 separate proofs, each note can start as soon as its own proof passes review.
@@ -215,6 +214,13 @@ one answer, or keep that restriction for the conversation. A worker can have
 a narrower scope. Asking to use more files or to lift a standing restriction
 needs a current instruction from you. When the source is ambiguous, identify
 the file or the result you want the Assistant to use.
+
+In a conversation, you can ask Explore or Literature to use only a
+particular public paper. Give its arXiv identifier or DOI and ask the
+worker to read it. When online access is available, the worker can retrieve
+the named paper while other searches stay off. Include the arXiv version
+when the edition matters. If you have disabled online access, or if the
+publisher requires further navigation, attach a readable copy.
 
 The Assistant can answer elementary questions itself. A nontrivial proof
 request goes to Proof. The decision and its usage are saved with the turn.
@@ -253,7 +259,10 @@ numbering. Each location in the report names the archive file and its line
 is listed as outside the review; macros are not expanded. Ask about a named file
 or result when a bundle contains several documents.
 
-For literature lookup, ordinary arXiv links open the HTML or PDF. An explicit
+For literature lookup, ordinary arXiv links open the HTML or PDF. If the HTML
+exceeds the download or text limit, the reader tries the PDF under the same
+limits. It preserves any requested version. Within a workspace, verified
+copies of the same edition can save a second download. An explicit
 source URL such as `https://arxiv.org/src/2207.09284v1` requests TeX.
 For Manuscript Review, attach the TeX bundle to review the author's source.
 Review can also use a matching source already in its cache. For other arXiv
@@ -1871,46 +1880,48 @@ uses that review's saved records and the full texts it cached.
 
 ### Literature review
 
-Ask the mathematical question you want to investigate. You can specify an audience, a length, or a particular setting. Literature review opens with the problem and what the sources establish. It organises the remaining results around the differences that matter for the answer, such as competing hypotheses, a counterexample or a later improvement. It chooses the works its reader needs. A teaching question can ask for a worked example and a short reading path. A survey can ask for broader coverage or a complete catalogue. A focused question normally calls for 600–1,500 words. A broad survey can use 3,000–4,000. A comparison table is optional. The chat shows the review itself and offers Markdown and BibTeX downloads: **Download review (.md)** is a standalone Markdown file (title, text with numbered citations, numbered reference list with DOI and arXiv links, mathematics as `$…$`), and **BibTeX (.bib)** holds the works the text cites, in citation order, with keys such as `erdos1947theory`.
+Use `@literature`, New literature review or `/literature` and ask the
+question you want to investigate. You can specify the setting, the audience
+and papers or claims to check.
 
-A literature review checks claims against source passages, including
-claims in tables. A correction can require a second reading of dependent
-claims. This can take more time. The comparison in a companion review
-keeps the original mathematical notation and lists the references used
-for each result. A shared author name alone cannot establish priority.
+For a new review with unrestricted online access, an author and an
+independent researcher start together on the selected model. The author
+searches, reads and writes a draft. The researcher looks for missing work
+and checks the draft against the sources. The author can inspect the
+passages behind each suggested change and accept, revise or decline it.
+Both readers share the job's allowances. You see one **Literature review**
+in the conversation. Open **Steps** to see the two readers' calls.
 
-The search uses zbMATH, arXiv, Crossref and Semantic Scholar. For a key paper available by DOI, it can use OpenAIRE to locate a deposited manuscript. It follows references from relevant works, including papers with different terminology. Search terms, claims in a supplied brief and works recalled by the model are leads to investigate. Each citation in the review points to a retrieved record. A dagger in the references identifies works for which the review used only an abstract, a secondary review or a bibliographic record. When a result comes from a secondary review, the reference identifies it as such. The other entries used passages from the paper. A new outline chooses which additional works to recommend under **Further reading**. The references include all works cited in the published text. Older saved outlines can list other works assigned to the plan. A bibliography entry establishes the identity of a work but a precise theorem still depends on its hypotheses and on the passage supporting it.
+The chat displays the saved review. **Matched sources** lists the records
+that could be linked to the answer. The numbers in this list are separate
+from any numbering the author used. Open **Sources** to inspect saved
+passages. A dagger marks a record without a saved passage from the paper.
+A passage shows what a reader consulted. It cannot certify every claim
+about a paper. An abbreviated citation may have no match.
 
-Every sentence of a section is checked against the available evidence. A first pass names the source sentences that carry it, and a second compares it with those passages. A checker can correct a local error or withhold a sentence it cannot support. When the proof of an attribution comes from a later paper, the citation can identify both the original work and the account that was read. When a check fails, the export withholds unchecked claims and keeps the underlying source material accessible. A partial result identifies gaps, including a review based entirely on abstracts, an unavailable section check or an interrupted search. Neither a completed check nor a search that returned no later paper establishes that a question is open. When the question names an object after people (a "Boulard–Carillo conjecture") that no retrieved record mentions, the review's title and first paragraph say that no work defining or studying it was found, and the works it discusses are presented as nearby literature only. When the request excludes online research, the review identifies the cached sources it used; an arXiv rate limit (HTTP 429) is reported as such, with the advice to resume later. Open **Evidence** on the job page to inspect a numbered reference. Each entry links to the paper or registry and shows the saved source passage with its line range, the source-record abstract excerpt, or a bibliographic record. Papers already read appear there while the review runs.
+Download the review as Markdown or the matched references as BibTeX.
+Where a source supplied a title and an identifier or link but no byline,
+check the missing author information before using the entry.
+When a check is interrupted, the saved draft can appear as a partial
+review. Check the warning and job report. Even a completed survey can
+miss a reference or misinterpret a theorem. A failed search cannot show
+that a question is open.
 
-When a model stream stops during screening, the review keeps finished classifications, continues with other candidates, and can retry the affected candidates in smaller groups. A request that the provider accepts without starting to answer is submitted again after 25 seconds, on every key. If the provider repeatedly fails, the review pauses. Before final selection, the Markdown and BibTeX downloads identify provisional references from the retrieved registry records. The token meter shows how much output the provider reported and how much of the allowance is held for calls with unknown usage.
+Offline reviews and those restricted to specified sources use a single
+author. A companion survey beside a Referee report receives the public
+question without the manuscript attachments. A separate reader checks it
+before it can inform the report. Unresolved checks keep the survey on its
+own card. Older paused reviews resume their original workflow with their
+saved allowances. New reviews use High workflow effort.
 
-When a later review needs the same arXiv paper, it can reuse the exact revision
-already read in this workspace. If the registry identifies a new revision, the
-worker reads and stores it separately, so the earlier review's citations still
-open the passages it used. While arXiv spaces its downloads, the worker can
-read articles from other sites and process papers already in the workspace.
+Other active reviews can affect how long a paper takes to arrive. arXiv
+transfers run one at a time. A metadata query can proceed while the
+website waits between page visits. On a shared server an administrator
+can set [a common queue](llm-development.md#shared-arxiv-access) for
+all account backends. Each account keeps its own searches and papers.
+The workspace can reuse a cached paper. A request for a specific arXiv
+revision must match that version.
 
-New Literature reviews use High effort in the Assistant, the standalone form,
-the terminal and the companion survey beside a Referee report. The companion
-searches using its public question. It receives no manuscript attachments.
-The review screens the candidates it collects for the question and ranks
-relevant works. For a narrative survey it reads the directly relevant works
-and related primary results first. When a topic in the plan lacks a primary
-passage, it tries another ranked source. It seeks the full text of the works
-the outline uses, including sources assigned to a brief comparison.
-A systematic request can ask for full-text assessment of every selected work.
-If the main paper is inaccessible, an assigned comparison paper or an
-attributed bibliographic review can still support a discussion. A title
-alone cannot support a mathematical conclusion.
-
-After checking, the writer can revisit a missing qualification or a
-comparison that lost a premise. It sees the objections, the surviving text
-and the sources. The review keeps the checked text and adds a revision only
-if it passes a fresh source check. This can take extra time. An accepted
-addition does not certify that the search answered every question.
-When draft material is withheld, the status gives the number of sections
-whose checks finished and the number of draft units withheld, when recorded.
 An operator can set a source-request or evidence allowance. With the defaults,
 source access continues until the workflow deadline, cancellation or another
 configured budget stops it. Local profiles normally allow 20 minutes. Hosted

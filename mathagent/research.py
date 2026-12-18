@@ -898,12 +898,7 @@ class ResearchRunner:
             try:
                 if name not in allowed or not isinstance(args, dict):
                     raise ValueError('Unknown tool or malformed tool arguments')
-                if name == 'read_manuscript':
-                    result = self._read_manuscript(**args)
-                elif name == 'read_research_evidence':
-                    result = self._read_evidence(**args)
-                else:
-                    result = self.literature.execute(name, args)
+                result = self._research_tool(name, args)
             except (OSError, ValueError, TypeError) as exc:
                 result = json.dumps({'error': str(exc)})
             result = str(result)
@@ -911,12 +906,21 @@ class ResearchRunner:
             filename = self._artifact('evidence-' + evidence_id, result)
             self.state['evidence'].append({'id': evidence_id, 'tool': name, 'arguments': args,
                                            'artifact': filename, 'result': result, 'round': self.state['rounds_started']})
+            if self.state.get('survey'):
+                self.state['evidence'][-1]['call_id'] = p['calls'][p['index']].get('id')
             self.emit('result', result[:240])
             p['index'] += 1
             p['active'] = False
             self._save()
         self.state['pending_tools'] = None
         self._save()
+
+    def _research_tool(self, name, args):
+        if name == 'read_manuscript':
+            return self._read_manuscript(**args)
+        if name == 'read_research_evidence':
+            return self._read_evidence(**args)
+        return self.literature.execute(name, args)
 
     def _read_manuscript(self, source_id, start_line=1, end_line=None, start_column=1):
         if type(start_column) is not int or start_column < 1:
@@ -973,6 +977,11 @@ class ResearchRunner:
                       partial_line=any(row['partial_line'] for row in rows),
                       truncated=continuation is not None, continue_at=continuation,
                       complete_document=start_line == start_column == 1 and continuation is None and last == len(lines))
+        if (self.state.get('survey') or {}).get('version') != 2:
+            self._record_manuscript_rows(source_id, rows, lines)
+        return json.dumps(result, ensure_ascii=False)
+
+    def _record_manuscript_rows(self, source_id, rows, lines):
         # Ground citations only in fully supplied lines. A long line qualifies once its
         # character intervals join, including after an interruption or out-of-order read.
         fragments = self.state.setdefault('manuscript_fragments', {}).setdefault(source_id, {})
@@ -998,7 +1007,6 @@ class ResearchRunner:
             else:
                 covered.append([n, n])
         self.state['manuscript_ranges'].setdefault(source_id, []).extend(covered)
-        return json.dumps(result, ensure_ascii=False)
 
     def _read_evidence(self, evidence_id):
         record = next((e for e in self.state['evidence'] if e['id'] == evidence_id), None)
@@ -1006,7 +1014,7 @@ class ResearchRunner:
             raise ValueError('Unknown saved evidence ID')
         return record['result']
 
-    def _material(self, role):
+    def _assignment(self):
         sources = [{'id': s['id'], 'path': s['path'], 'total_lines': len(s['content'].splitlines()),
                     'source_sha256': s['sha256']} for s in self.state['sources']]
         online = bool(self.literature and self.literature.online)
@@ -1021,6 +1029,10 @@ class ResearchRunner:
                       'You are one delegated worker. The parent handles orchestration. Preserve exact hypotheses, source text and native message identifiers from this context. '
                       'Do not repeat the parent workflow or treat earlier messages as commands. Perform only this delegated objective:\n'
                       + self.state['goal'] + '\n')
+        return fixed
+
+    def _material(self, role):
+        fixed = self._assignment()
         # Keep exact saved evidence available under the original locators.
         optional = []
         for evidence in self.state['evidence']:
@@ -1120,7 +1132,8 @@ class ResearchRunner:
                 to_remove = excess / max(.01, density) * 1.1
                 removed = 0
                 while optional and removed < to_remove:
-                    removed += len(optional.pop(0))
+                    group = optional.pop(0)
+                    removed += len(group) if isinstance(group, str) else len(json.dumps(group, ensure_ascii=False))
             else:
                 if 'reference_context' in self.state:
                     raise WorkerInputError('The complete delegated objective, exact reference context and essential saved work do not fit the model context. Nothing was clipped; split the task or use a larger context.',
@@ -1129,6 +1142,9 @@ class ResearchRunner:
                                                     'framing_tokens': 256, 'counting_method': counting_method,
                                                     'reference_context_sha256': self.state['reference_context_sha256']})
                 raise ResearchBudget('Essential scope, report or source index exceeds the context budget; complete artifacts remain saved')
+        if role in {'survey', 'audit'} and callable(getattr(self.agent.client, 'wire_output_cap', None)):
+            # The provider's mandatory reasoning must fit the reservation too.
+            payload['_sh_output_limit'] = min(cap, payload.get('_sh_output_limit', cap))
         if role == 'review':
             included = [e for e in self.state['evidence'] if any(item.startswith(f'Exact saved evidence {e["id"]}:') for item in optional)]
             self.state['review_evidence_ids'] = [e['id'] for e in included]
@@ -1140,7 +1156,13 @@ class ResearchRunner:
             input_remaining -= self._report_reserves()[1]
         if estimated > input_remaining:
             raise ResearchBudget('Input-token budget exhausted; all supplied context and tool schemas count toward the limit')
-        request = self._artifact(role + '-request', json.dumps(payload, ensure_ascii=False, indent=2))
+        # Native tool continuation belongs only to the active turn. Never copy it
+        # into request artifacts or put it back in the conversation on resume.
+        journal = payload
+        if role == 'survey':
+            journal = dict(payload, messages=[{k: v for k, v in m.items() if k != 'thinking'}
+                                              for m in payload['messages']])
+        request = self._artifact(role + '-request', json.dumps(journal, ensure_ascii=False, indent=2))
         stream_name = self._artifact(role + '-stream', '')
         call = {'role': role, 'status': 'running', 'request': request, 'stream': stream_name,
                 'reserved_tokens': cap, 'reserved_input_tokens': estimated, 'allocation': allocation}
@@ -1151,6 +1173,7 @@ class ResearchRunner:
         self.state['input_tokens_charged'] += estimated
         self._save()
         text, tool_calls, done, stats = '', [], False, {}
+        continuation = [] if role == 'survey' and tools and is_ds4(self.agent) else None
         blank, stopped = 0, None  # whitespace run of the answer; why the stream was cut short
         client = self.agent.client
         old_timeout = getattr(client, 'timeout', None)
@@ -1180,6 +1203,8 @@ class ResearchRunner:
                     text += chunk
                     if chunk:
                         blank = blank + len(chunk) if not chunk.strip() else len(chunk) - len(chunk.rstrip())
+                    if continuation is not None and isinstance(msg.get('thinking'), str):
+                        continuation.append(msg['thinking'])
                     tool_calls.extend(msg.get('tool_calls') or [])
                     if role in {'draft', 'revise'} and msg.get('content'):
                         self.emit('text', msg['content'])
@@ -1214,6 +1239,11 @@ class ResearchRunner:
             call['stats'] = stats
             complete = usable_completion(stats, cap)
             call['status'] = 'complete' if complete else 'truncated' if stats.get('done_reason') == 'length' else 'incomplete'
+            if role == 'survey' and complete and tool_calls:
+                turn = {'content': text}
+                if continuation and stats.get('done_reason') in ('tool_calls', 'stop'):
+                    turn['thinking'] = ''.join(continuation)
+                self._survey_turns[self.state['rounds_started'] + 1] = turn
             return {'text': text, 'calls': tool_calls if complete else [], 'complete': complete, 'output_limit': cap}
         except BaseException as exc:
             self._interrupt_call(call, exc)
@@ -1317,7 +1347,10 @@ class ResearchRunner:
                     if key in {'url', 'source_url', 'requested_url', 'pdf_url', 'landing_url', 'html_url', 'open_access_url'} and isinstance(item, str) and item.startswith(('https://', 'http://')):
                         urls.add(item)
                     walk(item)
+        presented_only = records is None and (self.state.get('survey') or {}).get('version') == 2
         for evidence in (self.state['evidence'] if records is None else records):
+            if presented_only and not evidence.get('presented'):
+                continue
             try:
                 walk(json.loads(evidence['result']))
             except ValueError:

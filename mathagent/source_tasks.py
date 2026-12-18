@@ -13,6 +13,7 @@ import json
 from pathlib import Path
 import re
 import unicodedata
+from urllib.parse import unquote, urlsplit
 
 from .conversation_sources import instruction_prose, review_paper_urls, without_web_links
 from .router import FIXED_EFFORT
@@ -31,6 +32,78 @@ def _fold(text):
 # The planner or direct job decides once from user instructions. Children inherit
 # a structured scope, including on resume, regardless of how their task is worded.
 RESTRICTIONS = ('none', 'no_web', 'given_sources_only')
+
+
+def paper_candidates(query):
+    """Literal, public scholarly identifiers from this user's instruction, including exact editions."""
+    from .literature import ARXIV_ID
+    prose = instruction_prose(query, mask_literals=True)
+    # Whole identifiers only. Never lift a substring from another URL, a filename or a query parameter.
+    prefix, end = r'(?<!\S)[(\[<]*', r'(?=[)\]>,;.!:]*($|\s))'
+    arxiv = r'(?:arxiv:\s*|https?://(?:www\.)?arxiv\.org/(?:abs|pdf|html)/)'
+    doi = r'(?:doi:\s*|https?://(?:dx\.)?doi\.org/)?'
+    ids = set()
+    for m in re.finditer(prefix + arxiv + '(' + ARXIV_ID.pattern + r')(?:\.pdf)?' + end, prose, re.I | re.ASCII):
+        ids.add('arxiv:' + m[1].lower())
+    for m in re.finditer(prefix + doi + r'(10\.\d{4,9}/[-._:a-z0-9/]*[a-z0-9])' + end, prose, re.I | re.ASCII):
+        value = m[1].lower()
+        if value.startswith('10.48550/arxiv.'):
+            number = value.removeprefix('10.48550/arxiv.')
+            if ARXIV_ID.fullmatch(number):
+                ids.add('arxiv:' + number)
+        elif not set(value.split('/')) & {'', '.', '..'}:
+            ids.add('doi:' + value)
+    return sorted(ids)
+
+
+def pin_supplied_paper(library, identifier):
+    """Fetch one approved work on the worker's existing counters. Only its immutable ID leaves this reader."""
+    from .literature import LiteratureError
+    if (identifier not in getattr(library, 'retrieve_papers', ()) or paper_candidates(identifier) != [identifier]
+            or library.assigned_sources is None or not getattr(library, 'network_available', False)
+            or excluded_url(library, identifier)):
+        raise LiteratureError('Paper is outside the permitted sources.')
+    reader = copy(library)
+    target = canonical = identifier
+    origins = set()
+
+    def guard(url):
+        if previous := getattr(library, 'outbound_guard', None):
+            previous(url)
+        parts = urlsplit(url)
+        if parts.path == '/robots.txt' and not parts.query and parts.netloc in origins:
+            return
+        if identifier.startswith('arxiv:'):
+            actual = reader._canonical(url)[0]
+            match = actual == canonical or re.sub(r'v\d+$', '', actual) == canonical
+        else:
+            match = url == target
+        if not match or parts.query or parts.fragment:
+            raise LiteratureError('Paper redirect is outside the permitted source.')
+        origins.add(parts.netloc)
+
+    reader.outbound_guard = guard
+    reader.online, reader.assigned_sources = True, None
+    if identifier.startswith('doi:'):
+        # Never authorize an origin or a suffix. Permit exactly the DOI registry's public destination.
+        target = 'https://doi.org/api/handles/' + identifier[4:]
+        record = reader._doi_handle(identifier[4:])
+        target = record.get('url', '')
+        if (not record['exists'] or not target or any(c in unquote(target) for c in '?#;\\')
+                or excluded_url(library, target)):
+            raise LiteratureError('No direct public publisher URL. Attach a readable copy.')
+        canonical = reader._canonical(target)[0]
+        if canonical != target:
+            raise LiteratureError('The publisher URL needs further resolution. Attach a readable copy.')
+    doc = reader.open_paper(target)
+    meta = reader.document_metadata(doc['document_id'])
+    if meta['canonical_identifier'] != canonical:
+        raise LiteratureError('The requested paper edition was not verified.')
+    guard(meta['source_url'])  # Cached copies skip the transport guard.
+    if not (meta['original_file'].endswith('.pdf') or reader._has_article_body(meta)):
+        raise LiteratureError('The supplied identifier did not return the article text.')
+    library.assigned_sources.add(doc['document_id'])
+    return doc
 
 
 SOURCE_SCHEMA = {
@@ -604,6 +677,8 @@ def explore_sources(agent, files, goal, emit, saved, checkpoint, *, requested=No
                        'This is a successive page of the assigned sources. Record updated, compact cumulative findings '
                        'for the original objective. Preserve earlier findings, exact hypotheses, source locators and '
                        'unresolved checks. Another page follows. Omit process commentary.')
+        if final and getattr(agent.workspace, 'review_role', None) == 'researcher':
+            instruction = 'Use the attachment to identify missing sources for the author. Follow your research assignment.'
         if target and not final:
             instruction += (' For this localized lookup only: if this page settles the whole request, return a JSON '
                             'object with exactly "answer" and "quote". The quote must be an exact continuous passage '

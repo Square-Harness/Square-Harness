@@ -591,6 +591,8 @@ class ModeOrchestrator(Orchestrator):
         if companion is not None and result.get('status') in ('complete', 'partial') and companion.get('job_id'):
             try:
                 saved = _read_state(_job_directory(root, companion['job_id']), companion['job_id'])
+                if saved.get('survey') and not saved.get('review_complete'):
+                    return missing_position('the companion survey has unresolved checks. Its draft and sources remain on its card')
                 references = [row for row in saved.get('references') or [] if isinstance(row, dict) and type(row.get('k')) is int]
                 text = saved.get('draft') or ''
             except (OSError, ValueError, KeyError, TypeError):
