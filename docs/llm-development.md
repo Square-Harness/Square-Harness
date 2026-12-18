@@ -3893,9 +3893,8 @@ back the text that compiled (`poster['compiled']`) and spends no repair call.
 The `look` phase
 shows the model the page and its four quarters (`_look_poster`); an area left
 white inside a block (a small picture in a wide place) is one of its defects.
-The page is looked at once for each round of repairs the job allows
-(`max_rounds`, as for the repairs of slides), then once more to record what
-is left (`_poster_looks`).
+The blocks with a defect are rewritten after one look only
+(`look['repaired']`): a later look changes nothing and records what is left.
 Its system prompt is `poster.LOOK_SYSTEM`. A look that gives no usable answer
 (no budget, an unfinished or unreadable reply) is not counted, and blocks
 rewritten after a look are `look['pending']` until a look has seen them. What is left

@@ -6501,23 +6501,18 @@ class WriteupRunner(ResearchRunner):
         fitted['trying'] = True  # until this text compiles
         return True
 
-    def _poster_looks(self):
-        """How many times the compiled poster is looked at: once for each round of layout repairs that the job allows
-        (its `max_rounds`, which also bounds the repairs of slides, _repair_slides), then once to record what is
-        left."""
-        return int(self.state['settings'].get('max_rounds') or 1) + 1
-
     def _look_poster(self):
         """Look at the compiled poster. Its page is rendered whole and in four enlarged quarters; one call lists
         the blocks with a defect of layout (poster.LOOK_DEFECTS), by their headings, and where it is; each such block
-        is rewritten by a call that sees the page, and the document is assembled, compiled and fitted again. At most
-        _poster_looks looks: the last one changes nothing and records what is left (gate G7). A look that gives no
+        is rewritten by a call that sees the page, and the document is assembled, compiled and fitted again. The
+        blocks are rewritten after one look only ('repaired'): a later look changes nothing and records what is left
+        (gate G7). A look that gives no
         usable answer is not counted as one, and blocks rewritten after a look are 'pending' until a look has seen
         them (gate G7)."""
         from . import images, pdf_figures
         look = self.state.setdefault('look', {'rounds': 0, 'seen': None, 'fixed': [], 'left': []})
         body, data = self.state['body'], self._slide_pdf()
-        if look['rounds'] >= self._poster_looks() or look['seen'] == _digest(body) or not data or not self._affordable():
+        if look['seen'] == _digest(body) or not data or not self._affordable():
             self.state['phase'] = 'check'
             return
         page = poster.setup(body)
@@ -6557,7 +6552,7 @@ class WriteupRunner(ResearchRunner):
             return
         look['rounds'] += 1
         look.update(seen=_digest(body), pending=False)
-        final = look['rounds'] >= self._poster_looks()
+        final = bool(look.get('repaired'))
         look['left'] = found if final else []
         if final or not found:
             self.state['phase'] = 'check'
@@ -6590,7 +6585,7 @@ class WriteupRunner(ResearchRunner):
             look['left'] = found
             self.state['phase'] = 'check'
             return
-        look['pending'] = True  # until a look has seen the page with these blocks
+        look.update(pending=True, repaired=True)  # pending until a look has seen the page with these blocks
         # The page changed by another hand than the fit's: what its rewrites measured no longer describes it.
         for key in ('balanced', 'asked'):
             self.state['poster'].pop(key, None)
@@ -7563,7 +7558,7 @@ class WriteupRunner(ResearchRunner):
                                  'pages': result.get('pages') or {}, 'page_count': result.get('page_count'),
                                  'references': (result.get('references') or reference_diagnostics(result['log']))
                                  if result['ok'] else {}}
-        if self._slides() and result['pdf']:
+        if (self._slides() or self._poster()) and result['pdf']:
             self.state['compile']['pdf_sha256'] = hashlib.sha256(result['pdf']).hexdigest()
         if self.state.get('conversion_source') and 'unprintable' in result:
             self.state['unprintable'] = result['unprintable']
@@ -9400,8 +9395,7 @@ class WriteupRunner(ResearchRunner):
         if self._poster():
             if self._poster_fit():
                 return 'assemble'  # the columns or the size of the type changed: compiled again, then measured again
-            looks = (self.state.get('look') or {}).get('rounds', 0)
-            return 'look' if looks < self._poster_looks() and self._can_look() else 'check'
+            return 'look' if self._can_look() else 'check'
         return 'look' if self._slides() and self._can_look() else 'check'
 
     def _can_look(self):
