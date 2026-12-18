@@ -10,7 +10,7 @@ inspection. Around it, the same principles serve literature checks, literature
 reviews, manuscript reviews, explanations, LaTeX write-ups, the slides of a
 talk, figures and numerical experiments.
 
-**Version 1.3.1. Self-host first.** Run the model, harness and workspace on your own
+**Version 1.3.2. Self-host first.** Run the model, harness and workspace on your own
 computer or research server. This setup needs no model-provider API key.
 
 <img alt="A request typed on the start page of the Square Harness web app, the proof at work in the notebook, then the reviewed proof in the conversation" src="https://raw.githubusercontent.com/Square-Harness/Square-Harness/main/docs/images/demo.gif">
@@ -21,12 +21,15 @@ the reviewed proof in the conversation. The model here is DeepSeek V4.1 Flash,
 through the API trial route.* More at
 [squareharness.org](https://squareharness.org/).
 
-## What’s new in 1.3.1
+## What’s new in 1.3.2
 
-- **Long reviews.** The model and effort settings no longer impose
-  cumulative input, output or working-time limits on new jobs.
-- **Resume.** A research job that reaches its input limit can continue
-  with the saved evidence and a revised allowance.
+- **Literature Check.** Check a quotation against the passage it comes from,
+  or audit a bibliography using pasted references and attached files together.
+  The report shows the evidence and flags entries that remain unresolved.
+- **Research posters.** Ask for a poster from a paper, review the plan and
+  approve it before Write-Up lays out the page and checks the compiled PDF.
+- **Safer LaTeX previews.** The viewer checks which source produced a PDF.
+  Use **Compile a copy** to keep an existing PDF intact.
 
 Back up your workspace before upgrading. Earlier versions cannot open
 conversations saved in the new storage format.

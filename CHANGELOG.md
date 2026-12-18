@@ -13,6 +13,8 @@
 - The typo check's report no longer opens with "Typo check: N remark(s). The proofs were not checked.": the tables
   follow the manuscript's name, and "What was checked" says that the proofs were not.
 
+## 1.3.2 — 2026-12-18
+
 - Literature Check now uses one reader to investigate a reference and write
   the answer, including what it could not verify. Topic searches now
   return leads without downloading every paper. The saved job lists
