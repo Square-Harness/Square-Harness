@@ -83,6 +83,19 @@ Keep the harness independent of the model:
   that would lose output room, use the transport estimate for physical fit.
   Counted prefixes, images, actual server limits and explicit spending caps
   still bind. Apply explicit caps to the wire request including reasoning.
+  Match the final provider policy, reasoning format, model, tools, answer
+  format and message prefix. Include replayed reasoning bytes in the
+  conservative reservation only. For physical fit the measured prefix already
+  accounts for whatever reasoning the provider rendered. Estimate only the new
+  tail and its framing.
+- During tool use, try replacing already delivered cached readings with
+  reopenable handles when context would reduce the requested output. Keep
+  the original fit if losing a measured prefix would cancel the gain. Keep
+  newly received text, mutable file contents and live searches out of this
+  optimization. An actual overflow can still require paging. After a confirmed
+  pre-stream context refusal, retry only with a shorter request and retain the
+  previous wire ceiling. Never replay a blank assistant turn without tool
+  calls. Keep complete call/result pairs and image attachments on their turns.
 - A role keeps the room to write its answer. A Proof role's tool turns stop
   when one more tool reply could leave less context than its answer needs; it
   then writes from the evidence gathered. This mirrors the existing rule for
@@ -189,6 +202,13 @@ a qualified answer. A batch of failed opens instead reminds the reader
 to check relevant sources supplied by the user. Keep every tool available
 and leave the decision to continue with the reader. Changes to publication
 details, passages or links can change the conclusion.
+On a focused Check resume, inline the previous observations if the complete
+request leaves room for the configured response. Otherwise expose a read-only
+`read_research_evidence` index scoped to that job. Omit the ID to page the
+inventory or use an E ID and a character offset to read the saved result.
+Keep the original observations as the evidence for quotation checks. Reopening
+a page or replacing a delivered result with a marker creates no new evidence.
+If the schema itself cannot fit, keep the assignment and report the fallback.
 Crossref records retain volume, issue and page when supplied. A reader can
 scope `search_text` to a single allowed path, including on continuation.
 
@@ -4726,6 +4746,12 @@ Use explicit provider error identifiers for billing and service state.
 Only recognized standalone billing refusals can stand in for a missing
 machine-readable reason. Keep the bounded retry policy for transient
 rate limits and never echo raw request content in a public error.
+For a confirmed pre-stream HTTP refusal, `DeepInfraRefusal` carries a
+sanitized category and status through worker delegation. Release the
+reservation for that attempt only. Preserve charges for earlier accepted
+attempts and conservative estimates for ambiguous interruptions. Classify
+context overflow from structured identifiers. Other invalid requests stop
+without replay. Account and temporary service failures can be resumed.
 
 The long-cycle detector retains a bounded text tail and fingerprints recurring sequences of complete passages. It distinguishes changes to numbers, symbols, and internal text. A positive signal requires consecutive matching blocks. The fingerprint path can recognize periods longer than the literal text tail.
 
@@ -4755,7 +4781,7 @@ provider's name. `api_profiles.profile_class(name)` returns the client class. `d
 transport; its provider values are class attributes (`display`, `origin_host`, `api_path`, `host_paths`, `routes`,
 `public_routes`, `tokenize_path`, `key_file_env`/`key_env`/`loopback_env`, `model_ids` mapping Square Harness's
 model name to the wire name, `tolerate_repeated_finish`) and its provider wording sits in `_refusal` (HTTP refusals:
-unavailable, rate_limit or fatal), `_stream_error` (errors inside an accepted stream) and `_read_service_tier`.
+category, safe message and retry policy), `_stream_error` (errors inside an accepted stream) and `_read_service_tier`.
 `openrouter.OpenRouter` uses the selected catalog entry’s wire model and a byte
 estimate for tokenization. Its payload specifies the endpoint allowlist, optional order,
 required parameters, ZDR, denied data collection, precision filters, price caps,

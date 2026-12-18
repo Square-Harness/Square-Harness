@@ -154,7 +154,8 @@ reviews do not consume the one format retry. A call you pause (or that a
 shutdown or crash cuts off) has no usage report, so it is charged an estimate:
 every character it streamed, reasoning included, counts as a token, plus a margin
 of 1,024 tokens, never more than its reservation. A call cut off by a provider
-failure keeps its whole reservation. Jobs saved by an earlier version, whose paused
+failure keeps its whole reservation. A confirmed HTTP refusal before generation
+releases that attempt’s reservation. Jobs saved by an earlier version, whose paused
 calls were charged in full, are re-charged from their saved streams when resumed;
 the report lists each change. A successful review ends the run early; an uncertain review preserves
 the uncertainty. Reasoning tokens count toward generated-token usage.
@@ -1862,6 +1863,14 @@ For a mathematical claim, compare the cited passage and hypotheses yourself.
 The log records what the reader consulted. It cannot certify the reader's
 interpretation. A result with no confirmed passage or bibliographic record
 carries an evidence warning.
+
+When a reading task needs more room for its answer, the reader can replace
+earlier readings with references to cached copies and reopen the text.
+On **Resume**, a focused Literature check can look up individual saved results
+if including them all would leave too little room to answer. The index belongs
+to that check. If even the lookup tool cannot fit, a notice explains that the
+reader will need to reopen sources. A provider rejection of an invalid request
+is reported separately from an outage. The saved evidence remains available.
 
 To audit a bibliography, ask for a check of each entry. Paste the list in
 the current message, attach files, or do both. You can mix BibTeX with

@@ -7,6 +7,7 @@ The model selected for a task determines its wire ID, allowed endpoints and pric
 Every request (including a retry) requires zero data retention, forbids data collection
 and context compression, and retains the required-parameter and standard-tier constraints.
 """
+import json
 import os
 import re
 import sys
@@ -14,7 +15,7 @@ from dataclasses import dataclass
 
 from .agent import AgentError
 from .deepinfra import (DeepInfra, HINTS, _BUSY, _credit_limit, _generation_failure, _mentions,
-                        _provider_signals, _read_error_body, deferred_providers)
+                        _provider_signals, _rate_limit, _read_error_body, deferred_providers)
 from .call_policy import CONTEXT_MARGIN
 from .model_limits import MODEL_OUTPUT_TOKENS
 
@@ -256,20 +257,7 @@ class OpenRouter(DeepInfra):
             raise AgentError('This model has no previous OpenRouter route')
         effort = data['reasoning_effort']
         data['max_tokens'] = min(data['max_tokens'], choice.output_tokens)
-        if effort == 'none' and 'none' not in choice.reasoning_efforts:
-            # The caller sized its cap for an answer without reasoning. This model cannot turn reasoning off:
-            # it reasons at its lowest level inside the same cap, so the call is a reasoning call and gets the
-            # cap of one, the model's own, as far as the context holds it beside this prompt. No smaller figure
-            # is right for every call: measured 2026-12-02 on Mistral Large 4, Amazon Ergo and Kimi K3.1 Pro
-            # (72 short calls), this reasoning took the same 35 to 3,243 tokens whether the cap was 4,096 or
-            # 65,536, and cut the answer in half of the calls at 1,024. The guards of every reasoning call
-            # apply: repetition, stalls, time and the job's allowance.
-            room = choice.context_tokens - self._byte_bound(payload, data) - CONTEXT_MARGIN
-            if room < choice.output_tokens and not getattr(self, 'image_refs', None):
-                room = choice.context_tokens - self._estimated_prompt(payload, data) - CONTEXT_MARGIN
-            data['max_tokens'] = max(data['max_tokens'], min(choice.output_tokens, room))
-        if '_sh_output_limit' in payload:
-            data['max_tokens'] = min(data['max_tokens'], payload['_sh_output_limit'])
+        needs_reasoning_room = effort == 'none' and 'none' not in choice.reasoning_efforts
         if effort not in choice.reasoning_efforts:
             effort = choice.reasoning_efforts[0] if effort == 'none' else choice.reasoning_efforts[-1]
         data['reasoning_effort'] = effort
@@ -285,6 +273,21 @@ class OpenRouter(DeepInfra):
             allowed = data['provider']['only']
             if any(slug.partition('/')[0] in deferred for slug in allowed):
                 data['provider']['order'] = sorted(allowed, key=lambda slug: deferred.get(slug.partition('/')[0], 0))
+        # Match measured prefixes against the final reasoning format and provider policy.
+        if needs_reasoning_room:
+            # The caller sized its cap for an answer without reasoning. This model cannot turn reasoning off:
+            # it reasons at its lowest level inside the same cap, so the call is a reasoning call and gets the
+            # cap of one, the model's own, as far as the context holds it beside this prompt. No smaller figure
+            # is right for every call: measured 2026-12-02 on Mistral Large 4, Amazon Ergo and Kimi K3.1 Pro
+            # (72 short calls), this reasoning took the same 35 to 3,243 tokens whether the cap was 4,096 or
+            # 65,536, and cut the answer in half of the calls at 1,024. The guards of every reasoning call
+            # apply: repetition, stalls, time and the job's allowance.
+            room = choice.context_tokens - self._byte_bound(payload, data) - CONTEXT_MARGIN
+            if room < choice.output_tokens and not getattr(self, 'image_refs', None):
+                room = choice.context_tokens - self._estimated_prompt(payload, data) - CONTEXT_MARGIN
+            data['max_tokens'] = max(data['max_tokens'], min(choice.output_tokens, room))
+        if '_sh_output_limit' in payload:
+            data['max_tokens'] = min(data['max_tokens'], payload['_sh_output_limit'])
         data['plugins'] = [{'id': 'context-compression', 'enabled': False}]
         return data
 
@@ -296,22 +299,38 @@ class OpenRouter(DeepInfra):
     def _typed_failure(self, kind):
         # A known permanent cause overrides a busy status. An unfamiliar type cannot erase that status.
         category, hint = _generation_failure({'type': kind}, self.display)
-        if category in {'quota', 'auth', 'invalid_request'}:
+        if category in {'quota', 'auth', 'invalid_request', 'context_overflow'}:
             return category, hint
         return 'unknown', 'OpenRouter reported an unrecognized error.'
+
+    def _request_error(self, value):
+        # A router may wrap the upstream error as JSON in metadata.raw. Never retain or display it.
+        error = value.get('error', value) if isinstance(value, dict) else None
+        metadata = error.get('metadata') if isinstance(error, dict) else None
+        if not isinstance(metadata, dict):
+            return super()._request_error(value)
+        if problem := super()._request_error(metadata) or super()._request_error(value):
+            return problem
+        raw = metadata.get('raw')
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw)
+            except (ValueError, RecursionError):
+                return None
+        return super()._request_error(raw)
 
     def _refusal(self, exc, deadline):
         code = exc.code
         if code in {400, 401, 405, 422}:
-            return 'fatal', HINTS[code], False
+            return super()._refusal(exc, deadline)
         value = _read_error_body(exc, deadline)
         _, kind, source = _error_fields(value)
         signals = _provider_signals(value)
         if code in {403, 404}:
             if _mentions(signals, _UNSERVABLE):
-                return 'fatal', _ROUTING_HINT, False
+                return 'invalid_request', _ROUTING_HINT, False
             if _credit_limit(value):
-                return 'fatal', 'Check the OpenRouter credit balance and the key\'s credit limit.', False
+                return 'quota', 'Check the OpenRouter credit balance and the key\'s credit limit.', False
             return 'fatal', HINTS[code], False
         if code == 402:
             # Only the temporary hold for concurrent requests comes with a retry instruction.
@@ -321,18 +340,14 @@ class OpenRouter(DeepInfra):
                 return 'rate_limit', 'The in-flight spending budget is full. Wait for running calls to finish.', instructed
             return 'fatal', 'Check the OpenRouter credit balance and the key\'s credit limit.', False
         if code == 503 and _mentions(signals, _UNSERVABLE):
-            return 'fatal', _ROUTING_HINT, False
+            return 'invalid_request', _ROUTING_HINT, False
         if code in _BUSY_CODES and kind and kind not in _BUSY_TYPES:
             # A definitive refusal costs no tokens, including when a gateway masks its cause.
             category, hint = self._typed_failure(kind)
             if category != 'unknown':
                 return category, hint, False
         if code == 429:
-            if _credit_limit(value):
-                return 'rate_limit', 'Check the provider credit balance and spending limit.', False
-            if _mentions(signals, _BUSY):
-                return 'rate_limit', 'The model is temporarily at capacity.', True
-            return 'rate_limit', 'The provider is temporarily limiting requests.', True
+            return _rate_limit(value)
         if code in _BUSY_CODES:
             return 'unavailable', None, True
         return 'fatal', 'The provider request failed; check its service status.', False
@@ -345,6 +360,8 @@ class OpenRouter(DeepInfra):
             return 'invalid_request', _ROUTING_HINT
         if _credit_limit(detail):
             return 'quota', 'OpenRouter reported a credit or spending limit during generation.'
+        if code in (400, 422, None) and (problem := self._request_error(detail)):
+            return problem
         if code is not None and 400 <= code < 500 and code not in _BUSY_CODES:
             return _generation_failure({'code': code}, self.display)
         if kind and kind not in _BUSY_TYPES:

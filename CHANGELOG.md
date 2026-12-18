@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Long reading tasks can free room for the answer by keeping references to
+  cached pages. Literature Check can reopen individual saved results on Resume
+  when the whole collection would crowd out the answer.
+- Recovery after an empty generation preserves completed tool calls and
+  skips the empty assistant turn. Hosted calls use the measured cost of
+  unchanged prompt text when checking how much room remains.
+- Literature Check distinguishes rejected requests from temporary outages.
+  A confirmed refusal before generation releases that attempt’s token
+  reservation, including in the parent task.
+
 - Jupyter notebooks (`.ipynb`) can be attached, read, searched and revised. The
   model sees a notebook as its JSON text, outputs included; a revision must
   still parse as JSON before it is saved. Notebooks are never run. The file

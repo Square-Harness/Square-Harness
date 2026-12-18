@@ -18,7 +18,7 @@ from .agent import AgentError
 from .assistant_budget import AssistantBudget
 from .backends import TokenBudgetError
 from .call_policy import MIN_PROOF_REVIEW_TOKENS, CallContextError
-from .deepinfra import DeepInfraGenerationError, TesterAllowanceInsufficient
+from .deepinfra import DeepInfraGenerationError, DeepInfraRefusal, TesterAllowanceInsufficient
 from .format_request import package_removal_target
 from .ledger import ProofStore, _ID, _atomic_write, _bytes, _directory, _now, _read, _regular
 from .litreview import ReviewRunner, review_outcome
@@ -38,7 +38,7 @@ from .research import _read_state, _job_directory
 from .review import ReviewBase, runner_class as review_runner, runner_for_state
 from .source_tasks import exclude_urls, explore_sources, named_explore_sources, paper_candidates, pin_supplied_paper, restrict, stricter
 from .tools import CODE, ENCODING_NAMES, source_suffix
-from .worker_errors import WorkerInputError
+from .worker_errors import WorkerInputError, refusal_error
 from .web_research import data_sources, run_public_web, turn_date
 from .writeup import WriteupRunner, template_preamble
 
@@ -254,6 +254,8 @@ def worker_error(exc, mode):
             or isinstance(exc, CallContextError) and exc.details.get('budget_resource')):
         return {'code': 'worker_budget_exhausted', 'message': str(exc), 'retryable': False,
                 'scope': 'budget', 'details': {'mode': mode}}
+    if isinstance(exc, DeepInfraRefusal):
+        return refusal_error(exc, mode=mode)
     if isinstance(exc, DeepInfraGenerationError):
         return dict(code=exc.category, message=str(exc), retryable=exc.retryable, scope='provider', details={'mode': mode})
     if isinstance(exc, CallContextError):
@@ -1029,7 +1031,10 @@ def run_worker(host, parent, budget, action, child, save):
                       'artifact': str(Path(result['report_path']).relative_to(root)),
                       'warnings': list(runner.state.get('warnings', [])) +
                                   ([] if online else ['The specified source scope allowed only cached material.'])}
-            if references.get('lookup') == 'standard':
+            if runner.state.get('worker_error'):
+                result['error'] = runner.state['worker_error']
+                outcome = result['error']['message']
+            elif references.get('lookup') == 'standard':
                 result['disposition'] = 'answer_with_qualification'
         elif mode == 'web_research':
             # Public tools use this child's source accounting and the parent's shared model budget.

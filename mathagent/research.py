@@ -28,12 +28,13 @@ from .source_tasks import scoped_literature
 from .ledger import MAX_FILE_BYTES, _atomic_write, _bytes, _directory, _publish_job, _read, _regular, _now, _ID, MAX_STREAM_BYTES
 from .proof import count_input
 from .tools import schema, unicode_source, is_source_archive
-from .worker_errors import WorkerInputError
+from .worker_errors import WorkerInputError, refusal_error
 from .call_policy import (allocate_call, CallContextError, interrupted_charge, prefer_different_upstream,
                           retry_repeated_prompt, streamed_characters, wire_output_cap)
 from .model_limits import (input_limit, is_ds4, output_limit, substantive_output, UNLIMITED_SECONDS, check_time_change,
                            HOSTED_DS4, ProviderChanged)
-from .deepinfra import DeepInfraGenerationError, DeepInfraRateLimit, TesterAllowanceInsufficient, rejected_before_inference, retry_generation_call
+from .deepinfra import (DeepInfraGenerationError, DeepInfraRefusal, TesterAllowanceInsufficient,
+                        rejected_before_inference, retry_generation_call)
 from . import images
 
 
@@ -686,10 +687,12 @@ class ResearchRunner:
                     self.state['status'], self.state['stop_reason'] = 'paused', str(exc)
                     self.state['worker_error'] = {'code': 'repeated_generation', 'message': str(exc),
                                                   'retryable': True, 'scope': 'model', 'details': {'channel': exc.channel}}
-                elif isinstance(exc, DeepInfraRateLimit):
-                    self.state['status'], self.state['stop_reason'] = 'paused', str(exc)
-                    self.state['worker_error'] = {'code': 'provider_rate_limit', 'message': str(exc), 'retryable': True,
-                                                  'scope': 'transport', 'details': {'phase': self.state['phase']}}
+                elif isinstance(exc, DeepInfraRefusal) or (
+                        isinstance(exc, DeepInfraGenerationError) and exc.category in ('invalid_request', 'context_overflow')):
+                    error = refusal_error(exc, phase=self.state['phase'])
+                    self.state['worker_error'] = error
+                    self.state['stop_reason'] = str(exc)
+                    self.state['status'] = 'paused' if error['retryable'] else 'error'
                 elif isinstance(exc, DeepInfraGenerationError):
                     self.state['status'], self.state['stop_reason'] = 'paused', str(exc)
                     self.state['worker_error'] = {'code': 'provider_generation_failed', 'message': str(exc),
@@ -1331,8 +1334,10 @@ class ResearchRunner:
             call.update(status='rejected', charged_tokens=0, charged_input_tokens=0)
             if isinstance(exc, TesterAllowanceInsufficient):
                 call['rejection_reason'] = 'tester_allowance_insufficient'
+            elif isinstance(exc, DeepInfraRefusal):
+                call.update(rejection_reason=exc.category, http_status=exc.http_status)
         elif isinstance(exc, MeasuredStreamCancellation) or (
-                isinstance(exc, DeepInfraGenerationError) and not isinstance(exc, DeepInfraRateLimit)):
+                isinstance(exc, DeepInfraGenerationError) and not isinstance(exc, DeepInfraRefusal)):
             if isinstance(exc, DeepInfraGenerationError):
                 call.update(status='generation_failed', provider_category=exc.category,
                             stream_progress=dict(exc.stream_progress))

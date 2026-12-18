@@ -16,7 +16,7 @@ import warnings
 
 from .. import __version__
 from .. import skill_catalog
-from ..tools import result_budget, schema
+from ..tools import result_budget, schema, text_page
 from .admission import AdmissionCancelled
 from .. import charts
 from .artifacts import ExperimentStore
@@ -71,30 +71,6 @@ def _syntax_error(code):
 
 def _json(value):
     return json.dumps(value, ensure_ascii=False, default=str, separators=(',', ':'))
-
-
-def _page(text, offset, budget, **fields):
-    """A legal JSON response with a cursor into the original string, accounting for escaped characters."""
-    if type(offset) is not int or offset < 0:
-        raise ValueError('offset must be a nonnegative integer')
-    def page(count):
-        end = offset + count
-        value = {**fields, 'offset': offset, 'length': len(text), 'text': text[offset:end]}
-        if end < len(text):
-            value['next_offset'] = end
-        return value
-    low, high = 0, min(max(0, len(text) - offset), budget)
-    if len(_json(page(high))) > budget:
-        while low < high:
-            mid = (low + high + 1) // 2
-            if len(_json(page(mid))) <= budget:
-                low = mid
-            else:
-                high = mid - 1
-        high = low
-    if not high and offset < len(text):
-        raise ValueError('The context cannot hold this result page and its cursor')
-    return page(high)
 
 
 class NumericsSession:
@@ -333,11 +309,11 @@ class NumericsSession:
             text = text if isinstance(text, str) else _json(text)
         else:
             raise ValueError('part must be summary, code, stdout, stderr, result or record')
-        return _page(text, offset, self.result_chars, experiment_id=experiment_id, part=part,
+        return text_page(text, offset, self.result_chars, experiment_id=experiment_id, part=part,
                      **({'record_truncated': True} if record.get('truncated') else {}))
 
     def read_skill_reference(self, name, offset=0):
-        return _page(self.skill.reference(name), offset, self.result_chars, skill=self.skill.name, reference=name)
+        return text_page(self.skill.reference(name), offset, self.result_chars, skill=self.skill.name, reference=name)
 
     def _render(self, value):
         text = _json(value)

@@ -54,6 +54,34 @@ def result_budget(ctx):
     return max(256, ctx // 4) if type(ctx) is int and ctx > 0 else MAX_RESULT
 
 
+def text_page(text, offset, budget, **fields):
+    """A legal JSON response with a cursor into the original string, accounting for escaped characters."""
+    if type(offset) is not int or offset < 0:
+        raise ValueError('offset must be a nonnegative integer')
+
+    def size(value):
+        return len(json.dumps(value, ensure_ascii=False, default=str, separators=(',', ':')))
+
+    def page(count):
+        end = offset + count
+        value = {**fields, 'offset': offset, 'length': len(text), 'text': text[offset:end]}
+        if end < len(text):
+            value['next_offset'] = end
+        return value
+    low, high = 0, min(max(0, len(text) - offset), budget)
+    if size(page(high)) > budget:
+        while low < high:
+            mid = (low + high + 1) // 2
+            if size(page(mid)) <= budget:
+                low = mid
+            else:
+                high = mid - 1
+        high = low
+    if not high and offset < len(text):
+        raise ValueError('The context cannot hold this result page and its cursor')
+    return page(high)
+
+
 _WRITE_LOCK = Lock()
 SOURCE_ARCHIVE_SUFFIXES = ('.tar.gz', '.tgz', '.tar', '.gz')
 

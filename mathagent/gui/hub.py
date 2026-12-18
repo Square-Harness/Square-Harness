@@ -29,7 +29,7 @@ from ..agent import Agent, AgentError, ModelNotDispatched, Ollama
 from ..assistant_budget import AssistantBudget, BudgetClient
 from ..call_policy import CallContextError, wire_output_cap
 from ..conversation_sources import check_upload_mentions, conversation_sources, review_paper_urls
-from ..deepinfra import DeepInfraGenerationError, DeepInfraRateLimit, TesterAllowanceInsufficient, generation_deadline
+from ..deepinfra import DeepInfraGenerationError, DeepInfraRefusal, TesterAllowanceInsufficient, generation_deadline
 from ..format_request import (can_recover_previous_markdown, compile_followup_request, markdown_conversion_request,
                               package_removal_target, previous_markdown_request)
 from ..backends import LlamaCpp, MeasuredStreamCancellation, OpenAICompatible, RepetitionLoop, abort_response, create_client
@@ -420,7 +420,7 @@ class Interruptible:
                 raise KeyboardInterrupt
             if state['expired']:
                 raise AgentError('Model stream exceeded its elapsed-time guard')
-        except (DeepInfraRateLimit, TesterAllowanceInsufficient, ModelNotDispatched):
+        except (DeepInfraRefusal, TesterAllowanceInsufficient, ModelNotDispatched):
             # Preserve confirmed zero usage even when a stop/deadline races the HTTP status.
             raise
         except Exception as exc:
