@@ -104,7 +104,8 @@ class Unauthorized(Exception):
 # How a limit is named in the forms, for messages about a request's fields.
 LABELS = {'ctx': 'Context', 'rounds': 'Attempts', 'tokens': 'Total output', 'solve_tokens': 'Solve ceiling',
           'verify_tokens': 'Review ceiling', 'input_tokens': 'Total input', 'requests': 'Search requests',
-          'chars': 'Source characters', 'add_tokens': 'Extra output tokens', 'add_rounds': 'Extra attempts'}
+          'chars': 'Source characters', 'add_tokens': 'Extra output tokens', 'add_input_tokens': 'Extra input tokens',
+          'add_rounds': 'Extra attempts'}
 
 
 def _int(body, key, low=None, high=None):
@@ -290,8 +291,8 @@ def _defaults(args):
 
 
 def _office_pages():
-    from . import office
-    return bool(office.page_converter())
+    from . import office_pages
+    return bool(office_pages.converter())
 
 
 @route('GET', '/api/status')
@@ -302,7 +303,7 @@ def status(h, body):
            'workspace': str(hub.root), 'model': args.model, 'host': args.host, 'backend': args.backend,
            'model_default': bool(getattr(args, 'model_default', False)),
            'image_support': hub.image_support(),
-           # Whether Word and Excel files can be shown as pages (LibreOffice installed here).
+           # Whether Word and Excel files can be shown as pages (local isolated renderer).
            'office_pages': _office_pages(),
            # Each model carries the limits its forms start from: a job is then created with that model's figures.
            'model_choices': ([{**choice, 'defaults': _defaults(hub.model_args(choice['id']))} for choice in model_choices()]
@@ -625,21 +626,25 @@ def research_start(h, body):
 
 @route('GET', '/api/research/' + UUID)
 def research(h, body, id):
-    result = store.research_detail(h.server.hub.root, id, h.active('research'))
-    return _job_run(h, result, 'research', id)
+    result = store.research_detail(h.server.hub.root, id, h.active('research'), compact=h.query.get('compact') == ['1'])
+    result = _job_run(h, result, 'research', id)
+    result['server_input_limit'] = h.server.hub.extension_limit('research', 'input_tokens', bool(result['run']))
+    return result
 
 
 @route('POST', '/api/research/' + UUID + '/resume')
 def research_resume(h, body, id):
     if body.get('add_rounds') is not None:
-        raise ValueError('add_rounds applies to proofs; a research job takes add_tokens and add_seconds')
+        raise ValueError('add_rounds applies only to proofs')
     if body.get('add_seconds') is not None and body.get('additional_seconds') is not None:
         raise ValueError('Give add_seconds or additional_seconds, not both')
     seconds = _added_seconds(body, 'add_seconds') or _seconds(body, 'additional_seconds') or 0
     version, chat = _resume_options(body)
     result = h.server.hub.resume_job('research', id, version=version, chat_hint=chat, queue=bool(_flag(body, 'queue')),
                                      additions={'seconds': seconds,
-                                                'tokens': _int(body, 'add_tokens', 0, MAX_ADD_TOKENS) or 0})
+                                                'tokens': _int(body, 'add_tokens', 0, MAX_ADD_TOKENS) or 0,
+                                                'input_tokens': _int(body, 'add_input_tokens', 0, MAX_ADD_TOKENS) or 0,
+                                                'remove_input_limit': bool(_flag(body, 'remove_input_limit'))})
     return {'task': result['task'], 'id': id, 'conversation_state': result['state']}
 
 
@@ -762,10 +767,10 @@ def chat_revision_revert(h, body, id, revision):
     return h.server.hub.revert_revision(id, revision, force=body.get('force') is True, block=block, expected=expected)
 
 
-def _offset(h):
+def _offset(h, key='offset'):
     """The first row (or Word paragraph) of an Office viewer page."""
     try:
-        offset = int((h.query.get('offset') or ['0'])[0])
+        offset = int((h.query.get(key) or ['0'])[0])
     except ValueError:
         offset = -1
     if offset < 0:
@@ -804,7 +809,8 @@ def chat_office_view(h, body, id, artifact):
     from . import office
     root = h.server.hub.root
     store.load_chat(root, id)
-    return {'office': office.view(root, id, artifact, sheet=(h.query.get('sheet') or [None])[0], offset=_offset(h))}
+    return {'office': office.view(root, id, artifact, sheet=(h.query.get('sheet') or [None])[0],
+                                  offset=_offset(h), column_offset=_offset(h, 'column_offset'))}
 
 
 @route('GET', '/api/chats/' + UUID)
@@ -912,6 +918,7 @@ def chat_route(h, body, id):
                                        required_effort=(body.get('mode_call') or {}).get('effort'), model=body.get('model'),
                                        reasoning_effort=body.get('reasoning_effort'), upload_ids=_files(body, 'upload_ids'),
                                        button=button, quotes=quotes.checked(body.get('quotes')),
+                                       quote_only=_files(body, 'quote_only') if 'quote_only' in body else None,
                                        notes_anchor=notes.checked_anchor(body.get('notes')))
     return {'ok': True, 'chain': posted['chain'], 'task': posted['task'].summary(),
             'waiting_for_reply': posted['waiting_for_reply']}
@@ -1071,8 +1078,8 @@ def preferences(h, body):
 @route('POST', '/api/personalization')
 def preferences_save(h, body):
     hub = h.server.hub
-    value = personalization.save(hub.base, instructions=body.get('instructions'),
-                                 macros=body.get('macros'), revision=body.get('revision'))
+    value = personalization.save(hub.base, instructions=body.get('instructions'), macros=body.get('macros'),
+                                 revision=body.get('revision'), typo_words=body.get('typo_words'))
     hub.bus.publish('personalization')
     return value
 
@@ -1327,8 +1334,9 @@ def files_view(h, body):
     with (a LaTeX source and its PDF)."""
     hub = h.server.hub
     path = (h.query.get('path') or [''])[0]
-    with hub.uploads.publication:
-        result = store.view_file(hub.base, path, sheet=(h.query.get('sheet') or [None])[0], offset=_offset(h))
+    result = store.view_file(hub.base, path, sheet=(h.query.get('sheet') or [None])[0],
+                             offset=_offset(h), column_offset=_offset(h, 'column_offset'),
+                             publication=hub.uploads.publication)
     pair = texsync.pair_of(hub.base, path) if result.get('kind') in ('text', 'pdf') else None
     compilable = result.get('kind') == 'text' and texsync.target_pdf(hub.base, path) is not None
     result = {**result, **({'pair': pair} if pair else {}), **({'compilable': True} if compilable else {})}
@@ -1384,11 +1392,16 @@ def document_view(h, body, id):
 @route('GET', '/api/files/pages')
 def files_pages(h, body):
     """A Word or Excel file of the folder as its printed pages (a PDF made by LibreOffice), for the viewer."""
-    from . import office
+    from . import office_pages
     hub = h.server.hub
+    relative = (h.query.get('path') or [''])[0]
     with hub.uploads.publication:
-        path = store.root_file(hub.base, (h.query.get('path') or [''])[0])
-        data = office.pages(hub.root, path)
+        path = store.root_file(hub.base, relative)
+        source = store.office_snapshot(path)
+    data = office_pages.render(*source)
+    with hub.uploads.publication:
+        if store.office_snapshot(store.root_file(hub.base, relative)) != source:
+            raise ValueError('This file changed while its pages were being prepared. Reopen it.')
     h.send_bytes(200, data, 'application/pdf', [('Content-Disposition', f"inline; filename*=UTF-8''{quote(path.name)}.pdf"),
                                                  ('Cache-Control', 'private, no-store')], csp=False, frame=True)
     return Streamed
@@ -2149,6 +2162,8 @@ def folder_lock(root):
     handle.truncate()
     handle.write(str(os.getpid()))
     handle.flush()
+    from . import office_pages
+    office_pages.retire_cache(root)
     return handle
 
 

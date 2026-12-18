@@ -28,6 +28,211 @@
   itself in the same call as the text. A drawing that could not be made, or that does not compile, shows as a
   framed box with its name. The slides and the poster load the TikZ libraries their drawings may use (a library
   loaded inside one frame was lost to the next frame).
+
+## 1.3.1 — 2026-12-18
+
+- New conversations and workers no longer inherit cumulative token and
+  working-time ceilings from the chosen model or effort. Explicit limits,
+  approved investigation plans and hosted account allowances still apply.
+- Research jobs can resume with additional input tokens. The saved job keeps
+  its evidence. A failed background job no longer causes the Assistant to
+  silently delegate the same work again after hitting a limit.
+- The conversation view pairs background results with their original calls.
+
+## 1.3.0 — 2026-12-18
+
+- Large conversations store repeated answers once. New work accounts for
+  available memory on Linux. Stopped jobs, search and job lists keep less
+  data in memory. Back up workspaces before upgrading as older releases
+  cannot open conversations saved in the new format.
+- Whole-paper Review can look up earlier replies and tool results as needed.
+  When a reader has to finish without tools, it keeps the conversation
+  or the excerpts it retrieved within the remaining allowance.
+  LaTeX builds use disk-backed scratch space on Linux and stream SyncTeX maps.
+- Investigations keep the original request when handling model replies.
+  An interrupted planning call can be resumed after a provider error.
+- Typo checks and reviews planned for a new Write-up now read its delivered
+  LaTeX source, including when you approve a slide plan in a later turn.
+- New online Literature reviews with unrestricted sources start an author
+  and an independent researcher together. The author checks proposed
+  changes against saved passages. See both readers under Steps, inspect
+  evidence under Sources and download the review and matched references.
+  Paused reviews keep their original workflow.
+- Reuse verified arXiv editions within a workspace. Try the matching PDF
+  when ordinary arXiv HTML exceeds the download or extraction limit.
+  Backends sharing an arXiv queue can reuse the public crawler policy.
+- Keep the caller's own source restrictions and cancellation checks
+  when a reader is copied during or after a parallel literature review.
+- Group compatible arXiv identifier lookups and overlap independent reads
+  in Explore. Reuse shared search pages across concurrent requests. Keep
+  separate results and check each requested edition.
+- Pace arXiv through each transfer, share retry delays and let metadata
+  requests run during website pauses. Operators can coordinate multiple
+  backends on one host with `SH_ARXIV_GATE_DIR`.
+- Add an optional literature experiment for explicitly selected online
+  Explore jobs. The author can follow citations and read a paper directly.
+  A second researcher can check a draft or independently collect
+  sources and share original passages while the author works.
+  Surface independent leads automatically and check late arrivals against
+  the saved draft. Recheck host delays if another request was rate limited.
+  Add an isolated option that preserves the ordinary Explore draft until
+  its author accepts specific, source-backed changes.
+  With the findings option, show the author proposed changes in context
+  and let it inspect the researcher's saved passages and keep only the
+  supported edits. Preserve the draft and record a warning with the answer
+  if the independent check fails.
+  An evidence review can instead use the saved draft and its source
+  passages before making any additional searches.
+  Ordinary Explore and saved Literature jobs retain their existing defaults.
+
+- Let Explore and Literature read a paper explicitly requested as the
+  only source by arXiv identifier or DOI. Keep other lookups disabled
+  and preserve offline instructions.
+- Use one author for offline and source-restricted surveys. Independently
+  check a companion survey before using it in a Referee report.
+  Keep references and saved passages linked,
+  respect requested paper revisions and retain drafts after web errors.
+  Link HTML and PDF passages read on the web to matching papers and
+  check grouped citations across passages from the same work.
+- Recover supported deductions and account for missing answers when resuming older literature reviews.
+
+- Ask for changes to a Write-up in its conversation without uploading it
+  again. Revise opens a working copy with the saved assets and uses that
+  copy for subsequent edits.
+- Beamer layout checks keep usable findings from a mixed reply and retry
+  uncertain pages. The writer compares each repair with the earlier PDF,
+  reports incomplete coverage and leaves unresolved decks marked as drafts.
+  Revise checks for new or worse overflow and shrink warnings.
+- Slide citations keep their original marks. Numeric checks recognize TeX
+  braces around decimal and grouping punctuation.
+- The Assistant reports invalid delegation fields together and withholds
+  trailing tool packets emitted as prose.
+
+- Keep supporting research with the selected skill for a single answer.
+  Independent tasks can start together even while that skill is starting.
+
+- Proof Check distinguishes repeated statement numbers and checks nested
+  arguments in context. It reports when a requested proof cannot be located.
+  Attach the matching TeX `.aux` file to supply printed statement numbers.
+- Reviews can select a document inside a TeX archive and show its original
+  file locations. Typo Check reads appendices after the bibliography, handles
+  long plot lines faster and avoids cutting through adjacent formulas.
+- Office Pages uses an optional isolated local converter and discards its
+  temporary PDF. Install the new Docker image to enable Pages. Word text
+  and Excel tables remain available without it.
+- Word previews show equations, saved field results and the current revision
+  of tables. The template editor protects fields even when their markers are
+  hidden and preserves line breaks in multiline values. Word and Excel
+  previews identify merged cells.
+- Excel previews page across wide sheets, preserve escaped text and avoid
+  counting numeric headings as measurements. New workbooks support custom
+  total labels and optional chart previews. Large worksheets can be read
+  within the package limit. Password-protected files explain how to open a copy.
+- Write-ups keep the original document available if an optional review stops.
+  You can resume the review or skip it. The LaTeX, PDF, body and source ZIP
+  now share a free name in your folder and remain downloadable if saving fails.
+- Markdown conversion handles deeper lists and quotations, display equations
+  and Unicode. The checks report characters the PDF cannot print. Write-ups
+  preserve LaTeX comments when numbering equations.
+- Write-up archives include only figures the compiler opened from permitted
+  files. Downloads and new shares omit unverified graphics. If an older
+  PDF could contain them, it stays available to its owner and is left out
+  of new shares.
+- New and updated shared copies omit private tool results and discarded messages.
+  Update or revoke existing links to replace or withdraw older copies.
+  Shared conversations include quoted passages and comments, verified generated
+  files and revision reversals. The reader preserves mathematical text, links
+  and experiment code, and displays long conversations progressively.
+- The private conversation matches tool results to their calls even when the
+  tools finish in a different order.
+- The typo check works in the language of the paper. Each part is read in its own language (from babel,
+  polyglossia, `\selectlanguage` or Markdown front matter, else from its words). When the server has LanguageTool
+  (`python -m mathagent.languagetool install`, Java 17), it reads the parts written in a language it knows (about 30)
+  for grammar and spelling. Its corrections get the same second look. The report
+  identifies any system spelling dictionaries that ran.
+  Every word no dictionary knows is judged by a model with the places it is used (the words around up to 30 of
+  them, and the line of each): misspelled (corrected, even when
+  repeated), right as written (a name, a term), or possibly on purpose, listed under **Spellings to confirm** as a
+  question that a revision does not apply. The rules on words stay English and run on English lines only.
+- The typo check reads whole sentences. A paragraph is shown to the readings and to the second look as one passage,
+  whatever its line breaks in the source, and a unit never ends inside a paragraph; each correction is placed back on
+  its source line. Read line by line, an agreement across a line break ("…deux / à deux distincts") was missed in most
+  readings and rejected by the second look half of the time.
+- The first language reading, the second look and the word check of the typo check reason before they answer, at
+  the model's light reasoning level when enabled and supported by the output allowance. Without reasoning the model read "des
+  constantes $c$ et $R$ tels que" as correct (1 reading of 20 corrected it, 16 second looks of 20 called "telles"
+  wrong) and sometimes accepted "l'hessienne"; with it, 19 readings of 20 correct it and the second look is right on
+  159 proposals of 160 (133 without). On a 3,000-line paper the typo check then takes four and a half minutes and
+  254,000 output tokens, against two minutes and 69,000 with reasoning off.
+- A language reading whose answer cannot be used is asked for once more, and a correction the second look left
+  without a verdict is asked about once more, before either is left for a resume.
+- One row for one place in the typo check's report: when a rule and a reading correct the same words, or two
+  accepted corrections do (also a word put in and a rewrite of the next word), one is shown, the model's first.
+- The French rules on words are gone: the readings and LanguageTool found every place they found on the test paper.
+  The English ones stay, as proposals a model checks in context.
+- Typo checks drop private notes when Memory is disabled or the notes change,
+  including while a retry waits. New saved request files omit the private
+  note text. Protected words also apply to rules and parts of compounds.
+- Ticked corrections preserve the source text across line breaks and TeX
+  delimiters. They distinguish occurrences on a line and keep the correct
+  manuscript when several reports appear together. Spelling questions stay
+  separate. PDFs and archives have read-only reports, with grouped archive
+  locations mapped back to the original files. The dictionaries stop at the
+  same bibliography as the readings.
+- A review or a typo check with a model that reserves its whole output for each call (DS4) no longer stops with
+  "budget exhausted" on a long paper: a call starts when its reservation fits, and otherwise waits for a running call
+  to finish. A 3,000-line typo check stopped after 15 calls; it now completes in about 2.5 minutes.
+- The typo check's formula lane costs about a third of its former input on a long paper (1.49 M → 0.52 M tokens on a
+  3,000-line paper, same or better recall on seeded slips): each part is read with a notation sheet of the paper and
+  the statements it cites instead of the whole paper, neighbouring remarks are judged together on a short excerpt, and
+  no formula call carries the conversation (a typo check rerun in a long conversation resent it more than a hundred
+  times). A label referenced on an unnumbered display is now a rule; the models no longer report labels.
+- The language reading's instruction is the same for every language; the English examples of slips are added only
+  for English lines.
+- The account of a revision is written in the language of the user's message (it was once written in Chinese for an
+  English message). A language correction of a word the word check judged is no longer listed beside the word
+  check's own row, on the lines where it judged that word.
+- A revision asked for several changes saves those the file still calls for and lists the others as not needed (the
+  passage is gone, or already says it). Ticked corrections of a typo check sent after the file changed saved nothing
+  when one of them no longer applied.
+- A typo check asked for in plain words ("find the typos in this document") shows its report as written, as `@typo`
+  does, when it is the whole turn: the Assistant used to rewrite it in its own layout, without the tickboxes. When
+  the message asks for something more (a recap, a question), the Assistant answers that and the report follows its
+  reply as written, tickboxes included.
+- In a conversation, each proposed correction has a tickbox, and the box in a table's header ticks the whole
+  table. **Send the ticked corrections** asks to apply exactly those corrections to the manuscript, and nothing else.
+  The ticks stay when the message could not be sent. Only a typo check's report gets these boxes: any other table
+  keeps its ☐. The report no longer lists the paper part by part, and it names its manuscript. A message a button
+  sends for you (this one, or "Yes, write the slides") no longer takes the text, the selected skill and the
+  attachments waiting in the message box.
+- The typo check's report is a set of tables (place, text, suggested correction, why), and a correction made at
+  several places is one row of **Repeated slips**: the changed words, their replacement and every place, where
+  those words stand once on their line (elsewhere the place keeps its own row). Places and corrections are never
+  shortened: a ticked row is an instruction. **What was checked** is one paragraph, and the
+  report has no "Model draft" line and no scope section. The server log
+  explains why LanguageTool could not run when it is unavailable.
+- LanguageTool reads a compact text: a display is a word of its sentence (it no longer looks like a paragraph break,
+  which made "pour tout $h$…" after a display a sentence start), citations and unbreakable spaces are gone. The
+  second look sees the whole sentence. Each language leaves out the LanguageTool rules measured to misfire on
+  mathematics in it ("the space X" as SpaceX in English, German recommended spellings, French typography). Its
+  corrections are judged in context like the readings': only an explicit verdict keeps one.
+- Two proposed corrections that leave the same line (from the two readings or LanguageTool) are counted once.
+- The **Memory** page has, with your instructions, **Typo check: words to keep**: words every typo check accepts as
+  written, and sentences it follows ("Keep “well-posedness” with its hyphen."). It starts with the typo check's
+  former list of mathematical terms. A typo check started from a conversation reads it too.
+
+## 1.2.1 — 2026-12-17
+
+You can edit Markdown notes in place, reply to passages in files and switch
+between a write-up’s LaTeX source and its PDF. Independent jobs can run
+together while later steps wait for the results they need. Long conversations
+use less memory.
+
+**Compatibility.** Earlier versions cannot open conversations larger than
+16 MiB. Deleting a project now also deletes its conversations. Its files
+and job records remain. Rebuild the Python sandbox for the new libraries
+with `python -m mathagent.numerics build`.
+
 - Hosted streams stop on sustained short cycles of text or symbols. Empty
   tool fragments and unfinished stream lines no longer prolong a stalled call.
   When an interrupted private step can be retried, OpenRouter prefers another

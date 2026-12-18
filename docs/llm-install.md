@@ -273,6 +273,19 @@ restarting a backend. An in-flight generation can be interrupted by a restart;
 its unfinished output and any usage the provider has yet to report may be lost.
 Do not automatically replay a request to hide that interruption.
 
+Allow only one version to write a workspace. The first save of a conversation
+with repeated long messages can change its file from version 1 to version 2.
+Readers in this release accept both. Before switching back to a version 1
+reader, stop writes and preserve the current workspace too. Test rollback
+on a separate copy. Use the current reader to expand version 2 chats there
+as described in the development guide. Restoring only the pre-update backup
+would lose later work.
+
+For each new application revision going live, check that its version has
+advanced since the previous deployment. Follow the [release instructions](llm-development.md#release-version).
+After the update, compare the full version in the installed package, the
+backend status and the start page with the planned release.
+
 For a Git-backed installation, inspect local changes and the incoming release
 before updating. Use a fast-forward when available; never overwrite local
 configuration with a hard reset. Deploy the matching backend, gateway and built
@@ -337,7 +350,7 @@ Fallbacks:
 Check:
 
 ```bash
-.venv/bin/square-harness --version        # prints: Square Harness 1.2.0
+.venv/bin/square-harness --version        # prints: Square Harness 1.3.1
 ```
 
 If this fails with `ModuleNotFoundError: mathagent`, run the harness as
@@ -351,6 +364,20 @@ Install the optional file readers and writers in the same environment:
 ```sh
 .venv/bin/python -m pip install -e '.[research,office]'
 ```
+
+The optional **Pages** view for Word and Excel uses a separate local Docker
+image. From the repository root, with the local Docker engine running, build
+it before starting the interface.
+
+```sh
+docker build -t square-harness/office-pages:1 - < mathagent/gui/office-pages.Dockerfile
+```
+
+Restart the interface after building or replacing the image. The server
+checks the local Unix socket and image once. It never falls back to running
+the host's LibreOffice. Text, Table and native downloads work without Docker.
+The image includes fonts for common office documents. Other fonts may give
+different line and page breaks.
 
 For scanned PDFs, make Poppler's `pdftoppm` and `tesseract` visible on the
 backend's PATH. Install English and French Tesseract language data for the
@@ -494,14 +521,13 @@ jobs or grants them new allowances on resume.
 
 DS4 uses 384,000 output tokens as the ceiling for substantive calls across its
 modes. All new jobs use High effort. Proof defaults to five solver passes,
-and operators can set `--proof-rounds` explicitly. The total output allowance
-includes one possible review-format retry per pass. See the budget table in
-[guide.md](guide.md). The common per-call time guard defaults to three hours;
-use `--proof-call-seconds SECONDS` for an explicit value in either the DS4
-launcher or a manual launch.
-The workflow time allowance is derived from the permitted calls instead of the
-old short effort-specific deadline. Explicit token and time flags remain hard
-limits; they may stop a job before its maximum pass count. The scoped API key's
+and operators can set `--proof-rounds` explicitly. The per-call guard defaults
+to three hours, configurable with `--proof-call-seconds`. For new work, the
+default cumulative input, output and working time are unrestricted. To set
+limits explicitly use `--assistant-input-tokens`, `--assistant-tokens` and
+`--assistant-seconds` for the whole turn, `--research-input-tokens`,
+`--research-tokens` and `--research-seconds` for research jobs, or
+`--proof-tokens` and `--proof-seconds` for Proof. The scoped API key's
 spending allowance is independent of workflow settings. Proof workers can search scholarly sources online directly and during delegated reference checks. Automatic Proof calculations use the same
 optional numerical sandbox as Explore. Both roles can still work by hand when
 the sandbox is unavailable.
@@ -986,9 +1012,23 @@ Install the parts the user chose in step 1:
   For a calculation that uses web research, keep the workspace cache
   available between the two jobs. The harness verifies cached data
   before passing it to the offline sandbox.
+- **Grammar engine of the typo check** (LanguageTool, about 30 languages): requires Java 17 or later
+  (`openjdk-21-jre-headless` on Ubuntu, `brew install openjdk` on macOS). From the repository, run
+  `.venv/bin/python -m mathagent.languagetool install` (downloads LanguageTool 6.6, 252 MB, from
+  languagetool.org, checks its SHA-256 and unpacks it, about 405 MB, under `~/.local/share/square-harness/languagetool`;
+  `SQUARE_LANGUAGETOOL_HOME` chooses another folder; `--archive LanguageTool-6.6.zip` installs a copy downloaded
+  elsewhere), then `.venv/bin/python -m mathagent.languagetool doctor`, which must report `"ok": true`. Install it
+  under the account that runs the web app. LanguageTool is a separate program under the LGPL: it is not part of
+  Square Harness and is never redistributed with it. A typo check starts it on 127.0.0.1 when it needs it (about
+  1.5 GB of memory) and stops it after ten idle minutes. Without it, the typo check works and its report says what
+  was not checked. Spelling in a language LanguageTool lacks uses the system's `hunspell` or `aspell` dictionaries
+  when they are installed (`hunspell-fr`, `aspell-de`...).
 - **Write-up compilation**: `latexmk` with a TeX distribution (TeX Live, or MacTeX
   on macOS); bibliographies also use BibTeX or Biber, which both include. Without
   `latexmk`, write-ups produce `.tex` files that are not compiled.
+  On Linux, provide writable disk space for compiler output. If the temporary
+  directory uses tmpfs or ramfs, the app tries `/var/tmp` and `/tmp`. Set
+  `TMPDIR` to a disk-backed directory if neither is suitable.
   On Ubuntu, templates using Latin Modern need the `lmodern` package.
   The `bbold` and `dsfont` LaTeX packages are in `texlive-fonts-extra`.
   Use `kpsewhich lmodern.sty`, `kpsewhich bbold.sty` and `kpsewhich dsfont.sty`

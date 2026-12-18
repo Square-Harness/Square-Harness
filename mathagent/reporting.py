@@ -4,6 +4,8 @@
 """Reported output and capacity held by workers, shared by the GUI and saved reports."""
 import unicodedata
 
+from .model_limits import UNLIMITED_SECONDS
+
 
 def reported_output(call):
     count = (call.get('stats') or {}).get('eval_count')
@@ -43,10 +45,13 @@ def output_summary(state):
     if resettled:
         parts.append(f'On resume, {len(resettled)} earlier interrupted call(s) were re-charged from their saved journals: '
                      f'{sum(r["from_tokens"] for r in resettled)} tokens held became {sum(r["to_tokens"] for r in resettled)}.')
-    names = {'tokens': 'output tokens', 'seconds': 'seconds', 'rounds': 'attempts'}
+    names = {'tokens': 'output tokens', 'input_tokens': 'input tokens', 'seconds': 'seconds', 'rounds': 'attempts'}
     for addition in state.get('allowance_additions') or []:
+        changes = [f'+{addition[k]} {names[k]}' for k in names if addition.get(k)]
+        if addition.get('remove_input_limit'):
+            changes.append('removed the cumulative input limit on this job')
         parts.append(f'Extra allowance added on resume at your request ({addition.get("time", "")}): '
-                     + ', '.join(f'+{addition[k]:g} {names[k]}' for k in names if addition.get(k)) + '.')
+                     + ', '.join(changes) + '.')
     return ' '.join(parts)
 
 
@@ -55,7 +60,7 @@ def usage_footer(state):
 
     def amount(value, limit, *, seconds=False):
         display = f'{value:.1f}' if seconds else str(value)
-        if limit is None:
+        if limit is None or (seconds and limit == UNLIMITED_SECONDS):
             return display + ' (no cumulative limit)'
         maximum = f'{limit:.1f}' if seconds else str(limit)
         return display + '/' + maximum

@@ -50,7 +50,13 @@ export function WriteupView({ id, tab, embedded }: { id: string; tab: string | n
   const look = researchLook(data.status, data.running)
   // A write-up a conversation owns resumes with its conversation (Resume all), or continues once its run has ended.
   const resumable = control.resumable(data.progress?.resumable ?? researchResumable(data.status))
-  const sentence = jobSentence(control, 'Working', resumable && look.variant === 'paused', look.label)
+  const stoppedReview = data.review_pending && !data.running && !ours && !queued
+  const sentence = stoppedReview ? 'The review stopped. Your original write-up is still available.'
+    : jobSentence(control, data.review_pending ? 'Reviewing the write-up' : 'Working', resumable && look.variant === 'paused', look.label)
+  const skipReview = () => {
+    setDeciding(true)
+    act(api.writeupReview(data.id, 'skip').finally(() => setDeciding(false)))
+  }
   // Waiting for material, the decision is in the head: write anyway, or stop; what is missing is said below it.
   const waiting = !ours && !data.running && data.status === 'needs_input'
   const needs = (data.needs || []).filter((need) => need.blocking)
@@ -83,7 +89,9 @@ export function WriteupView({ id, tab, embedded }: { id: string; tab: string | n
   return (
     <JobFrame embedded={embedded}
       after={artifact && <ArtifactViewer job="research" id={id} name={artifact} onClose={() => setArtifact(null)} />}>
-      <SkillTab variant={ours ? 'running' : look.variant} sentence={sentence} action={action} more={<PauseStop control={control} />}
+      <SkillTab variant={ours ? 'running' : look.variant} sentence={sentence}
+        action={stoppedReview ? <>{action}<button type="button" className="btn" disabled={deciding} onClick={skipReview}>Skip review</button></> : action}
+        more={<PauseStop control={control} />}
         progress={data.budget.rounds.limit ? { label: 'Review round', used: rounds, limit: data.budget.rounds.limit, running: data.running } : undefined}
         seconds={seconds} views={views} view={viewOf(tab, LEGACY)} onView={onView}
         notes={<>
@@ -104,7 +112,7 @@ export function WriteupView({ id, tab, embedded }: { id: string; tab: string | n
  * Ctrl+click a page or a line); while it is written, the source as it comes.
  * Where it was saved and the downloads the head does not offer follow the switch. */
 function WriteupResult({ data, ours, onCite, headFile }: { data: ResearchDetail; ours: boolean; onCite: (ref: string) => void; headFile: 'pdf' | 'zip' | null }) {
-  const pdf = !!data.compile?.pdf && !data.running
+  const pdf = !!data.compile?.pdf && (!data.running || data.review_pending)
   const [view, setView] = useState<'pdf' | 'tex'>('pdf')
   const showing = pdf && view === 'pdf' ? 'pdf' : 'tex'
   const saved = data.outputs?.tex
@@ -144,10 +152,15 @@ function WriteupResult({ data, ours, onCite, headFile }: { data: ResearchDetail;
       {headFile !== 'pdf' && pdf && <a className="btn btn-small" href={api.researchPdfDownloadUrl(data.id)} download>Download PDF</a>}
       {headFile !== 'zip' && data.outputs?.source && <a className="btn btn-small" href={api.researchSourceUrl(data.id)} download={data.outputs.source}
         title="The PDF, the LaTeX and the code, figures and template files it needs, to compile it yourself">Download all (.zip)</a>}
-      {data.outputs?.download && data.outputs.body && <a className="btn btn-small btn-quiet" href={api.researchBodyUrl(data.id)} download={data.outputs.body} title="The text alone, without preamble, title or bibliography: paste it into your paper or \input it. Definitions it needs are listed at its top.">Body .tex</a>}
+      {data.outputs?.body && <a className="btn btn-small btn-quiet" href={api.researchBodyUrl(data.id)} download={data.outputs.body} title="The text alone, without preamble, title or bibliography: paste it into your paper or \input it. Definitions it needs are listed at its top.">Body .tex</a>}
     </div>}
     <ErrorNote>{error}</ErrorNote>
     {showing === 'pdf' && note && <p className="warning-note" role="status">{note}</p>}
+    {data.deliver === 'folder' && data.outputs?.download && <p className="warning-note" role="status">Could not save to your folder. Download the files here.</p>}
+    {data.unverified_figures && <p className="warning-note" role="status">
+      The source ZIP omits figures whose use could not be verified.
+      {pdf && ' You can still download the original PDF here. New shared copies omit it.'}
+    </p>}
     {showing === 'pdf' ? <div className="writeup-pdf"><PdfView url={api.researchPdfUrl(data.id)} name={typeof data.outputs?.pdf === 'string' ? data.outputs.pdf : 'The PDF'} version={data.updated_at}
         place={place} onSource={data.document ? (point) => void toSource(point) : undefined} /></div>
       : <DocumentTab data={data} ours={ours} onCite={onCite} target={target} onLine={pdf ? (line) => void toPdf(line) : undefined} />}
@@ -373,7 +386,7 @@ function Readiness({ data }: { data: ResearchDetail }) {
     setError('')
     api.writeupReview(data.id, action).catch((reason: Error) => setError(reason.message)).finally(() => setActing(false))
   }
-  const unreviewed = data.review_offer === 'offered' || data.review_offer === 'declined'
+  const unreviewed = data.review_pending || data.review_offer === 'offered' || data.review_offer === 'declined'
   const needs = (data.needs || []).filter((need) => need.blocking)
   if (data.status === 'needs_input') {
     return (

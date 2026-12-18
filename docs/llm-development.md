@@ -41,11 +41,9 @@ Proof may resume with the exact previous Kimi policy. Rebuild that policy
 from the catalog after checking the whole saved policy, including JSON types.
 Never copy an endpoint list from a checkpoint into a request.
 
-Limits follow the selected model. `model_limits.py` holds the DS4 deployment
-values, which are multiples of DS4's output per call. For a model that
-generates less per call, `Hub.model_args` gives each task the launch settings
-scoped by `model_limits.for_model`: a per-call ceiling is capped at the
-model's output, a cumulative output allowance keeps the same number of calls.
+For each model, `Hub.model_args` uses `model_limits.for_model` to fit
+individual calls to the selected model. Explicit cumulative limits retain their
+original values when the model changes.
 Workers read their budgets from `host.args`, which is that scoped view.
 `output_limit` and `substantive_output` cap at the capacity of the agent's own
 model, and `allocate_call` caps a required floor the same way. A model with
@@ -110,6 +108,26 @@ Both receive `reasoning.effort` without client sampling fields, so a launch
 `--seed` has no effect on either model.
 
 ## Worker limits
+
+Keep usage accounting independent of limits. Never turn a workload estimate,
+effort level, historical benchmark or model capacity into a cumulative limit
+for a new job. Input and output use `None` when unrestricted. The numeric
+deadline field uses `UNLIMITED_SECONDS` for compatibility with saved jobs.
+Keep per-call context and transport guards, operator limits, spending checks,
+sandbox safeguards and user-approved investigation ceilings in force.
+Exercise admission with repeated prompts, simultaneous readers, explicit
+limits, historical workloads, and the actual production entry point.
+
+A stopped worker reports the exhausted resource. A new model-authored
+delegation cannot replace that skill in the same turn. Preserve independently
+planned siblings, explicit recovery and later user turns. Use
+`add_input_tokens` or `remove_input_limit` on a research resume to adjust
+the saved limit explicitly. Validate the server ceiling before changing any
+card. For a resumed online review before the draft, each independent reader
+can reuse its own earlier public passage results if they fit without reducing
+answer room. Do not replay private reasoning or unfinished tool calls.
+A background `read_result` can carry a `delegate` receipt with the same
+work update ID.
 
 An explicit `sanity.max_runs: null` allows unlimited automatic Python runs.
 The policy loader distinguishes an omitted field so existing ordinary chat
@@ -227,13 +245,24 @@ simpler or equally simple, explicit about what it guarantees, and consistent
 with its surroundings. When a feature would make the code hard to reason about,
 propose a simpler version first.
 
-Version 1.2.0. At each release, also update `frontend/src/whatsNew.ts`: what is
-new in that version (major.minor), at most three items, shown under the skills on
-the start page; a version without an entry shows only its number, and an item's
-link may open a part of the interface but never call a skill.
-The source of truth for the machine-readable version is
-`mathagent/__init__.py` (`__version__`). `frontend/package.json` and
-`CITATION.cff` carry the same number.
+### Release version
+
+The current release is 1.3.1. Before deploying a new application revision,
+compare it with the last version shipped. Give each new live release a
+distinct version. Increment the patch number for fixes alone (1.2.1 to
+1.2.2). For new features, increment the minor number and reset the patch
+number (1.2.1 to 1.3.0). Retrying the same release keeps its version.
+
+Set `__version__` in `mathagent/__init__.py`. Match it in the frontend package
+and lockfile, the software `version` in `CITATION.cff`, the README and the
+guides. Keep the citation format field `cff-version` unchanged. Move the
+unreleased changes under a dated heading in `CHANGELOG.md` and leave an
+empty Unreleased section for the next change.
+
+In `frontend/src/whatsNew.ts`, key up to three highlights by the full version.
+The start page shows only the version number if it has no entry. A link may
+open part of the interface but must never call a skill. Rebuild the bundled
+interface and verify the version in the wheel, CLI, status API and start page.
 
 ## Rules
 
@@ -393,6 +422,10 @@ The source of truth for the machine-readable version is
   `--allow-python`) and `office` (`python-docx`, `openpyxl`, `XlsxWriter`, `defusedxml`,
   used only for Office files in the interface). The CLI runs without any of them.
 - The web server is standard library only.
+- External programs are optional, installed on the server, and never shipped: Docker for the Python sandbox,
+  `latexmk` for write-ups, Java and LanguageTool (LGPL) for the typo check's grammar engine, `hunspell` or `aspell`
+  dictionaries for spelling. Each is reached as a separate process; code or rules under a copyleft license are never
+  copied or imported into the harness. A feature without its program still runs and says what it could not do.
 - Adding a runtime dependency needs the maintainers' agreement. Python ≥ 3.10:
   CI tests 3.10 and 3.14 on Ubuntu and 3.12 on macOS.
 - Literature sources must work without keys. Optional keys:
@@ -494,7 +527,7 @@ The source of truth for the machine-readable version is
     child returns an explicit retirement result without running the old skill.
   - Saved budgets and caps are kept on resume. Never grant a new allowance
     silently: extra time, tokens or attempts are explicit (`--resume-add-seconds`,
-    `--resume-add-tokens`, `--resume-add-rounds`, the resume routes' `add_*` fields,
+    `--resume-add-tokens`, `--resume-add-input-tokens`, `--resume-add-rounds`, the resume routes' `add_*` fields,
     the interface's "Resume (+N min)") and recorded in `allowance_additions`.
 - **Effort profiles.** The legacy tables in `mathagent/gui/effort.py` and
   `frontend/src/effort.ts` must stay identical. DS4 limits come from
@@ -528,9 +561,12 @@ The source of truth for the machine-readable version is
   A request referring to the previous written answer can use its exact Markdown
   and the matching literature review's saved BibTeX. Write-up uses the parser
   in `markdown_tex.py` and packages the source dependencies. `writeup.typesettable`
-  then gives each character pdfLaTeX cannot print its math command or `?`
-  (U+FFFD from a broken registry title); gate G8 names them. "Compile it" on a
-  conversion saved before this compiles the same conversion made typesettable. On resume, resolve
+  maps known symbols to commands and keeps other Unicode in the source.
+  The loaded pdfLaTeX mappings decide which characters need a fallback.
+  Read the substitution notices throughout the log for G8, including those
+  outside the retained tail. Recompile a legacy conversion with the new
+  renderer only if the saved body and document match a rendering of the
+  pinned Markdown exactly. On resume, resolve
   a legacy conversation source against the original turn. Preserve its call
   ledger and any previously written parts. Requests for substantive changes
   continue through the writer.
@@ -570,7 +606,17 @@ The source of truth for the machine-readable version is
   conversation and declared, unchanged graphics, with symlinks refused.
   Resolve recorded artifact aliases to portable names and pin the dependency
   bytes under the job's `artifacts/sources/`; compilation and the source ZIP use
-  those same hashed files. Preserve literal code during LaTeX transformations.
+  those same hashed files. Save each figure's origin and check both the saved
+  and current permissions on resume. Use `tools.implicit_images_allowed` for
+  discovery and reads of unattached images. Count each figure once per job.
+  Figure commands outside comments and literal code supply candidates.
+  Only the final successful TeX pass's `document.fls` record establishes use.
+  Save those file digests in `compile.figure_inputs` even for oversized PDFs.
+  A missing record differs from an empty set. Never infer use from SyncTeX's
+  conservative fallback. Verify ZIP members against the selected compile on
+  download and sharing. Withhold unverified figures and omit affected PDFs
+  from new shares. Leave private originals and existing snapshots intact.
+  Preserve literal code and comment boundaries during LaTeX transformations.
   Compile-only chat follow-ups reuse the saved job and its pinned assets.
   Include UTF-8 listing display rules in the exported document and preserve
   script bytes in the source ZIP. Use file and line diagnostics from the
@@ -964,13 +1010,11 @@ The source of truth for the machine-readable version is
   Source errors carry typed codes and do not masquerade as model outages.
   Source refusal prevents a false “not found” conclusion; other providers and
   usable cached queries remain eligible. Metadata caches expire after seven
-  days; ordinary pages and unversioned papers after one day. Rate gates are
-  shared across jobs in one process and respect robots crawl-delay; independent
-  server processes do not share a rate limiter. At a shared gate a check
-  (`LiteratureTools.urgent`) is let through before waiting review requests; the
-  pacing between requests is unchanged. An arXiv HTTP 429 waits at least 15 s
-  (or its Retry-After, up to 60 s) and holds every job of the process back at
-  the gate before the provider can be marked down. Plain-HTTP arXiv, doi.org
+  days. Ordinary pages and unversioned papers expire after one day.
+  Jobs in a backend share host pacing and respect robots crawl delays.
+  An interactive check (`LiteratureTools.urgent`) takes precedence over
+  waiting reviews within its local queue. See [shared arXiv access](#shared-arxiv-access)
+  for cross-process pacing and rate-limit recovery. Plain-HTTP arXiv, doi.org
   and zbMATH links are upgraded to HTTPS (`upgrade_url`); no other host is.
   `lookup_identifier` reads one DOI (Crossref, else the doi.org handle API, whose
   404 means the DOI does not exist) or arXiv ID (the export API, with comment,
@@ -991,10 +1035,192 @@ The source of truth for the machine-readable version is
   shortened passage does not.
   Source-only follow-ups return the worker's qualified answer directly, preserving
   its metadata and limits instead of inviting unverified bibliographic additions.
-- **Literature reviews.** `litreview.ReviewRunner` checkpoints the
-  `literature-review-v2` pipeline from scope, search, screen and citation
-  expansion through rank, read, outline, write, check and assembly. Saved v2
-  jobs remain readable and resumable. Old `reading-list-v1` jobs remain readable.
+- **Named papers in restricted tasks.** The source decision can select
+  exact identifiers from the current user instruction for Explore and
+  Literature. Retain the selection with the frozen turn. An absent grant
+  never enables access on resume. Recheck the assignment and inherited
+  restrictions before reading. Only the scoped reader can fetch the
+  selected paper, on the original counters. Check each request and the
+  cached edition. A DOI permits the resolver and its direct public HTTPS
+  destination. Add only the resulting document ID to the assigned
+  sources. Keep discovery and general web tools restricted.
+- **Opt-in literature investigation in Explore.** `--explore-literature`
+  selects `author`, `parallel`, `discovery`, `isolated`, `findings` or `evidence` for explicit online Explore
+  workers. Leave ordinary routes, restricted requests, saved source
+  readings and existing Literature jobs on their original paths.
+  `workers.run_worker` checkpoints the choice and completed stages in
+  `literature_reading`. `literature_explore.review` uses the ordinary agent
+  loop with `survey_tools` enabled for the investigator. Keep citation metadata separate from
+  passages. The second researcher has a private transport and history
+  with the same model, budget and source policy. Both use the same
+  document cache. Serialize matching opens and preserve the edition.
+  Deliver findings as untrusted evidence before a model request. In
+  `parallel`, recheck the draft and forward late findings, even when
+  the author has finished drafting. Keep the draft if reconciliation
+  fails. Save both source cursors against the same attachment versions.
+  Serialize retrieval across readers for a bounded source allowance.
+  Citation offsets within an active reader refer to the index and order
+  selected on the first page. Restart at zero to select an index again.
+  Give each researcher the original question and context with a separate
+  source-finding assignment, including when reading an attachment.
+  In `discovery`, the researcher never sees the draft and contributes
+  sources only. Publish each retrieval on completion, including background
+  reads. Keep the native reply order and inline source and passage IDs.
+  Ordinary Explore and its independent roles can batch foreground searches,
+  identifier lookups and immutable reads only with unrestricted online access
+  and unlimited source allowances. Keep tool order and barriers for pending
+  background work, repeated calls, document changes and restrictions.
+  Group uncached arXiv IDs within each batch. Attribute records by identifier
+  and retry missing or ambiguous ones individually. Keep the requested
+  revision check and normal per-call publication. Serialize concurrent reads
+  of the same search cache entry through publication. Distinct offsets may
+  share a single ranked page. Keep bare and versioned paper opens separate
+  so each successful open remains available offline by its own identifier.
+  Show author openings to the researcher. Deliver new titles, passages
+  and explicit selections to the author. Fit notices with the actual
+  request and acknowledge after the model responds. Preserve edition,
+  original tool payload and reading limitations. Copy selected numbered
+  lines or a search match in code. This checks provenance only.
+  Both readers can page through the catalog and inspect original results.
+  Close research admission on a complete author draft. Drain admitted
+  retrievals and save the catalog. Only when evidence remains undelivered
+  save the draft with that notice and ask the same author to check it.
+  Exact `NO_CHANGE` preserves the draft. Resume a pending check from
+  its checkpoint. There is no scheduled draft audit. If two full calls
+  cannot run together, let the author work alone.
+  In `isolated`, keep the author's original tools, prompt and conversation.
+  Run the investigator with a private catalog and no notifications. Save
+  the native answer before revealing it. Only then enable `propose_change`.
+  Copy the selected passage from the actual read. Reject partial quotes and
+  overlapping edits. Flag exact copies of adjacent lines outside the
+  selected range. A researcher can revise a proposal by ID. Completed
+  tool submissions go to the author unless explicitly withdrawn with
+  `NO_CHANGE`. Only the original author selects proposal IDs. Apply
+  them in reading order using the frozen line addresses. A skipped or inconclusive
+  comparison must remain visible without invalidating a completed draft.
+  Retain retryable interruptions for resume. The two searches still share
+  budgets, source pacing and the document cache.
+  In `findings`, the author drafts independently. After a successful
+  draft checkpoint, the researcher switches to comparison at the next
+  tool-enabled request following an independent response. Deliver the
+  numbered draft, comparison instructions and `propose_finding` together,
+  retaining outstanding checks, readings and the original question.
+  If the researcher finishes first or has no eligible request, resume
+  from the research notes. Never run both comparisons. Save the final
+  attachment cursor with the proposals when comparison occurs during
+  research. Resume saved proposals directly, even without separate notes.
+  Group related edits by result. Each edit references its supporting
+  excerpts by one-based `evidence_ids`. Check the indices, passage contents
+  and draft locations before asking the author for a decision. Show old
+  saved groups without `edit_evidence` as unlinked. Never infer a mapping.
+  Keep native tools available during deliberation and validate the JSON
+  locally. Enforcing a response format upstream can prevent the model
+  from requesting evidence before it decides. Only during this decision,
+  expose the researcher's read-only `review_sources` and `inspect_passage`
+  alongside native tools. Keep the two searches isolated and restore the
+  original workspace even on interruption. Show one preview in reading
+  order, marking changed lines by finding and edit number. Keep original
+  coordinates for revisions. A revision can reword a change, move an
+  insertion or omit individual edits. Keep unlisted edits. To omit the
+  whole finding require a reasoned decline. Reject incomplete, duplicate,
+  overlapping or out-of-range decisions before changing any text. Save
+  decisions with the result. A failed submission alone is not a clean review.
+  For incomplete independent checks, retain the original answer and
+  store the phase, category and available finite allowances without
+  copying exception messages. Include the warning in the answer record.
+  In `evidence`, record only the native author's tool evidence visible in
+  completed calls. Do not copy model reasoning or change the author's
+  prompt or tools. Save the source index with the attachment cursor and
+  draft. Start a fresh reviewer only after the draft is saved. Include
+  unopened leads in the index, distinguish them from actual readings and
+  require inspection before citing an author passage. Allow further
+  searches under the same permissions and budgets. Reuse the amendment
+  protocol. Build the author's decision from the assignment, saved draft
+  and supported proposals on both a live run and a resume.
+  The pilot has no separate research report or BibTeX output.
+- **Literature reviews.** `litreview.ReviewRunner` uses the
+  `literature-review-v2` job format. New unrestricted online reviews run
+  the `findings` workflow described above through `literature_job.investigate`.
+  The `survey.version = 3` marker selects this path on resume. It requires
+  no Explore flag. The assignment asks for public identifiers when available.
+  Use the saved skill, question and immutable attachments. Apply the review's
+  outbound checks to both readers and nested reference checks.
+  `literature_budget.LiteratureBudget` reserves each reader's call on the
+  shared review and caller allowances. Record calls under one job, with
+  separate transports. Checkpoint the draft before comparison, the proposals
+  before the author's decision, and the answer before assembly. Keep a draft
+  provisional if the check stops. Resume from the last saved stage.
+  `literature_sources.LiteratureSources` indexes results visible to the readers.
+  Validate saved lines against the opened copy before exposing them as
+  evidence. Preserve the author's Markdown and match public identifiers,
+  links or unambiguous full titles with authors to the saved records.
+  Leave unmatched citations alone. Keep the matched list's numbering
+  separate. Use `review_export.review_bibtex` for both downloads and the
+  saved bibliography, preserving distinct editions and omitting unavailable
+  authors. A completed check only covers the changes proposed.
+- **Restricted and companion surveys.** Keep `survey.version = 2` for
+  offline, source-restricted and Referee companion reviews. Resume existing
+  surveys using their stored version.
+  `survey.SurveyRunner` runs one author on the chosen model with High
+  workflow allowances. Keep the scope, selected model, budgets, evidence
+  and pending tool cursor in the research job. Preserve the user's
+  assignment and pinned reference context throughout.
+  The author chooses its searches, follows leads, reads sources and returns
+  a single Markdown draft. A search result contributes an identity to the
+  shared catalogue. Only an actual read of matched text can add a range to
+  the primary evidence for that work. Count a passage once its tool result
+  reaches a completed author turn, including via local retrieval. An omitted
+  batch remains available by evidence ID. Check copy identity before pinning the
+  first document. Keep public requests separate from private reading tools.
+  Use the existing host pacing, network policy and shared quotas.
+  For an alternate PDF, match the work and exact lines before attaching a
+  web read. An HTML landing page cannot establish a primary passage. An
+  explicit arXiv revision must survive identifier lookup and match the actual
+  document. Only unversioned requests may use the latest available copy.
+  In coverage and the job report, accept both web error objects and catalogue
+  error strings. A search that finds only unrelated records does not oblige
+  the author to cite them. A survey without cited primary passages is partial.
+  Keep a valid work citation if an optional label cannot be matched. Report
+  that omission in the report. A companion survey with
+  unresolved checks cannot supply a checked comparison for a Referee report.
+  Web and academic HTML extraction can number the same article differently.
+  Persist the exact web line edition when necessary. Check both document
+  identity and text, including for a web read made before registry lookup.
+  Give the author complete tool batches in order. In the repeated history of
+  a page open, keep external links and make internal navigation available by
+  evidence ID. Preserve the full result in the journal. A retry of an empty
+  author turn asks for a conclusion from existing evidence without tools.
+  The model's active tool continuation is transient as in Explore. On context
+  pressure, retain an index to omitted results for local retrieval. Stop
+  offering tools on repeated identical outcomes or when input is needed for
+  writing. Charge reasoning within each call's reservation. Resolve citation
+  keys against the catalogue entries supplied to the author and locators
+  against passages. For a list of numbered labels or a consecutive numeric
+  range, check each member in the same work, allowing separate saved passages.
+  A malformed
+  citation can go back to the author for correction. Assemble an ordinary
+  survey directly after these checks. Report unmatched standalone locators,
+  absent primary evidence and cuts as partial. Completion cannot certify coverage or mathematical truth.
+  Keep benchmark timings out of model instructions and tool feedback.
+  Record durations in the job log and enforce the configured allowances
+  in the controller.
+  For a companion that can inform a Referee judgment, and when resuming
+  `survey.version = 1`, retain the separate reading. A fresh call to the
+  selected model sees the draft, cited records, passages and pinned reads.
+  The author can investigate objections and revise the text before a final
+  check. Keep comments separate. Unconfirmed drafts and omitted reader
+  context leave the result partial.
+  Render the numbered references and BibTeX from the same identifiers.
+  `review_export` prepares standalone downloads while preserving the original
+  keys used by saved write-ups. Display a requested survey verbatim. Keep
+  a supporting survey on its card. The notebook polls the research endpoint
+  with `compact=1` for surveys, retaining evidence IDs and artifact links.
+  The default response still includes the full tool results.
+- **Earlier staged literature reviews.** Resume saved v2 jobs without a
+  `survey` marker on their original path from scope, search, screen and citation
+  expansion through rank, read, outline, write, check and assembly. Old
+  `reading-list-v1` jobs remain readable. The following phase-specific
+  instructions concern the staged path.
   Source excerpts can end inside a formula. In `litreview.MATH_SPANS`, the
   first dollar without a preceding backslash closes inline math. Keep the
   body unambiguous so a missing delimiter cannot cause exponential backtracking.
@@ -1013,9 +1239,15 @@ The source of truth for the machine-readable version is
   need read evidence for each cited source and exact observed destinations.
   Record unfinished coverage independently of the prose. Offline cache misses
   are not provider failures.
-  The Assistant displays the review verbatim in the conversation.
-  New jobs use the High workflow profile across the Assistant, direct GUI and
-  CLI entry points. Use the same profile for discovery, screening and reading
+  The Assistant displays a requested review verbatim in the conversation.
+  A supporting review stays on its card. The locator distinguishes published
+  claims, givens, definitions, deductions and connections. Givens require a
+  matching excerpt of a pinned input. A second call verifies the classification
+  and checks each inference against its premises. A comparison that adds a
+  result needs the same check as any deduction. Keep claims of open status
+  tied to explicit source evidence. Recompute surviving dependencies after
+  corrections and after withholding a paragraph.
+  Keep the saved workflow profile for discovery, screening and reading
   when an explicit resource limit reduces the job budget. A saved v2 job
   resumes with its recorded allowances and search breadth. Time shares
   reserve capacity for writing and checking, and deterministic assembly can
@@ -1025,9 +1257,26 @@ The source of truth for the machine-readable version is
   controller gave its answer, on a hosted model too (`_wave_cap`). A call cut
   off by a provider failure keeps its reservation; one cut off by a pause or a
   crash is charged its journal estimate (see Proof recovery).
-  Route all roles through the agent's reasoning setting and keep the
-  answer-only retry for an empty response at the output limit. Screening
-  order may use lexical relevance. Only the model judges subject fit.
+  Keep the chosen model throughout. First-pass screening, extraction, locating
+  and straightforward source comparisons can request the lightest supported
+  reasoning. Use the selected effort for strategy, synthesis, user premises,
+  inferences, objections, repeat judgments and recovery. Group disputed
+  comparisons by source while preserving the original batch's passages for
+  every group. If a reasoning call reaches its limit without an answer or
+  reports a normal stop after emitting only reasoning, retry once at the
+  lightest supported effort within the same budget. Enforce the final reservation
+  on the wire even for mandatory reasoning. Screening order may use lexical
+  relevance. Only the model judges subject fit.
+  Reuse extraction choices only from a completed review in this workspace
+  with a matching extraction key. It binds the document and its lines, the
+  assignment and pinned inputs, model settings, policy, skill and schema.
+  Resolve each `quote_line` inside the result range and copy the original
+  line. Revalidate cached ranges and quotations against current text.
+  For older quotation fields, spacing before standalone punctuation can
+  identify a unique original substring. Keep every supporting passage for
+  the same paper. Adjacent ranges can supply a condition and conclusion
+  when both exact passages reach the independent verifier. Never use a
+  previous review's prose as evidence.
   The model chooses numbered source spans. Check locations and quotations
   against the saved source. A contested claim requires a new comparison.
   Recheck dependent claims after a premise changes. Check table headings
@@ -1039,6 +1288,17 @@ The source of truth for the machine-readable version is
   an earlier version keeps its `editorial_check` record, which the recovery of a
   core result still reads. When no prose survives, verified result numbers can
   still support a short primary-source reading guide.
+  Compare the rendered body with the original question and planned sections
+  before repair and again when that body changes. A coverage assessment can
+  request a repair, never validate it. Recheck new paragraphs separately
+  from accepted text. Repeated premises need fresh checks before deduplication.
+  Check recovery labels against the specific source, save usable proposals
+  before a correction, and verify exact candidate text before publication.
+  If an objective still needs an answer after a failed revision, reconsider
+  its assigned primary results even when a surviving sentence cites the same
+  work. The verifier checks the proposed result against both the evidence
+  and the surviving text to avoid repetition or contradiction.
+  Record unanswered objectives and count sections that survive rendering.
   `state['timings']` holds the active seconds of each step, each call record its
   `started` offset and `seconds`, each `sweep_log` row its `seconds`; the report
   prints the time by step.
@@ -1069,15 +1329,25 @@ The source of truth for the machine-readable version is
   `file:line: Emergency stop.` the preceding `! LaTeX Error` message; a missing
   package or class, or an error on a template line of the preamble
   (`_preamble_problem`), skips the body repair and is said in plain words
-  (`texcheck.plain_error`). Folder delivery creates each output with
-  `writeup.create_new` (link of a complete file; never replaces a name). Cancellation stops the compiler process group.
+  (`texcheck.plain_error`). A PDF over the delivery limit keeps its sources
+  and needs no model repair. Check the output path before model calls.
+  Normalize the source suffix to the viewer's lowercase `.tex` before
+  numbering. Pick one free stem for all files and use `tools.publish_new`
+  for each. On a conflict, roll back only files still owned by this attempt.
+  Keep the downloads if the folder becomes unavailable. Cancellation stops
+  the compiler process group.
   latexmk runs with `-norc`: a user's latexmkrc must not move `document.log`,
   which the repair call and the reference checks read. TeX sets no bound on
   its log (a looping document wrote 40 MB a second): `compile_latex` sends the
   compiler's own output nowhere and reads `document.log` and `document.aux` in
   pieces (`writeup._compiler_text`), keeping the log's last 60,000 characters.
   Never read the compiler's log or its `.aux` file into memory at once.
-- **Write-up review.** Modelled on Proof: candidates and reviews are kept
+- **Write-up review.** At acceptance, snapshot the original delivery in
+  `review/state.json`. While `review_pending` is set, serve that delivery
+  and stage any new PDF, SyncTeX map and sources under `review/`. Switch
+  readers through `delivery_folder` only after a successful export. Skipping
+  restores the original with the current call ledger and budget usage.
+  As in Proof, candidates and reviews are kept
   (`state['candidates']`, `state['reviews']`, keyed by the body's digest), the
   controller derives readiness from issue severities and never uses a model
   verdict or category, drops issues whose quote is not in the body (except a
@@ -1225,7 +1495,13 @@ The source of truth for the machine-readable version is
     it names, and only if the working copy changes. The model judges whether
     its correction addresses those edits. Outstanding refusals, interruption,
     a net reversal or `UNFINISHED` (including during TeX repair) leave the
-    original intact. The reply shows a bounded diff of unsaved changes and
+    original intact. A requested change the file no longer calls for (its
+    passage is gone, or already says what was asked) is not unfinished: the
+    worker names it on a `NOT NEEDED:` line, the others are saved, and
+    `_finish_revision` lists those lines under the account written from the
+    diff (`revisions.not_needed`). Before, one ticked correction of a typo
+    check whose text the user had since changed made the worker write
+    `UNFINISHED`, and the five others still valid were not saved. The reply shows a bounded diff of unsaved changes and
     flags truncation. Only a completed inspection with no edits sets `unchanged`.
     The controller preserves the source's encoding, BOM and line endings.
     `revisions.replace_file` compares the expected digest under the shared
@@ -1256,7 +1532,8 @@ The source of truth for the machine-readable version is
     file is saved in the encoding its new text declares (`saved_codec`).
     For a standalone LaTeX file, with poppler installed and a model whose
     catalog entry reads images, the Draft also offers `look_document(line)`
-    (`revisions.LOOKS` per run). `Checker.look` compiles the working copy,
+    within the image count and byte allowances. Other LaTeX files retain the
+    `revisions.LOOKS` limit. `Checker.look` compiles the working copy,
     finds the line's page in the SyncTeX data (`revisions.page_of`: Beamer
     records a frame at its `\end{frame}`) and renders it
     (`pdf_figures.page_image`). When the line is in a `tikzpicture` or holds
@@ -1273,7 +1550,13 @@ The source of truth for the machine-readable version is
     (environments, `\frame{...}`, a bare `\maketitle`; commented-out ones
     are skipped) and `revisions.shipped` reads from the SyncTeX data the line
     at which each page was shipped, which for Beamer is the end of its frame.
-    The file is compiled once before the work for this. A page no frame of
+    The first compile also records warning magnitudes by frame. Both Revise
+    and Write-up use `revisions._slide_layout` and `_worse_layout` to reject
+    new or worse overflow and excessive shrinkage. Revise can show changed
+    pages after a passing `check_document`. `slide_views` credits a view
+    only at the same page number with the same rendered image in the saved
+    PDF. A merged concurrent change invalidates this report.
+    A page no frame of
     the source makes (a section page, `\againframe`, a frame of an `\input`
     file) has a row without a frame number. A slide the user names by its
     number is the frame with that PDF page. The Draft gives the table again
@@ -1372,6 +1655,11 @@ The source of truth for the machine-readable version is
     before compiling. A stale confirmation is refused. Unsaved source drafts
     stay in the editor. A failed build keeps the existing PDF. Source and
     input digests are rechecked before replacing a PDF after a build.
+    On Linux `texfiles.scratch` checks mount devices to keep compiler logs off
+    tmpfs and ramfs. Without mount information it respects the default temporary
+    directory. Keep recorder and log reads incremental. `texfiles.PinnedFile`
+    holds one opened map across scratch cleanup and atomic replacement.
+    Stream copies and gzip records so page queries never expand a whole map.
     A write-up compiles with SyncTeX (`writeup._record_compile`): beside
     `artifacts/compiled.pdf` it keeps `compiled.synctex.gz` and
     `compiled.synctex.json` (the PDF's digest and the text compiled, since
@@ -1409,8 +1697,8 @@ The source of truth for the machine-readable version is
     The switch uses the job's own SyncTeX map both ways
     (`texsync.job_inverse`, `texsync.job_forward`, sharing `_job_map`; an
     estimate without a map) and `resultPlaces.ts` carries the place to the
-    other result's tab. Nothing is in the folder until the reader saves an
-    edit, compiles or quotes a passage: `toFolder` then calls
+    other result's tab. Saving an edit, compiling or quoting a passage
+    from the viewer makes a working copy. `toFolder` calls
     `Hub.writeup_to_folder` (`POST /api/research/<job>/to-folder`, with the
     edit as `text`) and the viewer goes on with the copy (`leaveForCopy`,
     which closes the write-up's own tabs first). Once a copy exists the
@@ -1429,6 +1717,18 @@ The source of truth for the machine-readable version is
     copy with `revisions.replace_file` when it still has `copy_sha`, and
     writes a new file otherwise. `GET` on the same path tells the card and the
     viewer whether the copy exists (`tex`, `pdf`, `outdated`).
+  - A request to change a delivered Write-up can also create the working
+    copy. Routing policy 38 exposes an `edit_target` for a finished Write-up
+    with a matching run and download card in this chat. A handle such as
+    `writeup://r3` belongs to Revise. It grants no filesystem or URL access.
+    The turn and its background worker freeze the mapping to the job ID.
+    Reading, routing, and preflight create nothing. At dispatch, verify
+    ownership and the input selection again. Copy verified assets into an
+    isolated directory even when the document needs no assets. Refuse an
+    incompatible bundle or a failed rebuild of a previously compiled source.
+    Only the same child may finish an interrupted copy. Later turns use
+    the existing workspace file through normal version checks. A task's
+    `uses` list supplies evidence and never designates a file to edit.
   - folders are confined to `--gui-root`.
 - Resolve `doc-…:Lstart-Lend` citations against the active workspace's cached
   literature document. Its extracted text defines the line numbers. Use the
@@ -1582,6 +1882,40 @@ The source of truth for the machine-readable version is
   `frontend/public/` and `mathagent/numerics/docker/` synchronized with the root
   files; rebuild `mathagent/gui/static/` after changing the public copies.
 
+## Shared arXiv access
+
+The [API terms](https://info.arxiv.org/help/api/tou.html) limit the
+operator across machines. The [site rules](https://arxiv.org/robots.txt)
+apply a separate crawler delay. `arxiv_gate` admits one connection through
+response close and spaces HTTP dispatches at least three seconds apart.
+Website visits wait at least 15 seconds and honor longer crawler delays.
+An export API query can use that gap. A 429 holds both queues for at least
+15 seconds, including any longer Retry-After. A job skips its own automatic
+retry if the requested delay exceeds 60 seconds or its remaining time.
+
+By default the clocks are process-local. For several backend accounts
+on one POSIX host, provision a dedicated ephemeral directory at boot
+under a trusted path such as `/run/square-harness/arxiv`. Give root
+ownership and a service group containing only trusted backends. Set mode
+2770 on the directory and create an empty regular file named `clock`
+owned by root and that group with mode 0660. Set `SH_ARXIV_GATE_DIR`
+to its absolute path for every backend. Keep the directory out of user
+workspaces and sandboxes. Recreate it on reboot because it holds monotonic
+times. Never replace a live clock. Test access from every service account.
+
+Each process queues at most one website and one API transfer. Among
+eligible waiters, the oldest ticket goes first. Cancellation removes
+the ticket. Kernel locks release on process exit and a later waiter
+discards abandoned tickets. The directory also caches the public arXiv
+crawler policy in `robots` for up to one day, subject to response cache
+directives. The backends share no paper, search, prompt or account data
+there. The job refreshing the policy pays for the transfer. Each backend
+applies the policy to its own URLs. The service group needs to inherit read
+access to new files. Backend processes must share the same local filesystem,
+lock semantics and monotonic clock. Invalid configuration stops arXiv access.
+This coordinates a single host. Multiple hosts must route access through
+one coordinated service or provide their own operator-wide limit.
+
 ## Architecture
 
 ### Pilot projects, titles and reports
@@ -1640,17 +1974,23 @@ holds them, which would otherwise start a nested workspace.
 `GET /api/chats?q=` (`store.list_chats(query=…)`) filters conversations by
 title, user and Assistant messages, reviews and route requests, case- and
 accent-insensitively (`store.search_fold`), and adds `match`, an excerpt ('' for
-a title match). The GUI caches one view per file and use, including the folded
-transcript for search. The list's own view is `store._listing`: the row as shown,
+a title match). The GUI caches one view per file and use. Compressed folded
+indexes and the memory tool's compressed text share a `SEARCH_BUDGET` byte
+allowance. Search keeps the latest match per version and visibility scope.
+A new hit reads the original file for its excerpt. A miss can be reused when
+the new query contains the old query. The list's own view is `store._listing`: the row as shown,
 the row as the memory tool reads it, and the runs not ended reduced to what
 `chat_work` reads (`_LISTED_RUN`). Never cache the conversation itself there: the
 list is asked for at every change, and an idle interface then holds every
 conversation of the folder in memory. A row field that needs more of the
-conversation is computed in `_list_row`; a search reads the file again only when
-this version of it has no index yet. If a save overlaps the search, use the row and
+conversation is computed in `_list_row`. If a save overlaps the search, use the row and
 excerpt from the same read. Share the new index only while that file version is current.
 Reading a new file version invalidates all its old views. A request stops folding new transcripts after `SEARCH_BUDGET` characters
 and reports `truncated`. It can still search transcripts already indexed.
+
+Job lists cache display fields and usage counters. Check locks and compute
+elapsed time on each request. When looking up a file or job, scan the saved
+bytes in chunks and inspect matching conversations one at a time.
 
 Capture the selected project notebook at turn submission, including queued
 turns, and persist it in the Assistant checkpoint and child context. Resume
@@ -1858,17 +2198,43 @@ The last checkpoint before a step is published records `pending_commit`. A faile
 holds only the owning chain. Resume retries the write with the saved answer or receipts, ahead
 of further events. Stop all clears this checkpoint and pending results, including the live chain's.
 
-A conversation's file has two size bounds with two jobs. `store.CHAT_BYTES` (16 MiB) is admission: `store.admit`
+A conversation has two size bounds. Both count the restored JSON including
+repeated text. `store.CHAT_BYTES` (16 MiB) is the upper admission limit. `store.admit`
 refuses new work asked by a person, in the request's own handler (`server.chat_route`, `chat_message`,
 `start_route`, `chat_review`, `run_action` for Start and Start after, and `research_review_offer` for the review
 of a write-up that a conversation owns), before anything is saved, published or sent to a model. Never call it from work the conversation has accepted (a wake-up, a resume, a scheduled task
 that became due through `Hub._start_due_messages`, Run now). The read and write limit for this work is
 `ledger.MAX_FILE_BYTES` (64 MiB). A checkpoint can fit even when adding the reply to the transcript would
 exceed this limit. Near the limit, recording the hold or queuing a resume can also fail.
-The 16 MiB threshold is provisional pending measurements of peak memory per turn. The 64 MiB file limit
-does not bound process memory. A size refusal raises `store.ChatFull`. Its notices promise no retry
-(`Hub._hold_commit`, `RunExecutor._execute`). A release older than this one does not list a conversation over
-16 MiB.
+On Linux, use the smallest available headroom under this cgroup v2 hierarchy.
+Subtract usage excluding inactive file cache from each finite `memory.max`.
+Allow for two simultaneous starts. For each, budget 32 MiB plus 32 bytes per
+restored byte. Bound the result by 16 MiB, also the fallback when no limit
+is readable. The safety margin comes from isolated Linux replays of a routed
+Review with parallel readers and direct turns including wide Unicode. A
+small turn used about 11 MiB above idle. A 16.5 MB wide-text example used
+about 20 additional bytes per byte, up to 23 in earlier trials. These observations cover specific
+workloads. More simultaneous starts, subprocesses and large replies can
+exceed the estimate. Admission makes no memory reservation. A size refusal
+raises `store.ChatFull`. Its notices promise no retry (`Hub._hold_commit`,
+`RunExecutor._execute`).
+
+`gui.chat_format` stores the first long answer or message inline. Repeated
+text in designated fields of history, transcript and chain state uses its
+position among long strings and a SHA-256 checksum. Only referenced strings
+need hashing on read. For sparse Unicode, JSON escapes in the temporary
+decoder input avoid widening the whole file in memory. Saved text stays
+UTF-8. A read validates references and restores the
+version 1 shape, preserving key order. Only an atomic save with savings
+switches to version 2. A missing reference fails the read. The file version
+used by the list cache also identifies the restored byte count for admission.
+Feedback counts the restored size against its own export limit.
+
+For rollback, work offline in a private copy. With this release read each chat
+using `store._read_chat(path)`. Write the returned version 1 object to a
+separate file with `json.dump(chat, stream, ensure_ascii=False, indent=1)`
+and UTF-8. Check the size against the target release's file limit and verify
+each file with that release before switching. Keep the original backup.
 
 A user item keeps the text of its project notebook (`project_snapshot.notes`) only while its message waits for
 its first step: every save reduces the others to `store.without_notes` (`store._release_notebooks`), and
@@ -1878,7 +2244,11 @@ ID before sending them again. A project name can be reassigned.
 
 Shared snapshots link replies to public user-message positions (`reply_to`). A null position means
 a standalone reply. Older copies without pointers keep their saved order. Omit internal notices,
-discarded drafts and assistant tool requests from the public transcript. In the private transcript,
+discarded drafts, assistant tool requests and raw tool results from the public transcript.
+Keep `tool_call_id` on private tool results. The order of execution can differ
+from the order of the calls. Match within a batch by unique ID and tool name.
+An older result without an ID can be paired only if the name is unique on
+both sides. In the private transcript,
 `stream_task` lets a saved answer replace its live preview in the same render. Match the task ID
 because a single chain can produce multiple answers.
 
@@ -1895,7 +2265,10 @@ its end. A run that has ended (a final saved state) keeps of `frozen` only `runs
 its `transport`, which `Hub._endpoint_refusal` still reads to keep its result away from another endpoint: every save
 drops the rest (`store._release_ended`), since one frozen chain view per run made the file grow with the square of the
 number of runs. Its `checkpoint` and `value` stay until the chain records it (`store._set_chain`): the wake-up step
-reads them. A record that only reads as ended or paused keeps everything. `transition` is the only code that changes a run's state:
+reads them. A stopped or cancelled run has no wake-up. Preserve its experiment
+links and keep only the fields needed to draw the worker until archival in
+`agent_view`. A record that only reads as ended or paused keeps everything.
+`transition` is the only code that changes a run's state:
 
 | # | From | Event | To | Actions |
 |---|---|---|---|---|
@@ -2105,7 +2478,7 @@ documented together when releasing these features.
 | | `jsonutil.py` | Decode model JSON (fences, prose, TeX escapes) without relying on server grammars |
 | Proof | `proof.py`, `proof_policy.py`, `ledger.py` | Solve → verify → repair, immutable candidates, `ProofStore` |
 | Research base | `research.py` | `ResearchRunner`: job directory, pinned sources, skill text, budgets, `_call`, provenance and citation checks, report |
-| Skills | `litreview.py`, `refcheck.py`, `reading_review.py` + `explore_samples.py` (whole-paper Review), `review.py` + `review_policy.py` + `manuscript.py`, `referee.py` (saved Review v4 jobs), `writeup.py`, `style.py` | One controller per skill (see the diagram); `style.py` also extracts macros and packages, checks the model's quotations against the articles and renders a style digest for write-ups |
+| Skills | `litreview.py` and `survey.py`, `refcheck.py`, `reading_review.py` + `explore_samples.py` (whole-paper Review), `review.py` + `review_policy.py` + `manuscript.py`, `referee.py` (saved Review v4 jobs), `writeup.py`, `style.py` | One controller per skill (see the diagram); `style.py` also extracts macros and packages, checks the model's quotations against the articles and renders a style digest for write-ups |
 | | `texcheck.py` | Write-up source checker: deterministic findings (BLOCKER, MATH, PROSE, LAYOUT, FIDELITY) on the body and the compile log, and the gate each rule belongs to |
 | Sources | `literature.py` | `LiteratureTools`: arXiv, Semantic Scholar, zbMATH, Crossref, OpenCitations, optional Brave; cache; request budgets; retries and the provider breaker (`down`); a wider CA-bundle fallback for TLS |
 | | `reference_search.py`, `web.py` | Bounded reference retrieval; web pages and paginated bibliographies |
@@ -2678,6 +3051,17 @@ streamed characters plus 256). Proof gives every replacement a fresh dispatch ke
 New whole-paper Reviews use mode `referee` and pipeline `review-readings-v1`.
 Two independent Explore readers receive the same pinned source and the author's
 request. `reading_review.ReadingReviewRunner` saves the progress of each reader.
+Keep human messages and native identifiers inline. The readers can use
+`read_file` and `search_text` on private `.conversation` entries for long
+generated replies and tool results from the verified delegation snapshot.
+These entries live in memory and give no manuscript coverage. Whenever
+a reader loses its tools, including on an empty answer, a length stop or
+a round limit, restore the full conversation and the original tool results
+before measuring the request. Omit only duplicate conversation reads.
+If the full conversation exceeds the allowance, keep human messages,
+retrieved excerpts and completed checks, and identify unavailable entries.
+Without retrieved conversation text or enough room for those results,
+report a partial reading.
 Their tool histories are private to each reading. The combining reader
 receives the manuscript, the completed readings and their completed citation
 checks. It verifies findings against the manuscript even when only one reader
@@ -2847,7 +3231,8 @@ move to `legacy_confirms`, the phase becomes `audit`). `@detailed_review` and
 out of the schemas; `workers.REVIEW_MODES` maps it to the review).
 
 Phases: `plan` (map, reading parts, plan of all proofs), `audit`, `write`. The map
-reads the paper's own packages and `.aux` (`ReviewBase._packages`: theorem numbers),
+reads the paper's packages and explicitly attached matching `.aux` file
+(`ReviewBase._packages` supplies theorem numbers),
 attaches section-long proofs (`manuscript._section_proofs`; the nested results are
 `nested` spans) and does not count `\input` figure files as missing source.
 `audit` is one continuous pool (`_pool`): after every finished call it asks
@@ -2922,8 +3307,13 @@ duration (a live review with reasoning everywhere took 40–64 minutes; the
 input allowance of other workers (`gui/effort.py` `REVIEW_INPUT`) and up to
 64 concurrent calls (`PaperReviewRunner` caps the capacity passed by
 `Hub.review_concurrency`). All reviews share the GUI's model-request pool.
-Pool admission counts only the new call: running calls have
-already reserved their output and input in the job's counters. Extra passes go to
+During an audit, `_ask_once` waits on the review lock when another call's
+reservation temporarily prevents the current request from fitting. The same
+lock protects the counters. Each finishing call wakes the waiters, including
+on errors. A lone call can use the remaining allowance. Using the largest
+recent reservation for every call serialized small checks. Ignoring pending
+reservations stopped a 3,000-line typo check after 15 parallel calls.
+Extra passes go to
 `_near_chain()` (the main results and what they use directly:
 `PAPER['depth']`). A minor
 finding without a second opinion is checked against the paper (`_minor_check_jobs`,
@@ -2937,6 +3327,169 @@ the whole paper in view; typo remarks are checked `TYPO_BATCH` per call
 (`_typo_jobs`). In the math lane, `typocheck.near` can match an approximate
 quotation. Comparing the proposed correction uses the actual TeX, including braces.
 The mathematical check decides the merit of a located remark.
+
+The formula lane of the typo check reads parts, not the whole paper: each
+formula reading (`FIND`) gets the notation sheet (`notation_sheet`: macro
+definitions, the first lines of each numbered statement, each labelled display,
+the line where each macro is first used, all built from LaTeX without a model),
+the statements and displays its lines cite (`cited_spans`) and its lines with
+`PART_CONTEXT` around them; only the notation call keeps the whole paper.
+Remarks are judged in groups of neighbours (`triage_batches`: within
+`TRIAGE_WINDOW` lines, at most `TRIAGE_BATCH`), each group with one short excerpt
+(`TRIAGE_REACH`, the evidence lines, the first use of the macros it names). No
+formula, notation or triage call carries the conversation (`reference=False`):
+with it, the 102 triage calls of a 3,000-line paper resent 35,000 tokens each
+once the conversation held two earlier reports. Labels are the rules' (a
+referenced label on an unnumbered display), and the formula prompts say so.
+What a remark is about is never decided in code: the quick look drops a remark
+about wording. Measured on a 3,000-line paper with 13 seeded
+formula slips (Dec 2026): 9 of 13 found with 1.49 M input tokens before, 9 and
+11 of 13 with 0.52 M after. The OpenAI-compatible client records the provider's
+`cached_tokens`; DeepInfra served about 60% of the formula readings' input from
+its cache.
+
+The typo check works in the language of the paper. `typolint.languages` gives
+each line its language once (babel, polyglossia, `\selectlanguage`, the
+`otherlanguage` environment, Markdown front matter, else the frequent short words
+of a paragraph) and the job saves it as runs (`typo_lanes['languages']`). The
+rules that do not depend on the language run everywhere; the rules on words are
+English and run on the lines in English only. No other language gets rules on
+words: a French pack was tried and removed (Dec 2026), since on a seeded French
+paper the readings and LanguageTool found every place it found, and each pack is
+a linter to maintain. The language reading's prompt (`fix_prompt`) is one general instruction for
+every language (`ERRORS`, `RULES`); the English examples of slips (`EXAMPLES`)
+are added only for a unit with English lines, and no other language has any:
+keep `ERRORS` free of any language. The formula and notation lanes write their
+remarks in English.
+
+The language reading and the second look read paragraphs, never source lines:
+`typolint.paragraphs` gives the line ranges (a blank line, a display, an
+environment's opening or closing line, a heading or a list item ends one; in
+Markdown a fence, a table row or a heading does), `typocheck.units` cuts the
+paper between paragraphs only, `numbered` shows each paragraph as one row
+numbered by its first line, and `passage_edits` places each change back on its
+source line and column (`passage`, `located`). Shown as source lines, an
+agreement across a line break was corrected in 0 to 16 readings of 20 and
+rejected by half of the second looks; as one row, in 17 to 20 and never
+rejected. An answer may put several paragraphs under the number of the first (a
+whole environment under its `\begin`): `_language_job` reads its rows against
+the paragraphs that follow, as long as each row is that paragraph, corrected
+(`ROW_MATCH`).
+
+The first reading (`W0`) and the second look reason before they answer when the
+conversation's Reasoning is on and the output allowance is at least 4,096
+tokens (`_thinks`). The second reading (`W1`) answers directly.
+They ask for the model's light reasoning level where it has levels
+(`PROOFREAD_EFFORT`, passed by `_ask(effort=...)` only to a client with levels
+whose reasoning the user left on). Measured on 20 runs a level (Dec 2026,
+`probe_effort.py`), on "des constantes $c$ et $R$ tels que": the reading
+corrected it once without reasoning, 19 times at the light level, 20 at the
+highest, for 560, 4,100 and 7,000 output tokens a unit; the second look was
+right on 133, 159 and 159 proposals of 160 (without reasoning it called the
+correction wrong 16 times in 20 and accepted a wrong elision 4 times).
+Placeholders for the formulas, an "agreement only" pass and a "correct when in
+doubt" rule did not help, and LanguageTool skips an agreement as soon as a
+placeholder stands between the noun and the word. The cost is in `W0`: a
+3,000-line paper took 121 s and 69,000 output tokens with the level "none",
+266 s and 254,000 at the light level, 587 s and 415,000 at the highest. Do not
+make every reading reason, and do not add a pattern for a sentence shape: the
+model reads it right once it reasons, and a formula stands inside the sentences
+of two thirds of a paper's text, so a pattern would select most of it anyway.
+The word check reasons at the same level: replayed 20 times on a French
+paper, it called a misspelled word ("antisymmétrique") right as written or
+put it to the authors 4 times without reasoning, never with it (about 450
+more output tokens on a call made once or twice per paper); a word it judged
+hides the readings' correction of that word, so its miss is the report's.
+These calls go through `_judge`: an answer that cannot be used (a repetition
+loop, no JSON) is asked for once more without reasoning. A second look may
+answer for some proposals of its batch only (seen: one of eight): those are
+asked about once more in a call of their own (`VERDICT_TRIES`), then left for a
+resume.
+
+On a TeX or Markdown source, whichever way the
+paper is read (`_extras_on`), two steps follow:
+
+- LanguageTool (`languagetool.py`) reads `typolint.engine_view`: the source with
+  every formula as "X", every reference as "1", citations and markup left out,
+  made compact (a display is a word of its sentence, a paragraph break is a blank
+  line of the source), with the source offset of each character, so a match maps
+  back to its line. A display read as blank lines looked like a paragraph break
+  and gave false sentence starts. It is a separate LGPL program on
+  127.0.0.1, installed by `python -m mathagent.languagetool install` at a pinned
+  version and SHA-256, never shipped or imported, and none of its rules is copied
+  into the harness: keep it that way. Its corrections join the language lane as
+  the unit `E:0` and get the same second look as the readings' (only an explicit
+  verdict keeps an edit); without the lanes, `_extra_jobs` runs that look.
+  Style, typography and the rules the harness has itself are switched off
+  (`languagetool.DISABLED`), with each language's rules measured to misfire on
+  mathematics (English "the space X" read as SpaceX, German recommended
+  spellings, French typography) listed under that language only. Add an entry
+  only from a measured misfire, and only to its language; a single wrong match is
+  the second look's to reject, never a pattern here. When it cannot run, the
+  report names the languages for which system dictionaries ran. The server
+  log gives the reason. Rules, dictionaries and the grammar engine use the
+  same end of the manuscript as the reading plan (`_proofreading_lines`).
+- The word check: every word no dictionary of its language knows (LanguageTool's
+  spelling, with every variant of the language, else the system's `hunspell` or
+  `aspell`) is judged by a model with its places (the words around the first
+  `WORD_CONTEXTS` of them, and the line of each; `WORDS`, batches
+  of `WORD_BATCH_CHARS`): `error` is a correction, `ask` goes to **Spellings to
+  confirm** without a suggestion (a revision never applies it), `keep` is
+  dropped. Repetition is not evidence that a spelling is intended, and no regular
+  expression decides that a word is defined, a name or a term: the model does.
+  A language-lane correction of one word the word check judged is hidden
+  (`_hidden_presentation`). `_aggregate` keeps exact edits apart, as on the
+  readings alone; two edits that leave the same line (`applied`) are one.
+  LanguageTool's typography (including French `CAT_TYPOGRAPHIE`, where `--`
+  would become a dash) is off. The user's **Typo check: words to keep**
+  (`personalization.json` key `typo_words`, default `typolint.DEFAULT_WORDS`) is
+  captured into the job's state at its start (`typo_words`); a line of words
+  removes candidates, a sentence is a note for the models (`typolint.keep_list`).
+  `typolint.changes_kept` compares the protected terms in the affected
+  passage before and after each proposed change, including an edit within a
+  compound. A neighboring correction that preserves the term remains eligible.
+- Assistant notes are separate from that setting. The word check and second
+  look pass `_judge_notes` to `_ask`. Each attempt rebuilds its private prefix.
+  The worker checks the global and project switches and the saved revisions
+  again after waiting for capacity and before hosted HTTP attempts. If
+  permission changes, `ContextWithdrawn` releases the unaccepted reservation
+  and the check continues without the prefix. Input accounting includes
+  authorized notes. Saved request artifacts omit the prefix. Older request
+  files and model replies are unchanged. Resume discards legacy `typo_notes`.
+- One place, one row (`_hidden_presentation`): among the language corrections
+  kept on overlapping words one is shown (an error before a suggestion, a
+  reading's before LanguageTool's, then the more votes), and a rule proposal on
+  words a kept correction touches is hidden. Two corrections of different words
+  of one line stay two rows.
+- The report is the reply as written when the typo check is the whole turn,
+  selected (`@typo`) or routed as the only task (`mode_calls._document_answer`):
+  a rewrite by the Assistant dropped the tick column and changed the layout.
+- When the turn owes something beside the typo check (a recap, `chat_recap`, or
+  a deliverable the Assistant produces), the rule above does not apply: the
+  Assistant writes its own answer and the report follows it as written
+  (`orchestrator._typo_reports`, shown by `_show_reviews` like a literature
+  review, with a controller note telling the Assistant not to restate it). A
+  typo check whose corrections another task of the turn applies is not shown.
+- Selectable rows retain the exact cell values in `typo_rows` beside the
+  Markdown draft. The digest of a rendered row locates its values within
+  that report. A list per digest preserves identical rows in source order.
+  When a step commits, `store._bind_typo_rows` checks the verbatim report
+  and draft and gives each row its manuscript and line in the reply.
+  This metadata belongs to the transcript and stays out of model history.
+  A combined reply may contain reports for several files. Old reports
+  without the saved fields stay readable.
+- `numberTicks` marks the final ☐ cell with the reply line number before
+  math normalization and splitting. The React context holds the selection
+  outside the cached tree. `tickedMessage` uses the saved fields for each
+  file. Only a successful send clears the selection. Questions have no
+  controls. Only revisable text formats outside source archives get a
+  tick column. The job page hides it. Grouped locations on an assembled
+  archive use the member line map just as individual remarks do.
+- Grouping preserves case and direction. An ambiguous line retains its
+  columns. A replacement spanning several lines keeps its original source
+  excerpt, including indentation. `cell` flattens it only for display and
+  keeps literal pipes outside Markdown code spans. The summaries stay in
+  the job for `_reading_usable` and the injection note.
 
 In an Assistant conversation a request to review an attached paper starts a
 `referee` job. For an ordinary review the Assistant returns the worker's
@@ -2953,18 +3506,45 @@ References block placed before the appendices, so "Proof of Theorem 4.4" in an a
 attaches to Theorem 4.4. Lettered headings must come in order (A, B, …), so a wrapped
 sentence starting "G. The …" is not a section. `LiteratureTools.page_starts` keeps the
 first line of each PDF page (from the form feeds that `splitlines()` drops); pinned PDF
-sources carry it as `pages`. Quick review (`ReviewBase._pick_unit`) never picks one proof for a
-request about the whole document (`ALL_UNITS_REQUEST`, `WHOLE_DOCUMENT_REQUEST`, or a `pick`
-answer naming none) when the source has several: it fails `one_result_only`, listing the
-proofs and suggesting a whole-paper Review. A finished quick review records `coverage` (the
+sources carry it as `pages`.
+
+Identify results by occurrence. Keep the section, statement, proof ranges
+and the origin of each number. Only a printed number or corresponding TeX
+auxiliary entry can identify a result by number. An inferred counter is a
+hint. When the structure is uncertain, give the proof locator the request
+and source. Reconcile the selected proof with the statement, label,
+section and printed identifier before building the check packet. Keep
+the locator's split for a prose proof and distinguish alternative proofs.
+When closing marks are missing, trace every connected subproof and show
+the boundary checker the full passage, including any continuation found
+by the locator. Require disjoint or nested spans inside that passage.
+A failed search for a particular result
+returns `target_not_found`. A whole-document request with multiple proofs
+returns `one_result_only` and lists the choices. When a single review needs
+new input, return its clarification directly so the Assistant cannot guess
+a different proof during synthesis. A finished quick review records `coverage` (the
 proof checked, the proofs not checked); the worker result carries its summary and the
 Assistant's synthesis gets a `CONTROLLER COVERAGE` note, so one checked proof is never
 reported as a verdict on the document. Review asks which manuscript
-(`ambiguous_source`) when several are pinned and none is named; an assembled archive counts
-once. Referee reports quote manuscript lines addressed to a reviewer or an AI
+(`ambiguous_source`) when several are pinned and none is named.
+Treat an attached auxiliary file only as numbering evidence. It must
+match the manuscript's directory and stem. Select a TeX root before
+inlining its inputs. Preserve assembled offsets for
+tool calls and saved quotations. Use the line map for the member names and
+original lines shown to the reader and in reports. Referee reports quote manuscript lines addressed to a reviewer or an AI
 (`review.reviewer_instructions`, conservative patterns, plus remarks of the checks) in a
 note to the editor; the text is data and is never followed. A named result without an attached
 proof gets its proof lines from `locate` when the request asks about the proof.
+
+Use the active TeX at the original offsets for structural and mechanical
+checks. Mask declarations before scanning for document boundaries or
+inputs. Track reachable definitions for reference checks and mark
+unresolved inputs through macros as incomplete. Split reading ranges
+around bibliography blocks and respect the
+gaps when forming language and notation tasks. Keep quoted prose within
+formula boundaries. Judge a reading remark by its structured decision and
+located evidence. When checking an answer for repetition, compare the full
+repeated span with the call input, including JSON escaping.
 
 Proof Check uses its own `review_policy.check_prompt` and `check_schema` for line-based
 issues and a verdict. A pass marked uncertain prevents a clean aggregate even when
@@ -3109,7 +3689,7 @@ it came back unchanged and the turn ended on "Invalid routing plan" (2 of 20, on
 
 The reply after a write-up. The Assistant words it in a few sentences from the write-up's result, which
 says what is left to settle and, when a review is offered, asks the question (`_offer_message`; `_offer_reply`
-puts that message in place of a reply that is empty or prints the document). One case is answered with the
+uses that message only for an empty reply). One case is answered with the
 worker's message as written and no model call (`Orchestrator._document_answer`): a draft whose build failed,
 because a paraphrase can lose the compiler error or vouch for a document nothing checked; the worker's result
 says whether the document built (`compiled`). Until 2026-12-16 that rule took every draft of a turn whose only
@@ -3252,14 +3832,23 @@ two minutes, live, even when the frames were given) and `_slides_wait` lets
 that write-up through. When that design is the one the conversation made and
 the message answers it, the request and the files are those of that talk, as
 in `_slides_answer`.
-The paper review never runs on slides and is never offered
-(`WriteupRunner._review_held`): after `tidy` has fitted the frames that run
-off their slide, the `look` phase renders the PDF in batches sized to the image
-allowance. This needs Poppler and a model that reads images. The writer preserves
-planned backup frames. After a layout check, it can rewrite affected frames within
-the remaining budget and checks the new PDF once (`LOOK_ROUNDS`). Only batches
-with usable replies count towards coverage. Unverified rewrites keep the deck a
-draft at G7. `_slides_verified` reports the number of pages checked. The result's
+Slides have a separate layout review (`WriteupRunner._review_held`).
+After the initial fit, `look` uses Poppler and a vision-capable model.
+A malformed finding triggers a focused retry while usable siblings survive.
+A visual observation is reusable only at the same page number with identical
+pixels. Bind coverage to the compiled PDF and body. Missing coverage or
+unresolved visual findings block readiness at G7. A request to keep the
+source unchanged still allows inspection.
+
+Record the original candidate before asking for frame rewrites. Use body
+offsets for compiler line numbers and avoid guessing frame numbers for
+overlays. Recompile a proposal and inspect changed pages within the job's
+allowances. A candidate must improve the evidence without losing coverage,
+introducing a new reported visual defect or worsening a compiler warning.
+Keep the earlier version on a tie. Protect ordered text and values, code,
+figures, formulas and citation marks. The writer assigns the marks directly.
+A layout check cannot establish mathematical correctness.
+`_slides_verified` reports the number of pages checked. The result's
 `kind` is `slides`: `Orchestrator._slides_delivered` then has the Assistant
 word the short reply (`SLIDES_DELIVERED`), without a question. In the
 interface, the card of a reading that designed a talk carries `talk_design`
@@ -3304,6 +3893,9 @@ back the text that compiled (`poster['compiled']`) and spends no repair call.
 The `look` phase
 shows the model the page and its four quarters (`_look_poster`); an area left
 white inside a block (a small picture in a wide place) is one of its defects.
+The page is looked at once for each round of repairs the job allows
+(`max_rounds`, as for the repairs of slides), then once more to record what
+is left (`_poster_looks`).
 Its system prompt is `poster.LOOK_SYSTEM`. A look that gives no usable answer
 (no budget, an unfinished or unreadable reply) is not counted, and blocks
 rewritten after a look are `look['pending']` until a look has seen them. What is left
@@ -3388,7 +3980,10 @@ contain `#`. With no design (an explicit `@writeup`), or when the list cannot
 be made, the writer draws the pictures itself (`SLIDES_DRAWING`,
 `poster.DRAWING`, then `tikz.drawing_rules()`).
 
-Literature review screens candidates in batches and keeps half of its screening
+### Resuming staged literature reviews
+
+The following applies only to checkpoints without a `survey` marker.
+The staged worker screens candidates in batches and keeps half of its screening
 allowance, in equal parts, for the papers each citation round discovers. A
 candidate that cites a paper on the topic itself, or that such a paper cites,
 is screened before a weaker query hit. It reconsiders records when a citation
@@ -3424,6 +4019,19 @@ both name the requested revision, the cached hashes match, and extracting the
 original bytes reproduces the saved text. The new entry records the original
 URL and document ID. If that evidence is missing, the reader uses its normal
 retrieval path.
+
+For ordinary online opens, the reverse direction also requires a fresh
+registry result for the latest edition from the same library session.
+Both observations must be less than a day old. Conflicting registry
+results disable reuse. The original paper and the unversioned record have
+separate document IDs. An Explore author and researcher wait for the same
+work to finish opening before checking which edition is reusable.
+The shared gate coordinates access only. A scoped copy still opens the
+paper through its own permissions, cancellation check and deadline.
+An oversized HTML download or extraction can fall back to PDF for the
+same paper and requested revision. Explicit format and source requests
+keep their original restrictions. Both transfers use the ordinary request
+budget, access checks and size limits.
 
 One reader handles uncached arXiv papers and two handle independent sources
 and local documents. Each queue can look ahead across model batches. The
@@ -3568,11 +4176,43 @@ finds no text in a selected PDF during ordinary chat, the Assistant can use
 need this fallback. A request to put worker results in an Office file keeps
 the Office operations available when the Assistant receives those results.
 
-For a complete, single-page XLSX selection without formulas or omitted
-columns, `office._numeric_columns` computes the count, sum, mean and sample
-and population standard deviations by cell range. It accepts a text heading
-followed by at least two finite numbers, or numbers alone. Blanks, booleans
-and mixed data disqualify a column. The summaries must fit the preview budget.
+For Office previews, validate the same bytes that will be read or rendered.
+Resolve the main part through the package relationship and content types.
+Scan XML in chunks and allow large worksheet parts within the total expanded
+size budget. Treat stored formula values as potentially stale. Never follow
+workbook links or execute a Word field while extracting its saved result.
+
+The file route takes a bounded snapshot under the upload publication lock.
+Parsing and conversion run outside it. Both folder and result Pages routes
+use `gui.office_pages` and recheck the source before returning a PDF. Pin the
+local Docker endpoint and image ID. Send only the validated package to the
+non-root, read-only container on stdin. The container has no network or host
+mount and uses a private, bounded tmpfs. The host and the container enforce
+the deadline independently. Do not retain PDFs in the workspace. On taking
+the workspace lock, retire only legacy hash-named preview PDFs. Without the
+local image, keep the structured viewer and native download available.
+
+The model and viewer share the Word reader. Preserve the current revision,
+including changes marked in row and cell properties. Skip deletions and
+field instructions. Warn about approximate notation or omitted layout.
+Use the same editable spans for placeholder discovery and replacement.
+Track field boundaries even in hidden runs and read-only insertions.
+Normalize CRLF and CR to LF before writing Word values. Reopen the result
+and check every changed paragraph.
+For both formats, keep the anchor value once and report merged A1 ranges,
+including those that continue across page boundaries.
+
+For XLSX use `next_offset` and `next_column_offset` for the two axes.
+The reader streams the sheet for actual dimensions and merged ranges.
+Decode inline and shared strings once. Combine escaped UTF-16 pairs and
+preserve quoted escapes and unpaired surrogates as literal text.
+For a complete selection without formulas or merges, `_numeric_columns`
+accepts a text heading followed by at least two finite numbers. Include a
+numeric first row only for an explicitly selected numeric range. Preserve
+the exact range with each statistic. Blanks, booleans and mixed data
+disqualify a column. Summaries must fit the preview budget. Chart previews
+use the explicit `chart` option and the original rows. The writer owns the
+sum row and `total_label`. Never classify a row by the language of its label.
 
 The inspection tool returns whole text. For an oversized row or paragraph,
 request the same selection with \`next_text_offset\` as \`text_offset\` and
@@ -3918,12 +4558,27 @@ On publication it selects the verified owner's backend and reads its private
 and file manifest. Project-wide indexes, raw workspace access and private model
 traces must stay out of the public reader. Older records that cannot identify
 an attachment safely should describe the omission in the snapshot.
+Filter discarded messages and their chains before collecting text, titles,
+files, definitions or results. Preserve original message positions for Office
+receipts. The viewer marks files added solely for quotations in `quote_only`.
+Export only the passage and comment for those files. `share_outputs` checks
+Office delivery receipts and Document and TikZ creation records in this
+conversation. Read the original bytes with the same anchored file checks as
+other downloads and verify saved digests. A newer workspace file cannot
+replace a missing delivery. Keep revision reversals visible even if a newer
+version replaces the stored diff. Store experiment code and output as
+separate fields and keep the reader compatible with older fenced records.
 The gateway stores the manifest and file contents together in SQLite. Publishing
 again keeps the URL, revocation removes all file access through it, and private
 chat deletion also revokes the share. The dedicated share hostname serves the
 reader and its assets. The reader loads from the snapshot alone. Its conversation
 view selects prompts, replies and explicit clarification questions. Its notebook
 displays saved results and numerical experiments from the Results section.
+The public and private readers pace the rendering of long answers with
+`MarkdownSections`. In the public reader KaTeX renders directly into each
+formula's DOM node with the shared untrusted-input settings. Preserve block
+separators for copying TeX across sections. Only public manifest IDs resolve
+to shared file contents.
 Apply these presentation rules when reading existing as well as new snapshots.
 Verify with
 separate authenticated and signed-out browser contexts, including stale-link
@@ -4052,11 +4707,11 @@ The decisions, inspections and corrections share `REPLAYS` (two replacements).
 Discard the interrupted draft, retain executed reads and check budget admission
 again. Permission checks still need a complete response and do not replay.
 Connection and HTTP header waits retain the existing transport timeout.
-In Literature Review
+In a resumed staged literature review
 a stream that carries no model output `START_SECONDS` (25 s) after it was
 accepted is closed and submitted again, at most `RESUBMISSIONS` times per
 attempt; each submission passes budget admission and a closed stream keeps its
-reservation (under the tester ledger it is charged an estimate). Literature Review can defer an independent unit to another
+reservation (under the tester ledger it is charged an estimate). The staged worker can defer an independent unit to another
 wave. That unit still uses its saved phase and job allowances.
 An ordinary hosted worker stream that has started to answer and then carries no model output for
 `DeepInfra.stall_seconds` (180 s; keep-alive comments do not count) is ended by
@@ -4085,8 +4740,7 @@ as estimates, not as exact server counts.
 DS4 substantive generation uses the common 384,000-token ceiling. The per-call
 allocator fits available context and explicit caps. Fixed control protocols such as
 routing and file selection have role-specific ceilings. New work uses High by default, with five solver passes in Proof.
-The nominal cumulative allowance is `N * (solve + 2 * review)`; the second
-review permits one retry on malformed or truncated verification. Each new
+A malformed or truncated review permits one retry. Each new
 solver call fits the real available context and cumulative budget, keeping
 room for an independent whole-candidate review. The verifier fits its output
 after the solver's actual charge. Explicit solver minima remain binding.
@@ -4094,11 +4748,8 @@ Benchmarks can request strict per-call budgets for comparable arms. Jobs saved
 with the earlier admission policy retain their numeric budgets and behavior.
 
 The common DS4 Proof per-call time guard defaults to 10,800 seconds through
-`--proof-call-seconds`; the workflow time derives from three possible
-calls per permitted solver pass. Align the
-shared Assistant allowance and request timeout with those values so the old
-short time limits cannot stop a new full-budget job. Explicit overrides remain
-authoritative and saved jobs retain their original allowances on resume.
+`--proof-call-seconds`. The number of passes does not set a cumulative time
+limit. Saved jobs retain their original allowances on resume.
 
 `scripts/setup-deepinfra.py` reads the parent API key invisibly and saves only a
 short-lived, model-restricted, capped credential under ignored `.local/`.
@@ -4231,6 +4882,23 @@ stops that start. Without background runs, `ModeOrchestrator._advance_graph`
 skips pending proposals and submits ready batches using completed children
 and the same success test.
 
+When a typo check, quick review or referee report directly depends on
+Write-up or its summary form, `proof_routing._bind_manuscripts` asks the
+selected model which manuscript to check. This bounded call uses normal
+reasoning to distinguish the writer's inputs from its output. It can select
+a writing task among those predecessors, keep the existing source or ask
+for clarification. An invalid reply also asks the user before work starts.
+The plan saves the choice in `manuscript`. A selected writer becomes a
+required input. Its GUI run ID is saved as `manuscript_run`. Synchronous
+plans finish the dependent checks before returning the writer's reply.
+
+Both paths bind the writer's job ID and SHA-256 to the review outside the
+model's tool arguments. Keep the digest in the compact run result after the
+full result is consumed. The reviewer pins the matching TeX download as
+its primary source, with any other assigned files as supporting material.
+If the delivery is missing or changed, stop the check. Resume an existing
+review from its pinned source. A download has no editable workspace path.
+
 `router.evidence_ready` checks the worker's result, including the review
 verdict for Proof. A write-up that ends as a draft (status `partial`) counts
 when its document compiled (the result's `compiled`): a typo check or a
@@ -4244,6 +4912,13 @@ has been consumed. `gui.runs.failed_requirements` and
 tasks, including those waiting only for an intervening task to finish.
 A `prerequisite_failed` job cannot start automatically or through Run now.
 Independent branches can continue.
+
+For an explicitly selected skill, keep the supporting research for a single
+answer with its owner. A planned task in the same delegation batch can start
+alongside the selected worker, regardless of launch order. Use the pending
+call's saved batch only after matching the assignment and its prerequisites.
+A failed selection still blocks a substitute in a later batch. Record a
+refused preallocated child as complete only if the adapter never started.
 
 The rules for the workers that write files (writeup, document, tikz, revise) are
 one text, `router.WRITING_SCOPE`, read by the routing step and by the Assistant

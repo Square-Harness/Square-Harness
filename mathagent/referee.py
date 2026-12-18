@@ -37,7 +37,8 @@ from .literature import source_page
 from .model_limits import is_ds4
 from .numerics.artifacts import ExperimentStore
 from .research import ResearchBudget, usable_completion
-from .review import PIPELINES, PaperReviewRunner, _clip, _fold, _int, _lines_text, degenerate
+from .review import PIPELINES, PaperReviewRunner, _clip, _fold, _int, _lines_text
+from .repetition import generated_cycle
 from .review_position import COPIED_WORDS, _privacy_words as _public_words
 
 PIPELINE = 'review-v4'
@@ -1844,15 +1845,18 @@ class RefereeRunner(PaperReviewRunner):
             value = json_loads(answer)
         except (ValueError, TypeError):
             value = None
-        if isinstance(value, dict) and not degenerate(answer):
-            return value, desk.used
-        match = re.search(r'\{.*\}', answer or '', re.S)
-        if match:
+        if not isinstance(value, dict):
+            match = re.search(r'\{.*\}', answer or '', re.S)
+            if not match:
+                return None, desk.used
+            answer = match[0]
             try:
-                value = json_loads(match.group(0))
-                return (value if isinstance(value, dict) else None), desk.used
+                value = json_loads(answer)
             except (ValueError, TypeError):
                 return None, desk.used
+        evidence = (m['content'] for m in agent.history if m['role'] == 'tool' and isinstance(m.get('content'), str))
+        if isinstance(value, dict) and not generated_cycle(answer, '\n'.join([prompt, *evidence])):
+            return value, desk.used
         return None, desk.used
 
     @staticmethod

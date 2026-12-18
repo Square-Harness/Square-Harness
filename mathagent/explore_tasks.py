@@ -13,14 +13,16 @@ from contextlib import nullcontext
 from contextvars import ContextVar, copy_context
 from functools import partial
 from http.client import HTTPConnection, HTTPSConnection
+from itertools import groupby
 from urllib.request import HTTPHandler, HTTPSHandler, OpenerDirector
 
+from .literature import LiteratureTools, UNLIMITED_SOURCE
 from .tools import schema
 
 
 RETRIEVAL = frozenset(('search_papers', 'search_web', 'find_quotes', 'lookup_identifier',
                        'open_paper', 'open_url', 'read_paper', 'search_paper', 'read_page',
-                       'search_page', 'read_references'))
+                       'search_page', 'read_references', 'read_work', 'trace_citations'))
 ELIGIBLE = RETRIEVAL | {'execute_python', 'check_reference'}
 # Set only inside the worker which was explicitly asked to run this check.
 active_check = ContextVar('explore_background_check', default=None)
@@ -163,7 +165,14 @@ class ExploreTasks:
         self.futures = {}
         self.cancellations = {}
         self.lock = threading.RLock()
-        self.library_lock = threading.RLock()
+        # Size a page, choose its continuation and charge it against one balance.
+        # The two roles can retrieve independently when neither has a finite source allowance.
+        library = getattr(workspace, 'literature', None)
+        exchange = getattr(workspace, 'review_exchange', None)
+        self.ordered_sources = (isinstance(library, LiteratureTools)
+                                and (library._budget_parent is not None or library.max_requests != UNLIMITED_SOURCE
+                                     or library.max_chars != UNLIMITED_SOURCE))
+        self.library_lock = exchange.library_lock if self.ordered_sources and exchange is not None else threading.RLock()
 
     def __enter__(self):
         library = getattr(self.workspace, 'literature', None)
@@ -219,11 +228,84 @@ class ExploreTasks:
         # PDF extraction and text search can change a shared LiteratureTools deadline.
         if getattr(self.workspace, 'immutable_excerpts', False) and name in ('read_file', 'search_text'):
             return nullcontext()
-        uses_library = (name in RETRIEVAL or name == 'search_text' and
+        uses_library = (name in RETRIEVAL or (self.ordered_sources and name == 'check_reference') or
+                        name == 'search_text' and
                         ('.pdf' in getattr(self.workspace, 'readable', ()) or
                          any(str(p).lower().endswith('.pdf') for p in getattr(self.workspace, 'pinned', ()))) or
                         name == 'read_file' and str(arguments.get('path', '')).lower().endswith('.pdf'))
         return self.library_lock if uses_library else nullcontext()
+
+    def batch(self, calls, tools, publish):
+        """Yield one result per call, or None for a barrier the agent must run itself."""
+        shelf = getattr(self.workspace, 'discovery', None)
+        role = getattr(self.workspace, 'review_role', None)
+        library = getattr(self.workspace, 'literature', None)
+        if (not isinstance(library, LiteratureTools) or not library.online or self.ordered_sources
+                or library.assigned_sources is not None or library.allowed_local_sources is not None
+                or getattr(library, 'outbound_guard', None) is not None
+                or (shelf is not None and role not in ('author', 'researcher'))):
+            yield from (None for _ in calls)
+            return
+        # These operations use the existing transport gates, atomic cache and locked
+        # counters. They never open a new document or change a shared PDF deadline.
+        allowed = {t['function']['name'] for t in tools} & {
+            'lookup_identifier', 'search_papers', 'search_web', 'read_paper', 'search_paper'}
+
+        def independent(call):
+            fn = call.get('function', {})
+            name = fn.get('name')
+            if name not in allowed:
+                return None
+            args = fn.get('arguments', {})
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except ValueError:
+                    return None
+            if not isinstance(args, dict):
+                return None
+            args = dict(args)
+            if args.pop('background', False) is not False or args.pop('required_for_report', True) is not True:
+                return None
+            return name, args
+
+        def run(indices):
+            with shelf.retrieving(role) if shelf is not None else nullcontext():
+                if self.cancel.is_set():
+                    raise KeyboardInterrupt
+                if len(indices) > 1 and any(t['function']['name'] == 'lookup_identifier' for t in self.workspace.schemas()):
+                    library.prefetch_arxiv(lookups.values())
+                results = {}
+                for i in indices:
+                    if self.cancel.is_set():
+                        raise KeyboardInterrupt
+                    name, args = items[i]
+                    result = self.workspace.execute(name, args)
+                    results[i] = publish(name, args, result) if shelf is not None else result
+                return results
+
+        def submit(indices):
+            return self.pool.submit(copy_context().run, run, indices)
+
+        for safe, group in groupby(map(independent, calls), key=bool):
+            items = list(group)
+            if not safe or len(items) == 1 or any(not f.done() for f in self.futures.values()):
+                yield from (None for _ in items)
+                continue
+            keys = {self._check_id(*item) for item in items}
+            if len(keys) != len(items) or not keys.isdisjoint(self.records):
+                # Respect repeated calls and reuse any prior background receipt.
+                yield from (None for _ in items)
+                continue
+            # Publish at completion, retain native tool reply order. An exception
+            # unwinds through __exit__, cancelling and joining this same turn pool.
+            lookups = {i: key for i, (name, args) in enumerate(items)
+                       if name == 'lookup_identifier' and args.keys() == {'identifier'}
+                       and (key := library.arxiv_lookup_key(args['identifier']))}
+            grouped = submit(tuple(lookups)) if lookups else None
+            futures = [grouped if i in lookups else submit((i,)) for i in range(len(items))]
+            for i, future in enumerate(futures):
+                yield future.result()[i]
 
     def execute(self, name, raw):
         try:
@@ -283,10 +365,21 @@ class ExploreTasks:
         try:
             if cancel.is_set():
                 raise KeyboardInterrupt
-            with self._access(name, args):
-                if cancel.is_set():
-                    raise KeyboardInterrupt
-                result = self.workspace.execute(name, args)
+            shelf = getattr(self.workspace, 'discovery', None) if name in RETRIEVAL else None
+            role = getattr(self.workspace, 'review_role', None)
+            with shelf.retrieving(role) if shelf is not None else nullcontext():
+                with self._access(name, args):
+                    if cancel.is_set():
+                        raise KeyboardInterrupt
+                    result = self.workspace.execute(name, args)
+                if shelf is not None:
+                    # Do not let finalization race a completed background read. A cancelled
+                    # optional job has already been resolved without evidence by deliver().
+                    with self.lock:
+                        row = self.records[ident]
+                        if 'result' not in row:
+                            row['result'] = shelf.observe(role, name, args, result)
+                    return
         except KeyboardInterrupt:
             result = 'Check interrupted; no completed evidence was returned.'
         except Exception as exc:

@@ -37,6 +37,12 @@
 }
 .shared-message.shared-user .prose > :last-child { margin-bottom: 0; }
 .shared-message.shared-user .prose > :first-child { margin-top: 0; }
+.shared-quote { margin-bottom: 12px; }
+.shared-quote blockquote {
+  margin: 0 0 6px; padding: 8px 12px; border-left: 2px solid var(--line-strong);
+  background: var(--sheet); color: var(--text-2);
+}
+.shared-quote pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 14px/20px var(--font-mono); }
 .shared-message + .shared-review { border-top: 1px solid var(--line); }
 .shared-message > header { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 10px; }
 .shared-message time { color: var(--text-3); font-size: 12px; }

@@ -21,6 +21,7 @@ import difflib
 import errno
 import gzip
 import hashlib
+import io
 import json
 import os
 import re
@@ -32,7 +33,7 @@ import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import texcheck
+from . import texcheck, texfiles
 from .ledger import _ID, _atomic_write, _directory, _read, _regular
 from .tools import (FALLBACK, SKIP, TEXT, _WRITE_LOCK, _declared_encoding, decode_text, is_source_archive, schema,
                     source_suffix, unicode_source)
@@ -171,7 +172,7 @@ class Draft:
         self.changed = False
         self.codec = codec  # the codec the file is saved in, or a function of the working copy's text giving it
         self.check = check  # the working copy's text -> (ok, message), or None for a format without a check
-        self.check_note = check_note
+        self.check_note, self.preview = check_note, None
         # (the working copy's text, a line) -> (what the images are, [(name, PNG bytes)]), or None when the worker
         # cannot be shown a page: another format than LaTeX, no poppler, a model that does not read images.
         self.look, self.max_looks = (look if looks > 0 else None), looks
@@ -374,7 +375,14 @@ class Draft:
             raise ValueError('The checks of this run are used up; finish with what you have.')
         self.checks += 1
         ok, message = self.check(self.text)
-        return message if ok is None else 'The check passes.' + self._slides_now() if ok else 'The check fails:\n' + message
+        if ok is None:
+            return message
+        if not ok:
+            return 'The check fails:\n' + message
+        if self.preview and self.changed and (shown := self.preview(self.text)):
+            self._show(*shown)
+            message = (message or 'The check passes.') + ' See the changed slides in the next message.'
+        return (message or 'The check passes.') + self._slides_now()
 
     def look_document(self, line):
         if type(line) is not int or not 1 <= line <= self.text.count('\n') + 1:
@@ -383,13 +391,22 @@ class Draft:
             raise ValueError('The looks of this run are used up; finish with what you have.')
         self.looks += 1
         said, pictures = self.look(self.text, line)
+        if pictures:
+            self._show(said, pictures)
+            said += f' The next message shows {"it" if len(pictures) == 1 else "them"}.'
+        return said + self._slides_now()
+
+    def _show(self, said, pictures):
         # The agent hands the images to the model after this round's tool results.
-        self.shown = (said + ' Look closely where a label meets a line, a curve or another label, and where a part '
-                      'meets the edge of the page or of its neighbour: that is where a layout fails.', pictures)
-        return said + f' The next message shows {"it" if len(pictures) == 1 else "them"}.' + self._slides_now()
+        if self.shown:
+            caption, previous = self.shown
+            self.shown = (caption + '\n' + said, previous + pictures)
+        else:
+            self.shown = (said + ' Look closely where a label meets a line, a curve or another label, and where a part '
+                          'meets the edge of the page or of its neighbour: that is where a layout fails.', pictures)
 
     def take_shown(self):
-        """What look_document rendered since the last call, once: (what the images are, [(name, PNG bytes)]) or None."""
+        """What the tools rendered since the last call, once: (what the images are, [(name, PNG bytes)]) or None."""
         shown, self.shown = self.shown, None
         return shown
 
@@ -454,10 +471,18 @@ _HIDDEN = ('\\leavevmode\\setbox0=\\hbox\\bgroup ', '\\egroup\\hbox to\\wd0{\\vr
 
 
 def _synctex_rows(synctex):
-    try:
-        return gzip.decompress(synctex or b'').decode('utf-8', errors='replace').splitlines()
-    except (OSError, EOFError, zlib.error):
-        return []
+    """Read one gzip record at a time. Reject the whole map on a gzip or checksum failure."""
+    with (synctex.reader() if isinstance(synctex, texfiles.PinnedFile) else io.BytesIO(synctex or b'')) as data:
+        with gzip.GzipFile(fileobj=data, mode='rb') as stream:
+            # Split batches, not the whole expansion. Only the boundary record needs a second read.
+            # Records carry numbers and at most one local path. Missing separators in even a full
+            # copy buffer beyond that boundary indicate a malformed map, not a document size limit.
+            while piece := stream.read(shutil.COPY_BUFSIZE):
+                if not piece.endswith(b'\n'):
+                    piece += stream.readline(shutil.COPY_BUFSIZE)
+                    if not piece.endswith(b'\n') and stream.peek(1):
+                        raise ValueError('Malformed SyncTeX record')
+                yield from piece.decode('utf-8', errors='replace').splitlines()
 
 
 def page_of(synctex, line):
@@ -465,19 +490,20 @@ def page_of(synctex, line):
     page with output from that line, or from the first line after it that produced any. Beamer records a whole frame
     at its \\end{frame}; of a frame shown in steps, the last page is the one with every step. None when no line from
     there on produced output."""
-    rows = _synctex_rows(synctex)
-    main = next((row.split(':', 2)[1] for row in rows if row.startswith('Input:') and row.endswith('/document.tex')), None)
-    if main is None:
+    record, best, page, found = None, None, 0, None
+    try:
+        for row in _synctex_rows(synctex):
+            if record is None and row.startswith('Input:') and row.endswith('/document.tex'):
+                tag = row.split(':', 2)[1]
+                record = re.compile(r'[\[(vhxkg$]' + re.escape(tag) + r',(\d+)[,:]')
+            elif row[:1] == '{' and row[1:].isdigit():
+                page = int(row[1:])
+            elif page and record:
+                match = record.match(row)
+                if match and line <= int(match.group(1)) and (best is None or int(match.group(1)) <= best):
+                    best, found = int(match.group(1)), page
+    except (OSError, EOFError, zlib.error, ValueError):
         return None
-    record = re.compile(r'[\[(vhxkg$]' + main + r',(\d+)[,:]')
-    best, page, found = None, 0, None
-    for row in rows:
-        if row[:1] == '{' and row[1:].isdigit():
-            page = int(row[1:])
-        elif page:
-            match = record.match(row)
-            if match and line <= int(match.group(1)) and (best is None or int(match.group(1)) <= best):
-                best, found = int(match.group(1)), page
     return found
 
 
@@ -591,17 +617,20 @@ def shipped(synctex):
     shipped the page, from the SyncTeX data; `file` is None for the main source, the name of an \\input file
     otherwise. Beamer ships the pages of a frame at the frame's end."""
     files, pages, page = {}, [], None
-    for row in _synctex_rows(synctex):
-        if row.startswith('Input:'):
-            tag, _, path = row[6:].partition(':')
-            files[tag] = None if path.endswith('/document.tex') else path.rsplit('/', 1)[-1]
-        elif row[:1] == '{' and row[1:].isdigit():
-            page = int(row[1:])
-        elif page is not None and row[:1] == '[':
-            box = re.match(r'\[(\d+),(\d+)[,:]', row)
-            if box:
-                pages.append((page, files.get(box.group(1), '?'), int(box.group(2))))
-            page = None
+    try:
+        for row in _synctex_rows(synctex):
+            if row.startswith('Input:'):
+                tag, _, path = row[6:].partition(':')
+                files[tag] = None if path.endswith('/document.tex') else path.rsplit('/', 1)[-1]
+            elif row[:1] == '{' and row[1:].isdigit():
+                page = int(row[1:])
+            elif page is not None and row[:1] == '[':
+                box = re.match(r'\[(\d+),(\d+)[,:]', row)
+                if box:
+                    pages.append((page, files.get(box.group(1), '?'), int(box.group(2))))
+                page = None
+    except (OSError, EOFError, zlib.error, ValueError):
+        return []
     return pages
 
 
@@ -700,6 +729,59 @@ def slide_note(rows):
             'its title and its pages.')
 
 
+def _slide_layout(text, log):
+    """Keep location, magnitude and multiplicity. Two frames can trigger the same warning."""
+    from .writeup import beamer_shrink_warnings
+    rows = frames(text) or []
+    issues = []
+
+    def add(kind, amount, line):
+        frame = next((i for i, (a, b, _) in enumerate(rows, 1) if line and a <= line <= b), None)
+        issues.append((frame, kind, amount, line))
+
+    for width, line in texcheck.wide_lines(log):
+        add('wide', width, line)
+    for height, line in texcheck.tall_frames(log):
+        add('tall', height, line)
+    for warning in beamer_shrink_warnings(log):
+        add('shrink', warning['percent'], warning['line'])
+    return [title for _, _, title in rows], issues
+
+
+def _worse_layout(original, current):
+    """Compare within each frame so fixing one overflow cannot pay for breaking another. Match frames by
+    title sequence across insertions and deletions, by position within a renamed block of equal length."""
+    old, before = original
+    new, after = current
+    if not before or not after:
+        return after
+    match = {None: None}
+    for _, i, j, a, b in difflib.SequenceMatcher(None, old, new).get_opcodes():
+        if j - i == b - a:
+            match.update(zip(range(a + 1, b + 1), range(i + 1, j + 1)))
+    allowances = {}
+    for frame, kind, amount, line in before:
+        allowances.setdefault((frame, kind), []).append(amount)
+    for amounts in allowances.values():
+        amounts.sort()
+    worse = []
+    for issue in sorted(after, key=lambda row: row[2], reverse=True):
+        frame, kind, amount, line = issue
+        previous = allowances.get((match.get(frame, -1), kind))
+        if not previous or amount > previous.pop():
+            worse.append(issue)
+    return worse
+
+
+def _layout_message(issues):
+    lines = []
+    for frame, kind, amount, line in issues:
+        where = (f'frame {frame}, ' if frame else '') + (f'line {line}' if line else 'location unknown')
+        what = f'text shrunk by {amount:g}%, exceeding the requested fit' if kind == 'shrink' else f'{amount:g}pt too {kind}'
+        lines.append(f'{where}: {what}')
+    return '\n'.join(lines)
+
+
 def _compile_errors(result):
     lines = []
     for error in result['errors'][:6]:
@@ -719,10 +801,14 @@ class Checker:
     beside it, Python is compiled without execution and JSON is parsed. Its last successful TeX compile keeps the PDF and
     the citations and references that PDF leaves undefined."""
 
-    def __init__(self, path, fmt, encoding=None, cancel=None):
+    def __init__(self, path, fmt, encoding=None, cancel=None, image_refs=()):
+        from . import images
         self.path, self.fmt, self.encoding, self.cancel = Path(path), fmt, encoding, cancel
         self.pdf, self.synctex_result, self.unresolved = None, None, []
         self._assets, self._built = None, None
+        self._original_layout, self._views = None, {}
+        self.slots = images.MAX_IMAGES - len(image_refs)
+        self._room = images.MAX_TOTAL_BYTES - sum(ref['bytes'] for ref in image_refs)
 
     def applies(self, text):
         return self.fmt in PARSED_FORMATS or (self.fmt == 'tex' and '\\documentclass' in text)
@@ -794,6 +880,76 @@ class Checker:
         self.pdf = None
         return False, _compile_errors(result)
 
+    def check_slides(self, text, *, original=False):
+        """A successful compile can introduce a layout defect. Only those introduced by this revision fail it."""
+        ok, message = self(text)
+        if not ok or not texcheck.is_beamer(text):
+            return ok, message
+        layout = _slide_layout(text, self._built[1]['log'])
+        if original:
+            self._original_layout = layout
+        elif self._original_layout is not None and (worse := _worse_layout(self._original_layout, layout)):
+            return False, ('The PDF compiles with new or worse slide layout warnings. Reflow the affected frames '
+                           'without dropping content or forcing a smaller scale.\n' + _layout_message(worse))
+        return True, ('Slide layout warnings from LaTeX:\n' + _layout_message(layout[1]) if layout[1] else '')
+
+    def _reserve_image(self, image):
+        from . import images
+        if not image or self.slots <= 0 or len(image) > min(self._room, images.MAX_IMAGE_BYTES):
+            return False
+        self.slots -= 1
+        self._room -= len(image)
+        return True
+
+    def preview(self, before, text):
+        """Show the working copy's changed frames on a passing check. Count real images, including crops,
+        against the same attachment budget as the user's images and any explicit looks."""
+        from . import pdf_figures
+        if not self.pdf or not self.slots or before == text:
+            return None
+        def parts(source):
+            lines = source.split('\n')
+            body, outside, start = [], [], 0
+            for first, last, _ in frames(source) or ():
+                outside.extend(lines[start:first - 1])
+                body.append(lines[first - 1:last])
+                start = last
+            return body, outside + lines[start:]
+        old, preamble = parts(before)
+        new, current = parts(text)
+        rows = self.slides(text) or []
+        # A preamble or section change may alter every page. For local edits, compare by position
+        # so replacing a frame with a duplicate of another one still requests a preview.
+        if current == preamble and len(old) == len(new):
+            rows = [r for r in rows if r['frame'] and old[r['frame']-1] != new[r['frame']-1]]
+        shown, pictures = [], []
+        for page in sorted({p for row in rows for p in row['pages'] or ()}):
+            if not self.slots or self._room <= 0:
+                break
+            image = pdf_figures.page_image(self.pdf, page)
+            if not image or sha256(image) in self._views.get(page, ()):
+                continue
+            if self._reserve_image(image):
+                self._views.setdefault(page, set()).add(sha256(image))
+                shown.append(page)
+                pictures.append((f'slide-page-{page}.png', image))
+        if pictures:
+            return (f'Compiled pages {_span(shown)} of the changed frames. Check the layout against the request. '
+                    'Keep the changes as they are if they work.', pictures)
+
+    def slide_views(self):
+        """Only report pages shown in the same position, with identical pixels, in the final PDF."""
+        from . import pdf_figures
+        pages = self._built[1].get('page_count')
+        shown = []
+        for page, digests in sorted(self._views.items()):
+            if not pages or page <= pages:
+                image = pdf_figures.page_image(self.pdf, page)
+                if image and sha256(image) in digests:
+                    shown.append(page)
+        return (f'Rendered pages of the revised PDF shown to the worker: {_span(shown)}'
+                + (f' ({len(shown)} of {pages}).' if pages else '.'))
+
     def slides(self, text):
         """The frames of this version of a Beamer source (slides), with their pages when its last compile here is of
         this very text; None for any other file."""
@@ -837,17 +993,22 @@ class Checker:
         pages = result.get('page_count')
         said = f'Page {page}{f" of {pages}" if pages else ""} of your working copy as compiled, which holds line {line}.'
         picture = picture_at(text, line)
-        if picture:
+        if not picture and sha256(image) in self._views.get(page, ()):
+            return said + ' This exact page has already been shown.', []
+        if not self._reserve_image(image):
+            raise ValueError('No room for another rendered page in the current image allowance.')
+        if picture and self.slots:
             first, last, hidden = picture
             other = compile_latex(unicode_source(hidden, self.encoding), assets=self._assets, timeout=COMPILE_SECONDS,
                                   cancel=self.cancel)
             box = (pdf_figures.changed_box(result['pdf'], other['pdf'], page)
                    if other['ok'] and other.get('page_count') == pages else None)
             close = pdf_figures.page_image(result['pdf'], page, box=(box[0] - 6, box[1] - 6, box[2] + 6, box[3] + 6)) if box else None
-            if close and len(close) <= images.MAX_IMAGE_BYTES:
+            if self._reserve_image(close):
                 pictures.append((f'{stem}-lines-{first}-{last}.png', close))
                 said += (f' A second image shows the picture of line{f"s {first}-{last}" if last > first else f" {first}"}'
                          ' alone, enlarged.')
+        self._views.setdefault(page, set()).add(sha256(image))
         return said, pictures
 
 
@@ -889,8 +1050,31 @@ def instructions(name, lines, check_note='', look=False, slides=''):
             'example when there is one, before concluding. If you still cannot find its cause, say what you examined '
             'and that you did not find it. Never answer that the file already works.'
             ' When you have finished, briefly say what you changed. Only if you left a requested content change '
-            'out, add a final line "UNFINISHED: " followed by that change and its reason. The controller reports '
-            'validation and compilation separately.')
+            'out, add a final line "UNFINISHED: " followed by that change and its reason. A requested change that the '
+            'file no longer calls for (the passage it names is no longer there, or already says what was asked) is not '
+            'left out: for each, add instead a final line "NOT NEEDED: " followed by that change and why. The '
+            'controller reports validation and compilation separately.')
+
+
+def not_needed(reply):
+    """The requested changes a Revise worker found the file no longer calls for: its "NOT NEEDED:" lines (instructions).
+    The account of a revision is written from its diff, where a change not made cannot appear; these are listed beside
+    it, so that a user who asked for several changes (ticked corrections of a typo check, after the file changed) learns
+    which were not made and why."""
+    # Only the trailing status lines count. The account may itself quote a file or a code block.
+    items = []
+    for line in reversed(str(reply or '').rstrip().splitlines()):
+        if not line.lstrip().startswith('NOT NEEDED:'):
+            break
+        item = readable_summary(line.partition(':')[2])
+        if item:
+            items.append(item)
+    return items[::-1]
+
+
+def not_needed_text(items):
+    """The not-needed changes as a paragraph of the account; '' when there are none."""
+    return ('Not changed, because the file no longer calls for it:\n' + '\n'.join('- ' + item for item in items)) if items else ''
 
 
 def fix_prompt(message):
@@ -899,12 +1083,15 @@ def fix_prompt(message):
             'Reply in one sentence when it is fixed.')
 
 
-def summary_prompt(name, request, diff, slide=''):
+def summary_prompt(name, request, diff, slide='', user_message=''):
     """The model call that explains a revision to the user: what the document now says, not its source lines (the
     changes view shows those). `slide` (slide_note) names the frames changed in a presentation whose frame numbers
-    and pages differ."""
+    and pages differ. `user_message`: what the user wrote, which tells the language of the reply (the request is the
+    routing's, and without the user's own words a reply came out in another language)."""
+    language = (' in the language of the user’s message ("' + ' '.join(user_message.split())[:300] + '")'
+                if user_message.strip() else ', in the user’s language')
     return ('The file ' + name + " was changed at the user's request:\n" + request.strip() + slide +
-            '\n\nDescribe the substantive edits visible in the diff, in the user’s language. Name the passages and '
+            '\n\nDescribe the substantive edits visible in the diff' + language + '. Name the passages and '
             'what changed in each. Be brief: no title or heading (the interface already names the file and counts '
             'the lines), and nothing about how you worked or what you did not check. The controller reports any '
             'unfinished work, checks and compilation separately.\n\nSAVED DIFF (- before, + after):\n' + diff)

@@ -10,7 +10,8 @@ conversation's controls (Pause all, Resume all, Stop all) read it. Only ``transi
 
 A step's delegated run keeps its worker's child in ``checkpoint`` while it is open (the chain keeps a stub, 2.4 of
 the stage-2 specification) and what it needs from its chain in ``frozen``. The checkpoint leaves the record when the
-chain records the run; ``frozen`` leaves it when the run has ended, except ``ENDED_FROZEN``. ``summary`` never shows
+chain records the run. A stop wakes no chain and leaves only the fields of the worker lane in ``agent_view``
+until the chain is archived. ``frozen`` leaves it when the run has ended, except ``ENDED_FROZEN``. ``summary`` never shows
 them. An investigation's workers keep their child in its state.
 """
 import collections
@@ -51,8 +52,9 @@ EVENTS = ('create', 'admit', 'pause', 'stop', 'interrupted', 'finish', 'fail', '
 # Fields a record may hold. A record never carries context, notes or tool results (see the module docstring).
 FIELDS = ('id', 'kind', 'skill', 'request', 'effort', 'files', 'model', 'origin', 'for', 'state', 'reason', 'error',
           'stop_requested', 'boot', 'job', 'value', 'result', 'created_at', 'started_at', 'running_since', 'ended_at',
-          'updated_at', 'seconds', 'target', 'checkpoint', 'frozen', 'usage',
-          'after', 'action', 'brief', 'exact', 'offer', 'version', 'plan_id', 'requires', 'proof_override', 'wait_only')
+          'updated_at', 'seconds', 'target', 'checkpoint', 'frozen', 'usage', 'agent_view',
+          'after', 'action', 'brief', 'exact', 'offer', 'version', 'plan_id', 'requires', 'proof_override', 'wait_only',
+          'manuscript_run')
 
 MESSAGES = {'final': 'This job has already ended.', 'not_paused': 'This job is not paused.',
             'not_running': 'This job is already paused.', 'already_pausing': 'This job is already pausing.',
@@ -648,11 +650,11 @@ class RunHandle:
 
 # The keys of a chain's child kept in the chain while its run is open (2.4); the rest lives in the record's checkpoint.
 STUB_KEYS = ('id', 'native_id', 'status', 'action', 'job_id', 'batch_id', 'turn_id', 'card_index', 'run', 'call_id',
-             'files_left_out', 'source_key', 'result', 'companion')
+             'files_left_out', 'source_key', 'result', 'companion', 'manuscript')
 # The chain state keys a run's worker reads from its parent (4.2).
 PARENT_KEYS = ('id', 'query', 'images', 'files', 'required_mode', 'required_effort', 'resumed_checkpoint', 'high_effort',
-               'workspace_paths', 'proof_routing', 'index_view', 'as_of', 'previous_markdown', 'compile_job',
-               'conversion_style_mode', 'previous_experiments', 'project_snapshot')
+               'workspace_paths', 'proof_routing', 'writeup_targets', 'index_view', 'as_of', 'previous_markdown', 'compile_job',
+               'conversion_style_mode', 'previous_experiments', 'project_snapshot', 'retrieve_papers')
 
 
 def talk_design(action):
@@ -1237,6 +1239,8 @@ class RunExecutor:
                 error = value.get('error') if isinstance(value, dict) else None
                 result = {'status': value.get('status'), 'outcome': str((card or {}).get('outcome') or '')[:1000],
                           'answer_id': (card or {}).get('answer_id')}
+                if value.get('document_sha256'):
+                    result['document_sha256'] = value['document_sha256']
                 if isinstance(error, dict) and error.get('retryable') is True:
                     event, kwargs = 'pause_by_itself', {'error': error}
                 elif value.get('status') in FAILED or error:
@@ -1456,7 +1460,9 @@ class RunExecutor:
             if skill in RESEARCH_MODES and job:
                 return self.hub.resume_research(job, queue=True, on_update=on_update,
                                                 additional_seconds=additions.get('seconds', 0),
-                                                additional_tokens=additions.get('tokens', 0))
+                                                additional_tokens=additions.get('tokens', 0),
+                                                additional_input_tokens=additions.get('input_tokens', 0),
+                                                remove_input_limit=additions.get('remove_input_limit', False))
             return self._restart(chat_id, record)
         except Exception as exc:  # noqa: BLE001 - the run cannot resume: it fails with the reason, the others go on
             message = str(exc) or type(exc).__name__

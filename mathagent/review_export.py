@@ -12,7 +12,7 @@ import re
 import unicodedata
 from html import unescape
 
-from .litreview import PIPELINE, ReviewRunner, _publication_record, _surname
+from .litreview import PIPELINE, ReviewRunner, _arxiv_identity, _publication_record, _surname
 from .writeup import _bibtex_title, latex_text
 
 # Words that never make a citation key's title word.
@@ -145,23 +145,36 @@ def _entry(record, title):
     return entry, fields, year
 
 
-def review_bibtex(state):
+def review_bibtex(state, *, header=True):
     """BibTeX of the works the review text cites, in citation order, with unique `surname2019word` keys."""
     runner = _runner(state)
     rows = [row for row in _references(state) if row.get('cited', True)]
     entries, used = [], set()
+    matched = (state.get('survey') or {}).get('version') == 3
     for row in rows:
         record = runner._by_n(row.get('n'))
         if not isinstance(record, dict):
             continue
         record = _publication_record(dict(record))
+        if record.get('arxiv') and _arxiv_identity(row.get('arxiv')) == record['arxiv']:
+            record['arxiv'] = row['arxiv']
         record['title_variants'] = record.get('titles')
         title = _clean_title(record)
         authors = record.get('authors')
-        if not title or not isinstance(authors, list) or not authors or not all(isinstance(a, str) and a.strip() for a in authors):
+        if not title or not isinstance(authors, list) or not all(isinstance(a, str) and a.strip() for a in authors):
+            continue
+        if not authors and not matched:
             continue
         kind, fields, year = _entry(record, title)
-        surname = unicodedata.normalize('NFKD', _surname(authors[0])).encode('ascii', 'ignore').decode()
+        if authors:
+            surname = unicodedata.normalize('NFKD', _surname(authors[0])).encode('ascii', 'ignore').decode()
+        else:
+            # An opened paper can supply a title and stable link without a byline.
+            # Keep only verified metadata. No invented author or guessed edition.
+            kind, surname = 'misc', 'ref'
+            fields = [(k, v) for k, v in fields if k in ('title', 'year', 'doi', 'eprint', 'archivePrefix', 'url')]
+            if not any(k in ('doi', 'eprint', 'url') for k, _ in fields):
+                continue
         base = (re.sub(r'[^A-Za-z]', '', surname).lower() or 'anon') + (year or 'nd') + _key_word(title)
         key, suffix = base, 0
         while key in used:
@@ -181,6 +194,11 @@ def review_bibtex(state):
                 rendered = latex_text(value)
             body.append(f'  {name} = {{{rendered}}},')
         entries.append(f'@{kind}{{{key},\n' + '\n'.join(body) + '\n}')
+    if not header:
+        return '\n\n'.join(entries) + ('\n' if entries else '')
+    if matched:
+        return ('% Sources matched to the review. Some records may lack author metadata.\n'
+                + ('\n' + '\n\n'.join(entries) + '\n' if entries else '% No exportable source was matched.\n'))
     scope = state.get('scope') if isinstance(state.get('scope'), dict) else {}
     heading = re.match(r'#\s+(.+)', str(state.get('draft') or ''))
     # BibTeX reads an @ anywhere outside an entry as the start of one.

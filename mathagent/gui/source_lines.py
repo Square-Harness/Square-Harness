@@ -22,7 +22,9 @@ def _tex_lines(tex):
     structure = manuscript.build(tex, "paper.tex")
     numbers = {unit["label"]: unit["number"] for unit in structure["units"]
                if unit["label"] and unit["number"]}
-    headings = {unit["statement"][0]: unit["name"] for unit in structure["units"]
+    # Reconstruct likely printed tokens only for alignment. Review names
+    # may instead contain a source label or line for unverified counters.
+    headings = {unit["statement"][0]: f'{unit["type"].capitalize()} {unit["number"]}' for unit in structure["units"]
                 if unit["statement"] and unit["number"]}
     for number, line in enumerate(manuscript._active_tex(tex.splitlines()), 1):
         line = manuscript.TEX_LABEL.sub(" ", line)

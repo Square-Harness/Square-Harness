@@ -23,7 +23,7 @@ from .jsonutil import loads
 from .reporting import usage_footer
 from .ledger import _atomic_write, _bytes
 from .literature import LiteratureError, UNLIMITED_SOURCE, bibliography_entry, bibliography_keys, cited_keys, cites_place, has_place, place_number, question_urls
-from .model_limits import is_ds4, substantive_output, workflow_budget
+from .model_limits import is_ds4, substantive_output, UNLIMITED_SECONDS
 from .research import ResearchRunner, remaining_limit, _working_reference_prompt
 from .reference_search import StandardReferenceSearch
 from .writeup import entry_identifiers
@@ -375,15 +375,11 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
         self._explore_request = str(explore_request or '') if lookup == 'precise' else ''
         if effort not in EFFORTS:
             raise ValueError('Choose low, medium or high effort')
-        level = EFFORTS[effort]
-        profile = workflow_budget(effort) if is_ds4(self.agent) else None
-        if profile:
-            level = {**level, 'seconds': profile['seconds']}
         self._asker = asker
         self._lookup = lookup
         self._guesses = [g for g in (_clean_candidate(g, 'caller') for g in guesses or []) if g]
         budgets = dict(max_rounds=UNLIMITED_SOURCE,
-                       max_tokens=profile['tokens'] if profile else None, max_input_tokens=None, max_seconds=level['seconds'],
+                       max_tokens=None, max_input_tokens=None, max_seconds=UNLIMITED_SECONDS,
                        max_requests=getattr(self.literature, 'max_requests', UNLIMITED_SOURCE),
                        max_chars=getattr(self.literature, 'max_chars', UNLIMITED_SOURCE))
         # A delegated allocation may narrow its parent's source or inference allowance.
@@ -1822,7 +1818,7 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
 
 
 def nested_checker(agent, emit=lambda kind, value: None, effort='high', *, share_source_budget=False,
-                   share_job_budget=False, max_seconds=None, request='', explore_request=None):
+                   max_seconds=None, request='', explore_request=None):
     """check_reference for an answering agent: a separate verifier with its own budget and context.
 
     The verifier has its own context and cannot start nested verifiers. A parent can share
@@ -1839,6 +1835,8 @@ def nested_checker(agent, emit=lambda kind, value: None, effort='high', *, share
                                      timeout=parent.timeout if parent else 15)
         background = active_check.get()
         client = agent.client
+        shared = parent is not None and (share_source_budget or parent.max_requests < UNLIMITED_SOURCE
+                                         or parent.max_chars < UNLIMITED_SOURCE)
         if parent is not None:
             literature.cancelled = parent.cancelled
             literature.result_chars = parent.result_chars
@@ -1846,7 +1844,7 @@ def nested_checker(agent, emit=lambda kind, value: None, effort='high', *, share
             literature.allowed_local_sources = getattr(parent, 'allowed_local_sources', None)
             if parent.assigned_sources is not None:
                 literature.assigned_sources = set(parent.assigned_sources)
-            if share_source_budget:
+            if shared:
                 literature.share_budget_with(parent)
         if background:
             from .referee import MeteredClient
@@ -1874,16 +1872,16 @@ def nested_checker(agent, emit=lambda kind, value: None, effort='high', *, share
             if not background and kind in ('notice', 'tool'):
                 emit('tool', ('↳ ' if kind == 'tool' else '↳ check: ') + str(value))
         runner = CheckRunner(inner, emit=relay)
-        # Older callers reserve part of the answering agent's allowance for its own final response.
+        # The nested client also charges the parent. Respect its remaining balance without a second quota.
         limits, tokens = {}, getattr(agent.client, 'remaining_tokens', None)
         seconds = getattr(agent.client, 'remaining_seconds', None)
         if isinstance(tokens, (int, float)) and tokens != float('inf'):
-            limits['max_tokens'] = int(tokens) if share_job_budget else max(1024, int(tokens // 4))
+            limits['max_tokens'] = int(tokens)
         if isinstance(seconds, (int, float)) and seconds != float('inf'):
-            limits['max_seconds'] = seconds if share_job_budget else max(20.0, seconds / 4)
+            limits['max_seconds'] = seconds
         if max_seconds is not None:
             limits['max_seconds'] = min(limits.get('max_seconds', max_seconds), max_seconds)
-        if share_source_budget and parent is not None:
+        if shared:
             limits.update(max_requests=max(0, parent.max_requests-parent.stats['requests']),
                           max_chars=max(0, parent.max_chars-parent.stats['returned_chars']))
         try:

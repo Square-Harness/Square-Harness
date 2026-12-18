@@ -26,7 +26,7 @@ from .call_policy import (CONTEXT_MARGIN, MIN_PROOF_REVIEW_TOKENS, CallContextEr
 from .deepinfra import DeepInfraGenerationError, rejected_before_inference, retry_generation_call
 from .reporting import output_summary
 from .ledger import MAX_FILE_BYTES, LedgerError, ProofStore
-from .model_limits import is_ds4, HOSTED_DS4, ProviderChanged
+from .model_limits import is_ds4, HOSTED_DS4, ProviderChanged, UNLIMITED_SECONDS
 from .numerics.artifacts import EXPERIMENT_ID
 from .proof_tools import ProofDesk
 from .proof_turns import EXECUTION_POLICY, EXECUTION_SCHEMA, EXECUTION_SUBMIT, ProofTurns, SUBMIT, review_evidence
@@ -398,7 +398,7 @@ class ProofRunner:
             value['model_limits_sha256'] = hashlib.sha256(Path(__file__).with_name('model_limits.py').read_bytes()).hexdigest()
         return value
 
-    def start(self, goal, *, max_rounds=5, max_tokens=None, max_seconds=1800,
+    def start(self, goal, *, max_rounds=5, max_tokens=None, max_seconds=UNLIMITED_SECONDS,
               source_files=(), max_predict=32768, verify_tokens=16384,
               min_solve_tokens=None, verify_temperature=None, repair_tokens=None, reference_context=None,
               initial_min_solve_tokens=None, solver_leads=None, verifier_reference=None, source_passages=(), job_id=None,

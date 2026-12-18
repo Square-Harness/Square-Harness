@@ -13,6 +13,7 @@ A review is a model draft that needs human judgment, never a certificate.
 """
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import contextmanager
+from functools import partial
 import hashlib
 import heapq
 import json
@@ -29,15 +30,17 @@ from . import review_policy as P
 from .agent import AgentError
 from .backends import TokenBudgetError
 from .ledger import _atomic_write, _bytes, _read
-from .research import ResearchBudget, ResearchRunner, _estimate, _working_reference_prompt, _reference_snapshot, remaining_limit, usable_completion, _job_directory, _read_state
+from .research import (ResearchBudget, ResearchRunner, _estimate, _working_reference_prompt, _reference_snapshot,
+                       remaining_limit, usable_completion, _job_directory, _read_state, check_input_change, MAX_ADD_TOKENS)
 from .call_policy import allocate_call, CallContextError, prefer_different_upstream, retry_repeated_prompt, wire_output_cap
 from .proof import count_input
 from .worker_errors import WorkerInputError
 from .jsonutil import loads as json_loads
 from .tools import decode_text
 from .reporting import usage_footer
+from .repetition import generated_cycle
 from .model_limits import is_ds4, output_limit, substantive_output, HOSTED_DS4, ProviderChanged
-from .deepinfra import DeepInfraGenerationError, retry_generation_call
+from .deepinfra import ContextWithdrawn, DeepInfraGenerationError, check_dispatch, dispatch_guard, retry_generation_call
 from .typocheck import CONTEXT as TYPO_CONTEXT, TypoLanes
 
 # 'review' is the referee report on a whole paper (every proof checked, one depth, no effort to choose); 'typos' is
@@ -78,12 +81,7 @@ SECTION_REQUEST = re.compile(r'(?:\b(?:sections?|sect\.|subsections?)\s+|§\s*)(
 KIND_LABEL = {'invalid_inference': 'Invalid inference', 'missing_justification': 'Missing justification',
               'uncertainty': 'Uncertain step'}
 CITE = 'CITE'  # the pseudo-unit that holds the comparison of cited results with the literature
-# A comment about the LaTeX source rather than the mathematics or the language (not a referee remark).
-_SOURCE_REMARK = re.compile(r'\b(?:macros?|LaTeX|source code|source file|compil\w*)\b|\\(?:newcommand|renewcommand|def|label)\b|'
-                            r'\b(?:use|write|replace)\b[^.]{0,40}\\(?:eqref|cref|Cref|autoref|ref)\b', re.I)
 RANK = {'invalid_inference': 2, 'missing_justification': 1, 'uncertainty': 0}
-# A presentation item whose own text concludes that there is nothing to fix (measured on DS4: about a third of
-# the typo list of a whole-paper reading ended "Correct." or "Fine.").
 # Pseudo-units of the paper review: findings that come from reading the whole paper rather than one proof.
 SWEEP_UNITS = {'consistency': 'CONSISTENCY', 'completeness': 'COMPLETENESS'}
 PSEUDO_UNITS = (CITE, 'CONSISTENCY', 'COMPLETENESS')
@@ -113,11 +111,6 @@ def _few(labels, shown=4):
 def _effect_rank(effect):
     """4 for a false statement down to 0 for a misprint; -1 when unknown."""
     return len(P.EFFECTS) - 1 - P.EFFECTS.index(effect) if effect in P.EFFECTS else -1
-
-
-_NOT_A_PROBLEM = re.compile(r'(?i)(?:(?:^|[.;:]\s*)|\b(?:is|are|looks|seems)\s+)(?:this is |the (?:text|sentence|statement|formula) is )?'
-                            r'(?:correct|fine|ok|consistent|accurate)(?: as (?:written|stated))?\.?\s*$'
-                            r'|\bno (?:error|issue|problem|typo)s?\b(?: here| found)?\.?\s*$')
 
 
 def level_for(rounds):
@@ -165,14 +158,6 @@ def loads(text):
     except (ValueError, TypeError):
         return None
     return value if isinstance(value, dict) else None
-
-
-_LOOP = re.compile(r'(.{3,40}?)\1{12,}', re.S)
-
-
-def degenerate(text):
-    """A decoding loop: one short piece repeated a dozen times in a row (e.g. \\tilde{\\tilde{\\tilde{…)."""
-    return bool(_LOOP.search(text))
 
 
 def _fold(text):
@@ -333,11 +318,14 @@ class ReviewBase(ResearchRunner):
         super().__init__(agent, emit)
         concurrency_limit = 64 if getattr(agent.client, 'profile', 'default') in HOSTED_DS4 else 4
         self.concurrency = max(1, min(concurrency_limit, int(concurrency)))
-        self._mutex = threading.RLock()
+        self._mutex = threading.Condition()  # reentrant, also wakes calls awaiting a reservation
+        self._in_flight = 0
         self._lines_cache = {}
+        self._writeup_source = None
         self._phase_limit = None
 
-    def resume(self, job_id, *, additional_seconds=0, additional_tokens=0):
+    def resume(self, job_id, *, additional_seconds=0, additional_tokens=0, additional_input_tokens=0,
+               remove_input_limit=False):
         self.directory = _job_directory(self.agent.workspace.root, job_id, self.FOLDER)
         self.state = _read_state(self.directory, job_id)
         self._restore_literature()
@@ -347,8 +335,9 @@ class ReviewBase(ResearchRunner):
             raise ProviderChanged('Resume with the original --host; saved source data is not implicitly sent elsewhere')
         if self.state['settings'].get('backend', 'ollama') != getattr(self.agent.client, 'backend', 'ollama'):
             raise ProviderChanged('Resume with the original --backend')
-        if isinstance(additional_seconds, bool) or not isinstance(additional_seconds, (int, float)) or not math.isfinite(additional_seconds) or not 0 <= additional_seconds <= 86400:
-            raise ValueError('Additional working time must be between 0 and 86400 seconds')
+        if isinstance(additional_seconds, bool) or not isinstance(additional_seconds, (int, float)) or not math.isfinite(additional_seconds) or not 0 <= additional_seconds <= MAX_ADD_TOKENS:
+            raise ValueError('Additional working time must be a nonnegative, finite JSON-safe number')
+        check_input_change(self.state, additional_input_tokens, remove_input_limit)
         if self.state['status'] in ('partial', 'budget_exhausted'):
             if (self.state.get('review_reference') or {}).get('followup'):
                 phase = 'followup'
@@ -359,7 +348,8 @@ class ReviewBase(ResearchRunner):
                 phase = 'verify'
             self.state.update(status='paused', phase=phase, active_checkpoint_wall=None)
             self._save()
-        return super().resume(job_id, additional_seconds=additional_seconds, additional_tokens=additional_tokens)
+        return super().resume(job_id, additional_seconds=additional_seconds, additional_tokens=additional_tokens,
+                              additional_input_tokens=additional_input_tokens, remove_input_limit=remove_input_limit)
 
     def _check_time(self):
         super()._check_time()
@@ -379,7 +369,8 @@ class ReviewBase(ResearchRunner):
 
     # -- start -----------------------------------------------------------------------
 
-    def start(self, goal, *, kind='referee', source_files=(), target='', coverage=None, reference_context=None, **budgets):
+    def start(self, goal, *, kind='referee', source_files=(), target='', coverage=None, reference_context=None,
+              writeup_source=None, **budgets):
         if kind != 'referee':
             raise ValueError('The review workflows are referee jobs')
         source_files = images.capture(self.agent, source_files)
@@ -389,24 +380,56 @@ class ReviewBase(ResearchRunner):
         self._target = str(target or '').strip()
         self._reference = _reference_snapshot(reference_context)[0] if reference_context is not None else None
         roles = (self._reference or {}).get('file_roles', {})
-        self._support_only = bool(source_files) and all(roles.get(name) == 'supporting' for name in source_files)
+        self._writeup_source = writeup_source
+        self._support_only = bool(source_files) and not writeup_source and all(
+            roles.get(name) == 'supporting' for name in source_files)
         self._conversation_sources = False
-        has_paste = bool(manuscript.checkable(manuscript.build(goal, 'pasted-text.md')))
-        if not source_files and not has_paste and self.VARIANT not in MANUSCRIPT_VARIANTS:
+        if not writeup_source and not source_files and self.VARIANT not in MANUSCRIPT_VARIANTS:
             # "Check Lemma 2 in notes.md": a named workspace file is the source, not the pasted text.
-            source_files = self._inferred_sources(goal)
-        self._pasted = not source_files and self.VARIANT not in MANUSCRIPT_VARIANTS
+            if not manuscript.checkable(manuscript.build(goal, 'pasted-text.md')):
+                source_files = self._inferred_sources(goal)
+        self._pasted = not writeup_source and not source_files and self.VARIANT not in MANUSCRIPT_VARIANTS
         return super().start(goal, kind='referee', source_files=source_files,
                              reference_context=reference_context, **budgets)
 
     def _skill_folder(self, kind):
         return SKILLS[self.VARIANT]
 
+    def _inferred_sources(self, goal):
+        return [] if self._writeup_source else super()._inferred_sources(goal)
+
     def _pin(self, names, prefix):
+        if self._writeup_source:
+            supporting = super()._pin(names, 'S')
+            source = self._writeup_source
+            # The reader indexes snapshots by name, including any supporting workspace files.
+            paths = {Path(s['path']) for s in supporting}
+            while Path(source['path']) in paths:
+                source = dict(source, path='Write-up/' + source['path'])
+            return [source, *supporting]
         if getattr(self, '_pasted', False):
             return []
         # Conversation and linked manuscripts already use M1, M2, ... for their own sources.
-        return super()._pin(names, 'S' if getattr(self, '_support_only', False) else prefix)
+        prefix = 'S' if getattr(self, '_support_only', False) else prefix
+        # Direct review jobs supply their own selection. Chat workers already pin
+        # their attachments. Never widen their scope or retain access after copying.
+        workspace = self.agent.workspace
+        if getattr(self, '_reference', None) is not None or workspace.selected_files_only:
+            return super()._pin(names, prefix)
+        added = set()
+        try:
+            for name in names:
+                path = Path(name)
+                if path.suffix.lower() == '.aux':
+                    if path.is_absolute():
+                        path = path.resolve().relative_to(workspace.root)
+                    source = workspace.path(str(path))
+                    if source not in workspace.pinned and source not in workspace.excluded_files:
+                        added.add(source)
+                        workspace.pin_files([str(path)])
+            return super()._pin(names, prefix)
+        finally:
+            workspace.pinned.difference_update(added)
 
     def _extra_sources(self):
         # A supporting attachment must not displace a proof supplied in the user's message.
@@ -575,16 +598,19 @@ class ReviewBase(ResearchRunner):
         """Checks reason before they answer (as Prove's verifier does) when the output ceiling leaves room."""
         return bool(getattr(self.agent, 'think', False)) and self._cap(cap) >= 4096
 
-    def _judge(self, role, prompt, *, cap, schema, key, direct_cap=3000, reason=True):
+    def _judge(self, role, prompt, *, cap, schema, key, direct_cap=3000, reason=True, reference=True, effort=None,
+               private_notes=None):
         """A call that reasons first when there is room, then once more without thinking if unusable.
 
         reason=False answers at once with the full allowance: for a written explanation the visible
         text already carries the derivation, and hidden reasoning repeated it at several times the cost.
+        reference, effort and private_notes are _ask's.
         """
+        ask = partial(self._ask, role, prompt, schema=schema, reference=reference, private_notes=private_notes)
         direct_cap = self._model_cap('review_direct', direct_cap) if reason else cap
         if reason and self._thinks(cap):
             try:
-                result = self._ask(role, prompt, cap=cap, schema=schema, key=key, think=True)
+                result = ask(cap=cap, key=key, think=True, effort=effort)
             except AgentError as exc:
                 if (isinstance(exc, (ResearchBudget, TokenBudgetError, DeepInfraGenerationError))
                         or getattr(self.agent.client, 'profile', None) in HOSTED_DS4):
@@ -596,11 +622,11 @@ class ReviewBase(ResearchRunner):
                 return result
             if not any('it was asked again without thinking' in w and role in w for w in self.state['warnings']):
                 self._warn(f'A {role} answer was not usable after thinking; it was asked again without thinking.')
-            return self._ask(role, prompt, cap=min(cap, direct_cap), schema=schema, key=key + ':direct')
-        result = self._ask(role, prompt, cap=min(cap, direct_cap), schema=schema, key=key)
+            return ask(cap=min(cap, direct_cap), key=key + ':direct')
+        result = ask(cap=min(cap, direct_cap), key=key)
         if result['value'] is None and result['complete'] and self._affordable(min(cap, direct_cap), 2000):
             self._warn(f'A {role} answer was not usable; it was asked again.')
-            result = self._ask(role, prompt, cap=min(cap, direct_cap), schema=schema, key=key + ':again')
+            result = ask(cap=min(cap, direct_cap), key=key + ':again')
         return result
 
     def _admit_call(self, role, cap, input_tokens):
@@ -609,9 +635,24 @@ class ReviewBase(ResearchRunner):
 
     @retry_repeated_prompt
     @retry_generation_call
-    def _ask(self, role, prompt, *, cap, schema=None, key='', think=False, minimum_output=None, reference=True,
-             repeated_provider=None):
+    def _ask(self, role, prompt, *, private_notes=None, **options):
+        """Resolve private notes afresh for every attempt, including generation and repetition retries."""
+        notes = private_notes() if private_notes else ''
+        if notes:
+            try:
+                with dispatch_guard(lambda: private_notes() == notes):
+                    return self._ask_once(role, prompt, notes=notes, **options)
+            except ContextWithdrawn:
+                # The request was never accepted. Refit without the notes under the same retry window.
+                pass
+        return self._ask_once(role, prompt, **options)
+
+    def _ask_once(self, role, prompt, *, cap, schema=None, key='', think=False, minimum_output=None, reference=True,
+                  repeated_provider=None, effort=None, notes=''):
         """One model call with a fixed prompt; thread-safe, budgeted, streamed to an artifact.
+
+        effort names a reasoning level for a call that reasons, on a client whose models have levels and whose
+        reasoning the user has not switched off; any other client keeps its own setting.
 
         reference=False leaves out the delegation context: a call that does not read the manuscript (the
         novelty comparison) would otherwise be told to referee a manuscript it is not shown."""
@@ -620,18 +661,27 @@ class ReviewBase(ResearchRunner):
             settings = self.state['settings']
             reserve = self._write_reserve() if is_ds4(self.agent) and self.state['phase'] in {
                 'audit', 'read', 'scope', 'check', 'confirm', 'literature'} else 0
+            # Audit jobs have different output limits. Wait for actual reservations to settle under
+            # the same lock that makes them. A lone call can still use the remaining allowance.
+            while self.state['phase'] == 'audit' and self._in_flight and self._cap(cap) > self._tokens_left(reserve):
+                self._mutex.wait(timeout=min(threading.TIMEOUT_MAX, settings['max_seconds'] - self._elapsed()))
+                self._check_time()
             cap = int(min(self._cap(cap), self._tokens_left(reserve)))
             if cap < 128:
-                raise ResearchBudget('Generated-token budget exhausted')
+                raise ResearchBudget('Generated-token budget exhausted', resource='tokens')
             payload = {'model': self.agent.model, 'stream': True, 'think': think,
                        'options': {'num_ctx': self.agent.ctx, 'num_predict': cap, 'temperature': self.agent.temperature}}
             prefer_different_upstream(payload, repeated_provider)
+            if think and effort and getattr(self.agent.client, 'reasoning_effort', None) not in (None, 'none'):
+                payload['reasoning_effort'] = effort
             if self.agent.seed is not None:
                 payload['options']['seed'] = (self.agent.seed + zlib.crc32(key.encode())) % (2 ** 31)
             if schema:
                 payload['format'] = schema
-            payload['messages'] = [{'role': 'system', 'content': self.POLICY + '\n' + self.state['skill']},
-                                   {'role': 'user', 'content': prompt + (self._reference_material() if reference else '')}]
+            system = {'role': 'system', 'content': self.POLICY + '\n' + self.state['skill']}
+            body = prompt + (self._reference_material() if reference else '')
+            check_dispatch()  # A tokenizer may receive the prompt after a wait for the review mutex.
+            payload['messages'] = [system, {'role': 'user', 'content': notes + body}]
             try:
                 payload, allocation = allocate_call(self.agent.client, payload, cap,
                     minimum=minimum_output or min(512, cap), explicit_cap=getattr(self.agent, 'document_output_cap', None))
@@ -641,8 +691,9 @@ class ReviewBase(ResearchRunner):
             estimated, counting_method = allocation['input_tokens'], allocation['method']
             self._admit_call(role, cap, estimated)
             if estimated > self._input_left():
-                raise ResearchBudget('Input-token budget exhausted')
-            request = self._artifact(role + '-request', json.dumps(payload, ensure_ascii=False, indent=2))
+                raise ResearchBudget('Input-token budget exhausted', resource='input_tokens')
+            saved = dict(payload, messages=[system, {'role': 'user', 'content': body}]) if notes else payload
+            request = self._artifact(role + '-request', json.dumps(saved, ensure_ascii=False, indent=2))
             stream_name = self._artifact(role + '-stream', '')
             call = {'role': role, 'status': 'running', 'request': request, 'stream': stream_name,
                     'reserved_tokens': cap, 'reserved_input_tokens': estimated, 'key': key, 'allocation': allocation}
@@ -650,11 +701,13 @@ class ReviewBase(ResearchRunner):
             self.state['tokens_charged'] += cap
             self.state['input_tokens_charged'] += estimated
             self._save()
+            self._in_flight += 1
         text, thinking, done, stats, stream = '', '', False, {}, None
         started = self._elapsed()
         try:
             fd = os.open(self.directory / 'artifacts' / stream_name, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW)
             with os.fdopen(fd, 'w', encoding='utf-8') as output:
+                check_dispatch()
                 stream = self.agent.client.stream(payload)
                 for event in stream:
                     output.write(json.dumps(event, ensure_ascii=False) + '\n')
@@ -664,7 +717,7 @@ class ReviewBase(ResearchRunner):
                     thinking += ''.join(message.get(k) or '' for k in ('thinking', 'reasoning', 'reasoning_content'))
                     if event.get('done'):
                         done = True
-                        stats = {k: event[k] for k in ('eval_count', 'prompt_eval_count', 'done_reason') if k in event}
+                        stats = {k: event[k] for k in ('eval_count', 'prompt_eval_count', 'cached_tokens', 'done_reason') if k in event}
                     self._check_time()
             if not done:
                 raise AgentError('Model stream ended without completion; partial output saved')
@@ -686,11 +739,13 @@ class ReviewBase(ResearchRunner):
             raise
         finally:
             with self._mutex:
+                self._in_flight -= 1
+                self._mutex.notify_all()
                 call['seconds'] = max(0, self._elapsed() - started)
             if stream is not None and hasattr(stream, 'close'):
                 stream.close()
         value = loads(text) if schema and complete else None
-        if value is not None and degenerate(text):
+        if value is not None and generated_cycle(text, payload['messages'][-1]['content']):
             self._warn(f'A {role} answer fell into a repetition loop and was discarded.')
             value = None
         return {'text': text, 'complete': complete, 'value': value, 'output_limit': cap, 'thinking': thinking}
@@ -754,6 +809,7 @@ class ReviewBase(ResearchRunner):
     def _save(self):
         # Jobs run in threads: a snapshot of the state is taken under the same lock as every change.
         with self._mutex:
+            self.state.pop('typo_notes', None)  # Legacy jobs saved private context. Never re-save it on resume.
             super()._save()
 
     def _warn(self, text):
@@ -768,30 +824,33 @@ class ReviewBase(ResearchRunner):
             self._select_conversation_source()
         else:
             self._assemble_archives()
-            if len(self.state['sources']) > 1:
-                self._select_pinned_source()
+            self._select_pinned_source()
         source = self.state['sources'][0]
         if source.get('source_archive') and source.get('line_map') is None:
             self.state['source_incomplete'] = True
             self._warn('Archive members were not assembled into a TeX document (no file with \\documentclass was found); '
                        'this review concerns the selected member and cannot confirm cross-file numbering or omitted dependencies.')
-        preamble, aux = self._packages(source)
+        tex = source['path'].lower().endswith(('.tex', '.ltx', '.latex'))
+        active = '\n'.join(manuscript._active_tex(self._lines(source['id']))) if tex else ''
+        preamble, aux = self._packages(source, active)
         mapping = manuscript.build(source['content'], source['path'], preamble=preamble, aux=aux)
-        if source['path'].lower().endswith(('.tex', '.ltx', '.latex')):
-            inputs = [name for name in re.findall(r'\\(?:input|include|subfile)\s*\{([^}]+)\}', source['content'])
+        if tex:
+            inputs = [name for name in re.findall(r'\\(?:input|include|subfile)\s*\{([^}]+)\}', active)
                       if not self._figure_input(source, name)]
             if inputs and source.get('line_map') is None:
                 mapping['warnings'].append('External TeX inputs were not expanded: ' + ', '.join(dict.fromkeys(inputs)) + '. Their proofs are outside this review.')
                 self.state['source_incomplete'] = True
             bibliography_sources = [s for s in self.state['sources'][1:] if Path(s['path']).suffix.lower() in ('.bib', '.bbl')]
             # biblatex's \addbibresource often stands in the paper's own package (preamble.sty), read just above.
-            names = re.findall(r'\\(?:bibliography|addbibresource)\s*(?:\[[^\]]*\])?\s*\{([^}]+)\}', source['content'] + '\n' + preamble)
+            names = re.findall(r'\\(?:bibliography|addbibresource)\s*(?:\[[^\]]*\])?\s*\{([^}]+)\}',
+                               active + '\n' + '\n'.join(manuscript._active_tex(preamble.splitlines())))
             for name in (n.strip() for group in names for n in group.split(',')):
-                if source.get('source_archive'):
-                    continue  # Bibliography members are already pinned; never resolve an archive path on disk.
+                if source.get('source_archive') or source.get('writeup_job'):
+                    continue  # Saved snapshots have no neighbouring files in the workspace.
                 name = str(Path(source['path']).parent / (name if Path(name).suffix else name + '.bib'))
                 try:
                     path = self.agent.workspace.path(name)
+                    self.agent.workspace._readable(path)
                     if path.is_file() and path.stat().st_size <= 2_000_000:
                         bibliography_sources.append({'path': name, 'content': decode_text(path.read_bytes(), name)[0]})
                 except (ValueError, OSError, UnicodeError):
@@ -807,7 +866,7 @@ class ReviewBase(ResearchRunner):
                         match = re.match(r'@\w+\s*\{\s*([^,\s]+)\s*,', entry)
                         if match:
                             mapping['bibliography'][match.group(1)] = re.sub(r'\s+', ' ', entry).strip()
-            if re.search(r'\\(?:cite\w*|bibliography|addbibresource)\b', source['content']) and not mapping['bibliography']:
+            if re.search(r'\\(?:cite\w*|bibliography|addbibresource)\b', active) and not mapping['bibliography']:
                 mapping['warnings'].append('No bibliography entries were loaded; external BibTeX/biblatex references cannot be checked.')
         mapping.pop('labels', None)
         self.state['map'] = mapping
@@ -829,14 +888,30 @@ class ReviewBase(ResearchRunner):
             if any(s.get('line_map') is not None for s in group):
                 continue  # assembled before this job was paused
             members = {s['path'].rpartition('::')[2]: s['content'] for s in group}
-            main, _ = main_document(members)
+            main, others = main_document(members)
             if main is None:
                 continue
+            # Select before inlining: a second root can have its own relative inputs.
+            roots = [main, *others]
+            named = self._named_source
+            requested = ([m for m in roots if named(archive + '::' + m)] or [m for m in roots if named(m)]
+                         or [m for m in roots if named(Path(m).name)])
+            if len(requested) == 1:
+                main = requested[0]
             try:
                 assembled = assemble_tex(members, main)
             except SourceArchiveError as exc:
                 self._warn(f'{archive}: the TeX files could not be assembled ({exc}); only {main} is reviewed as the manuscript.')
                 continue
+            if len(requested) != 1 and set(roots).difference(assembled['members']):
+                role = self._source_role(group[0])
+                if role == 'supporting' or (role != 'primary' and any(
+                        self._source_role(s) == 'primary' or (not requested and named(s['path']))
+                        for s in sources if s.get('source_archive') != archive)):
+                    continue
+                choices = [archive + '::' + m for m in (requested or roots)]
+                raise WorkerInputError('Which manuscript should I review? Name one of ' + ', '.join(choices) + '.',
+                                       code='ambiguous_source', scope='input', details={'sources': choices})
             by_member = {s['path'].rpartition('::')[2]: s for s in group}
             text = assembled['text']
             entry = dict(by_member[main], content=text, sha256=hashlib.sha256(text.encode()).hexdigest(),
@@ -859,59 +934,68 @@ class ReviewBase(ResearchRunner):
 
     def _member_place(self, source_id, a, b):
         """'sections/results.tex, lines 12–15' for lines of an assembled archive; None otherwise."""
-        from .arxiv_source import member_line
         line_map = self._source(source_id).get('line_map')
         if not line_map:
             return None
-        first, last = member_line(line_map, a), member_line(line_map, b)
-        if not first or not last:
-            return None
-        if first[0] == last[0] and first[1] <= last[1]:
-            return f'{first[0]}, {_lines_text(first[1], last[1])}'
-        return f'{first[0]} line {first[1]} to {last[0]} line {last[1]}'
+        # A span can leave a member and return to it. Endpoints alone lose every intervening input.
+        places = []
+        for start, member, first, count in line_map:
+            left, right = max(a, start), min(b, start + count - 1)
+            if left <= right:
+                places.append(f'{member}, {_lines_text(first + left - start, first + right - start)}')
+        return ' · '.join(places) or None
+
+    def _part_summary(self, sid, reading):
+        a, b = reading['start_line'], reading['end_line']
+        place = self._member_place(sid, a, b) or _lines_text(a, b).capitalize()
+        return f'- {place}: {reading["summary"]}'
 
     def _assembly_note(self, source_id):
         """How the numbered lines of an assembled archive map to its files (for appendices)."""
         line_map = self._source(source_id).get('line_map')
         if not line_map:
             return []
-        runs = [_lines_text(start, start + count - 1) + f' = {member} ' + _lines_text(first, first + count - 1)
-                for start, member, first, count in line_map[:40]]
-        return ['', 'Line numbers of the assembled manuscript (the numbered excerpts, L…) map to the archive files as '
-                'follows: ' + '; '.join(runs) + ('; …' if len(line_map) > 40 else '') + '.']
+        return ['', '### Assembled lines and original files', ''] + [
+            '- ' + _lines_text(start, start + count - 1).capitalize() + f' = {member}, ' + _lines_text(first, first + count - 1)
+            for start, member, first, count in line_map]
 
     def _workspace_text(self, name, limit=500_000):
         """A file next to the manuscript, or None (missing, unreadable, too large, or outside the allowed folders)."""
         try:
             path = self.agent.workspace.path(name)
+            self.agent.workspace._readable(path)
             if not path.is_file() or path.stat().st_size > limit:
                 return None
             return decode_text(path.read_bytes(), name)[0]
         except (ValueError, OSError, UnicodeError):
             return None
 
-    def _packages(self, source):
+    def _packages(self, source, active=None):
         """The paper's own packages (\\usepackage{preamble} next to it, or a pinned .sty or .cls) and its .aux file:
         their theorem declarations and the numbers LaTeX printed, so that "Lemma A.4" means what the paper says."""
-        if not source['path'].lower().endswith(('.tex', '.ltx', '.latex')) or source.get('source_archive'):
+        if (not source['path'].lower().endswith(('.tex', '.ltx', '.latex'))
+                or source.get('source_archive') or source.get('writeup_job')):
             return '', ''
         packages, aux = [], ''
+        aux_path = Path(source['path']).with_suffix('.aux')
+        # Auxiliary files are explicit attachments only. A build in the workspace
+        # can be stale or belong to an entirely different revision.
         for pinned in self.state['sources'][1:]:
             suffix = Path(pinned['path']).suffix.lower()
             if suffix in ('.sty', '.cls'):
                 packages.append({'path': pinned['path'], 'content': pinned['content']})
-            elif suffix == '.aux':
+            elif Path(pinned['path']) == aux_path:
                 aux = pinned['content']
         folder = Path(source['path']).parent
-        names = [n.strip() for group in re.findall(r'\\usepackage\s*(?:\[[^\]]*\])?\s*\{([^}]+)\}', source['content'])
+        if active is None:
+            active = '\n'.join(manuscript._active_tex(source['content'].splitlines()))
+        names = [n.strip() for group in re.findall(r'\\usepackage\s*(?:\[[^\]]*\])?\s*\{([^}]+)\}', active)
                  for n in group.split(',') if n.strip()]
         for name in [str(folder / (n + '.sty')) for n in names]:
             if not any(Path(p['path']).name == Path(name).name for p in packages):
                 text = self._workspace_text(name)
                 if text is not None:
                     packages.append({'path': name, 'content': text})
-        if not aux:
-            aux = self._workspace_text(str(folder / (Path(source['path']).stem + '.aux')), 5_000_000) or ''
         preamble = '\n'.join(p['content'] for p in packages)
         self.state['packages'] = packages
         if packages or aux:
@@ -921,7 +1005,7 @@ class ReviewBase(ResearchRunner):
 
     def _figure_input(self, source, name):
         """An \\input file that holds no section, statement or proof (a picture, a table): nothing to review."""
-        if source.get('source_archive'):
+        if source.get('source_archive') or source.get('writeup_job'):
             return False
         path = str(Path(source['path']).parent / (name if Path(name).suffix else name + '.tex'))
         text = self._workspace_text(path)
@@ -962,6 +1046,10 @@ class ReviewBase(ResearchRunner):
         return len(self._numbered(sid, 1, len(self._lines(sid)), mark=False).encode()) // 3
 
     def _source_role(self, source):
+        if self.state['sources'][0].get('writeup_job'):
+            return 'primary' if source.get('writeup_job') else 'supporting'
+        if source['path'].lower().endswith('.aux'):
+            return 'supporting'
         if source['id'] == 'P1' or source.get('role') or source.get('requested_url'):
             return 'primary'
         if source.get('derived_from_images'):
@@ -969,8 +1057,24 @@ class ReviewBase(ResearchRunner):
         roles = (self.state.get('reference_context') or {}).get('file_roles', {})
         return roles.get(source.get('source_archive') or source['path'])
 
+    def _source_request(self):
+        return '\n'.join((self.state.get('goal') or '', self.state.get('target') or '',
+                          (self.state.get('reference_context') or {}).get('query') or ''))
+
+    def _named_source(self, path):
+        return bool(re.search(r'(?<![\w./-])' + re.escape(path) + r'(?![\w/-]|\.[\w-])', self._source_request()))
+
     def _select_pinned_source(self):
-        sources = self.state['sources']
+        # Keep auxiliary labels pinned for _packages, even if the request names
+        # them explicitly. They can never be the manuscript under review.
+        pinned = self.state['sources']
+        if pinned and pinned[0].get('writeup_job'):
+            return  # The plan explicitly selects this output. Other attachments can still support the review.
+        sources = [s for s in pinned if not s['path'].lower().endswith('.aux')]
+        if not sources:
+            raise WorkerInputError('Select the manuscript to check.', code='needs_source')
+        if len(pinned) == 1:
+            return
         roles = (self.state.get('reference_context') or {}).get('file_roles')
         if roles:
             primary = [s for s in sources if self._source_role(s) == 'primary']
@@ -981,10 +1085,7 @@ class ReviewBase(ResearchRunner):
             suffixes = ('.tex', '.ltx', '.latex', '.pdf', '.md', '.txt')
             manuscripts = [s for s in sources if Path(s['path']).suffix.lower() in suffixes]
             selectable = manuscripts if self.VARIANT in MANUSCRIPT_VARIANTS and manuscripts else sources
-        request = '\n'.join((self.state.get('goal', ''), self.state.get('target', ''),
-                              (self.state.get('reference_context') or {}).get('query', '')))
-        def named(path):
-            return bool(re.search(r'(?<![\w./-])' + re.escape(path) + r'(?![\w/-]|\.[\w-])', request))
+        named = self._named_source
 
         def documents(candidates):
             """One candidate per document: an assembled archive counts once, as its assembled manuscript."""
@@ -1000,9 +1101,11 @@ class ReviewBase(ResearchRunner):
                     source = assembled
                 out.append(source)
             return out
-        matches = documents(selectable) if roles else []
+        matches = documents(selectable) if roles or len(selectable) == 1 else []
         if len(matches) != 1:
             matches = [source for source in selectable if named(source['path'])]
+        if not matches:
+            matches = [s for s in selectable if s.get('source_archive') and named(s['path'].rpartition('::')[2])]
         if not matches:
             matches = [source for source in selectable if named(Path(source['path']).name)]
         if not matches:
@@ -1012,7 +1115,7 @@ class ReviewBase(ResearchRunner):
         if not matches and self.VARIANT == 'quick':
             # A .bib, a .sty or an .aux pinned with the paper is not where a result is stated.
             matches = documents([source for source in (manuscripts or sources) if manuscript.resolve(
-                manuscript.build(source['content'], source['path']), self.state.get('target') or request)])
+                manuscript.build(source['content'], source['path']), self.state.get('target') or self._source_request())])
         if not matches and self.VARIANT in MANUSCRIPT_VARIANTS:
             # Several manuscripts and none named: ask, never review whichever happens to come first.
             matches = documents(manuscripts) or [sources[0]]
@@ -1031,7 +1134,7 @@ class ReviewBase(ResearchRunner):
             raise WorkerInputError('Which source should I use: ' + ', '.join(source['path'] for source in sources) + '?',
                 code='ambiguous_source', scope='input', details={'sources': [source['path'] for source in sources]})
         chosen = matches[0]
-        self.state['sources'] = [chosen] + [source for source in sources if source is not chosen]
+        self.state['sources'] = [chosen] + [source for source in pinned if source is not chosen]
 
     def _select_conversation_source(self):
         pinned = self.state['sources']
@@ -1060,29 +1163,40 @@ class ReviewBase(ResearchRunner):
                 raise WorkerInputError('Say which result or conversation message to check.', code='target_not_found')
         self.state['sources'] = [chosen] + [source for source in pinned if source is not chosen]
 
-    def _locate_result(self, request, proof_of=None):
-        """Ask the model which lines the request means; None when it cannot tell or the text does not fit."""
+    def _locate_result(self, request):
+        """Locate the requested proof in the complete source. An empty selection carries no verdict."""
         sid = self.state['sources'][0]['id']
         lines = self._lines(sid)
         numbered = self._numbered(sid, 1, len(lines), mark=False).split('\n')
         for page, start in reversed(list(enumerate(self._source(sid).get('pages') or [], 1))):
             numbered.insert(start - 1, f'[page {page}]')
-        quick_search = not proof_of
-        policy = (P.LOCATE_PROOF_POLICY.format(name=proof_of['name'], start=proof_of['statement'][0], end=proof_of['statement'][1])
-                  if proof_of else P.LOCATE_QUICK_PROOF_POLICY)
-        if quick_search:
-            mapping = self.state['map']
-            hints = [(section['line'], f'Heading at L{section["line"]}: {section["title"]}')
-                     for section in mapping.get('sections', [])]
-            hints += [(u['proofs'][0][0], f'{u["name"]}: statement {u["statement"]}, proof {u["proofs"]}')
-                      for u in manuscript.checkable(mapping)]
-            if hints:
-                policy += '\n\nSTRUCTURAL MAP (partial):\n' + '\n'.join(h for _, h in sorted(hints))
+        policy = P.LOCATE_QUICK_PROOF_POLICY
+        mapping = self.state['map']
+        # The model decides which identifier the user means. It can only cite a literal number.
+        original = (self.state.get('reference_context') or {}).get('query') or request
+        numbers = set(re.findall(r'(?<![\w.])' + manuscript.NUMBER, original))
+        numbers.update(u['number'] for u in mapping['units'] if u.get('number_source') == 'aux'
+                       and u['number'] and u['number'] in original)
+        schema = P.locate_quick_proof_schema(numbers)
+        hints = [(section['line'], f'Heading at L{section["line"]}: {section["title"]}')
+                 for section in mapping.get('sections', [])]
+        for unit in mapping['units']:
+            start = unit['statement'] or next(iter(unit['proofs']), None)
+            if start:
+                proof = 'locate boundaries in text' if unit.get('uncertain_end') else unit['proofs']
+                evidence = (f" (attached .aux maps {unit['label']} to {unit['number']})"
+                            if unit.get('number_source') == 'aux' else '')
+                hints.append((start[0], f"{unit['name']}{evidence}: statement {unit['statement']}, proof {proof}"))
+        for outer, inner in sorted({tuple(pair) for u in mapping['units'] for pair in u.get('possible_nesting', [])}):
+            hints.append((outer, f'Proof at L{outer} may contain the result at L{inner}. '
+                                 'Locate where the enclosing argument resumes.'))
+        if hints:
+            policy += '\n\nSTRUCTURAL MAP (partial):\n' + '\n'.join(h for _, h in sorted(hints))
         prompt = policy + '\n\nREQUEST:\n' + request + '\n\nTEXT:\n' + '\n'.join(numbered)
         try:
-            result = self._ask('locate', prompt, cap=self._analysis_cap(400),
-                               schema=P.LOCATE_QUICK_PROOF_SCHEMA if quick_search else P.LOCATE_SCHEMA,
-                               key='locate-proof' if proof_of else 'locate')
+            cap = self._analysis_cap(400)
+            result = self._ask('locate', prompt, cap=cap, think=self._thinks(cap),
+                               schema=schema, key='locate')
         except WorkerInputError as exc:
             if exc.code != 'context_overflow':
                 raise
@@ -1096,27 +1210,37 @@ class ReviewBase(ResearchRunner):
         def span(a, b):
             a, b = _int(a), _int(b)
             return [a, b] if 1 <= a <= b <= len(lines) else None
-        if quick_search:
-            matches = [m for m in value.get('matches') or [] if isinstance(m, dict) and m.get('kind') == 'result'
-                       and span(m.get('start_line'), m.get('end_line'))]
-            if len(matches) > 1:
-                names = ', '.join(str(m.get('name') or f"lines {m['start_line']}–{m['end_line']}") for m in matches)
-                raise WorkerInputError(f'Multiple proofs match this request in {self._source(sid)["path"]}: {names}. '
-                                       'Say which result to check.', code='one_result_only', details={'checked': False})
-            if not matches:
-                return None
-            value = matches[0]
+        matches = value.get('matches') or []
+        if not isinstance(matches, list) or not all(isinstance(m, dict) and m.get('kind') == 'result'
+                                                   and span(m.get('start_line'), m.get('end_line')) for m in matches):
+            raise WorkerInputError('The proof locations could not be verified. Nothing was checked. '
+                                   'Give the label or quote the proof.', code='target_not_found', details={'checked': False})
+        if len(matches) > 1:
+            names = ', '.join(f"{m.get('name') or 'Proof'} ({_lines_text(m['start_line'], m['end_line'])})"
+                              for m in matches)
+            raise WorkerInputError(f'Multiple proofs match this request in {self._source(sid)["path"]}: {names}. '
+                                   'Say which result to check.', code='one_result_only', details={'checked': False})
+        number = str(value.get('requested_number') or '').strip()
+        if number and number not in numbers:
+            raise WorkerInputError('The requested number could not be verified. Nothing was checked. '
+                                   'Give its label or quote the statement.', code='target_not_found', details={'checked': False})
+        if not matches:
+            if number:
+                raise WorkerInputError(f'No proof matching the requested number {number} was located in '
+                                       f'{self._source(sid)["path"]}. Nothing was checked. '
+                                       f'Give its label or quote its statement. The manuscript contains {_contents(mapping)}.',
+                                       code='target_not_found', details={'checked': False})
+            return None
+        qualifier = str(value.get('qualifier') or '').strip()
+        value = matches[0]
         proof = span(value.get('start_line'), value.get('end_line'))
-        if proof_of:
-            return [proof] if value.get('kind') == 'result' and proof else None
         name = ' '.join(str(value.get('name') or '').split())
         if len(name) > 60:  # a heading, not a sentence: cut at a word
             name = name[:60].rsplit(' ', 1)[0].rstrip(' ,;:(—-')
         statement = span(value.get('statement_start'), value.get('statement_end'))
-        if value.get('kind') == 'result' and (statement or proof):
-            return {'id': 'L', 'name': name or 'the requested result', 'statement': statement, 'proofs': [proof] if proof else [],
-                    'refs': [], 'statement_refs': [], 'equations': [], 'title': ''}
-        return None
+        return {'id': 'L', 'name': name or 'the requested result', 'statement': statement, 'proofs': [proof],
+                'requested_number': number, 'qualifier': qualifier,
+                'refs': [], 'statement_refs': [], 'equations': [], 'title': ''}
 
     def _pick_unit(self):
         """Quick review: the one result to work on, from the target, the request or the text itself.
@@ -1129,35 +1253,209 @@ class ReviewBase(ResearchRunner):
         candidates = manuscript.checkable(mapping)
         if len(candidates) > 1 and self.state.get('requested_coverage') == 'full':
             self._one_result_only(candidates, source)
-        # Only an unambiguous exact identifier settles a selection without interpreting the request.
-        # Even a single mapped proof may sit beside a different argument written in prose.
+        original = (self.state.get('reference_context') or {}).get('query') or goal
+        # A delegated task may omit the user's qualifier, or focus on just one of several requests.
         key = target or goal
-        exact = [u for u in mapping['units'] if key and key in (u['label'], u['name'], u['title'])]
-        request = goal + ('\nRequested focus: ' + target if target else '')
-        if len(exact) == 1:
+        exact = [u for u in mapping['units'] if key and (
+            (key == u['label'] and manuscript.mentions_label(original, key)
+             and not manuscript.RESULT_KEY.search(original)) or
+            (key == original and key in (u['name'], u['title'])
+             and (mapping['format'] != 'tex' or u.get('number_source') == 'aux')))]
+        request = original
+        if original != goal:
+            request += '\nTask for this check: ' + goal
+        if target:
+            request += '\nRequested focus: ' + target
+        if len(exact) == 1 and len(exact[0]['proofs']) == 1 and not exact[0].get('uncertain_end'):
             unit = exact[0]
         elif not candidates and self._is_pasted() and not target:
             unit = self._split_pasted()
         else:
             unit = self._locate_result(request)
             if unit is None:
-                if len(candidates) > 1:
-                    self._one_result_only(candidates, source)
-                if candidates or target:
-                    raise WorkerInputError('The requested proof could not be located. Give its label or quote its statement. '
-                                           f'{source["path"]} contains {_contents(mapping)}.',
+                if candidates or target or self.state.get('requested_coverage') == 'targeted':
+                    focus = f' for “{target}”' if target else ''
+                    raise WorkerInputError(f'No matching proof was located{focus} in {source["path"]}. '
+                                           f'Nothing was checked. Give its label or quote its statement. '
+                                           f'The manuscript contains {_contents(mapping)}.',
                                            code='target_not_found', details={'checked': False})
                 self._nothing_to_check(mapping)
-            # Restore cross-references only for the same proof.
-            unit = next((c for c in candidates if c['proofs'] == unit['proofs']), unit)
+            unit = self._located_unit(unit, mapping['units'])
+            self._check_identifier(unit, original)
+        if unit.get('possible_nesting'):
+            unit = self._proof_boundaries(unit, candidates)
         chosen = {k: unit[k] for k in ('id', 'name', 'statement', 'proofs', 'refs', 'statement_refs', 'equations', 'title')}
         chosen['source'] = source['id']
-        if not chosen['proofs'] and chosen['statement'] and not self._is_pasted():
-            chosen['proofs'] = self._locate_result(request, proof_of=chosen) or []
         if not chosen['proofs']:
             self._nothing_to_check(mapping, chosen['name'])
         self.state['unit'] = chosen
         self.emit('notice', 'Checking ' + chosen['name'])
+
+    def _check_identifier(self, unit, original):
+        """Check the locator's evidence before spending any proof-check calls."""
+        mapping = self.state['map']
+        qualifier = unit.get('qualifier', '')
+        requested = unit.get('requested_number')
+
+        def tokens(text):
+            # Quoting a heading may add opening and closing quotation marks.
+            plain = ''.join(c for c in text if unicodedata.category(c) not in ('Pi', 'Pf'))
+            return ' '.join(re.findall(r'\w+|[^\w\s]', plain))
+
+        words = tokens(qualifier)
+        qualified = (words and f' {words} ' in f' {tokens(original)} ' and words != requested
+                     and words.casefold() != unit.get('type') and not manuscript.TEXT_REF.fullmatch(qualifier))
+        target = self.state.get('target') or ''
+        labelled = [u for u in mapping['units'] if u['label'] and (
+            (u['label'] == target and manuscript.mentions_label(original, target))
+            or (qualified and manuscript.mentions_label(qualifier, u['label'])))]
+        if labelled and (len(labelled) != 1 or labelled[0]['id'] != unit['id']):
+            raise WorkerInputError('The located proof has a different label. Nothing was checked. '
+                                   'Quote the statement and proof.', code='target_not_found', details={'checked': False})
+        # A section number cannot replace the requested statement number.
+        # A separately identified label or subject may have other results as hypotheses.
+        section = manuscript.SECTION_KEY.search(qualifier) if qualified else None
+        identifiers = list(manuscript.RESULT_KEY.finditer(original))
+        keys = {manuscript.result_key(m) for m in identifiers}
+        # A parenthesized label is part of the same statement heading. Validate
+        # both fields even if the locator returned just the label.
+        if unit.get('label'):
+            label = re.compile(r'\s*\(\s*' + re.escape(unit['label']) + r'\s*\)')
+            for match in identifiers:
+                if not label.match(original, match.end()):
+                    continue
+                if (manuscript.result_key(match)[0] != unit.get('type')
+                        or (unit.get('number_source') == 'aux' and match[2] != unit['number'])):
+                    raise WorkerInputError('The statement identifier conflicts with its label. Nothing was checked. '
+                                           'Quote the statement and proof.', code='target_not_found', details={'checked': False})
+        focus = keys.intersection(manuscript.result_key(m) for m in manuscript.RESULT_KEY.finditer(target))
+        if len(focus) != 1:
+            if len(keys) == 1 and (requested or section or not (qualified or labelled)):
+                focus = keys
+            else:
+                focus = {k for k in keys if k[1] == requested}
+        if len(focus) == 1:
+            key = next(iter(focus))
+            requested = key[1]
+            identified = {u['id'] for u in mapping['units'] if (u['type'], u['number']) == key
+                          and u.get('number_source') in ('text', 'aux')}
+            if (identified and unit['id'] not in identified) or (unit.get('type') in manuscript.KNOWN and unit['type'] != key[0]):
+                raise WorkerInputError('The located proof does not match the requested statement. Nothing was checked. '
+                                       'Give its label or quote the statement.', code='target_not_found', details={'checked': False})
+        # A mapped label in the request is evidence even if the locator omitted it.
+        if not qualified and not requested:
+            qualified = manuscript.mentions_label(original, unit.get('label'))
+        number = unit.get('number')
+        verified = unit.get('number_source') in ('text', 'aux')
+        if requested and verified and requested.casefold() != number.casefold():
+            raise WorkerInputError('The located statement has a different number. Nothing was checked. '
+                                   'Give its label or quote the statement.', code='target_not_found', details={'checked': False})
+        location = unit.get('section_path') or unit.get('section')
+        if section and location and not (location.casefold() + '.').startswith(section[1].casefold() + '.'):
+            raise WorkerInputError('The located proof is in a different section. Nothing was checked. '
+                                   'Give its label or quote the statement.', code='target_not_found', details={'checked': False})
+        if not qualified:
+            if mapping['format'] == 'tex' and not verified and (requested or len(manuscript.checkable(mapping)) > 1):
+                raise WorkerInputError('The requested result could not be identified by a verified number in this TeX source. '
+                                       'Nothing was checked. Give its label or quote its statement.',
+                                       code='target_not_found', details={'checked': False})
+            if number:
+                same = [u for u in mapping['units'] if u['type'] == unit['type'] and u['number'] == number
+                        and u.get('number_source') != 'inferred']
+                if len(same) > 1:
+                    self._one_result_only(same, self.state['sources'][0])
+
+    def _proof_boundaries(self, unit, candidates):
+        """Resolve neighboring proof ends together, independently of which result was requested."""
+        sid = self.state['sources'][0]['id']
+        # A subproof can contain another subproof. Follow all shared boundaries
+        # before asking where any one argument ends, from any starting unit.
+        by_pair = {}
+        for candidate in candidates:
+            for pair in candidate.get('possible_nesting', []):
+                by_pair.setdefault(tuple(pair), []).append(candidate)
+        pending, connected = [unit], set()
+        while pending:
+            current = pending.pop()
+            if current['id'] in connected:
+                continue
+            connected.add(current['id'])
+            for pair in current['possible_nesting']:
+                pending.extend(by_pair.pop(tuple(pair), []))
+        nearby = [u for u in candidates if u['id'] in connected]
+        starts = {a: u['name'] for u in nearby for a, _ in u['proofs']}
+        first = min([*starts, *(u['statement'][0] for u in nearby if u['statement'])])
+        last = max(unit.get('located_end', 0), max(b for u in nearby for _, b in u['proofs']))
+        prompt = (P.PROOF_ENDS_POLICY + '\n' + '\n'.join(f'L{a}: {name}' for a, name in starts.items())
+                  + '\n\nTEXT:\n' + self._numbered(sid, first, last, mark=False))
+        cap = self._analysis_cap(400)
+
+        def locate(key, feedback=''):
+            result = self._ask('locate', prompt + feedback, cap=cap, think=self._thinks(cap),
+                               schema=P.PROOF_ENDS_SCHEMA, key=key, reference=False)
+            rows = (result.get('value') or {}).get('ranges')
+            if not result.get('complete') or not rows:
+                return {}  # no proposed boundaries
+            if not isinstance(rows, list):
+                return None
+            ends = {_int(r.get('start_line')): _int(r.get('end_line')) for r in rows if isinstance(r, dict)}
+            if (ends.keys() != starts.keys() or len(rows) != len(starts)
+                    or any(not a <= b <= last for a, b in ends.items())
+                    or any(a < c <= b < d for a, b in ends.items() for c, d in ends.items())):
+                return None  # structurally invalid response
+            return ends
+
+        ends = locate('proof-boundaries')
+        if ends is None and self._affordable(cap, len(prompt.encode())):
+            ends = locate('proof-boundaries:retry', f'\n\nPrevious ranges were invalid. Use each start in {sorted(starts)} '
+                          f'once, with disjoint or nested ranges ending by line {last}. Return [] if uncertain.')
+        if not ends:
+            raise WorkerInputError('The boundaries of adjacent proofs are unclear. Nothing was checked. '
+                                   'Quote the statement and proof together.', code='target_not_found', details={'checked': False})
+        spans = [[a, ends[a]] for a, _ in unit['proofs']]
+        refs = manuscript.refs_in(self.state['map'], self._lines(sid), spans)
+        return {**unit, 'proofs': spans, 'refs': [r for r in refs if r != unit['id']]}
+
+    @staticmethod
+    def _located_unit(located, candidates):
+        """Reconcile the locator with the map without losing a statement or truncating its proof."""
+        start, end = located['proofs'][0]
+        statement = located['statement']
+        owners = [(b - a, unit) for unit in candidates for a, b in unit['proofs']
+                  if a <= start <= b or (start < a <= end and unit['statement'] and unit['statement'][0] <= start)]
+        if not owners:
+            # A prose argument can share a mapped paragraph with its statement.
+            # Keep the verified identifier and the locator's finer split.
+            unproved = [u for u in candidates if not u['proofs'] and u['statement'] and statement
+                        and u['statement'][0] <= statement[0] <= u['statement'][1]]
+            if len(unproved) == 1:
+                return {**located, **unproved[0], 'statement': statement, 'proofs': located['proofs']}
+            # Never check just a heading or statement when the mapped proof lies elsewhere.
+            if any(u['statement'] and u['statement'][0] <= start <= end <= u['statement'][1] for u in candidates):
+                raise WorkerInputError('The selected lines contain the statement without its proof. Nothing was checked. '
+                                       'Quote the proof to check.', code='target_not_found', details={'checked': False})
+            return located
+        # A nested proof also lies inside its enclosing proof. Prefer the
+        # smallest containing proof that agrees with the located statement.
+        matching = [(size, u) for size, u in owners if not statement or not u['statement']
+                    or max(statement[0], u['statement'][0]) <= min(statement[1], u['statement'][1])]
+        smallest = min((size for size, _ in matching), default=None)
+        matches = [u for size, u in matching if size == smallest]
+        if len(matches) != 1:
+            raise WorkerInputError('The located proof could not be paired with a unique statement. '
+                                   'Nothing was checked. Give the label or quote the statement and proof.',
+                                   code='target_not_found', details={'checked': False})
+        owner = matches[0]
+        if statement and not owner['statement']:
+            return {**located, 'id': owner['id']}
+        # A statement may have independent alternative proofs. Restore only
+        # the mapped parts intersecting the proof the locator selected.
+        spans = [[a, b] for a, b in owner['proofs'] if start <= b and a <= end]
+        if owner.get('possible_nesting'):
+            return {**located, **owner, 'proofs': spans, 'located_end': end}
+        if owner.get('uncertain_end'):
+            spans[-1][1] = end
+        return {**located, **owner, 'proofs': spans}
 
     def _nothing_to_check(self, mapping, name=None):
         """Quick review without a proof: it says so and judges nothing (no verdict on a statement or formula)."""
@@ -1651,11 +1949,15 @@ class ReviewBase(ResearchRunner):
         s = self.state
         return usage_footer(s) + f' Model calls: {len(s["calls"])}; concurrency: {s.get("concurrency", 1)}.'
 
+    def _draft_note(self):
+        """The line under the report's title that says it is a model's draft; empty for none."""
+        return '**Model draft — a fallible review by a language model, not a certificate.**'
+
     def _write_report(self, body, appendix):
         s = self.state
         previous_draft = s.get('draft')
-        head = [f'# {self._report_title()}', '',
-                '**Model draft — a fallible review by a language model, not a certificate.**', '']
+        note = self._draft_note()
+        head = [f'# {self._report_title()}', ''] + ([note, ''] if note else [])
         if s.get('stop_reason') and s['status'] != 'reviewed':
             head += [s['stop_reason'], '']
         if getattr(self, '_headline', ''):
@@ -1909,7 +2211,7 @@ class PaperReviewRunner(ReviewBase):
                     or any(part == '..' or part.startswith('.') for part in path.parts)
                     or hashlib.sha256(source['content'].encode()).hexdigest() != source.get('sha256')):
                 raise WorkerInputError('The previous review manuscript snapshot is invalid.', code='needs_source')
-            if kwargs.get('source_files'):
+            if kwargs.get('writeup_source') or kwargs.get('source_files'):
                 raise WorkerInputError('Choose either a new manuscript or the saved review manuscript.', code='ambiguous_source')
             self._check_review_version(source)
             self._review_reference = reference
@@ -1919,7 +2221,7 @@ class PaperReviewRunner(ReviewBase):
 
     def _check_review_version(self, source):
         """Refuse ambiguous reuse when a local manuscript has been replaced since the saved report."""
-        if source.get('requested_url') or source.get('role') or source.get('id') == 'P1':
+        if source.get('writeup_job') or source.get('requested_url') or source.get('role') or source.get('id') == 'P1':
             return
         name = source.get('source_archive') or source['path']
         workspace = self.agent.workspace
@@ -2017,7 +2319,8 @@ class PaperReviewRunner(ReviewBase):
 
     # -- saved jobs ----------------------------------------------------------------------------
 
-    def resume(self, job_id, *, additional_seconds=0, additional_tokens=0):
+    def resume(self, job_id, *, additional_seconds=0, additional_tokens=0, additional_input_tokens=0,
+               remove_input_limit=False):
         self.directory = _job_directory(self.agent.workspace.root, job_id, self.FOLDER)
         state = _read_state(self.directory, job_id)
         if state.get('pipeline') in LEGACY_PIPELINES and state.get('status') not in self.TERMINAL:
@@ -2029,7 +2332,8 @@ class PaperReviewRunner(ReviewBase):
                 state['phase'] = 'audit'
             self.state = state
             self._save()
-        return super().resume(job_id, additional_seconds=additional_seconds, additional_tokens=additional_tokens)
+        return super().resume(job_id, additional_seconds=additional_seconds, additional_tokens=additional_tokens,
+                              additional_input_tokens=additional_input_tokens, remove_input_limit=remove_input_limit)
 
     def _resume_phase(self):
         return 'followup' if self._followup_mode() else 'audit'
@@ -2041,7 +2345,9 @@ class PaperReviewRunner(ReviewBase):
         if mapping['units']:
             return mapping['units']
         # Nothing recognised: check the text in section-following excerpts.
-        return [{'id': f'C{i}', 'type': 'excerpt', 'name': f'Lines {a}–{b}', 'number': '', 'label': '', 'title': '',
+        sid = self.state['sources'][0]['id']
+        return [{'id': f'C{i}', 'type': 'excerpt', 'name': self._member_place(sid, a, b) or f'Lines {a}–{b}',
+                 'number': '', 'label': '', 'title': '',
                  'statement': None, 'proofs': [[a, b]], 'refs': [], 'statement_refs': [], 'cites': [], 'equations': [],
                  'section': None, 'appendix': False, 'main': False}
                 for i, (a, b) in enumerate(self._read_parts(whole=False), 1)]
@@ -2218,9 +2524,12 @@ class PaperReviewRunner(ReviewBase):
             if others:  # a bibliography file is read into the references, a package into the theorem numbering
                 self._warn(f'Only {self.state["sources"][0]["path"]} is reviewed as the manuscript; '
                            f'{", ".join(others)} {"was" if len(others) == 1 else "were"} not read.')
-            if not manuscript.checkable(self.state['map']):
+            if not self.typos_only and not manuscript.checkable(self.state['map']):  # a typo check reads no proof
                 self._warn('No proofs were recognised in the manuscript map; the overview may locate them.')
             self.state['read_parts'] = self._read_parts() if self.typos_only or not self.state.get('whole') else []
+            if self.typos_only and not self.state['read_parts']:
+                raise WorkerInputError('No manuscript text was available for proofreading outside the bibliography. '
+                                       'Nothing was checked.', code='needs_source', details={'checked': False})
             if not self.typos_only:
                 self._plan_units()
             self.state['phase'] = 'audit'
@@ -2258,11 +2567,12 @@ class PaperReviewRunner(ReviewBase):
                 plans[uid] = [item for item in plan if item.get('lens') != 'weakest' or item['key'] in self.state['checks']]
 
         def admit(running):
-            # Running calls have already reserved their output and input in the job's counters: a new call needs
-            # only its own share (counting them again stopped a 16-call pool with 1% of the budget used).
-            return (self._elapsed() < self.state['settings']['max_seconds'] * .9
-                    and self._tokens_left(self._write_reserve()) >= 512
-                    and self._input_left(12000) >= estimate)
+            # The exact request size is known only inside _ask_once. Avoid estimating the next
+            # reservation from previous calls, which can serialize a whole batch of small checks.
+            with self._mutex:
+                return (self._elapsed() < self.state['settings']['max_seconds'] * .9
+                        and self._tokens_left(self._write_reserve()) >= 512
+                        and self._input_left(12000) >= estimate)
         started, left = self._pool(self._audit_jobs, admit)
         if left:
             self._warn(f'{left} planned call(s) were not started: the time or token budget ran out. '
@@ -3132,19 +3442,40 @@ class PaperReviewRunner(ReviewBase):
     # -- reading ------------------------------------------------------------------------------------------------
 
     def _read_parts(self, whole=None):
-        """The paper up to its bibliography: one part when the whole paper is read at once, else bounded
-        section-following parts (a small context)."""
+        """Bounded, section-following parts, skipping the bibliography but retaining later appendices."""
         sid, mapping = self.state['sources'][0]['id'], self.state['map']
         lines = self._lines(sid)
-        end = len(lines)
-        for n, line in enumerate(lines, 1):
-            if re.match(r'^\s*(?:#{1,6}\s*)?(?:\d+\.\s+)?(references|bibliography)\s*$', line, re.I) or \
-                    re.search(r'\\begin\{thebibliography\}|\\bibliography\{|\\printbibliography', line):
-                end = n - 1
-                break
-        begin = next((n for n, line in enumerate(lines, 1) if '\\begin{document}' in line), 1) if mapping['format'] == 'tex' else 1
+        tex = mapping['format'] == 'tex'
+        active = manuscript._active_tex(lines) if tex else lines
+        begin = next((n for n, line in enumerate(active, 1) if '\\begin{document}' in line), 1) if tex else 1
+        end = next((n for n, line in enumerate(active, 1) if r'\end{document}' in line), len(active)) if tex else len(active)
+        headings = {sec['line']: sec.get('title', '') for sec in mapping['sections']}
+        spans, references = [], False
+        for n in range(begin, end + 1):
+            line = active[n - 1].strip()
+            if tex:
+                if line in (r'\begin{document}', r'\end{document}'):
+                    continue
+                if r'\begin{thebibliography}' in line:
+                    references = True
+                if r'\end{thebibliography}' in line:
+                    references = False
+                    continue
+                if re.fullmatch(r'\\(?:bibliography\s*\{[^{}]*\}|printbibliography(?:\s*\[[^\]]*\])?)', line):
+                    continue
+                if n in headings or line == r'\appendix':
+                    references = bool(re.fullmatch(r'references|bibliography', headings.get(n, ''), re.I))
+            elif re.fullmatch(r'(?:#{1,6}\s*)?(?:\d+\.\s+)?(?:references|bibliography)', line, re.I):
+                references = True
+            elif n in headings or manuscript.MD_HEADING.match(line) or re.fullmatch(r'appendix(?:\s+[a-z])?', line, re.I):
+                references = False
+            if references:
+                continue
+            if spans and n == spans[-1][1] + 1 and n not in headings:
+                spans[-1][1] = n
+            else:
+                spans.append([n, n])
         focused = self.state.get('whole') if whole is None else whole
-        starts = sorted({begin} | {sec['line'] for sec in mapping['sections'] if begin < sec['line'] <= end})
         parts = []
         if focused:
             # The whole paper is in every call; each call proofreads one part of it closely (one reading of
@@ -3153,8 +3484,7 @@ class PaperReviewRunner(ReviewBase):
         else:
             part_bytes = max(512, self._room(self._read_cap(), P.READ_POLICY) - 1500)
             part_lines = len(lines)
-        for index, a in enumerate(starts):
-            b = (starts[index + 1] - 1) if index + 1 < len(starts) else end
+        for a, b in spans:
             while a <= b:
                 stop, size = a, 0
                 while stop <= b and stop - a < part_lines and size + len(lines[stop - 1].encode()) + len(str(stop)) + 3 <= part_bytes:
@@ -3163,12 +3493,13 @@ class PaperReviewRunner(ReviewBase):
                 stop = max(stop, a + 1)
                 parts.append([a, stop - 1])
                 a = stop
-        parts = [r for r in parts if any(lines[n - 1].strip() for n in range(r[0], r[1] + 1))]
+        parts = [r for r in parts if any(active[n - 1].strip() for n in range(r[0], r[1] + 1))]
         if focused:
             # Short sections share a call: every call reads the whole paper, so a call per short section is waste.
             packed = []
             for a, b in parts:
-                if packed and (b - packed[-1][0] < part_lines or b - a < part_lines // 4 or packed[-1][1] - packed[-1][0] < part_lines // 4):
+                if (packed and a == packed[-1][1] + 1
+                        and (b - packed[-1][0] < part_lines or b - a < part_lines // 4 or packed[-1][1] - packed[-1][0] < part_lines // 4)):
                     packed[-1][1] = b
                 else:
                     packed.append([a, b])
@@ -3224,7 +3555,7 @@ class PaperReviewRunner(ReviewBase):
                           and isinstance(value.get('comments'), list))
             found, dropped = [], 0
             for item in value.get('comments') or [] if usable else []:
-                if not isinstance(item, dict) or item.get('is_problem') is False:
+                if not isinstance(item, dict) or item.get('is_problem') is not True:
                     continue  # the reader's own check found nothing to fix
                 comment = {'start_line': _int(item.get('start_line')), 'end_line': _int(item.get('end_line')),
                            'quote': str(item.get('quote') or ''),
@@ -3233,14 +3564,8 @@ class PaperReviewRunner(ReviewBase):
                            'comment': _clip(item.get('comment'), 2000), 'suggestion': str(item.get('suggestion') or '').strip()}
                 comment['end_line'] = max(comment['end_line'], comment['start_line'])
                 comment['located'] = self._locate(comment, sid, set(range(a, b + 1)))
-                remark = comment['comment'] + ' ' + comment['suggestion']
-                self_refuted = (_NOT_A_PROBLEM.search(comment['comment']) and  # concludes "correct" and offers no correction
-                                (not comment['suggestion'].strip() or _fold(comment['suggestion']) in _fold(comment['quote'])))
-                if comment['located'] == 'no' or not comment['comment'] or self_refuted or re.search(
-                        r'(?i)\bno (?:change|correction|issue|error)s? (?:is )?(?:needed|required|found)', remark):
-                    continue  # a non-comment ("no change needed") is not a referee remark
-                if comment['importance'] != 'error' and _SOURCE_REMARK.search(remark):
-                    continue  # a remark on the LaTeX source, not on the paper
+                if comment['located'] == 'no' or not comment['comment']:
+                    continue
                 if pdf and comment['kind'] in ('notation', 'definition'):
                     dropped += 1  # PDF extraction is not evidence for a formula change.
                     continue
@@ -3284,6 +3609,8 @@ class PaperReviewRunner(ReviewBase):
         return 'Front matter'
 
     def _place(self, sid, a, b):
+        if not self.state['map']['units'] and self._source(sid).get('line_map'):
+            return self._where(sid, a, b)
         return f'{self._unit_at(a)}, {self._where(sid, a, b)}'
 
     def _comment_name(self, uid, cluster):
@@ -3590,7 +3917,7 @@ class PaperReviewRunner(ReviewBase):
             return self.state.get('followup_usable', False)
         self._warn_reading_gaps()
         if self.typos_only:
-            return not self._unread_parts() and all(c.get('checked') for c in self.state['presentation'])
+            return bool(self._reads()) and not self._unread_parts() and all(c.get('checked') for c in self.state['presentation'])
         missing, no_proof = self._provisional()
         whole = self.state.get('whole')
         return (bool(self.state.get('write')) and not self.state['write'].get('draft') and not self._unread_parts()
@@ -3696,7 +4023,7 @@ class PaperReviewRunner(ReviewBase):
                 body += ['## The paper in brief', '', scope['overview'], '']
             if parts:
                 body += ['### Part by part', '']
-                body += [f'- {_lines_text(r["start_line"], r["end_line"]).capitalize()}: {r["summary"]}' for r in parts] + ['']
+                body += [self._part_summary(sid, r) for r in parts] + ['']
         status_rows = self._main_status(major, minor, questions, verdicts, rejected)
         if status_rows:
             body += ['## Main results', '', '| Result | Proof | Status | Counterexample to the statement |', '|---|---|---|---|']
@@ -3761,8 +4088,15 @@ class PaperReviewRunner(ReviewBase):
     def _report_title(self):
         return TITLES['typos'] if self.typos_only and not self._followup_mode() else TITLES['review']
 
+    def _draft_note(self):
+        # A typo check shows each correction with the words it changes, for the user to tick or leave: its paragraph
+        # under "What was checked" says what it is, without a banner.
+        return '' if self.typos_only and not self._followup_mode() else super()._draft_note()
+
     def _render_typos(self):
-        """The typo check's report: the paper part by part, then its typos and presentation problems."""
+        """The typo check's report: the manuscript, then its typos and presentation problems. The readings' summaries
+        of each part stay in the state (they tell a part that was read, and the injection note reads them) but are
+        not shown: a list of summaries was long and hard to read."""
         s = self.state
         sid = s['sources'][0]['id']
         unread = self._unread_parts()
@@ -3776,11 +4110,7 @@ class PaperReviewRunner(ReviewBase):
         body = []
         if s['phase'] != 'done' and s['status'] in ('running', 'paused', 'budget_exhausted', 'partial'):
             body += ['*Reading in progress; this list is rewritten as each step finishes.*', '']
-        parts = [s['reading'][f'L{a}'] for a, _ in read if s['reading'][f'L{a}'].get('summary')]
-        body += ['## The paper part by part', '']
-        body += [f'- {_lines_text(r["start_line"], r["end_line"]).capitalize()}: {r["summary"]}' for r in parts] or ['*Written once the paper is read.*']
-        body += ['']
-        body += ['## Typos and presentation', '']
+        body += [f'Manuscript: `{self._source(sid)["path"]}`', '']  # under the report's title, Typos and presentation
         body += self._presentation_section(presentation, sid, unread, bool(read))
         if self._source(sid)['path'].lower().endswith('.pdf'):
             dropped = sum(r.get('dropped', 0) for r in s.get('reading', {}).values())
@@ -3790,12 +4120,7 @@ class PaperReviewRunner(ReviewBase):
         body += ['## What was checked', '', 'A typo check reads the paper for typos and presentation only: '
                  'its proofs were not checked, and it gives no recommendation. Ask for a review (`@review`) for a '
                  'referee report that checks every proof.']
-        total = sum(b - a + 1 for a, b in self._reads())
-        appendix = ['## Scope of this review', '', f'Read for presentation: {sum(b - a + 1 for a, b in read)} of {total} lines '
-                    'before the bibliography.' + (f' Model checks of proposed remarks: {typo["checked"]}.' if typo.get('checked') else '')]
-        if s.get('packages'):
-            appendix += ['', 'Packages read for the theorem numbering and the macros: ' + ', '.join(Path(p['path']).name for p in s['packages']) + '.']
-        return body, appendix
+        return body, self._assembly_note(sid)
 
     def _presentation_section(self, items, sid, unread, read_any):
         """List every retained presentation comment once, with errors first."""
@@ -3861,7 +4186,7 @@ class PaperReviewRunner(ReviewBase):
         read = [r for r in self._reads() if self._reading_usable(f'L{r[0]}')]
         total = sum(b - a + 1 for a, b in self._reads())
         appendix += ['Every check saw the whole manuscript. The paper was not read for typos and presentation.' if s.get('whole') else
-                     f'Read for presentation: {sum(b - a + 1 for a, b in read)} of {total} lines before the bibliography '
+                     f'Read for presentation: {sum(b - a + 1 for a, b in read)} of {total} lines outside the bibliography '
                      f'({len(read)} parts).', '']
         chain = self._main_chain()
         appendix += [f'Proofs checked completely: {len(checked)} of {len(checkable)} found in the manuscript. The main results '

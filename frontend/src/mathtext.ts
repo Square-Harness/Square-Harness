@@ -3,7 +3,52 @@
 
 // Pure text preparation for typeset mathematics (no React; testable with node).
 
-const CODE = /(```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]+`)/g
+import { unified } from 'unified'
+import remarkParse from 'remark-parse'
+import remarkGfm from 'remark-gfm'
+import remarkMath from 'remark-math'
+import type { Nodes } from 'mdast'
+
+// Use the same Markdown grammar as the renderer. A shorter fence inside an example
+// is part of the code, and a backslash inserted into a bare link changes its URL.
+const parser = unified().use(remarkParse).use(remarkGfm).use(remarkMath)
+function literalRanges(text: string) {
+  const ranges: NonNullable<Nodes['position']>[] = []
+  const visit = (node: Nodes) => {
+    const pos = node.position
+    if (pos && (node.type === 'code' || node.type === 'inlineCode' ||
+      (node.type === 'link' && text[pos.start.offset!] !== '['))) ranges.push(pos)
+    else if ('children' in node) node.children.forEach(visit)
+  }
+  visit(parser.parse(text))
+  return ranges
+}
+
+// Alternate prose with untouched spans. Ordinary prose and formulas need no extra Markdown pass.
+function literalParts(text: string, links = false): string[] {
+  if (!/`|~~~/.test(text) && !(links && /:\/\/|www\.|@/i.test(text))) return [text]
+  const parts: string[] = []
+  let from = 0
+  for (const { start, end } of literalRanges(text)) {
+    parts.push(text.slice(from, start.offset), text.slice(start.offset, end.offset))
+    from = end.offset!
+  }
+  parts.push(text.slice(from))
+  return parts
+}
+
+/** Lines on which the start of a new section or a blank line may itself be example code. */
+function codeLines(text: string): boolean[] {
+  const lines: boolean[] = []
+  if (/```|~~~/.test(text)) {
+    for (const { start, end } of literalRanges(text)) {
+      if (start.line === end.line) continue
+      for (let i = start.line - 1; i < end.line; i++) lines[i] = true
+    }
+  }
+  return lines
+}
+
 const DISPLAY_ENV = /(^|\n)([ \t]*)(\\begin\{(equation|align|gather|multline|flalign|alignat)(\*?)\}[\s\S]*?\\end\{\4\5\})/g
 const THEOREM = 'theorem|lemma|proposition|corollary|definition|remark|example|claim|conjecture|assumption|hypothesis'
 // Cross-references become placeholders while equations are numbered, then resolve:
@@ -207,7 +252,7 @@ export function normalizeMath(source: string, mathProse = false): string {
  * whole document and a reference resolves in any block. */
 export function normalizeMathBlocks(sources: string[], mathProse = false): string[] {
   const state: Numbering = { count: 0, labels: new Map() }
-  const parts = sources.map((source) => source.split(CODE).map((part, index) => (index % 2 ? part : normalizeText(part, mathProse, state))))
+  const parts = sources.map((source) => literalParts(source).map((part, index) => (index % 2 ? part : normalizeText(part, mathProse, state))))
   return parts.map((list) => list.map((part, index) => (index % 2 ? part : resolveReferences(part, state.labels))).join(''))
 }
 
@@ -284,22 +329,28 @@ export const remarkPaperLinks = (papers: PaperLinks) => (tree: MdNode) => walk(t
   return start ? [...children, { type: 'text', value: text.slice(start) }] : [node]
 })
 
-/** Split streaming text into stable blocks so only the growing tail re-renders. */
-/** A user's message as typed: underscores outside mathematics and code are letters (a_n, b_{n+1}), never Markdown emphasis. */
+/** A user's message as typed: underscores outside mathematics, code and URLs are letters, never Markdown emphasis. */
 export function literalUnderscores(text: string): string {
-  return text.split(/(```[\s\S]*?```|`[^`\n]*`|\$\$[\s\S]*?\$\$|\$(?:[^$\n]|\n(?!\s*\n))*\$|\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\])/)
-    .map((part, index) => (index % 2 ? part : part.replace(/(?<!\\)_/g, '\\_'))).join('')
+  if (!text.includes('_')) return text
+  const escape = (prose: string) => prose.split(/(\$\$[\s\S]*?\$\$|\$(?:[^$\n]|\n(?!\s*\n))*\$|\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\])/)
+    .map((part, index) => index % 2 ? part : part.replace(/(?<!\\)_/g, '\\_')).join('')
+  return literalParts(text, true).map((part, index) => index % 2 ? part : escape(part)).join('')
 }
 
+/** Split streaming text into stable blocks so only the growing tail re-renders. */
 export function splitBlocks(text: string): string[] {
   const blocks: string[] = []
   let current: string[] = []
-  let fence = false
+  // This scan runs on every streaming update. Only a matching fence at
+  // least as long as the opening one can end a code block.
+  let fence = ''
   let math = false
   for (const line of text.split('\n')) {
     const trimmed = line.trim()
-    if (/^(```|~~~)/.test(trimmed)) fence = !fence
-    else if (!fence && trimmed === '$$') math = !math
+    if (fence) {
+      if (trimmed.startsWith(fence) && /^(`+|~+)$/.test(trimmed)) fence = ''
+    } else if (trimmed === '$$') math = !math
+    else if (!math) fence = /^(`{3,}|~{3,})/.exec(trimmed)?.[0] || ''
     if (!trimmed && !fence && !math && current.length) {
       blocks.push(current.join('\n'))
       current = []
@@ -327,15 +378,13 @@ export function splitSections(text: string, size = 1800): Section[] | null {
   if (/\[\^|^ {0,3}\[[^\]\n]+\]:|^ {0,3}<[A-Za-z!/?]/m.test(text)) return null
   const lines = text.split('\n')
   // Lines inside (or delimiting) a code fence or a displayed formula are never a place to cut.
-  const closed: boolean[] = []
-  let fence = '', math = false
-  for (const line of lines) {
-    const trimmed = line.trim()
-    let inside = !!fence || math
-    if (fence) { if (new RegExp('^\\' + fence + '{3,}\\s*$').test(trimmed)) fence = '' }
-    else if (!math && /^(```|~~~)/.test(trimmed)) { fence = trimmed[0]; inside = true }
-    else if ((line.match(/\$\$/g) || []).length % 2) { math = !math; inside = true }
-    closed.push(inside)
+  const closed = codeLines(text)
+  let math = false
+  for (const [i, line] of lines.entries()) {
+    if (closed[i]) continue
+    const delimiter = (line.match(/\$\$/g) || []).length % 2 === 1
+    closed[i] = math || delimiter
+    if (delimiter) math = !math
   }
   const family = (line: string) => { const item = LIST_ITEM.exec(line); return item ? (item[1] ? 'o' + item[2] : item[3]) : '' }
   const cuts = new Map<number, { cont: boolean; number?: string }>()

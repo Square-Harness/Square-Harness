@@ -8,13 +8,12 @@ import os
 from pathlib import Path
 import re
 import shutil
-import subprocess
 import tempfile
 
 from ..ledger import _atomic_write, _directory, _read, _regular
 from ..tools import schema
 from ..office import MAX_CELL_CHARS, MAX_COLUMNS, MAX_ROWS, WORKBOOK_BYTES
-from . import store
+from . import office_pages, store
 
 MIME = {
     'xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -96,66 +95,19 @@ def download(root, chat, artifact_id):
     return record['name'], path.read_bytes(), MIME[record['format']]
 
 
-# A Word or Excel file as its printed pages: LibreOffice converts it to a PDF, which the viewer shows as the document
-# looks (page, fonts, layout), where the text preview only lists its paragraphs and tables. Optional: without
-# LibreOffice the viewer keeps the text preview.
-PAGE_FORMATS = ('docx', 'xlsx')
-PAGE_SECONDS = 60
-
-
-def page_converter():
-    """LibreOffice's command, if it is installed."""
-    return shutil.which('soffice') or shutil.which('libreoffice')
-
-
-def pages(root, source):
-    """The PDF of a Word or Excel file, converted once per content and kept under the workspace's state folder."""
-    command = page_converter()
-    if not command:
-        raise store.NotFound('Showing the pages of an Office file needs LibreOffice, which is not installed here.')
-    source = Path(source)
-    suffix = source.suffix.lower()
-    if suffix[1:] not in PAGE_FORMATS:
-        raise ValueError('Only Word and Excel files are shown as pages')
-    _regular(source)
-    data = source.read_bytes()
-    if len(data) > store.UPLOAD_BYTES:
-        raise ValueError('That file is too large to show as pages')
-    cache = Path(root) / '.mathagent' / 'office-pages'
-    kept = cache / (hashlib.sha256(data).hexdigest() + '.pdf')
-    if kept.is_file():
-        return kept.read_bytes()
-    with tempfile.TemporaryDirectory(prefix='square-office-') as work:
-        work = Path(work)
-        copy = work / ('document' + suffix)
-        copy.write_bytes(data)
-        # Its own profile folder: a LibreOffice the person has open must not be disturbed, nor refuse to start.
-        try:
-            subprocess.run([command, '--headless', '--norestore', '--nolockcheck',
-                            '-env:UserInstallation=' + (work / 'profile').as_uri(),
-                            '--convert-to', 'pdf', '--outdir', str(work), str(copy)],
-                           cwd=work, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           timeout=PAGE_SECONDS, check=False)
-        except subprocess.TimeoutExpired as exc:
-            raise ValueError(f'LibreOffice did not finish in {PAGE_SECONDS} seconds.') from exc
-        made = work / 'document.pdf'
-        if not made.is_file() or not made.read_bytes().startswith(b'%PDF'):
-            raise ValueError('LibreOffice could not turn this file into pages')
-        result = made.read_bytes()
-    cache.mkdir(parents=True, exist_ok=True)
-    _atomic_write(kept, result)
-    return result
-
-
 def output_pages(root, chat, artifact_id):
-    """The pages of a Word or Excel deliverable of a conversation."""
+    """Recheck the private result after rendering in case its conversation was deleted."""
     directory, record = _artifact(root, chat, artifact_id)
-    if record['format'] not in PAGE_FORMATS:
-        raise ValueError('Only Word and Excel files are shown as pages')
-    return record['name'], pages(root, directory / ('result.' + record['format']))
+    path = directory / ('result.' + record['format'])
+    source = store.office_snapshot(path)
+    pdf = office_pages.render(*source)
+    _artifact(root, chat, artifact_id)
+    if store.office_snapshot(path) != source:
+        raise ValueError('This document changed while its pages were being prepared. Reopen it.')
+    return record['name'], pdf
 
 
-def view(root, chat, artifact_id, *, sheet=None, offset=0):
+def view(root, chat, artifact_id, *, sheet=None, offset=0, column_offset=0):
     """A viewer page of a saved Word document or workbook: more rows than the preview kept with its record."""
     from ..office import SAVED_RESULTS, VIEW_ROWS, inspect_file
 
@@ -165,7 +117,7 @@ def view(root, chat, artifact_id, *, sheet=None, offset=0):
     path = directory / ('result.' + record['format'])
     _regular(path)
     selection = {'sheet': sheet} if record['format'] == 'xlsx' and sheet else {}
-    page = {**inspect_file(path, offset=offset, rows=VIEW_ROWS, **selection), 'source': record['name']}
+    page = {**inspect_file(path, offset=offset, rows=VIEW_ROWS, column_offset=column_offset, **selection), 'source': record['name']}
     # The results saved in a workbook written here were checked against its formulas.
     page['warnings'] = [warning for warning in page.get('warnings', []) if warning != SAVED_RESULTS]
     return page
@@ -262,18 +214,22 @@ class OfficeTurn:
                                 'deliverable by artifact_id. PDF: select page (1-based), ocr=true for a second reading of '
                                 'image content alongside native text. Follow next_field_offset as field_offset on that page. '
                                 'Word: use offset to page through paragraphs and tables; the first page lists the placeholders '
-                                'of a template, wherever they are. Excel/CSV: use sheet, '
-                                'cell_range (A1 notation), and offset. If next_text_offset is supplied, use it as '
+                                'of a template, wherever they are. For Excel or CSV, path alone previews the table '
+                                'and lists workbook sheets. Select a known sheet by name. For statistics use cell_range '
+                                '(A1 notation) on the numeric data without headings. To move right in Excel use '
+                                'next_column_offset as column_offset without a range. If next_text_offset is supplied, use it as '
                                 'text_offset with the same selection to continue a large page. Then follow next_offset '
                                 'as offset, clearing text_offset.',
-                                {'path': string, 'artifact_id': string, 'sheet': string, 'cell_range': string, **pdf}))
+                                {'path': string, 'artifact_id': string, 'sheet': string, 'cell_range': string,
+                                 'column_offset': int_type, **pdf}))
         if self.can_create:
             tools.append(schema('create_office', 'Save a new downloadable Office deliverable for this turn. '
                                 'Use .xlsx with headers, rows, optional sum_columns (exact header names) and sheet. '
                                 f'Limits: {MAX_ROWS} rows including header and totals, {MAX_COLUMNS} columns, '
                                 f'{MAX_CELL_CHARS} characters per cell, {WORKBOOK_BYTES} editable JSON bytes. '
                                 'Provide only the original data rows. Strings are literal text, including formula syntax. '
-                                'The writer appends a live SUM row for sum_columns. '
+                                'The writer appends a live SUM row for sum_columns with optional total_label. '
+                                'Set chart=true to preview two columns of categories and values as a bar chart. '
                                 'Use .docx or .pdf with an attached template path and fields (exact names and values). '
                                 'To revise an earlier deliverable, provide previous_id: for XLSX supply changes to its '
                                 'data cells, add_rows to append data rows, or both (its other cells are kept); for DOCX '
@@ -283,6 +239,7 @@ class OfficeTurn:
                                  'headers': {'type': 'array', 'items': string},
                                  'rows': {'type': 'array', 'items': {'type': 'array', 'items': scalar}},
                                  'sum_columns': {'type': 'array', 'items': string},
+                                 'total_label': string, 'chart': {'type': 'boolean'},
                                  'changes': {'type': 'array', 'items': {'type': 'object', 'additionalProperties': False,
                                      'properties': {'cell': string, 'value': scalar}, 'required': ['cell', 'value']}},
                                  'add_rows': {'type': 'array', 'items': {'type': 'array', 'items': scalar}},
@@ -381,7 +338,7 @@ class OfficeTurn:
                     if end < len(text):
                         part['next_text_offset'] = end
                     else:
-                        for key in ('next_offset', 'next_field_offset'):
+                        for key in ('next_offset', 'next_field_offset', 'next_column_offset'):
                             if key in result:
                                 part[key] = result[key]
                     return part
@@ -437,19 +394,22 @@ class OfficeTurn:
         if kind == 'xlsx':
             if set(args) & {'fields', 'template'}:
                 raise ValueError('A new workbook uses headers, rows and optional sums')
-            supplied = {key: args[key] for key in ('headers', 'rows', 'sum_columns', 'sheet') if key in args}
+            supplied = {key: args[key] for key in ('headers', 'rows', 'sum_columns', 'sheet', 'total_label', 'chart') if key in args}
             if previous:
                 if supplied:
                     raise ValueError('A revision keeps the workbook\'s columns and other cells: supply changes to '
                                      'data cells, add_rows, or both. To remove rows or change the columns, create '
                                      'a new workbook without previous_id.')
                 data = _revise_workbook(directory, args.get('changes'), args.get('add_rows'))
+                if data.get('sum_columns'):
+                    # Preserve the label in older workbooks saved before labels were configurable.
+                    data.setdefault('total_label', previous['preview'].get('total_label', 'Total'))
             else:
                 if set(args) & {'changes', 'add_rows'}:
                     raise ValueError('Cell changes and added rows need the previous_id of the workbook to revise')
                 data = supplied
         else:
-            if set(args) & {'headers', 'rows', 'sum_columns', 'sheet', 'changes', 'add_rows'}:
+            if set(args) & {'headers', 'rows', 'sum_columns', 'sheet', 'total_label', 'chart', 'changes', 'add_rows'}:
                 raise ValueError('Word and PDF deliverables take a template and named fields, not rows or cells')
             if template is None:
                 raise ValueError('A Word document is made from an attached .docx template with {{placeholders}}. '
@@ -494,6 +454,7 @@ class OfficeTurn:
                 evidence.append({'path': source_name})
             record = {'id': artifact_id, 'name': name, 'format': kind, 'preview': preview,
                       'message_index': self.message_index, 'created_at': store._now(),
+                      'sha256': hashlib.sha256(destination.read_bytes()).hexdigest(),
                       'sources': evidence[:32],
                       'previous_id': previous['id'] if previous else None, 'template_name': source_name,
                       'version': previous.get('version', 1) + 1 if previous else 1}

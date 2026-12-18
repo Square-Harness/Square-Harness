@@ -220,7 +220,8 @@ function ResearchFigures({ job, lane, bare }: { job: string; lane?: AgentLane; b
   // budget.requests counts web requests to literature sources, not model calls.
   const line = [model, plural(data.calls.length, 'model call'),
     b.requests?.used ? plural(b.requests.used, 'web request') : '',
-    b.input_tokens?.used ? `${count(b.input_tokens.used)} input tokens in all` : '']
+    b.input_tokens?.limit != null ? `${count(b.input_tokens.used)} of ${count(b.input_tokens.limit)} input tokens`
+      : b.input_tokens?.used ? `${count(b.input_tokens.used)} input tokens in all` : '']
   return <StatsFrame lane={lane} look={researchLook(data.status, data.running, data.kind)} seconds={seconds} line={line.filter(Boolean)} bare={bare}>
     <div className="figures">
       {/* A write-up is reviewed and revised in rounds; the other skills name theirs plainly. */}

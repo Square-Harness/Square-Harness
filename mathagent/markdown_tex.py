@@ -96,13 +96,19 @@ def _math_inline(state, silent):
     return True
 
 
+def _display_env(text):
+    env = _ENV.match(text)
+    if env and env[1] == 'begin' and env[2].rstrip('*') in _DISPLAY_ENVS:
+        return env[2]
+
+
 def _display_block(state, first, last, silent):
     line = getLine(state, first).strip()
-    env = _ENV.match(line)
+    env = _display_env(line)
     if line in (r'\[', '$$'):
         close = _DELIMITERS[line]
-    elif env and env[1] == 'begin' and env[2].rstrip('*') in _DISPLAY_ENVS:
-        close = r'\end{' + env[2] + '}'
+    elif env:
+        close = r'\end{' + env + '}'
     else:
         return False
     if silent:
@@ -238,11 +244,18 @@ def _preview_note(formula, delimiter):
     return None
 
 
-def _code(text):
-    return text.translate(_TEXT_ESCAPES).replace(' ', r'\ ')
+def _deep_container(node):
+    """LaTeX permits four itemize or enumerate levels, and six lists in all (including quote)."""
+    ancestors = []
+    parent = node.parent
+    while parent is not None:
+        if parent.type in ('blockquote', 'bullet_list', 'ordered_list'):
+            ancestors.append(parent.type)
+        parent = parent.parent
+    return len(ancestors) >= 6 or (node.type != 'blockquote' and ancestors.count(node.type) >= 4)
 
 
-def convert_markdown(text):
+def convert_markdown(text, *, legacy=False):
     """Return the body, standalone document, and optional reason to omit a host PDF preview."""
     if not text.strip():
         raise ValueError('The attached Markdown document is empty.')
@@ -269,16 +282,38 @@ def convert_markdown(text):
     def children(node):
         return ''.join(render(child) for child in node.children)
 
+    def literal(text, *, code=False):
+        escaped = text.translate(_TEXT_ESCAPES)
+        if not legacy:
+            # Separate T1 punctuation ligatures, even in typewriter fonts.
+            escaped = escaped.replace('`', r'\textasciigrave{}')
+            if code:
+                escaped = escaped.replace("'", r'\textquotesingle{}')
+            escaped = re.sub(r"([-<>,'])(?=\1)", r'\1{}', escaped)
+        return escaped.replace(' ', r'\ ') if code else escaped
+
+    def indented(content):
+        return (r'\par\begingroup\addtolength{\leftskip}{1em}\setlength{\parindent}{0pt}' + '\n'
+                + content + '\\par\\endgroup\n\n')
+
     def render(node):
         nonlocal preview_note
         kind = node.type
         if kind in ('root', 'inline'):
             return children(node)
         if kind == 'text':
-            return node.content.translate(_TEXT_ESCAPES)
-        if kind == 'math':
-            preview_note = preview_note or _preview_note(node.content, node.markup)
-            return node.content + ('\n\n' if node.map is not None else '')
+            return literal(node.content)
+        if kind == 'math' or (not legacy and kind == 'fence' and node.info.split()[:1] == ['math']):
+            formula, delimiter = node.content, node.markup
+            if kind == 'fence':
+                formula, delimiter = formula.strip(), ''
+                if not _display_env(formula):
+                    formula, delimiter = '\\[\n' + formula + '\n\\]', r'\['
+            if not legacy and node.map is not None:
+                # Blank Markdown lines inside a display are whitespace, not TeX paragraph breaks.
+                formula = re.sub(r'\n(?:[ \t]*\n)+', '\n', formula)
+            preview_note = preview_note or _preview_note(formula, delimiter)
+            return formula + ('\n\n' if node.map is not None else '')
         if kind == 'heading':
             headings = ('section', 'subsection', 'subsubsection', 'paragraph', 'subparagraph', 'subparagraph')
             level = max(0, int(node.tag[1]) - (2 if title else 1))
@@ -295,23 +330,37 @@ def convert_markdown(text):
         if kind == 'hr':
             return r'\par\noindent\rule{\linewidth}{0.4pt}\par' + '\n\n'
         if kind == 'blockquote':
-            return '\\begin{quote}\n' + children(node) + '\\end{quote}\n\n'
+            content = children(node)
+            if not legacy and _deep_container(node):
+                return indented(content)
+            return '\\begin{quote}\n' + content + '\\end{quote}\n\n'
         if kind in ('bullet_list', 'ordered_list'):
             env = 'enumerate' if kind == 'ordered_list' else 'itemize'
             start = int(node.attrs.get('start', 1))
+            deep = not legacy and _deep_container(node)
             items = []
             for i, item in enumerate(node.children, start):
-                label = f'[{i}.]' if kind == 'ordered_list' else ''
-                items.append(r'\item' + label + '{} ' + children(item).strip() + '\n')
+                label = f'{i}.' if kind == 'ordered_list' else ''
+                if deep:
+                    prefix = r'\par\noindent ' + (label or r'\textbullet') + r'\enspace{}'
+                else:
+                    prefix = r'\item' + (f'[{label}]' if label else '') + '{} '
+                items.append(prefix + children(item).strip() + '\n')
+            if deep:
+                return indented(''.join(items))
             return '\\begin{' + env + '}\n' + ''.join(items) + '\\end{' + env + '}\n\n'
         if kind == 'code_inline':
-            return r'\texttt{' + _code(node.content) + '}'
+            return r'\texttt{' + literal(node.content, code=True) + '}'
         if kind == 'fence' and node.info.strip() == 'chart':
             raise ValueError('The Markdown contains an interactive chart. Request an illustrated write-up for its figure.')
         if kind in ('code_block', 'fence'):
             # Explicitly escaped text also handles a literal "\end{verbatim}" in the code.
-            lines = [r'\strut{}' + _code(line.expandtabs(4)) for line in node.content.removesuffix('\n').split('\n')]
-            return '\\begin{quote}\\ttfamily\\raggedright\n' + '\\\\{}\n'.join(lines) + '\n\\end{quote}\n\n'
+            lines = [r'\strut{}' + literal(line.expandtabs(4), code=True)
+                     for line in node.content.removesuffix('\n').split('\n')]
+            code = '\\\\{}\n'.join(lines) + '\n'
+            if not legacy and _deep_container(node):
+                return indented(r'\ttfamily\rightskip=0pt plus 1fil\relax' + '\n' + code)
+            return '\\begin{quote}\\ttfamily\\raggedright\n' + code + '\\end{quote}\n\n'
         if kind == 'link':
             url = str(node.attrs['href'])
             if url.startswith('#') or node.attrs.get('title'):

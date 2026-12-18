@@ -368,9 +368,9 @@ function ResultText({ output, chat }: { output: WorkOutput; chat: string }) {
   const display = output.file ? displayOf(output.file.mime_type) : null
   if (output.office) {
     const { format, name, preview, preview_url, warnings, sources, url } = output.office
-    return <OfficeFilePreview format={format} name={name} preview={preview} pdfUrl={preview_url} warnings={warnings} sources={sources}
+    return <OfficeFilePreview key={output.office.id} format={format} name={name} preview={preview} pdfUrl={preview_url} warnings={warnings} sources={sources}
       pagesUrl={format === 'pdf' ? undefined : url + '/pages?v=' + (output.office.version ?? 0)}
-      load={format === 'pdf' ? undefined : async (offset, sheet) => (await api.officeView(url, { sheet, offset })).office} />
+      load={format === 'pdf' ? undefined : async page => (await api.officeView(url, page)).office} />
   }
   if ((output.kind === 'pdf' || display === 'document') && output.url) return <ResultPdf output={output} />
   if (output.file && output.url) return <ArtifactView artifact={{ ...output.file, url: output.url }} />

@@ -12,6 +12,9 @@ the text heuristics can miss structure, and the map then says so in `warnings`.
 """
 import re
 import unicodedata
+from collections import Counter
+
+from .texcheck import literal_spans, mask_definitions, mask_tex
 
 KNOWN = ('theorem', 'lemma', 'proposition', 'corollary', 'definition', 'assumption', 'hypothesis',
          'remark', 'claim', 'conjecture', 'example', 'notation', 'condition', 'problem', 'question')
@@ -35,18 +38,20 @@ def _kind(name, fallback=''):
 TYPE_WORDS = '|'.join(name.capitalize() for name in KNOWN) + '|Théorème|Theoreme|Lemme|Corollaire|Définition|Satz'
 NUMBER = r'(?:[A-Z]\.\d+(?:\.\d+)*|\d+(?:\.\d+)*|[A-Z])(?![A-Za-z0-9_])'
 TEXT_STATEMENT = re.compile(r'^\s*(?:#{1,6}\s*)?[*_]{0,2}\s*(' + TYPE_WORDS + r')(?:\s+(' + NUMBER + r'))?'
-                            r'(?:[*_]{0,2}\s*(\([^()]{0,90}(?:\([^()]*\)[^()]{0,40})?\))[*_]{0,2}\s*[.:]?|\.|:|[*_]{2})[*_]{0,2}(?=\s|$)', re.I)
+                            r'(?:[*_]{0,2}\s*(\([^()]{0,90}(?:\([^()]*\)[^()]{0,40})?\))[*_]{0,2}\s*[.:]?|\.|:|[*_]{2}|\s*$)[*_]{0,2}(?=\s|$)', re.I)
 PROOF_WORD = r'(?:proof|preuve|démonstration|demonstration)'
 TEXT_PROOF = re.compile(r'^\s*(?:#{1,6}\s*)?[*_]{0,2}\s*(?:(?:proposed|attempted)\s+)?' + PROOF_WORD + r'\b[*_]{0,2}\s*(?=[.:(]|of\b|that\b|for\b|sketch\b|$)(.{0,160})', re.I)
 INLINE_PROOF = re.compile(r'(?<!\w)[*_]{0,2}' + PROOF_WORD + r'\b[*_]{0,2}\s*[.:](?=\s*\S)', re.I)
 # Numbered headings in extracted text. Question lists are disambiguated in _parse_text.
-TEXT_SECTION = re.compile(r'^\s*(\d+|[A-Z])\.\s+([A-Z][^.]{1,89}[^.\s])\s*$')
-TEXT_SUBSECTION = re.compile(r'^\s*((?:\d+|[A-Z])(?:\.\d+)+)\.?\s+([A-Z][^.]{1,90})\.(?:\s|$)')
+TEXT_SECTION = re.compile(r'^\s*(\d+|[A-Z](?=\.))\.?\s+([A-Z][^.]{1,89}[^.\s])\s*$')
+SECTION_KEY = re.compile(r'(?:\b(?:section|chapter)\s+|§\s*)((?:\d+|[IVXLCDM]+|[A-Z])(?:\.\d+)*)\b', re.I)
+NAMED_SECTION = re.compile(SECTION_KEY.pattern + r'(?:\s*[.:\-–—]\s*.*)?$', re.I)
+TEXT_SUBSECTION = re.compile(r'^\s*((?:\d+|[A-Z])(?:\.\d+)+)\.?\s+([A-Z][^.]{1,90})(?:\.(?:\s|$)|$)')
 MD_HEADING = re.compile(r'^\s*(#{1,6})\s+(.*\S)')
 # "Appendix A. Proofs." or "Appendix B: Title" (a title is required, so that a sentence ending
 # "... in Appendix B." on its own line is not a heading), or "APPENDIX A" with an optional title.
 TEXT_APPENDIX = re.compile(r'^\s*(?:Appendix\s+([A-Z])\s*[.:]\s+([A-Z(].{0,90})|APPENDIX\s+([A-Z])\.?(?:\s*[.:]?\s+(\S.{0,90}))?)\s*$')
-END_MARK = re.compile(r'(?:[□∎■]|\\(?:blacksquare|square|Box)\b\s*\$*)\s*[*_]*\s*$|\\qed\b|\bQ\.E\.D\.?')
+END_MARK = re.compile(r'(?:[□∎■]|\\(?:blacksquare|square|Box)\b\s*\$*|\bQ\.?E\.?D\b\.?)\s*[*_]*\s*$|\\qed\b')
 TEXT_REF = re.compile(r'\b(' + TYPE_WORDS + r')s?\s+(' + NUMBER + r'(?:\s*(?:,|and|&|or)\s*' + NUMBER + r')*)', re.I)
 TEXT_CITE = re.compile(r'\[(\d{1,3}(?:\s*[,;]\s*\d{1,3})*)(?:\s*,\s*([^\[\]]{1,80}?))?\]')
 TEXT_EQUATION = re.compile(r'\((\d+\.\d+|[A-Z]\.\d+)\)')
@@ -55,10 +60,11 @@ PLACE = re.compile(r'\b(?:Theorem|Thm|Lemma|Proposition|Prop|Corollary|Cor|Secti
 
 TEX_NEWTHEOREM = re.compile(r'\\newtheorem(\*?)\s*\{([^}]+)\}\s*(?:\[([^\]]+)\])?\s*\{([^}]+)\}\s*(?:\[([^\]]+)\])?')
 TEX_DECLARE = re.compile(r'\\declaretheorem\s*(?:\[([^\]]*)\])?\s*\{([^}]+)\}')
-TEX_BEGIN = re.compile(r'\\begin\{([A-Za-z*]+)\}')
-TEX_END = re.compile(r'\\end\{([A-Za-z*]+)\}')
+TEX_ENV = re.compile(r'\\(begin|end)\{([A-Za-z*]+)\}')
+RESTATABLE = re.compile(r'\s*(?:\[([^\]]*)\]\s*)?\{([^{}]+)\}\s*\{([A-Za-z@]+)\}')
 TEX_SECTION = re.compile(r'\\(section|subsection|subsubsection)(\*?)\s*(?:\[[^\]]*\])?\s*\{')
-TEX_LABEL = re.compile(r'\\label\{([^}]+)\}')
+TEX_LABEL = re.compile(r'\\label\s*(?:\[[^\]\n]*\]\s*)?\{([^{}]+)\}')
+STATEMENT_TOKEN = re.compile(r'\\(begin|end)\{([^{}\n]+)\}|' + TEX_LABEL.pattern)
 TEX_REF = re.compile(r'\\(?:[cC]ref|ref|autoref|eqref|namecref|vref|Cpageref|pageref)\*?\{([^}]+)\}')
 TEX_CITE = re.compile(r'\\(?:cite|citep|citet|citealp|parencite|textcite|autocite)\*?\s*(?:\[([^\]]*)\])?\s*(?:\[([^\]]*)\])?\s*\{([^}]+)\}')
 TEX_BIBITEM = re.compile(r'\\bibitem\s*(?:\[[^\]]*\])?\s*\{([^}]+)\}')
@@ -67,9 +73,11 @@ EQUATION_ENVS = ('equation', 'equation*', 'align', 'align*', 'gather', 'gather*'
 
 
 def _strip_comment(line):
-    """Drop a TeX comment, keeping escaped percent signs."""
-    match = re.search(r'(?<!\\)%', line)
-    return line[:match.start()] if match else line
+    """Keep escaped percent signs and percent signs inside inline literals."""
+    for match in literal_spans(line):
+        if match[0].startswith('%'):
+            return line[:match.start()]
+    return line
 
 
 def _braced(text, start):
@@ -99,12 +107,52 @@ def detect_format(path, lines):
 
 def _unit(kind, name, number, label, title, line, section, appendix):
     return {'id': '', 'type': kind, 'name': name, 'number': number, 'label': label, 'title': title,
+            'number_source': 'text' if number else '',
             'statement': [line, line], 'proofs': [], 'refs': [], 'statement_refs': [], 'cites': [],
             'equations': [], 'section': section, 'appendix': appendix, 'main': False}
 
 
+def _number_index(units):
+    """Only printed numbers identify a result. Numbering can restart in a later section."""
+    index = {}
+    for unit in units:
+        if unit['number'] and unit.get('number_source') != 'inferred':
+            index.setdefault((unit['type'], unit['number']), []).append(unit)
+    return index
+
+
+def _numbered(index, kind, number, section=None, explicit=None):
+    matches = index.get((kind, number), [])
+    if explicit or (len(matches) > 1 and section is not None):
+        matches = [u for u in matches if u['section'] == (explicit or section)]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _reference_section(text, end):
+    # A section cited later in the proof is not a qualifier of its heading.
+    stop = re.compile(r'[;:\n]|\.(?!\d)').search(text, end)
+    key = SECTION_KEY.search(text, end, stop.start() if stop else len(text))
+    return key[1] if key else None
+
+
+def _number_refs(text, index, section=None):
+    for ref in TEXT_REF.finditer(text):
+        kind = _kind(ref[1])
+        for number in re.findall(NUMBER, ref[2]):
+            # Only consult a nearby section when a printed number recurs.
+            explicit = _reference_section(text, ref.end()) if len(index.get((kind, number), [])) > 1 else None
+            unit = _numbered(index, kind, number, section, explicit)
+            if unit is not None:
+                yield unit
+
+
 def _finish(result):
     units = result['units']
+    for matches in _number_index(units).values():
+        if len(matches) > 1:
+            for u in matches:
+                place = f"section {u['section']}, " if u['section'] else ''
+                u['name'] += f" ({place}line {u['statement'][0]})"
     for index, unit in enumerate(units, 1):
         unit['id'] = f'U{index}'
     result['units'] = units
@@ -158,26 +206,32 @@ def _tex_theorems(clean):
     for env, within in re.findall(r'\\(?:numberwithin|counterwithin)\s*\{([^}]+)\}\s*\{([^}]+)\}', text):
         if env in envs:
             envs[env]['within'] = within.strip()
-    declared = bool(envs)
     for env, kind in DEFAULT_ENVS.items():
         envs.setdefault(env, {'type': kind, 'name': kind.capitalize(), 'counter': env, 'within': '',
-                              'numbered': False})
-    return envs, declared
+                              'numbered': None})  # no declaration, unlike an explicitly unnumbered theorem
+    return envs
 
 
-def _active_tex(lines):
-    """Exclude literal false/comment blocks and post-document scraps, retaining line numbers."""
+def _active_tex(lines, *, keep_definitions=False):
+    """Mask comments, code and inactive TeX without moving source lines or columns."""
+    if not lines:
+        return []
+    masked = mask_tex('\n'.join(lines), lambda m: re.sub(r'[^\n]', ' ', m[0]))
+    # A replacement text can contain document or conditional delimiters. Even readers
+    # that need the definitions themselves must not interpret those delimiters here.
+    commands = mask_definitions(masked).split('\n')
+    content = masked.split('\n') if keep_definitions else commands
     clean, false_depth, comment, ended = [], 0, False, False
-    token = re.compile(r'\\(?:iffalse\b|if[a-zA-Z]*\b|else\b|fi\b|begin\{comment\}|end\{comment\}|end\{document\})')
-    for raw in lines:
-        line = _strip_comment(raw)
+    token = re.compile(r'\\(?:\\|if[a-zA-Z]*\b|else\b|fi\b|begin\{comment\}|end\{comment\}|end\{document\})')
+    for line, scan in zip(content, commands):
         if ended:
-            clean.append('')
+            clean.append(' ' * len(line))
             continue
         kept, start = [], 0
-        for match in token.finditer(line):
-            if not false_depth and not comment:
-                kept.append(line[start:match.start()])
+        for match in token.finditer(scan):
+            hidden = false_depth or comment
+            kept.append(' ' * (match.start() - start) if hidden else line[start:match.start()])
+            start = match.end()
             text = match.group()
             if text == r'\begin{comment}':
                 comment = True
@@ -190,41 +244,110 @@ def _active_tex(lines):
                     false_depth -= 1
                 elif text == r'\else' and false_depth == 1:
                     false_depth = 0
-                elif text == r'\end{document}' and not false_depth:
+                elif text == r'\end{document}' and not hidden:
+                    kept.append(text)
                     ended = True
                     break
-                elif not false_depth:
-                    kept.append(text)
-            start = match.end()
-        if not ended and not false_depth and not comment:
-            kept.append(line[start:])
+            kept.append(' ' * len(text) if hidden or false_depth or comment else text)
+        kept.append(' ' * (len(line) - start) if ended or false_depth or comment else line[start:])
         clean.append(''.join(kept))
     return clean
 
 
-def _parse_tex(lines, preamble=''):
+def _aux_numbers(aux):
+    """Only unambiguous, plain label numbers, never arbitrary TeX from an auxiliary file."""
+    numbers = {}
+    for line in aux.splitlines():
+        match = re.match(r'\s*\\newlabel\{([^{}]+)\}(.*)', _strip_comment(line))
+        if match:
+            label, entry = match.groups()
+            plain = re.fullmatch(r'\{\{([^{}]*)\}\{[^{}]*\}.*\}\s*', entry)
+            value = plain[1] if plain else ''
+            if label in numbers or not re.fullmatch(r'(?:[A-Za-z]?\d+[A-Za-z]?|[A-Za-z]|[IVXLCDMivxlcdm]+)(?:[.-]\d+)*', value):
+                numbers[label] = ''
+            else:
+                numbers[label] = value
+    return numbers
+
+
+def _statement_label(text):
+    """Find a label of the statement itself, including after a nested display or list."""
+    nested = []
+    for action, env, label in STATEMENT_TOKEN.findall(text):
+        if action == 'begin':
+            nested.append(env)
+        elif action == 'end':
+            if nested and nested[-1] == env:
+                nested.pop()
+        elif not nested:
+            return label
+    return ''
+
+
+def _parse_tex(lines, preamble='', aux=''):
     clean = _active_tex(lines)
     # Theorem declarations may sit in a package of the paper's own (\usepackage{preamble}): read them too.
-    envs, declared = _tex_theorems(clean + _active_tex(preamble.splitlines()))
+    envs = _tex_theorems(clean + _active_tex(preamble.splitlines()))
     result = {'format': 'tex', 'lines': len(lines), 'sections': [], 'units': [], 'bibliography': {},
               'abstract': None, 'labels': {}, 'equations': {}, 'warnings': []}
-    if not declared:
-        result['warnings'].append('No \\newtheorem declarations found; statements are named by their labels, without numbers.')
+    numbers = _aux_numbers(aux)
+    labels = Counter(label for line in clean for label in TEX_LABEL.findall(line))
+    restatements, restated = {}, None
     counters, section, appendix = {}, None, False
     section_numbers = {'section': 0, 'subsection': 0, 'subsubsection': 0}
-    units, open_unit, open_proof, proof_owner, open_env = [], None, None, None, []
+    appendix_context = []
+    units, open_unit, open_proofs = [], None, []
     equation_start, abstract_start, bib_key, bib_start = None, None, None, None
     body_started = not any('\\begin{document}' in line for line in clean)
+
+    def close_statement(unit, end):
+        unit['statement'][1] = end
+        text = '\n'.join(clean[unit['statement'][0] - 1:end])[unit.pop('_start'):]
+        text = text.partition('\\end{' + unit.pop('_env') + '}')[0]
+        label = _statement_label(text)
+        if label and labels[label] == 1:
+            unit['label'] = label
+        unit['statement_refs'] = [lab.strip() for group in TEX_REF.findall(text) for lab in group.split(',')]
+        kind = unit['type'].capitalize()
+        label = unit['label']
+        printed = numbers.get(label) if unit.pop('_numbered') is not False else None
+        if printed:
+            unit.update(number=printed, number_source='aux', name=f'{kind} {printed}')
+        else:
+            unit['number_source'] = 'inferred' if unit['number'] else ''
+            unit['name'] = f'{kind} ({label})' if label else f'{kind} at line {unit["statement"][0]}'
+        units.append(unit)
+
+    def close_proof(end):
+        first, owner = open_proofs.pop()
+        if owner is None:
+            return  # A local step without a separate statement stays in its enclosing proof.
+        owner['proofs'].append([first, end])
+        for n in range(first, end + 1):
+            for group in TEX_REF.findall(clean[n - 1]):
+                owner['refs'] += [g.strip() for g in group.split(',')]
+            for note, note2, keys in TEX_CITE.findall(clean[n - 1]):
+                for key in keys.split(','):
+                    owner['cites'].append({'key': key.strip(), 'note': (note2 or note).strip(), 'line': n})
+
     for number, line in enumerate(clean, 1):
         if not body_started:
-            if '\\begin{document}' in line:
-                body_started = True
-            continue
-        if '\\appendix' in line:
-            appendix = True
-            section_numbers = dict.fromkeys(section_numbers, 0)
+            before, command, body = line.partition('\\begin{document}')
+            if not command:
+                continue
+            body_started = True
+            line = ' ' * (len(before) + len(command)) + body
+        for marker in re.findall(r'\\(?:appendix(?![A-Za-z@])|(?:begin|end)\{appendices\})', line):
+            if marker == r'\end{appendices}':
+                if appendix_context:
+                    section_numbers, section, appendix = appendix_context.pop()
+            else:
+                if marker == r'\begin{appendices}':
+                    appendix_context.append((section_numbers, section, appendix))
+                appendix = True
+                section_numbers = dict.fromkeys(section_numbers, 0)
         for match in TEX_SECTION.finditer(line):
-            if open_proof is not None:
+            if open_proofs:
                 continue
             title, level = _braced(line, match.end() - 1), match.group(1)
             levels = list(section_numbers)
@@ -238,55 +361,84 @@ def _parse_tex(lines, preamble=''):
             if level == 'section':
                 section = (chr(64 + section_numbers['section']) if appendix else str(section_numbers['section'])) if not match.group(2) else title
                 result['sections'].append({'number': section, 'title': title, 'line': number, 'appendix': appendix})
-                if re.match(r'\s*(references|bibliography)\s*$', title, re.I):
-                    appendix = True
-        # A proof may open on its statement's closing line. Close the statement
-        # before assigning the following proof on that same source line.
-        if open_unit is not None:
-            close = line.find('\\end{' + open_unit['_env'] + '}')
-            proof = line.find(r'\begin{proof}')
-            if 0 <= close < proof:
-                open_unit['statement'][1] = number
-                kind = open_unit['type'].capitalize()
-                open_unit['name'] = f'{kind} {open_unit["number"]}' if open_unit['number'] else f'{kind} at line {open_unit["statement"][0]}'
-                del open_unit['_env']
-                units.append(open_unit)
-                open_unit = None
         for label in TEX_LABEL.findall(line):
             result['labels'][label] = number
-        for env in TEX_BEGIN.findall(line):
+        if restatements and open_unit is None and not open_proofs:
+            for command in re.findall(r'\\([A-Za-z@]+)', line):
+                if command in restatements:
+                    restated = restatements[command]
+        # A statement can close on the line where its proof begins.
+        for token in TEX_ENV.finditer(line):
+            action, env = token.groups()
+            if action == 'end':
+                if open_unit is not None and env == open_unit['_env']:
+                    close_statement(open_unit, number)
+                    open_unit = None
+                elif env == 'proof' and open_proofs:
+                    close_proof(number)
+                elif env == 'abstract' and abstract_start:
+                    result['abstract'] = [abstract_start, number]
+                elif env in EQUATION_ENVS and equation_start:
+                    first, offset = equation_start
+                    body = '\n'.join([*clean[first - 1:number - 1], line[:token.start()]])[offset:]
+                    for label in TEX_LABEL.findall(body):
+                        result['equations'][label] = [first, number]
+                    equation_start = None
+                continue
+            tail = line[token.end():]
             if env == 'abstract':
                 abstract_start = number
             elif env in EQUATION_ENVS:
-                equation_start = number
-            elif env == 'proof' and open_proof is not None:
-                open_env.append('proof')
+                equation_start = (number, token.end())
             elif env == 'proof' and open_unit is None:
-                tail = line[line.find('\\begin{proof}') + len('\\begin{proof}'):]
-                option = tail[tail.find('[') + 1:tail.find(']')] if tail.lstrip().startswith('[') else ''
-                labels = [lab for group in TEX_REF.findall(option) for lab in group.split(',')]
-                owner = next((u for u in units for lab in labels if u['label'] == lab.strip()), None)
-                if owner is None and option:
+                # The optional proof heading may begin on the next line.
+                heading = tail.lstrip() or next((clean[i].lstrip() for i in range(number, len(clean)) if clean[i].strip()), '')
+                option = heading[1:].partition(']')[0] if heading.startswith('[') else ''
+                named = [lab.strip() for group in TEX_REF.findall(option) for lab in group.split(',')]
+                if named:
+                    owner = next((u for u in units if u['label'] == named[0]), None) if len(named) == 1 else None
+                elif option:
                     _mark_main({'units': units, 'sections': result['sections']})
-                    owner = _owner_by_name(units, option) or resolve({'units': units}, option)
+                    owner = resolve({'units': units}, option)
                     if owner is None and re.search(r'\bmain\b', option, re.I):
                         mains = [u for u in units if u['main']]
                         owner = mains[0] if len(mains) == 1 else None
-                if owner is None and not option:
-                    owner = _pending_owner(units, proof_owner)
+                else:
+                    owner = restated or _pending_owner(units)
+                    if not restated and result['sections'] and owner and owner['statement'][0] < result['sections'][-1]['line']:
+                        title = result['sections'][-1]['title']
+                        named_section = re.search(r'\bproofs?\s+of\s+(.+)$', title, re.I)
+                        if named_section:
+                            matches = _owners_named(units, named_section[1])
+                            owner = matches[0] if len(matches) == 1 else None
+                restated = None
+                if open_proofs and (not owner or any(owner is parent for _, parent in open_proofs)
+                                    or (not option and owner['statement'][0] < open_proofs[-1][0])):
+                    open_proofs.append((number, None))
+                    continue
                 if owner is None and option:
                     result['warnings'].append(f'Line {number}: named proof {option!r} has no unambiguous statement in the map.')
                 if owner is None:
                     owner = _unit('proof', f'Proof at line {number}', '', '', option.strip(), number, section, appendix)
                     owner['statement'] = None
                     units.append(owner)
-                open_proof, proof_owner = [number, number], owner
-                open_env.append('proof')
-            elif env in envs and open_unit is None:
-                spec = envs[env]
+                open_proofs.append((number, owner))
+            elif open_unit is None and (env in envs or env in ('restatable', 'restatable*')):
+                restated = None
+                title = tail[tail.find('[') + 1:tail.find(']')] if tail.lstrip().startswith('[') else ''
+                command = None
+                name = env
+                if env in ('restatable', 'restatable*'):
+                    wrapper = RESTATABLE.match(tail) or RESTATABLE.match('\n'.join([tail, *clean[number:]]))
+                    if wrapper:
+                        title, name, command = wrapper.groups('')
+                        name = name.strip()
+                    if name not in envs:
+                        result['warnings'].append(f'Line {number}: the restated environment could not be identified.')
+                spec = envs.get(name, {'type': 'statement', 'numbered': None})
                 shown = ''
-                if spec['numbered'] and declared:
-                    counter = counters.setdefault(spec['counter'], {'n': 0, 'within': envs.get(spec['counter'], spec)['within']})
+                if spec['numbered'] and spec['counter'] in envs:
+                    counter = counters.setdefault(spec['counter'], {'n': 0, 'within': envs[spec['counter']]['within']})
                     counter['n'] += 1
                     within = counter['within'] or spec['within']
                     if within in section_numbers:
@@ -299,58 +451,34 @@ def _parse_tex(lines, preamble=''):
                         shown = str(counter['n'])
                         if within:
                             result['warnings'].append(f'Unsupported theorem counter parent {within!r}; use labels rather than inferred numbers.')
-                tail = line[line.find('\\begin{' + env + '}') + len(env) + 8:]
-                title = tail[tail.find('[') + 1:tail.find(']')] if tail.lstrip().startswith('[') else ''
                 open_unit = _unit(spec['type'], '', shown, '', title.strip(), number, section, appendix)
-                open_unit['_env'] = env
-        if open_unit is not None:
-            labels = TEX_LABEL.findall(line)
-            if labels and not open_unit['label']:
-                open_unit['label'] = labels[0]
-            for group in TEX_REF.findall(line):
-                open_unit['statement_refs'] += [g.strip() for g in group.split(',')]
-            if '\\end{' + open_unit['_env'] + '}' in line:
-                open_unit['statement'][1] = number
-                kind = open_unit['type'].capitalize()
-                open_unit['name'] = (f'{kind} {open_unit["number"]}' if open_unit['number'] else
-                                     f'{kind} ({open_unit["title"] or open_unit["label"]})' if open_unit['title'] or open_unit['label']
-                                     else f'{kind} at line {open_unit["statement"][0]}')
-                del open_unit['_env']
-                units.append(open_unit)
-                open_unit = None
-        if open_proof is not None:
-            for group in TEX_REF.findall(line):
-                proof_owner['refs'] += [g.strip() for g in group.split(',')]
-            for note, note2, keys in TEX_CITE.findall(line):
-                for key in keys.split(','):
-                    proof_owner['cites'].append({'key': key.strip(), 'note': (note2 or note).strip(), 'line': number})
-            for _ in re.finditer(r'\\end\{proof\}', line):
-                if open_env:
-                    open_env.pop()
-            if not open_env:
-                open_proof[1] = number
-                proof_owner['proofs'].append(open_proof)
-                open_proof = None
-        for env in TEX_END.findall(line):
-            if env == 'abstract' and abstract_start:
-                result['abstract'] = [abstract_start, number]
-            elif env in EQUATION_ENVS and equation_start:
-                for label in TEX_LABEL.findall('\n'.join(clean[equation_start - 1:number])):
-                    result['equations'][label] = [equation_start, number]
-                equation_start = None
+                if section and section_numbers['subsection']:
+                    parts = [section, str(section_numbers['subsection'])]
+                    if section_numbers['subsubsection']:
+                        parts.append(str(section_numbers['subsubsection']))
+                    open_unit['section_path'] = '.'.join(parts)
+                open_unit.update(_env=env, _numbered=spec['numbered'], _start=token.end())
+                if command:
+                    restatements[command] = open_unit
         match = TEX_BIBITEM.search(line)
         if match or '\\end{thebibliography}' in line:
             if bib_key:
                 result['bibliography'][bib_key] = ' '.join(l.strip() for l in clean[bib_start - 1:number - (0 if not match else 1)])
             bib_key, bib_start = (match.group(1).strip(), number) if match else (None, None)
-    if open_proof is not None:
-        open_proof[1] = len(lines)
-        proof_owner['proofs'].append(open_proof)
-        result['warnings'].append(f'A proof starting at line {open_proof[0]} is not closed.')
+    while open_proofs:
+        result['warnings'].append(f'A proof starting at line {open_proofs[-1][0]} is not closed.')
+        close_proof(len(lines))
     if open_unit is not None:
         result['warnings'].append(f'A statement starting at line {open_unit["statement"][0]} is not closed.')
     if any(re.search(r'\\begin\{pf\}|\\(?:textbf|emph)\{Proof[.:]', line, re.I) for line in clean):
         result['warnings'].append('Proofs outside the proof environment were detected; their ownership is not mapped. Inspect those passages separately.')
+    if any(n > 1 for n in labels.values()):
+        result['warnings'].append('Repeated TeX labels cannot identify a unique statement.')
+    sources = {u['number_source'] for u in units if u['number']}
+    if sources:
+        result['numbers_from'] = next(iter(sources)) if len(sources) == 1 else 'mixed'
+    if 'inferred' in sources or any(u['statement'] and not u['number'] for u in units):
+        result['warnings'].append('TeX counters are estimates without matching auxiliary labels. Identify those statements by label or source line.')
     _section_proofs(result, units, clean)
     by_label = {u['label']: u for u in units if u['label']}
     for unit in units:
@@ -380,11 +508,9 @@ def _owners_named(units, text):
     if labels:
         return [u for u in units if u['label'] and u['label'] in labels]
     owners = []
-    for word, numbers in TEXT_REF.findall(text):
-        for number in re.findall(NUMBER, numbers):
-            owner = next((u for u in units if u['type'] == _kind(word) and u['number'] == number), None)
-            if owner and owner not in owners:
-                owners.append(owner)
+    for owner in _number_refs(text, _number_index(units)):
+        if owner not in owners:
+            owners.append(owner)
     if not owners and re.search(r'\bmain\s+(?:theorem|result)s?\b', text, re.I):
         mains = [u for u in units if u['main']]
         owners = mains if len(mains) == 1 else []
@@ -452,15 +578,18 @@ def _section_proofs(result, units, clean, inside=False):
                             owner['cites'].append({'key': key.strip(), 'note': (note2 or note).strip(), 'line': number})
 
 
-def _owner_by_name(units, text):
-    match = re.search(r'(' + TYPE_WORDS + r')\s*~?\s*(' + NUMBER + r')', text)
+def _owner_by_name(units, text, section=None):
+    unnumbered = re.match(r'of\s+(?:the\s+)?(' + TYPE_WORDS + r')(?=[.:]|$)', text, re.I)
+    if unnumbered and units and units[-1]['type'] == _kind(unnumbered[1]) and not units[-1]['proofs']:
+        return units[-1]
+    match = re.search(r'(' + TYPE_WORDS + r')\s*~?\s*(' + NUMBER + r')', text, re.I)
     if not match:
         return None
     kind, number = _kind(match.group(1)), match.group(2)
-    return next((u for u in units if u['type'] == kind and u['number'] == number), None)
+    return _numbered(_number_index(units), kind, number, section, _reference_section(text, match.end()))
 
 
-def _pending_owner(units, last_owner):
+def _pending_owner(units):
     """The statement a bare 'Proof' belongs to: the latest provable statement without a proof."""
     for unit in reversed(units):
         if unit['type'] in PROVABLE or (unit['number'] and unit['type'] not in KNOWN):
@@ -484,12 +613,26 @@ def _parse_text(lines, fmt):
     for i, (number, line) in enumerate(content_lines):
         stripped = line.strip()
         heading = MD_HEADING.match(line) if fmt == 'markdown' else None
+        if fmt == 'markdown' and not heading:
+            heading = re.match(r'^\s*(#{1,6})(\d+(?:\.\d+)+\.?(?:\s+.*)?)$', line.rstrip())
         statement = TEXT_STATEMENT.match(line)
         if statement and not statement.group(2) and statement.group(1)[0].islower() and not re.match(r'^\s*(?:#|\*\*|__)', line):
             statement = None
         proof = TEXT_PROOF.match(line) if not statement else None
         if proof and re.match(r'^\s*(?:proof|preuve|démonstration|demonstration)\b', line) and len(stripped.split()) > 1:
             proof = None
+        # A wrapped reference can occupy a whole line, even before its target
+        # appears. Keep it in the sentence before setting structural boundaries.
+        if not heading and events and ((statement and statement[2]) or SECTION_KEY.match(stripped)):
+            bare = END_MARK.sub('', stripped).rstrip().removesuffix('.')
+            kind, start, marker = events[-1]
+            if kind in ('statement', 'proof') and (TEXT_REF.fullmatch(bare) or SECTION_KEY.fullmatch(bare)):
+                previous = lines[number - 2].rstrip()
+                if start == number - 1:
+                    # A heading alone (e.g. Proof followed by Claim 1) starts no sentence.
+                    previous = previous[marker.end() if kind == 'statement' else marker.start(1):].strip()
+                if previous and not previous.endswith(('.', '!', '?', ':')) and not END_MARK.search(previous):
+                    continue
         if statement:
             events.append(('statement', number, statement))
             boundaries.add(number)
@@ -507,10 +650,12 @@ def _parse_text(lines, fmt):
             continue
         if re.match(r'^\s*(?:#{1,6}\s*)?abstract\b', stripped, re.I) and result['abstract'] is None:
             result['abstract'] = [number, number]
-        if heading:
-            title = heading.group(2).strip('*_ ')
-            num = re.match(r'^(\d+|[A-Z])(?:\.\d+)*\.?\s', title)
-            events.append(('section', number, (num.group(1) if num and len(heading.group(1)) <= 2 else None, title, len(heading.group(1)))))
+        title = heading.group(2).strip('*_ ') if heading else stripped
+        named = NAMED_SECTION.fullmatch(title)
+        if heading or named:
+            level = len(heading.group(1)) if heading else 1
+            num = SECTION_KEY.match(title) or re.match(r'^((?:\d+|[IVXLCDM]+(?=\.)|[A-Z](?=\.))(?:\.\d+)*)\.?(?:\s|$)', title)
+            events.append(('section', number, (num[1] if num and level <= 2 else None, title, level)))
             boundaries.add(number)
             continue
         match = TEXT_APPENDIX.match(line)
@@ -525,11 +670,10 @@ def _parse_text(lines, fmt):
         match = TEXT_SECTION.match(line)
         if match and len(stripped) < 100:
             label = match.group(1)
-            if label.isdigit() and stripped.endswith('?'):
-                # Questions in an enumerated list border another list item.
-                # A question introducing a section has intervening body text.
+            if label.isdigit() and (stripped.endswith('?') or not stripped.startswith(label + '.')):
+                # Adjacent enumerated items lack the intervening body text of sections.
                 neighbors = content_lines[max(0, i - 1):i] + content_lines[i + 1:i + 2]
-                if any(re.match(r'^\s*\d+\.\s+', other) for _, other in neighbors):
+                if any(re.match(r'^\s*\d+\.?\s+', other) for _, other in neighbors):
                     continue
             if (label.isdigit() and int(label) == top + 1) or (not label.isdigit() and (appendix or top >= 1) and len(label) == 1
                                                                and 0 <= ord(label) - ord(letter) <= 1):
@@ -560,8 +704,13 @@ def _parse_text(lines, fmt):
                 return b
         return len(lines) + 1
 
-    in_references, references_line, owner = False, None, None
-    for kind, number, data in events:
+    in_references, references_line, owner, subsection = False, None, None, None
+    unfinished, unmarked, possible = [], {}, []
+    # Keep both candidates for the locator when missing end marks leave
+    # the enclosing and nested proof ranges indistinguishable.
+    for position, (kind, number, data) in enumerate(events):
+        if kind in ('section', 'subsection', 'references'):
+            unfinished.clear()
         if kind == 'references':
             in_references, references_line = True, number
             continue
@@ -570,10 +719,15 @@ def _parse_text(lines, fmt):
         if kind == 'section':
             label, title, level = data
             in_references = False
+            subsection = label
             if level == 1 or (fmt == 'markdown' and level <= 2):
-                if label and not label.isdigit() and len(label) == 1:
+                # A word-initial capital or a Roman numeral is not sufficient
+                # evidence for an appendix. A lettered sequence starts at A.
+                if label and label[0].isdigit():
+                    appendix = False
+                elif label and label.split('.')[0] == 'A' and result['sections']:
                     appendix = True
-                if re.match(r'appendix', title, re.I):
+                if re.match(r'(?:[A-Z]\.\s*)?appendix\b', title, re.I):
                     appendix = True
                     letter = re.match(r'appendix\s+([A-Z])\b', title, re.I)
                     label = letter.group(1) if letter else label
@@ -581,14 +735,20 @@ def _parse_text(lines, fmt):
                 result['sections'].append({'number': section, 'title': title, 'line': number, 'appendix': appendix})
             continue
         if kind == 'subsection':
+            subsection = data[0]
             continue
         if kind == 'statement':
             word, num, title = _kind(data.group(1)), data.group(2) or '', (data.group(3) or '').strip('() ')
-            if num and any(u['type'] == word and u['number'] == num for u in units):
-                continue  # a sentence starting with "Lemma 2.3." refers to it; the statement came first
+            followed_by_proof = position + 1 < len(events) and events[position + 1][0] == 'proof'
+            if not followed_by_proof:
+                unfinished.clear()
+                if num and any(u['type'] == word and u['number'] == num and u['section'] == section for u in units):
+                    continue  # A later mention in the same section is not a second statement.
             name = f'{word.capitalize()} {num}' if num else word.capitalize() + (f' ({title})' if title else '')
             unit = _unit(word, name, num, '', title, number,
                          section, appendix or bool(re.match(r'[A-Z]\.', num)))
+            if subsection:
+                unit['section_path'] = subsection
             end = next_boundary(number) - 1
             # Extracted PDFs can put each symbol on a separate line. Preserve
             # the full statement to its detected boundary, including all late
@@ -600,40 +760,70 @@ def _parse_text(lines, fmt):
         detail = data.group(1).strip(' .:*_')
         target = None
         if re.match(r'of\b', detail, re.I):
-            target = _owner_by_name(units, detail)
+            target = _owner_by_name(units, detail, section)
             if target is None:
                 result['warnings'].append(f'Line {number}: "Proof {detail[:60]}" names no statement found in the map.')
         elif re.match(r'that\b', detail, re.I) and owner is not None:
             target = owner  # a separate step of the previous proof
         if target is None and not re.match(r'of\b', detail, re.I):
-            target = _pending_owner(units, owner)
+            target = _pending_owner(units)
         if target is None:
             target = _unit('proof', f'Proof at line {number}', '', '', detail[:90], number, section, appendix)
             target['statement'] = None
             units.append(target)
         end = next_boundary(number) - 1
         stop = next((n for n in range(number, end + 1) if END_MARK.search(lines[n - 1])), None)
+        span = [number, stop or end]
+        target['proofs'].append(span)
         if stop is None:
-            result['warnings'].append(f'A proof starting at line {number} has no end mark before the next structural boundary; its mapped extent stops there.')
-        target['proofs'].append([number, stop or end])
+            next_statement = position + 1 < len(events) and events[position + 1][0] == 'statement'
+            unmarked[number] = (target, span)
+            if unfinished and target['statement'] and unfinished[-1] < target['statement'][0]:
+                possible.append((unfinished[-1], number))
+            if next_statement:
+                unfinished.append(number)
+        else:
+            # A second closing mark after a nested proof closes its enclosing
+            # proof. Without that evidence leave the boundary and warning intact.
+            for n in range(stop + 1, end + 1):
+                if not unfinished:
+                    break
+                if END_MARK.search(lines[n - 1]):
+                    parent, outer = unmarked.pop(unfinished.pop())
+                    outer[1] = n
+                    parent['nested'] = nested_spans(units, parent, *outer)
         owner = target
     if references_line:
         # The bibliography ends at the next heading, e.g. appendices placed after the references.
         after = [n for kind, n, _ in events if kind == 'section' and n > references_line]
         result['bibliography'] = _text_bibliography(lines[:after[0] - 1] if after else lines, references_line)
     _section_proofs(result, units, lines, inside=True)
+    for start, (unit, _) in unmarked.items():
+        if unit.get('proof_from') == 'section':
+            continue
+        result['warnings'].append(f'A proof starting at line {start} has no end mark before the next structural boundary; its mapped extent stops there.')
+        unit['uncertain_end'] = True
+    for outer, inner in possible:
+        if outer in unmarked and inner in unmarked:
+            parent, child = unmarked[outer][0], unmarked[inner][0]
+            pair = [outer, child['statement'][0]]
+            for unit in (parent, child):
+                if unit.get('uncertain_end'):
+                    unit.setdefault('possible_nesting', []).append(pair)
     keys = set(result['bibliography'])
     equation_index = _text_equation_index(lines)
-    lookup = {(u['type'], u['number']): u for u in units if u['number']}
+    lookup = _number_index(units)
     for unit in units:
         for a, b in unit['proofs']:
             text = '\n'.join(lines[a - 1:b])
-            unit['refs'] += _text_refs(text, lookup, unit)
+            # A deferred proof can cite local results in a different section from its statement.
+            section = next((s['number'] for s in reversed(result['sections']) if s['line'] <= a), None)
+            unit['refs'] += _text_refs(text, lookup, unit, section)
             unit['cites'] += _text_cites(lines, a, b, keys)
             unit['equations'] += _text_equations(lines, text, a, b, equation_index)
         if unit['statement']:
             a, b = unit['statement']
-            unit['statement_refs'] = _text_refs('\n'.join(lines[a - 1:b]), lookup, unit)
+            unit['statement_refs'] = _text_refs('\n'.join(lines[a - 1:b]), lookup, unit, unit['section'])
             unit['equations'] += _text_equations(lines, '\n'.join(lines[a - 1:b]), a, b, equation_index)
         unit['refs'] = list(dict.fromkeys(unit['refs']))
         unit['statement_refs'] = list(dict.fromkeys(unit['statement_refs']))
@@ -649,14 +839,8 @@ def _parse_text(lines, fmt):
     return result
 
 
-def _text_refs(text, lookup, unit):
-    found = []
-    for word, numbers in TEXT_REF.findall(text):
-        for num in re.findall(NUMBER, numbers):
-            other = lookup.get((word.lower(), num))
-            if other is not None and other is not unit:
-                found.append(id(other))
-    return found
+def _text_refs(text, lookup, unit, section):
+    return [id(other) for other in _number_refs(text, lookup, section) if other is not unit]
 
 
 def _text_cites(lines, a, b, keys):
@@ -723,47 +907,39 @@ def build(content, path='', preamble='', aux=''):
         mapping['warnings'].append('This source archive is a labelled collection of files, not an assembled TeX document. Inclusion order, macros and cross-file numbering were not reconstructed.')
         return mapping
     fmt = detect_format(path, lines)
-    mapping = _parse_tex(lines, preamble) if fmt == 'tex' else _parse_text(lines, fmt)
-    if fmt == 'tex' and aux:
-        apply_aux(mapping, aux)
-    return mapping
-
-
-AUX_LABEL = re.compile(r'\\newlabel\{([^}]+)\}\{\{([^{}]*)\}')
-
-
-def apply_aux(mapping, aux):
-    """Use the numbers LaTeX printed (from the .aux file) for the labelled statements."""
-    numbers = {label: number.strip() for label, number in AUX_LABEL.findall(aux)
-               if number.strip() and '\\' not in number and len(number) <= 12}
-    found = 0
-    for unit in mapping['units']:
-        number = numbers.get(unit['label'])
-        if number and unit['type'] in KNOWN:
-            unit['number'], unit['name'] = number, f'{unit["type"].capitalize()} {number}'
-            found += 1
-    if found:
-        mapping['warnings'] = [w for w in mapping['warnings'] if not w.startswith('No \\newtheorem declarations')]
-        mapping['numbers_from'] = 'aux'
-    return found
+    return _parse_tex(lines, preamble, aux) if fmt == 'tex' else _parse_text(lines, fmt)
 
 
 def refs_in(mapping, lines, spans):
     """Ids of the results that the given lines refer to (\\ref labels in TeX, "Lemma 2.3" in text)."""
     found = []
     by_label = {u['label']: u['id'] for u in mapping['units'] if u['label']}
-    by_number = {(u['type'], u['number']): u['id'] for u in mapping['units'] if u['number']}
+    by_number = _number_index(mapping['units'])
     for a, b in spans:
         text = '\n'.join(lines[max(0, a - 1):b])
         for group in TEX_REF.findall(text):
             found += [by_label[g.strip()] for g in group.split(',') if g.strip() in by_label]
-        for word, numbers in TEXT_REF.findall(text):
-            found += [by_number[(_kind(word), n)] for n in re.findall(NUMBER, numbers) if (_kind(word), n) in by_number]
+        section = next((s['number'] for s in reversed(mapping['sections']) if s['line'] <= a), None)
+        found += [u['id'] for u in _number_refs(text, by_number, section)]
     return list(dict.fromkeys(found))
 
 
 def unit(mapping, unit_id):
     return next((u for u in mapping['units'] if u['id'] == unit_id), None)
+
+
+def mentions_label(text, label):
+    """Match a complete TeX label, including punctuation internal to the identifier."""
+    return bool(label and re.search(r'(?<![\w:./-])' + re.escape(label) + r'(?![\w:/-]|\.\w)', text))
+
+
+RESULT_KEY = re.compile(r'\b(' + TYPE_WORDS + r'|Thm|Lem|Prop|Cor)\.?\s*~?\s*(' + NUMBER + r')\b', re.I)
+
+
+def result_key(match):
+    """Canonical type and printed number of a result identifier."""
+    word = _kind(match[1])
+    return {'thm': 'theorem', 'lem': 'lemma', 'prop': 'proposition', 'cor': 'corollary'}.get(word, word), match[2]
 
 
 def resolve(mapping, target):
@@ -772,21 +948,16 @@ def resolve(mapping, target):
     if not target:
         return None
     units = mapping['units']
-    for u in units:
-        if u['label'] and u['label'] == target:
-            return u
-    match = re.search(r'\b(' + TYPE_WORDS + r'|Thm|Lem|Prop|Cor)\.?\s*~?\s*(' + NUMBER + r')\b', target, re.I)
+    exact = [u for u in units if target in (u['label'], u['name'])]
+    if exact:
+        return exact[0] if len(exact) == 1 else None
+    match = RESULT_KEY.search(target)
     if match:
-        word = _kind(match.group(1))
-        word = {'thm': 'theorem', 'lem': 'lemma', 'prop': 'proposition', 'cor': 'corollary'}.get(word, word)
-        found = [u for u in units if u['number'] == match.group(2) and u['type'] == word]
-        if found:
-            return found[0]
-        found = [u for u in units if u['number'] == match.group(2)]
-        if len(found) == 1:
-            return found[0]
+        word, number = result_key(match)
+        section = SECTION_KEY.search(target)
+        return _numbered(_number_index(units), word, number, explicit=section[1] if section else None)
     for u in units:
-        if u['label'] and re.search(r'(?<![\w:])' + re.escape(u['label']) + r'(?![\w:])', target):
+        if mentions_label(target, u['label']):
             return u
     titled = [u for u in units if u['title'] and u['title'].lower() in target.lower() and len(u['title']) > 3]
     if len(titled) == 1:
@@ -835,6 +1006,8 @@ def outline(mapping, limit=80):
         where = f'L{u["statement"][0]}' if u['statement'] else 'no statement'
         proof = ', proof ' + ', '.join(f'L{a}-L{b}' for a, b in u['proofs']) if u['proofs'] else ', no proof here'
         title = f' ({u["title"]})' if u['title'] else ''
+        if u.get('number_source') == 'inferred':
+            title += f', inferred number {u["number"]} (unverified)'
         rows.append(f'{u["id"]}: {u["name"]}{title}, section {u["section"]}, {where}{proof}{", appendix" if u["appendix"] else ""}')
     if limit is not None and len(mapping['units']) > limit:
         rows.append(f'… and {len(mapping["units"]) - limit} more statements.')

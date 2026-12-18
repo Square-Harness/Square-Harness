@@ -122,6 +122,27 @@ _generation_window = ContextVar('deepinfra_generation_window', default=None)
 # Who hears about refusals while a call waits (the owner's emit), and how long a call waits for a busy provider.
 _refusal_notice = ContextVar('deepinfra_refusal_notice', default=None)
 _busy_patience = ContextVar('deepinfra_busy_patience', default=None)
+_dispatch_guard = ContextVar('dispatch_guard', default=None)
+
+
+class ContextWithdrawn(ModelNotDispatched):
+    """Permission to send a pending request changed before it was accepted."""
+
+
+@contextmanager
+def dispatch_guard(allowed):
+    """Check the current request again after waiting for admission or a provider retry."""
+    token = _dispatch_guard.set(allowed)
+    try:
+        yield
+    finally:
+        _dispatch_guard.reset(token)
+
+
+def check_dispatch():
+    allowed = _dispatch_guard.get()
+    if allowed is not None and not allowed():
+        raise ContextWithdrawn('Private context was withdrawn before model dispatch.')
 
 
 def deferred_providers(payload):
@@ -689,6 +710,7 @@ class DeepInfra(OpenAICompatible):
                     timeout = deadline - time.monotonic()
             if before_send is not None:
                 before_send()  # check after any busy wait, immediately before this HTTP attempt
+            check_dispatch()  # A retry reuses this serialized body, including a tokenizer request.
             if trace is not None:
                 trace.dispatch()
             try:

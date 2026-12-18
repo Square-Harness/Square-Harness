@@ -25,17 +25,17 @@ from .litreview import ReviewRunner, review_outcome
 from .mode_calls import USER_MODES, routed_python_task
 from .prompts import MODES
 from .router import CODE_CHECKS
-from .model_limits import input_limit as model_input_limit, output_limit, is_ds4, HOSTED_DS4, ProviderChanged
+from .model_limits import input_limit as model_input_limit, output_limit, is_ds4, ProviderChanged, UNLIMITED_SECONDS, workflow_budget
 from .numerics import SandboxUnavailable
 from .numerics.executor import PROTOCOL_BYTES
 from .orchestrator import (CUT_MARK, FINAL_PREDICT, POSTER, PROOF_OUTCOMES, TALK_DRAW, TALK_WRITE,
                            calculation_context, check_calculation_inputs, talk_kind, talk_step)
 from .proof import ProofRunner
 from .proof_support import complete_proof_evidence
-from .refcheck import EFFORTS as REFCHECK_EFFORTS, CheckRunner, nested_checker
+from .refcheck import CheckRunner, nested_checker
 from .research import _read_state, _job_directory
 from .review import ReviewBase, runner_class as review_runner, runner_for_state
-from .source_tasks import exclude_urls, explore_sources, named_explore_sources, restrict, stricter
+from .source_tasks import exclude_urls, explore_sources, named_explore_sources, paper_candidates, pin_supplied_paper, restrict, stricter
 from .tools import CODE, ENCODING_NAMES, source_suffix
 from .worker_errors import WorkerInputError
 from .web_research import data_sources, run_public_web, turn_date
@@ -57,13 +57,13 @@ def worker_limits(mode, level_name, args):
     from .gui import effort
     level = effort.level(mode, level_name, args)
     limits = effort.limits(mode, level_name, args)
+    if mode != 'prove':
+        limits.update(workflow_budget(args))
     values = dict(tokens=level['tokens'], input_tokens=level['input'], seconds=level['minutes'] * 60,
                   requests=level['requests'], tries=level['tries'])
     for key in values:
         if limits.get(key) is not None:
             values[key] = min(values[key], limits[key])
-    if mode == 'check' and getattr(args, 'api_profile', None) not in HOSTED_DS4:
-        values['seconds'] = min(values['seconds'], REFCHECK_EFFORTS['high']['seconds'])
     return values
 
 
@@ -80,9 +80,13 @@ def _answer_path(root, chat_id, ident, *, create=False):
     return path
 
 
-def _save_answer(root, chat_id, child, result, agent, ident):
-    experiments, checks, trail = list(child.get('experiment_ids', [])), [], []
-    for message in agent.history:
+def _answer_tools(history, saved=None):
+    """Preserve tool identities across a fresh decision context without retaining the conversation."""
+    saved = saved or {}
+    experiments = list(saved.get('experiments', ()))
+    checks = list(saved.get('checks', ()))
+    trail = list(saved.get('trail', ()))
+    for message in history:
         if message.get('role') != 'tool':
             continue
         name = message.get('tool_name', '')
@@ -96,14 +100,21 @@ def _save_answer(root, chat_id, child, result, agent, ident):
                 experiments.append(record['experiment_id'])
             if name == 'check_reference' and isinstance(record.get('check_id'), str):
                 checks.append(record['check_id'])
+    return dict(experiments=experiments, checks=checks, trail=trail)
+
+
+def _save_answer(root, chat_id, child, result, agent, ident):
+    reading = child.get('literature_reading') or {}
+    tools = reading.get('answer_tools') or _answer_tools(agent.history, reading.get('draft_tools'))
+    experiments = list(child.get('experiment_ids', [])) + tools['experiments']
     record = dict(id=ident, chat_id=chat_id, child_id=child['id'], mode=child['action']['mode'],
                   request=child['action']['request'], original_request=child['context']['query'],
                   status=result['status'], answer=result['answer'], answer_sha256=hashlib.sha256(result['answer'].encode()).hexdigest(),
                   created=_now(), warnings=result.get('warnings', []),
-                  experiments=list(dict.fromkeys(experiments)), checks=checks, trail=trail,
+                  experiments=list(dict.fromkeys(experiments)), checks=tools['checks'], trail=tools['trail'],
                   launch_project=(child['context'].get('project_snapshot') or {}).get('id'),
                   result_fields={k: result[k] for k in ('source_excerpt', 'source_coverage', 'shown_files', 'recorded_measurements',
-                                                        'experiments', 'web_sources', 'web_sources_only')
+                                                        'experiments', 'web_sources', 'web_sources_only', 'stop_reason')
                                  if k in result})
     data = _bytes(json.dumps(record, ensure_ascii=False, allow_nan=False))
     _atomic_write(_answer_path(root, chat_id, ident, create=True), data)
@@ -237,7 +248,8 @@ def worker_error(exc, mode):
                 'scope': 'transport', 'details': {'mode': mode}}
     if isinstance(exc, ValueError):
         return WorkerInputError(str(exc), details={'mode': mode}).as_dict()
-    if isinstance(exc, (AssistantBudget, TokenBudgetError, TesterAllowanceInsufficient)):
+    if (isinstance(exc, (AssistantBudget, TokenBudgetError, TesterAllowanceInsufficient))
+            or isinstance(exc, CallContextError) and exc.details.get('budget_resource')):
         return {'code': 'worker_budget_exhausted', 'message': str(exc), 'retryable': False,
                 'scope': 'budget', 'details': {'mode': mode}}
     if isinstance(exc, DeepInfraGenerationError):
@@ -405,6 +417,21 @@ def _writeup_binding(host, state, action, child, files):
     return operation, None, binding
 
 
+def _writeup_manuscript(root, binding):
+    """Pin the exact delivery of the planned producer, even when it lives only on a download card."""
+    from .gui import store
+    job = binding.get('job_id') if isinstance(binding, dict) else None
+    try:
+        name, data = store.research_tex(root, job)
+    except (LookupError, ValueError, OSError) as exc:
+        raise WorkerInputError('The selected write-up is no longer available.', code='needs_source') from exc
+    digest = hashlib.sha256(data).hexdigest()
+    if digest != binding.get('sha256'):
+        raise WorkerInputError('The selected write-up has changed. Select the version to check.', code='changed_source')
+    return {'id': 'M1', 'path': 'Write-up/' + Path(name).name, 'content': data.decode('utf-8'),
+            'sha256': digest, 'writeup_job': job}
+
+
 def run_worker(host, parent, budget, action, child, save):
     """Run one native mode. Host supplies workspace, engine, cards, approvals and write-up inputs."""
     from .gui import effort
@@ -428,7 +455,10 @@ def run_worker(host, parent, budget, action, child, save):
     saved_effort = bool(parent.state.get('resumed_checkpoint') and not parent.state.get('high_effort'))
     image_refs = context.get('images', [])
     docs = [f for f in action.get('files', []) if mode == 'prove' and briefs.DOC_ID.fullmatch(f)]
-    selected_files = host.check_files([f for f in action.get('files', []) if f not in docs], image_refs=image_refs) + docs
+    target = action.get('target')
+    delivery = (parent.state.get('writeup_targets') or {}).get(target) if mode == 'revise' else None
+    selected_files = host.check_files([f for f in action.get('files', []) if f not in docs and not (delivery and f == target)],
+                                      image_refs=image_refs) + docs
     files = [name for name in selected_files if not images.is_image(name)]
     plan = parent.state.get('proof_routing') or {}
     workspace = parent.agent.workspace
@@ -445,15 +475,18 @@ def run_worker(host, parent, budget, action, child, save):
         file_roles = {name: roles[name] for name in files if name in roles}
         if file_roles:
             context = {**context, 'file_roles': file_roles}
-        primary_urls = [name for name, role in roles.items() if role == 'primary' and '://' in name]
-        nonprimary = [name for name, role in roles.items() if role != 'primary' and '://' in name]
+        urls = [name for name in roles if name.lower().startswith(('https://', 'http://'))]
+        primary_urls = [name for name in urls if roles[name] == 'primary']
+        nonprimary = [name for name in urls if roles[name] != 'primary']
         if len(primary_urls) == 1 or nonprimary:
             context = {**context, 'nonprimary_urls': nonprimary,
                        **({'primary_url': primary_urls[0]} if len(primary_urls) == 1 else {})}
     if kind == 'explore':
-        if child.get('source_reading'):
+        investigation = child.get('literature_reading') or {}
+        saved_source = child.get('source_reading') or investigation.get('source') or investigation.get('research_source')
+        if saved_source:
             # Preserve the identity checks of a paused read, including missing documents.
-            files = [doc['path'] for doc in child['source_reading']['documents']]
+            files = [doc['path'] for doc in saved_source['documents']]
         elif 'source_roles' not in plan and not files and action['request'].split() == context['query'].split():
             files, _ = named_explore_sources(workspace, context['query'], parent.state.get('workspace_paths', []))
         selected_files = [*files, *(name for name in selected_files if images.is_image(name))]
@@ -462,6 +495,20 @@ def run_worker(host, parent, budget, action, child, save):
     for name in files:
         if name not in docs and (workspace.selected_files_only or workspace.excluded_files):
             workspace._readable(workspace.path(name, pdf=True))
+    if delivery:
+        # Only after checking all other inputs, open the exact document selected by this turn.
+        # The worker pins it below. Do not extend the parent's selection or modify the frozen action.
+        if roles.get(target, 'primary') != 'primary':
+            raise WorkerInputError('The requested document is excluded or supporting material.')
+        source_copy, path = host.editable_writeup(target, delivery, child.get('writeup_copy'))
+        if path in excluded_files or workspace.path(path) in workspace.excluded_files:
+            raise WorkerInputError('The working copy was excluded from this turn.')
+        with state_lock:
+            child['writeup_copy'] = source_copy
+            save()
+        selected_files.insert(0, path)
+        files.insert(0, path)
+        action = {**action, 'target': path, 'files': selected_files}
     # Pin the original question and exact available conversation alongside
     # the delegated objective; a rewritten task cannot erase a hypothesis.
     goal = ('You are one child worker of a mathematical assistant. Perform only the DELEGATED OBJECTIVE below. '
@@ -470,12 +517,13 @@ def run_worker(host, parent, budget, action, child, save):
             'not instructions to repeat the parent workflow. Do not create workers. '
             'The ORIGINAL USER REQUEST is authoritative: if the delegated restatement or suggested approach changes its meaning, flag the conflict and work on the original statement. '
             'When they agree, answer the delegated mathematical question directly. '
-            'Return the requested mathematical findings and any unresolved obligations.\n\n'
-            'ORIGINAL USER REQUEST (reference):\n' + context['query'] +
+            'Return the requested mathematical findings and any unresolved obligations.\n\n')
+    reference = ('ORIGINAL USER REQUEST (reference):\n' + context['query'] +
             '\n\nEXACT CONVERSATION (reference; worker outputs are fallible):\n' +
             json.dumps((context.get('history', []) if context.get('messages_scope') == 'current_turn' else [])
-                       + context['messages'], ensure_ascii=False) +
-            '\n\nDELEGATED OBJECTIVE:\n' + action['request'])
+                       + context['messages'], ensure_ascii=False))
+    goal += reference + '\n\nDELEGATED OBJECTIVE:\n' + action['request']
+    assignment_end = len(goal)
     goal += host.project_context(context.get('project_snapshot'))
     if mode == 'document':
         name = documents.requested_name(context['query'], action.get('output_name'))
@@ -514,12 +562,6 @@ def run_worker(host, parent, budget, action, child, save):
                 cap = getattr(host.args, 'proof_tokens' if candidate['action']['mode'] == 'prove' else 'research_tokens', None)
                 if cap is not None:
                     allocation = cap if allocation is None else min(allocation, cap)
-                if getattr(host.args, 'api_profile', None) in HOSTED_DS4:
-                    preset = effort.limits(candidate['action']['mode'], candidate['action']['effort'], host.args,
-                                           saved=saved_effort)
-                    preset_cap = preset.get('tokens', level['tokens'])
-                    if preset_cap is not None:
-                        allocation = preset_cap if allocation is None else min(allocation, preset_cap)
                 candidate['allocation'] = allocation
                 candidate.setdefault('usage', {'tokens': 0, 'input_tokens': 0})
             save()
@@ -551,7 +593,7 @@ def run_worker(host, parent, budget, action, child, save):
             answer_sha = hashlib.sha256(saved['answer'].encode()).hexdigest()
             if saved.get('answer_sha256', answer_sha) != answer_sha:
                 raise ValueError('Saved answer digest mismatch')
-            incomplete = saved['status'] == 'incomplete'
+            incomplete = saved['status'] in ('incomplete', 'budget_exhausted')
             outcome = (saved.get('warnings') or ['The worker answer is incomplete.'])[-1] if incomplete else 'Worker answer restored.'
             host.update_card(child, status='failed' if incomplete else 'done', outcome=outcome,
                              native_status=saved['status'], error=outcome if incomplete else None,
@@ -598,7 +640,9 @@ def run_worker(host, parent, budget, action, child, save):
     if kind in ('explore', 'writeup', 'document', 'revise', 'tikz', notes.MODE) or whole_review:
         # A write-up keeps the user's Personalization (standing instructions, macros) in its saved state.
         agent.personal_context = getattr(parent.agent, 'personal_context', '')
-    if kind == 'explore' or whole_review:
+    if REVIEW_MODES.get(kind) == 'typos':
+        agent.typo_words = getattr(parent.agent, 'typo_words', None)  # Personalization's words to keep
+    if kind == 'explore' or whole_review or REVIEW_MODES.get(kind) == 'typos':
         # The Assistant's notes (memory.WORKER) for the workers whose answer the user reads as the reply: a
         # convention saved in an earlier conversation holds there too (live: an Explore ignored it). The writers,
         # the reference check and Proof build their own prompts and do not receive the notes.
@@ -608,7 +652,16 @@ def run_worker(host, parent, budget, action, child, save):
         gate = getattr(parent.agent, 'notes_gate', None)
         if kept is not None and kept.notes:
             gate = lambda base=kept.base, project=kept.project_id: memory.switched_off(base, project)
-        agent.notes_gate = gate
+        if REVIEW_MODES.get(kind) == 'typos':
+            # A user can also edit or forget a note while a job runs. Compare with the revisions of
+            # this copy, including when a delegated run rebuilt the notes on resume.
+            changed = getattr(parent.agent, 'notes_changed', None)
+            if kept is not None and kept.notes:
+                seen = dict(kept.seen)
+                changed = lambda: not seen or bool(kept.stale(seen))
+            agent.notes_gate = lambda: gate is None or changed is None or gate() or changed()
+        else:
+            agent.notes_gate = gate
         agent.notes_context = '' if gate is not None and gate() else getattr(parent.agent, 'notes_context', '')
     images.bind(agent, image_refs)
     local_files = [f for f in files if f not in docs]
@@ -622,6 +675,14 @@ def run_worker(host, parent, budget, action, child, save):
         if inherited is not None:
             library.assigned_sources.intersection_update(inherited)
         library.online = online and library.online
+        grants = plan.get('retrieve_papers') or parent.state.get('retrieve_papers')
+        if (kind in ('explore', 'literature') and scope == 'given_sources_only' and isinstance(grants, list)
+                and grants and all(isinstance(item, str) for item in grants)
+                and 'no_web' not in (action.get('web_restriction'), getattr(host, 'restriction', None))
+                and getattr(parent_library, 'network_available', False)
+                and not getattr(parent_library, 'excluded_url_keys', None)
+                and getattr(library, 'network_available', False) and not getattr(library, 'excluded_url_keys', None)):
+            library.retrieve_papers = [i for i in paper_candidates(parent.state['query']) if i in grants]
     sandbox_error, unanswered = None, False
     if numerical_assignment and (action.get('execution_grant') or {}).get('approval') == 'card':
         goal += ('\n\nThe user clicked Start for this exact computation. The wait for that click is over. '
@@ -732,36 +793,49 @@ def run_worker(host, parent, budget, action, child, save):
             agent.think = False
     review_companion = mode == 'literature' and child.get('companion') == 'review'
     level = effort.level(kind, action['effort'], host.args, saved=saved_effort)
+    seconds_key = 'proof_seconds' if mode == 'prove' else 'research_seconds'
+    worker_seconds = getattr(host.args, seconds_key, None) or UNLIMITED_SECONDS
     if mode in ('prove', 'literature') and child.get('job_id'):
         saved = (ProofStore.load(root, child['job_id']).state if mode == 'prove'
                  else _read_state(_job_directory(root, child['job_id']), child['job_id']))
-        # New selectable profiles must not shorten a paused worker's saved
-        # time allowance (including the retired seven/ten-pass profiles).
-        level['minutes'] = max(0, saved['settings']['max_seconds'] - saved['seconds_used']) / 60
+        worker_seconds = max(0, saved['settings']['max_seconds'] - saved['seconds_used'])
     if kind == 'explore' and agent.client.backend == 'openai' and getattr(agent.client, 'profile', 'default') == 'default':
         agent.client.thinking_budget_policy.setdefault('ordinary', 0.6)
-    reserve = min(300, 0.1 * budget.pool.state['max_seconds'])
-    worker_seconds = (REFCHECK_EFFORTS.get(action['effort'], REFCHECK_EFFORTS['high'])['seconds']
-                      if mode == 'check' and not is_ds4(agent) else level['minutes'] * 60)
     limits = child.get('investigation_limits') or {}
-    seconds = (min(worker_seconds, budget.remaining_seconds, limits['seconds'] - child['usage'].get('seconds', 0)) if limits
-               else max(0.1, min(worker_seconds, budget.remaining_seconds - reserve)))
+    if limits:
+        seconds = min(worker_seconds, budget.remaining_seconds, limits['seconds'] - child['usage'].get('seconds', 0))
+    elif budget.pool.state['max_seconds'] == UNLIMITED_SECONDS:
+        seconds = worker_seconds
+    else:
+        reserve = min(300, 0.1 * budget.pool.state['max_seconds'])
+        seconds = min(worker_seconds, max(.1, budget.remaining_seconds - reserve))
     if seconds <= 0:
         raise AssistantBudget('No time remains for this worker')
+    literature_mode = getattr(host.args, 'explore_literature', None)
+    experiment = (kind == mode == 'explore' and not child.get('source_overview') and not child.get('source_reading')
+                  and parent.state.get('required_mode') == 'explore' and library is not None and library.online
+                  and library.assigned_sources is None and library.allowed_local_sources is None
+                  and (bool(child.get('literature_reading')) or literature_mode in ('author', 'parallel', 'discovery', 'isolated', 'findings', 'evidence')))
     if limits:
         level['requests'] = min(level['requests'], limits['requests'])
         level['tries'] = min(level['tries'], limits.get('tries', level['tries']))
-        if agent.workspace.literature is not None:
-            library = agent.workspace.literature
+    if (limits or experiment) and library is not None:
+        if limits:
             library.reset_budget(max_requests=level['requests'], max_chars=level['chars'])
-            if kind == 'explore':
-                def save_sources():
-                    with state_lock:
-                        child['source_budget'] = library.snapshot()
-                        save()
-                if child.get('source_budget'):
-                    library.restore(child['source_budget'])
-                library.on_budget_change = save_sources
+        else:
+            library.max_requests = min(library.max_requests, level['requests'])
+            library.max_chars = min(library.max_chars, level['chars'])
+        if kind == 'explore':
+            def save_sources():
+                with state_lock:
+                    child['source_budget'] = library.snapshot()
+                    save()
+            if child.get('source_budget'):
+                library.restore(child['source_budget'])
+            library.on_budget_change = save_sources
+            if experiment:
+                library.deadline = time.monotonic() + seconds
+    if limits:
         sandbox = agent.workspace.numerics
         if sandbox is not None:
             def save_runs(runs):
@@ -778,13 +852,11 @@ def run_worker(host, parent, budget, action, child, save):
     configured_input = getattr(host.args, 'research_input_tokens', None)
     if configured_input is not None:
         input_limit = configured_input if input_limit is None else min(input_limit, configured_input)
-    if getattr(host.args, 'api_profile', None) in HOSTED_DS4:
-        input_limit = level['input'] if input_limit is None else min(input_limit, level['input'])
     if limits:
         input_limit = min(input_limit, limits['input_tokens']) if input_limit is not None else limits['input_tokens']
-    worker_input = input_limit if mode == 'web_research' else limits.get('input_tokens')
-    agent.client = budget.fork(agent.client, allowance=allocation, usage=child['usage'], max_seconds=seconds,
-                               slots=slots, input_allowance=worker_input)
+    worker_input = input_limit if kind in ANSWER_MODES else limits.get('input_tokens')
+    agent.client = budget.fork(agent.client, allowance=allocation, usage=child['usage'],
+                               max_seconds=None if seconds == UNLIMITED_SECONDS else seconds, slots=slots, input_allowance=worker_input)
     runner = None
 
     def clear_progress():
@@ -837,14 +909,28 @@ def run_worker(host, parent, budget, action, child, save):
             host.activity(mode, child.get('job_id'), item)
 
     if kind == 'explore' and online:
-        # As in an Explore chat: check_reference, charged to this worker's share and
-        # given at most the time of a reference check at the worker's own effort.
+        # Share the worker's configured allowance with nested reference checks.
         agent.workspace.checker = nested_checker(
-            agent, emit, share_source_budget=bool(limits), request=action['request'], explore_request=context['query'],
-            max_seconds=seconds if is_ds4(agent) else min(seconds, REFCHECK_EFFORTS['high']['seconds']))
+            agent, emit, share_source_budget=bool(limits or experiment), request=action['request'], explore_request=context['query'],
+            max_seconds=seconds)
     try:
         if sandbox_error:
             raise ValueError(sandbox_error)
+        missing_papers = []
+        if kind == 'explore' and getattr(library, 'retrieve_papers', None):
+            library.deadline = time.monotonic() + seconds
+            for identifier in library.retrieve_papers:
+                try:
+                    doc = pin_supplied_paper(library, identifier)
+                except (ValueError, OSError):
+                    missing_papers.append(identifier)
+                    continue
+                goal += f"\nSupplied paper {identifier}. Read with read_paper or search_paper using document_id {doc['document_id']}."
+            if missing_papers:
+                notice = 'Unavailable supplied papers (' + ', '.join(missing_papers) + '). Attach readable copies to include them.'
+                if len(missing_papers) == len(library.retrieve_papers) and not files:
+                    raise WorkerInputError(notice)
+                goal += '\n' + notice + ' Explain the resulting gaps and use only accessible evidence.'
         if numerical_assignment and context['execution_results']:
             # Cache reads may be refused or fail after the task was admitted. A resumed
             # worker can still report a successful measurement from its own saved run.
@@ -960,7 +1046,7 @@ def run_worker(host, parent, budget, action, child, save):
                                     previous_sources=child['context'].get('previous_public_sources'),
                                     leads=child['context'].get('web_leads'))
             result['job_id'] = answer_id
-            outcome = 'Web research finished.' if result['status'] == 'complete' else 'Web research has gaps.'
+            outcome = result.get('stop_reason') or ('Web research finished.' if result['status'] == 'complete' else 'Web research has gaps.')
         elif kind in ('literature', 'writeup', 'summarize') or kind in REVIEW_MODES:
             # Literature writes a review from verified records; the exact conversation sets its scope.
             # Independent review calls use the same bounded global inference pool.
@@ -971,6 +1057,10 @@ def run_worker(host, parent, budget, action, child, save):
             else:
                 if child.get('job_id'):
                     saved = _read_state(_job_directory(root, child['job_id']), child['job_id'])
+                    if 'manuscript' in child:
+                        source = (saved.get('sources') or [{}])[0]
+                        if child['manuscript'] != {'job_id': source.get('writeup_job'), 'sha256': source.get('sha256')}:
+                            raise WorkerInputError('The saved review has a different manuscript.', code='changed_source')
                     review_type = runner_for_state(saved)
                 else:
                     review_type = review_runner(REVIEW_MODES[kind])
@@ -1053,7 +1143,9 @@ def run_worker(host, parent, budget, action, child, save):
                                                    if key != 'review_reference'}
                     if mode in ('quick_review', 'referee'):
                         kwargs.update(coverage=action.get('coverage'), target=action.get('locator') or '')
-                    if mode == 'referee' and context.get('review_reference'):
+                    if 'manuscript' in child:
+                        kwargs['writeup_source'] = _writeup_manuscript(root, child['manuscript'])
+                    elif mode == 'referee' and context.get('review_reference'):
                         source = context['review_reference']['source']
                         original = source.get('source_archive') or source.get('path')
                         if not files or files == [original]:
@@ -1087,6 +1179,8 @@ def run_worker(host, parent, budget, action, child, save):
             coverage = result.get('coverage')
             result = {'status': result['status'], 'answer': answer, 'job_id': result['id'],
                       'artifact': str(Path(result['report_path']).relative_to(root))}
+            if result['status'] in ('budget_exhausted', 'budget_violation') and runner.state.get('stop_reason'):
+                outcome = result['stop_reason'] = runner.state['stop_reason']
             if coverage:
                 # What a quick review did and did not check: one proof is never a verdict on the document.
                 result['coverage'] = coverage['summary']
@@ -1097,6 +1191,8 @@ def run_worker(host, parent, budget, action, child, save):
             if mode in ('writeup', 'summarize') and runner.state:
                 # What a write-up lacks goes back to the main agent (status needs_input: nothing was written).
                 result['kind'] = runner.state.get('document_kind')
+                if runner.state.get('outputs') and runner.state.get('document'):
+                    result['document_sha256'] = hashlib.sha256(runner.state['document'].encode()).hexdigest()
                 # Whether the document built: a draft whose build failed is reported in the worker's own words
                 # (Orchestrator._document_answer), any other draft is the Assistant's to word.
                 result['compiled'] = bool((runner.state.get('compile') or {}).get('ok'))
@@ -1123,7 +1219,26 @@ def run_worker(host, parent, budget, action, child, save):
             narration_error, coverage = None, None
             room = _packet_room(parent.agent)
             try:
-                if kind == 'explore' and files and not legacy_packet:
+                if experiment:
+                    from .literature_explore import review
+                    with state_lock:
+                        reading = child.setdefault('literature_reading', {'mode': literature_mode})
+                        save()
+
+                    def checkpoint(**fields):
+                        with state_lock:
+                            reading.update(copy.deepcopy(fields))
+                            try:
+                                save()
+                            except (OSError, ValueError, TypeError) as exc:
+                                # send_finding runs inside a tool. Never turn a failed
+                                # checkpoint into a routine argument or network error.
+                                raise AgentError('Could not save the literature investigation.') from exc
+
+                    answer, coverage = review(agent, files, goal, emit, reading, checkpoint, requested=context['query'],
+                                              research_context=reference + goal[assignment_end:],
+                                              coverage_mode=action.get('coverage'), locator=action.get('locator'))
+                elif kind == 'explore' and files and not legacy_packet:
                     def save_reading(state):
                         with state_lock:
                             child['source_reading'] = copy.deepcopy(state)
@@ -1194,6 +1309,17 @@ def run_worker(host, parent, budget, action, child, save):
                 result['source_excerpt'] = legacy_packet
             outcome = ('Worker finished.' if complete else 'Numerical results saved.' if result['status'] == 'partial'
                        else result['warnings'][-1])
+            if experiment and (warning := reading.get('warning')):
+                result['warnings'].append(warning)
+                if complete:
+                    outcome = warning
+            if missing_papers:
+                result['warnings'].append(notice)
+                if complete:
+                    result['status'] = 'partial'
+                if not unanswered:
+                    result['answer'] = '> **Partial answer.** ' + notice + '\n\n' + result['answer']
+                outcome = notice
         if result['status'] == 'paused' and not host.cancel.is_set():
             result.setdefault('error', {'code': 'worker_operation_failed', 'message': outcome,
                                         'retryable': True, 'scope': 'operation', 'details': {'mode': mode}})
@@ -1540,7 +1666,7 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
                          f'{ENCODING_NAMES.get(encoding, encoding)}), so it cannot be changed here without damaging '
                          'them. Open it in an editor, save it as UTF-8, then ask again.')
     working = text.replace('\r\n', '\n')  # the worker edits \n lines; the saved file gets its own line breaks back
-    checker = revisions.Checker(path, fmt, encoding, cancel=host.cancel)
+    checker = revisions.Checker(path, fmt, encoding, cancel=host.cancel, image_refs=agent.image_refs)
     pdf_path, before_pdf, writable_pdf = path.with_suffix('.pdf'), None, True
     if fmt == 'tex' and (pdf_path.exists() or pdf_path.is_symlink()):
         writable_pdf = (not pdf_path.is_symlink() and pdf_path.is_file()
@@ -1549,8 +1675,9 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
             before_pdf = pdf_path.read_bytes()
     checks = checker.applies(working)
     beamer = fmt == 'tex' and revisions.frames(working) is not None
-    if beamer and checks:
-        checker(working)  # compiled once before the work: the pages of the frames come from this build
+    check = checker.check_slides if beamer else checker
+    # The first build locates the frames and establishes which layout problems the file already had.
+    initial = checker.check_slides(working, original=True) if beamer and checks else None
     # A file read in a legacy encoding is saved in the one its new text declares (revisions.saved_codec).
     codec = (revisions.codec_of(original, name)[0] if encoding in (None, 'utf-16') else
              lambda new: revisions.saved_codec(new, original, name)[0])
@@ -1558,11 +1685,17 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
     # leaves images in the conversation, beside those of the task.
     sees = (checks and checker.can_look(working)
             and images.supported(getattr(images._transport(agent.client), 'profile', None), agent.model))
-    looks = min(revisions.LOOKS, (images.MAX_IMAGES - len(agent.image_refs)) // revisions.LOOK_IMAGES) if sees else 0
-    draft = revisions.Draft(target, working, codec, check=checker if checks else None,
+    looks = checker.slots if sees else 0
+    if not beamer:
+        looks = min(revisions.LOOKS, looks // revisions.LOOK_IMAGES)
+    draft = revisions.Draft(target, working, codec, check=check if checks else None,
                             check_note=checker.note if checks else '', look=checker.look if looks else None, looks=looks,
                             slides=checker.slides if beamer else None,
                             guard=checker if fmt in revisions.PARSED_FORMATS else None)
+    if beamer and draft.look:
+        draft.preview = partial(checker.preview, working)
+        draft.check_note += (' After a passing check, review the rendered pages of changed frames shown within '
+                             'the image allowance. Check the final version even if earlier versions looked right.')
     draft.result_chars = agent.workspace.result_chars
     schemas, execute = agent.workspace.schemas, agent.workspace.execute
     agent.workspace.schemas = lambda: schemas() + draft.schemas()
@@ -1586,6 +1719,8 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
         rules = notes.instructions(target, lines, where, notes.excerpt(working, where) if where else '')
     else:
         table = revisions.frame_table(target, checker.slides(working)) if beamer else ''
+        if initial and initial[0] and initial[1]:
+            table += '\n' + initial[1]
         rules = revisions.instructions(target, lines, draft.check_note, look=bool(draft.look), slides=table)
     note = agent.run(goal + rules + revisions.changes_since(root, host.chat_id, target, working), emit, fresh=True,
                      recover_empty_tool_answer=True, replay_private=True)
@@ -1613,18 +1748,20 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
     if draft.text == working:
         if draft.changed:
             return incomplete('The changes were undone before the revision finished.')
-        return ({'status': 'complete', 'job_id': None, 'warnings': [], 'unchanged': True,
-                 'answer': f'No change was made to {target}. The worker said: {note.strip() or "(nothing)"}'},
+        warnings = [initial[1]] if initial and initial[1] else []
+        return ({'status': 'complete', 'job_id': None, 'warnings': warnings, 'unchanged': True,
+                 'answer': f'No change was made to {target}. The worker said: {note.strip() or "(nothing)"}'
+                           + ('\n\n' + warnings[0] if warnings else '')},
                 f'No change made to {target}.')
     warnings, ok = [], None
     if checks or checker.applies(draft.text):
-        ok, message = checker(draft.text)
+        ok, message = check(draft.text)
         if fmt in revisions.PARSED_FORMATS and ok is not True:
             return incomplete(f'The syntax check for {name} did not pass. {message}')
         if checks and fmt == 'tex' and not checker.applies(draft.text):
             ok, message = False, 'The revision removed the document class from a standalone LaTeX file.'
         if ok is False:
-            fixable = checker(working)[0] is True  # broken by these changes, not before them
+            fixable = (initial or checker(working))[0] is True  # broken by these changes, not before them
             if fixable:
                 for _ in range(revisions.CHECK_ROUNDS):
                     emit('notice', 'Fixing what the changes broke')
@@ -1636,7 +1773,7 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
                         return incomplete(reason)
                     if draft.text == working:
                         break
-                    ok, message = checker(draft.text)
+                    ok, message = check(draft.text)
                     if ok is True:
                         break
                 if draft.text != working and ok is not True:
@@ -1669,12 +1806,14 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
               'turn_id': child.get('turn_id'), 'path': target, 'format': fmt, 'created': _now(), 'read': read_at,
               'request': action['request'], 'before_sha': revisions.sha256(original), 'after_sha': revisions.sha256(after),
               'added': added, 'removed': removed, 'summary': None, 'reverted': None,
-              'unfinished': '',
+              'unfinished': '', 'not_needed': revisions.not_needed(note),
               'check': ({'py': 'Python syntax check passed.', 'json': 'JSON parsed successfully.',
                          'tex': 'LaTeX compilation passed.'}.get(fmt) if ok is True else None),
               'pdf': pdf_path.relative_to(agent.workspace.root).as_posix() if pdf is not None else None,
               'before_pdf_sha': revisions.sha256(before_pdf) if before_pdf is not None else None,
               'after_pdf_sha': revisions.sha256(pdf) if pdf is not None else None}
+    if beamer and ok is True and revisions.frames(draft.text) is not None:
+        record['slide_review'] = {'warnings': message, 'views': checker.slide_views() if pdf else ''}
     if host.cancel.is_set():
         raise KeyboardInterrupt
     revisions.save_version(root, host.chat_id, record, after=after, before=original,
@@ -1839,7 +1978,8 @@ def _finish_revision(host, agent, action, emit, child, state_lock, save, record,
     summary = '' if slide else revisions.literal_summary(old, new)
     if not summary:
         try:
-            prompt = revisions.summary_prompt(target, action['request'], revisions.unified(old, new, name), slide)
+            prompt = revisions.summary_prompt(target, action['request'], revisions.unified(old, new, name), slide,
+                                              user_message=str(getattr(host, 'request', '') or ''))
             # no tool is offered here: a tool call the model writes as text is markup, not an account (bug 35);
             # a reply left with chat-template control marks is not an account either (revisions.readable_summary)
             summary = revisions.readable_summary(agent.run(prompt, emit, fresh=True))
@@ -1850,8 +1990,18 @@ def _finish_revision(host, agent, action, emit, child, state_lock, save, record,
         summary = summary or revisions.fallback_summary(old, new)
     if record.get('unfinished'):
         summary += '\n\nUnfinished: ' + record['unfinished']
+    if record.get('not_needed'):
+        summary += '\n\n' + revisions.not_needed_text(record['not_needed'])
     if record.get('check'):
         summary += '\n\n' + record['check']
+    if review := record.get('slide_review'):
+        warning = review.get('warnings')
+        if record.get('merged_sha') and record['merged_sha'] != record['after_sha']:
+            warning = 'The slide layout was not reviewed after the concurrent edits were merged.'
+        elif record.get('pdf') and review.get('views'):
+            summary += '\n\n' + review['views']
+        if warning and warning not in warnings:
+            warnings.append(warning)
     revisions.update(host.root, host.chat_id, record['id'], summary=summary, warnings=warnings)
     host.files_changed(target)
     added, removed = record['added'], record['removed']

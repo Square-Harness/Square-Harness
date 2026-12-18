@@ -54,7 +54,8 @@ function ShareDialog({ chatId, onClose }: { chatId: string; onClose: () => void 
   }
 
   return <Modal title="Share this conversation" icon={<ShareIcon />} onClose={busy ? undefined : onClose}>
-    <p>Anyone with the link can read this conversation and its notebook, and download its shared files without an account.</p>
+    <p>Anyone with the link can read this conversation, including quoted passages and the notebook,
+      and download attachments and generated files without an account.</p>
     <p className="muted small">Later messages and file changes stay private until you update the shared copy.</p>
     {share?.url && <>
       <label className="field"><span className="field-label">Share link</span>

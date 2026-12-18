@@ -10,9 +10,10 @@ from contextlib import contextmanager, nullcontext
 
 from .agent import AgentError, ModelNotDispatched
 from .backends import MeasuredStreamCancellation, RepetitionLoop, TokenBudgetError, ToolCallError
-from .deepinfra import DeepInfraGenerationError, generation_deadline, rejected_before_inference
+from .deepinfra import DeepInfraGenerationError, check_dispatch, generation_deadline, rejected_before_inference
 from .call_policy import context_input, interrupted_charge, wire_output_cap
 from .proof import count_input
+from .model_limits import UNLIMITED_SECONDS
 
 
 class AssistantBudget(AgentError):
@@ -54,7 +55,7 @@ class _Pool:
 
 class BudgetClient:
     def __init__(self, client, *, state=None, max_tokens=None, max_input_tokens=None,
-                 max_seconds=900, checkpoint=lambda: None, concurrency=2, pool=None,
+                 max_seconds=UNLIMITED_SECONDS, checkpoint=lambda: None, concurrency=2, pool=None,
                  allowance=None, usage=None, adaptive_limits=None, deadline=None, input_allowance=None, slots=None):
         self.client = client
         self.deadline = deadline
@@ -248,6 +249,7 @@ class BudgetClient:
             with self.inference_slot(deadline=deadline):
                 if time.monotonic() >= deadline:
                     raise AssistantAdmissionRefused('The time allowance elapsed before model dispatch.')
+                check_dispatch()  # Private context may have been withdrawn while waiting for capacity.
                 admitted = True
                 yield from self._stream(payload)
         except TimeoutError as exc:
@@ -332,6 +334,7 @@ class BudgetClient:
         reserved = True
         streamed = 0  # characters of answer, reasoning and tool calls received
         try:
+            check_dispatch()  # A tokenizer or budget checkpoint may have blocked since admission.
             events = self.client.stream(payload)
             for event in events:
                 message = event.get('message') if isinstance(event.get('message'), dict) else {}

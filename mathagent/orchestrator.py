@@ -616,7 +616,8 @@ SLIDES_DELIVERED = (
     'sentences of plain prose and '
     'nothing else: the reported readiness; what the verification covered (the layout of the compiled slides, not their '
     'mathematics); and in a few words each what is left to settle (TODOs, placeholders, slides that still show a '
-    'defect). Ask no question about a verification. Do not reproduce, rewrite or describe the slides, and write no '
+    'defect). Never infer absence of placeholders from a layout check. Ask no question about a verification. '
+    'Do not reproduce, rewrite or describe the slides, and write no '
     'LaTeX source, heading or list.\n')
 # Added to it when the user answered the design with the button: that message is not in their words.
 SLIDES_BUTTON = (' (their last message is the interface\'s button under the design, not their own words: take the language '
@@ -643,9 +644,9 @@ POSTER_DELIVERED = (
     'left. Reply in the language the user wrote their request for the poster in%(button)s, in at most four short '
     'sentences of plain prose and nothing else: the reported readiness; what the verification covered (the fit of '
     'the page and the layout of the compiled poster, not its mathematics); and in a few words each what is left to '
-    'settle (placeholders of the head, TODOs, a page that holds too much, blocks that still show a defect). Ask no '
-    'question about a verification. Do not reproduce, rewrite or describe the poster, and write no LaTeX source, '
-    'heading or list.\n')
+    'settle (placeholders of the head, TODOs, a page that holds too much, blocks that still show a defect). Never '
+    'infer absence of placeholders from a layout check. Ask no question about a verification. Do not reproduce, '
+    'rewrite or describe the poster, and write no LaTeX source, heading or list.\n')
 # What differs between the two kinds of talk: the brief of the reading, the words that carry the user's answer, the
 # button that accepts, what the Assistant is told, what the controller tells it when a step must wait, and what it is
 # told of the tasks that a plan put after the talk (ModeOrchestrator._talk_note).
@@ -805,13 +806,19 @@ def _without_note_paths(messages, paths):
     return kept
 
 
+_DELEGATE_MODES = {'output_name': ('document', 'tikz'), 'proof_role': ('prove',)}
+
+
 def _delegate_schema(background=False):
     from .proof_routing import TASK_OPTIONS
     schema = copy.deepcopy(TASK_SCHEMA)
-    schema['properties'].update({k: TASK_OPTIONS[k] for k in ('proof_source', 'output_name')})
+    schema['properties']['output_name'] = {**TASK_OPTIONS['output_name'], 'description':
+        'Use only an exact output filename explicitly requested in the current user message.'}
     schema['properties']['proof_role'] = {'type': 'string', 'enum': ['reply', 'input'], 'description':
-        'For prove: reply when the proof or refutation answers the user, input when it is supporting work '
-        'for another output.'}
+        'Use reply for a proof or refutation answering the user, input for supporting work.'}
+    for key, modes in _DELEGATE_MODES.items():
+        spec = schema['properties'][key]
+        spec['description'] = 'Only for ' + ' or '.join(modes) + '. Omit otherwise. ' + spec['description']
     schema['properties']['proof_source'] = {**TASK_OPTIONS['proof_source'], 'description':
         'Required for a writing recovery. Use none for ordinary text, supplied for a proof already given. '
         'Never create original mathematics in a writer.'}
@@ -824,6 +831,49 @@ def _delegate_schema(background=False):
                        'name its exact entry ID in the proof objective.',
         'parameters': schema,
     }}
+
+
+_CALL_MARKS = ('<｜DSML｜', '<|DSML|')
+_CALL_OPEN = re.compile(r'(?m)^ {0,3}(<([｜|])DSML\2[ \t]*((?:function_|tool_)?calls)>)\s*'
+                        r'<\2DSML\2[ \t]*invoke[ \t]+name="[\w.-]+">')
+_CALL_CLOSE = re.compile(r'</([｜|])DSML\1[ \t]*invoke>\s*</\1DSML\1[ \t]*((?:function_|tool_)?calls)>')
+
+
+def _stream_boundary(text, start):
+    """Keep a possible control packet until the answer ends, even when the stream splits its opening mark."""
+    while (index := text.find('<', start)) >= 0:
+        if any(mark.startswith(text[index:index + len(mark)]) for mark in _CALL_MARKS):
+            return index
+        start = index + 1
+    return len(text)
+
+
+def _answer_text(text, query):
+    """A complete DSML tool packet appended to prose is never a native action. Preserve literal examples."""
+    if 'DSML' not in text:
+        return text
+    start = len(text)
+    for opening in reversed(list(_CALL_OPEN.finditer(text))):
+        closing = _CALL_CLOSE.search(text, opening.end(), start)
+        if (not closing or opening.groups()[1:] != closing.groups() or text[closing.end():start].strip()
+                or opening[1] in query):
+            break
+        start = opening.start(1)
+    if start == len(text):
+        return text
+    # The closing fence might be missing. Respect the Markdown block that owns the control marks.
+    try:
+        from markdown_it import MarkdownIt
+    except ImportError:
+        if '```' in text or '~~~' in text:
+            return text
+    else:
+        line = text.count('\n', 0, start)
+        blocks = {t.type for t in MarkdownIt('commonmark').disable('inline').parse(text)
+                  if t.map and t.map[0] <= line < t.map[1]}
+        if 'paragraph_open' not in blocks or 'blockquote_open' in blocks:
+            return text
+    return text[:start]
 
 
 def assistant_transport(subject):
@@ -1245,6 +1295,26 @@ class Orchestrator:
         return {'status': 'blocked', 'error': copy.deepcopy(blocker['error']),
                 'message': 'This unchanged permanent failure was already reported. No repeated worker or request was started.'}
 
+    def _budget_stopped_modes(self):
+        """A reworded objective is not authority to replace a stopped job. Scope this to the current
+        chain's results, excluding siblings requested together before the stop was known."""
+        current = {p.get('child_id') for p in self.state['pending_calls']}
+        spent = set()
+        lookups = self.state.get('web_lookups', {})
+        if lookups:
+            batch = {p['call']['id'] for p in self.state['pending_calls']}
+            if any(run.get('web_budget_stop') for key, run in lookups.items() if key not in batch):
+                spent.add('web_research')
+        for child in self.state['children']:
+            if child['status'] != 'complete' or child['id'] in current:
+                continue
+            result = child.get('result') or {}
+            error = result.get('error')
+            if (result.get('status') in BUDGET_STOPS
+                    or isinstance(error, dict) and error.get('code') == 'worker_budget_exhausted'):
+                spent.add(child['action']['mode'])
+        return spent
+
     def _delegate_blocker(self, pending):
         # A durable result belongs to this native tool transaction even when
         # it failed. Reusing it after a crash is not another worker launch.
@@ -1252,7 +1322,12 @@ class Orchestrator:
                for child in self.state['children']):
             return None
         args = pending['call']['function']['arguments']
-        return self._blocked(args.get('mode'), self._delegate_target(args))
+        # A saved transaction or independent task of the validated graph may still run. A new
+        # model-authored delegate cannot restart this skill by changing its wording or effort.
+        if not pending.get('child_id') and not pending.get('routed') and args['mode'] in self._budget_stopped_modes():
+            return {'error': {'code': 'worker_budget_exhausted', 'retryable': False, 'scope': 'budget',
+                              'message': 'Report the stopped job and its saved work. Only the user can extend it.'}}
+        return self._blocked(args.get('mode'), self._delegate_target(args, pending.get('manuscript')))
 
     def _identified(self, filename):
         """A workspace file the planners found for this request in this turn: assigned by the routing step, or
@@ -1336,9 +1411,11 @@ class Orchestrator:
         # objective, inputs, destination and permissions are not.
         return {k: v for k, v in action.items() if k != 'reason'}
 
-    def _delegate_target(self, args):
+    def _delegate_target(self, args, manuscript=None):
         files = self._worker_files(args)
         identity = self._action_identity({**args, 'files': files})
+        if manuscript:
+            identity['manuscript'] = manuscript
         return hashlib.sha256(json.dumps([self._source_key(files), identity],
                                          ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
@@ -1446,7 +1523,8 @@ class Orchestrator:
     def _proposable(self):
         """Optional follow-ups only. Python Lab starts from the checked plan or an explicit selection."""
         from .router import OFFERED_MODES
-        return list(OFFERED_MODES)
+        spent = self._budget_stopped_modes()
+        return [mode for mode in OFFERED_MODES if mode not in spent]
 
     def _planned_tools(self):
         """The run-state tools offered in this step (6.2); none with a skill the user selected. propose_run in every
@@ -1485,6 +1563,8 @@ class Orchestrator:
         if first and callable(run_tools.get('cancel')):
             tools.append(schema('cancel_run', 'Cancel a proposed or scheduled run. Only when the user asks for it.',
                                 {'run': copy.deepcopy(run)}, ['run']))
+        if not skills:
+            return [t for t in tools if t['function']['name'] in ('start_run', 'cancel_run')]
         return tools
 
     def _planned_action(self, args, name):
@@ -1735,6 +1815,20 @@ class Orchestrator:
                     or last.get('final_recovery') is True) and output_cap is None and not last.get('preparation')
         if recovery or self.state.get('force_final') and output_cap is None:
             tools = []  # Reuse saved evidence instead of delegating completed work again.
+        spent = self._budget_stopped_modes()
+        if spent:
+            instruction += ('\nA task reached its allowance. Explain the stated limit and what was saved. '
+                            'Leave recovery to the user. Do not retry or replace the stopped task.')
+            if self.state.get('required_mode') in spent:
+                tools = []
+            if 'web_research' in spent:
+                tools = [t for t in tools if t['function']['name'] != 'web_lookup']
+            for tool in tools:
+                if tool['function']['name'] == 'delegate':
+                    modes = tool['function']['parameters']['properties']['mode']
+                    modes['enum'] = [mode for mode in modes['enum'] if mode not in spent]
+                    if not modes['enum']:
+                        tools = [item for item in tools if item is not tool]
         synthesis = not tools or has_results
         final_predict = output_limit(self.agent, 'assistant_final', FINAL_PREDICT)
         main_predict = output_limit(self.agent, 'assistant', MAIN_PREDICT)
@@ -1869,6 +1963,11 @@ class Orchestrator:
                 'right after your answer. Do not rewrite, re-list, summarize at length or extend it, and never '
                 'add works recalled from memory. ' + ('' if waiting else
                 'Refer to the review briefly if needed for your synthesis or other outstanding work.')})
+        if self._typo_reports():
+            payload['messages'].append({'role': 'user', 'content':
+                'CONTROLLER TYPO CHECK: the finished typo check\'s report is shown to the user as is, with its '
+                'tables, right after your answer (below it). Do not rewrite, re-list or summarize its corrections. '
+                'Answer the rest of the request, and refer to the report briefly if needed.'})
         if waiting:
             # The write-up that stopped for material comes next, not the reply.
             waiting_notice = {'role': 'user', 'content':
@@ -1992,6 +2091,11 @@ class Orchestrator:
             parts.append(POLICY_SELF)
         if 'file_changes' in names:
             parts.append(self.agent.file_versions.context())
+        if self.state.get('writeup_targets'):
+            parts.append('Saved Write-ups in this conversation are available outside the folder. '
+                         'Use read_result with the run ID for their text. To edit one, give revise its exact '
+                         'target from this list, which creates a working copy with the assets: '
+                         + ', '.join(self.state['writeup_targets']))
         if 'memory' in names and getattr(getattr(self.agent, 'memory', None), 'writable', False):
             parts.append(memory.POLICY)
         office = getattr(self.agent, 'office', None)
@@ -2045,6 +2149,7 @@ class Orchestrator:
     def _stream_once(self, payload, output_char_limit=None):
         self.agent.last_stats = {}
         assistant = {'role': 'assistant', 'content': ''}
+        shown = 0
         calls, done, warning = [], False, None
         self.state['main_calls'] += 1
         retry = self._write_up_after_lookup(payload.get('tools')) if output_char_limit is None else None
@@ -2072,8 +2177,13 @@ class Orchestrator:
                                 and sum(len(assistant.get(k, '')) for k in ('content', 'thinking')) + len(value) > output_char_limit):
                             raise AgentError('Proof preparation exceeded its short text allowance')
                         assistant[key] = assistant.get(key, '') + value
-                        if kind != 'text' or not (hold or retry):
+                        if kind != 'text':
                             self.emit(kind, value)
+                        elif not (hold or retry):
+                            end = _stream_boundary(assistant[key], shown)
+                            if end > shown:
+                                self.emit(kind, assistant[key][shown:end])
+                                shown = end
                 calls.extend(copy.deepcopy(message.get('tool_calls') or []))
                 self.state['last_call']['partial'] = copy.deepcopy(assistant)
                 if event.get('done'):
@@ -2125,13 +2235,18 @@ class Orchestrator:
             if any(isinstance(c, dict) and isinstance(c.get('function'), dict)
                    and c['function'].get('name') == 'delegate' for c in calls):
                 assistant['content'] = ''
+            content = assistant['content']
+            assistant['content'] = _answer_text(content, self.state['query'])
             self.state['last_call']['partial'] = copy.deepcopy(assistant)
             if calls:
                 self.state['last_call']['partial']['tool_calls'] = copy.deepcopy(calls)
             self.state['last_call']['stats'] = copy.deepcopy(self.agent.last_stats)
-            if ((hold or retry) and done and warning is not None and assistant['content']
-                    and (not retry or calls or warning)):
-                self.emit('text', assistant['content'])
+            if content != assistant['content']:
+                self.state['last_call']['ignored_packet'] = True
+                self._warning('The model wrote a tool call as text. It was ignored.')
+            if (len(assistant['content']) > shown
+                    and (not (hold or retry) or done and warning is not None and (not retry or calls or warning))):
+                self.emit('text', assistant['content'][shown:])
             self.emit('discard' if self.state['last_call'].get('status') == 'repetition' else 'end', '')
         if calls:
             assistant['tool_calls'] = calls
@@ -2146,7 +2261,7 @@ class Orchestrator:
             return {'role': 'assistant', 'content': '', 'tool_calls': [retry]}, ''
         return assistant, ''
 
-    def _prepare_calls(self, assistant):
+    def _prepare_calls(self, assistant, *, manuscripts=None, routed=False):
         calls = assistant['tool_calls']
         previous_ids = {call.get('id') for message in self.state['messages']
                         for call in message.get('tool_calls', [])}
@@ -2180,6 +2295,11 @@ class Orchestrator:
             elif batch_id is None:
                 batch_id = f"{self.state['id']}-b{self.state['main_calls']}-{len(previous_ids)}"
             pending.append({'call': copy.deepcopy(call), 'status': 'pending', 'child_id': None, 'batch_id': batch_id})
+            if routed:
+                pending[-1]['routed'] = True
+            if manuscripts and call_id in manuscripts:
+                # Only the controller can bind a delivered document. Keep it out of tool arguments.
+                pending[-1]['manuscript'] = manuscripts[call_id]
             if (function['name'] == 'delegate' and arguments.get('mode') == 'prove'
                     and arguments.get('proof_role') in ('reply', 'input')):
                 pending[-1]['proof_role'] = pending[-1]['call']['function']['arguments'].pop('proof_role')
@@ -2199,7 +2319,10 @@ class Orchestrator:
         scope = self.web_restriction()
         files = self.state.get('files') or ()
         if scope is None:
-            scope = resolve_source_scope(self.agent, self.state['query'], files)
+            grants = [] if self.state.get('required_mode') in ('explore', 'literature') else None
+            scope = resolve_source_scope(self.agent, self.state['query'], files, grants=grants)
+            if grants:
+                self.state['retrieve_papers'] = grants
             self.state['source_scope'] = scope
             self._save()
         else:
@@ -2232,6 +2355,11 @@ class Orchestrator:
     def _validate_delegate(self, args, *, planned=False):
         from .proof_routing import TASK_OPTIONS
         keys = set(args) - {'format', 'target'}
+        if not planned:
+            incompatible = [f'{key} (only for {" or ".join(modes)})' for key, modes in _DELEGATE_MODES.items()
+                            if key in args and args.get('mode') not in modes]
+            if incompatible:
+                raise ValueError('Retry this delegation without ' + ' and '.join(incompatible) + '.')
         if args.get('mode') == 'prove' and args.get('proof_role') in ('reply', 'input'):
             keys.discard('proof_role')
         if planned:
@@ -2240,8 +2368,8 @@ class Orchestrator:
             keys.difference_update(('proof_source', 'output_name'))
             if 'output_name' in args:
                 from .documents import requested_name
-                if args['mode'] not in ('document', 'tikz') or not requested_name(self.state['query'], args['output_name']):
-                    raise ValueError('Use the exact output name from the current user request.')
+                if not requested_name(self.state['query'], args['output_name']):
+                    raise ValueError('Use the exact output filename from the current user request or omit output_name.')
         else:
             args.pop('proof_source', None)
             keys.discard('proof_source')
@@ -2366,6 +2494,10 @@ class Orchestrator:
                     or route.get('route') == 'other') and not route.get('file_needs_proof') and not route.get('later'):
                 if args.get('proof_source') in ('none', 'supplied'):
                     return
+                if route.get('policy_version', 0) >= 23:
+                    raise ValueError('A writing recovery requires proof_source. Use none for a change needing no '
+                                     'proof or supplied for a proof already provided. A new or saved proof '
+                                     'requires a planned writer with a bound proof input.')
             if route.get('policy_version', 0) >= 23 or route.get('fallback'):
                 raise ValueError('Use the writing task and inputs of the saved plan. Ask for clarification if missing.')
             # Compatibility for old delegations. Never infer proof permission from a worker's paraphrase.
@@ -2393,6 +2525,13 @@ class Orchestrator:
                        if t.get('mode') == 'revise' and t.get('target') == target), None)
         binding = stated or named_target(query, attached, workspace) or (self.state.get('write_prepare') or {}).get('target')
         proposed = target.strip()
+        if proposed in self.state.get('writeup_targets', {}):
+            if (binding and binding != proposed) or (attached and not stated):
+                raise UndesignatedFile('Confirm which document the user wants changed.')
+            if any(item['source'] == proposed and item['role'] != 'primary' for item in route.get('source_roles', ())):
+                raise ValueError('This document is excluded or supporting material.')
+            args['target'] = proposed
+            return proposed
         if binding in attached and proposed == Path(binding).name and proposed != binding:
             if isinstance(args.get('files'), list):
                 args['files'] = [binding if name == proposed else name for name in args['files']]
@@ -2723,6 +2862,7 @@ class Orchestrator:
         key = self._action_identity({**args, 'files': files})
         # `fresh`: a planned record must start, never be answered by an earlier identical child (3.4).
         duplicate = None if fresh else next((item for item in self.state['children'] if item['status'] == 'complete'
+                          and item.get('manuscript') == pending.get('manuscript')
                           and not _needs_input(item.get('result'))  # a write-up waiting for material is asked again
                           and not (args['mode'] == self.state.get('required_mode')
                                    and self._may_retry_selected(item.get('result') or {}))
@@ -2752,6 +2892,11 @@ class Orchestrator:
                         'messages_scope': 'current_turn',
                         'images': copy.deepcopy(self.state.get('images', []))},
         }
+        if 'manuscript' in pending:
+            binding = pending['manuscript']
+            if not binding.get('job_id') or not binding.get('sha256'):
+                raise ValueError('The selected write-up did not deliver a verifiable manuscript.')
+            child['manuscript'] = copy.deepcopy(binding)
         if pending.get('proof_role'):
             child['proof_role'] = pending['proof_role']
         if talk_step(args) == TALK_WRITE:
@@ -2821,6 +2966,8 @@ class Orchestrator:
                 return {'status': 'incomplete', 'answer': 'Public web lookup is unavailable for this request.'}
             runs = self.state.setdefault('web_lookups', {})
             call_id = pending['call']['id']
+            if call_id not in runs and 'web_research' in self._budget_stopped_modes():
+                return {'status': 'blocked', 'error': 'The earlier web search reached its allowance. Use its saved work.'}
             def checkpoint(state):
                 runs[call_id] = state
                 self._save()
@@ -2886,7 +3033,8 @@ class Orchestrator:
                     child['result'] = copy.deepcopy(value)
                     child['job_id'] = value.get('job_id') or child['job_id'] or child['id']
                     child['status'] = 'complete'
-                    self._record_blocker(child['action']['mode'], value, self._delegate_target(child['action']))
+                    self._record_blocker(child['action']['mode'], value,
+                                         self._delegate_target(child['action'], child.get('manuscript')))
                     self._save()
             return {'job_id': child['job_id'], 'child_id': child['id'], 'mode': child['action']['mode'],
                     'result': copy.deepcopy(child['result']),
@@ -3004,6 +3152,12 @@ class Orchestrator:
                         or any(not isinstance(value, str) or not value for value in args.values())):
                     raise ValueError('read_result requires a nonempty job_id, or a run id such as r5')
                 ident = args.get('run') or args['job_id']
+                deliveries = self.state.get('writeup_targets', {})
+                for item in (self.state.get('proof_routing') or {}).get('source_roles', ()):
+                    target = item['source']
+                    if (item['role'] == 'excluded' and target in deliveries
+                            and ident in (deliveries[target], target.removeprefix('writeup://'))):
+                        raise ValueError('This document was excluded from the request.')
                 run = ident if re.fullmatch(r'r\d+', ident) else None
                 child = next((item for item in self.state['children']
                               if ident in {item['id'], item['job_id']} or (run and item.get('run') == run)), None)
@@ -3479,6 +3633,12 @@ class Orchestrator:
         return bool(self.state.get('document_gaps') or decision.get('undelivered') or decision.get('unrunnable'))
 
     def _append_result(self, pending, result, extra=None):
+        # Revalidation can refuse a saved child before launch, including on a serial resume.
+        if (pending.get('child_id') and pending['call']['function']['name'] == 'delegate'
+                and result.get('status') in ('invalid_action', 'blocked')):
+            child = next((c for c in self.state['children'] if c['id'] == pending['child_id']), None)
+            if child and child['status'] == 'pending' and not child.get('job_id') and not child.get('run'):
+                child.update(status='complete', result=copy.deepcopy(result))
         value = result.get('result') or {}
         # A write-up that stopped for missing material goes back to the main agent once in a turn; the second time,
         # its needs are the reply (see _document_answer). What to do next is told to the model in its tool result.
@@ -3516,6 +3676,16 @@ class Orchestrator:
             c['action']['mode'] == 'document' and (c.get('status') in ('running', 'pending')
                                                     or (c.get('result') or {}).get('needs'))
             for c in self.state['children'])
+        written = (result.get('mode') in ('writeup', 'summarize') and isinstance(value, dict)
+                   and value.get('answer') and not handed_back)
+        if finish and written:
+            # An earlier hand-back's "needs more material" is no longer true once a document is written.
+            self.state['warnings'] = [w for w in self.state['warnings'] if w != WRITEUP_NEEDS]
+            if (not getattr(self, 'background_runs', False)
+                    and any('manuscript' in t for t in (self.state.get('proof_routing') or {}).get('later', ()))):
+                # The synchronous controller still owes the checks planned after this write-up.
+                self.state['finish_after_graph'] = True
+                finish = False
         if required is not None and not handed_back and finish and not self._may_retry_selected(required):
             # An explicit document request has one durable reading/checking plan.
             # Synthesize its saved result, including pending coverage, instead
@@ -3541,12 +3711,10 @@ class Orchestrator:
             self._warning(WRITEUP_NEEDS)
         if not finish:
             return
-        if result.get('mode') in ('writeup', 'summarize') and isinstance(value, dict) and value.get('answer') and not handed_back:
+        if written:
             # A delivered document ends the turn: the user writes up results they checked, so no
             # critique of it and no second version; its ready message is the reply.
             self.state['force_final'] = True
-            # An earlier hand-back's "needs more material" is no longer true once a document is written.
-            self.state['warnings'] = [w for w in self.state['warnings'] if w != WRITEUP_NEEDS]
         if (result.get('mode') in ('document', 'tikz') and isinstance(value, dict) and value.get('document')
                 and not (self.state.get('proof_routing') or {}).get('later')):
             # A saved document holds the detailed answer: the reply is a short recap of it, written now,
@@ -3615,6 +3783,8 @@ class Orchestrator:
 
     def _reference_only_request(self):
         route = self.state.get('proof_routing') or {}
+        if route.get('route') == 'workers' and (len(route.get('tasks', ())) > 1 or route.get('later')):
+            return False
         return (self.state.get('automatic_reference_mode') is True or self.state.get('required_mode') == 'check'
                 or (route.get('route') == 'workers' and len(route.get('tasks', ())) == 1
                     and route['tasks'][0]['mode'] == 'check' and not route.get('later') and not route.get('question')
@@ -3647,6 +3817,16 @@ class Orchestrator:
 
     def _reviews(self):
         """Only standalone literature answers are published. A supporting review stays with its own card."""
+        return self._standalone_reports('literature', ('complete', 'partial'))
+
+    def _typo_reports(self):
+        """The reports of this turn's typo checks that are a reply of their own: shown as written, tables and
+        tickboxes included (a reply that restated one lost its boxes and part of its rows). One whose corrections
+        another task of the turn applies stays with its card."""
+        # A finished job names its result in its own words: a typo check's is "reviewed".
+        return self._standalone_reports('typo_check', (*WORKER_SUCCESS, 'partial'))
+
+    def _standalone_reports(self, mode, statuses):
         route = self.state.get('proof_routing') or {}
         inputs = set()
         if route.get('route') == 'workers' and route.get('policy_version', 0) >= 33:
@@ -3659,13 +3839,13 @@ class Orchestrator:
                 if reply['state'] == 'ready' and reply['owner']:
                     inputs.discard(reply['owner']['id'])
         return [(child, child['result']['answer']) for child in self.state['children']
-                if child['action']['mode'] == 'literature' and child['status'] == 'complete' and child['id'] not in inputs
+                if child['action']['mode'] == mode and child['status'] == 'complete' and child['id'] not in inputs
                 and not child.get('companion')  # the one beside a review feeds the reply; its card holds it
-                and isinstance(child.get('result'), dict) and child['result'].get('status') in ('complete', 'partial')
+                and isinstance(child.get('result'), dict) and child['result'].get('status') in statuses
                 and isinstance(child['result'].get('answer'), str) and child['result']['answer'].strip()]
 
     def _show_reviews(self, answer):
-        """Show each finished review or accepted proof verbatim, once, as its own assistant message.
+        """Show each finished review, typo check report or accepted proof verbatim, once, as its own assistant message.
 
         A review already in ``answer`` or in an assistant message of this turn
         is not repeated (a resumed turn may have saved it already).
@@ -3673,7 +3853,7 @@ class Orchestrator:
         start = self.state.get('history_prefix_count', 0)
         shown = [answer] + [message.get('content', '') for message in self.state['messages'][start:]
                             if message.get('role') == 'assistant']
-        for _, review in [*self._reviews(), *self._owned_proofs()]:
+        for _, review in [*self._reviews(), *self._owned_proofs(), *self._typo_reports()]:
             if any(review in text for text in shown):
                 continue
             self.state['messages'].append({'role': 'assistant', 'content': review})
@@ -3826,15 +4006,15 @@ class Orchestrator:
         return None
 
     def _offer_reply(self, content):
-        """The Assistant's reply after such a write-up, or the write-up's own message when the model wrote none or
-        printed a document instead of the short reply (LaTeX source, or far more than a few sentences)."""
+        """Use the delivered write-up's message only when the Assistant gave no reply."""
+        if content.strip():
+            return content
         child = self._review_offer() or self._slides_delivered()
-        if child is None:
+        answer = child['result'].get('answer') if child else None
+        if not isinstance(answer, str) or not answer.strip():
             return content
-        if content.strip() and len(content) <= 1500 and not re.search(r'\\documentclass|\\begin\{document\}|```', content):
-            return content
-        self._warning("The reply was replaced by the write-up's own short message.")
-        return child['result']['answer']
+        self._warning("The Assistant gave no reply. Showing the write-up's own message.")
+        return answer
 
     def _single_worker_answer(self):
         """The whole message went to one Explore worker (Explain is one, with its own instructions): its
@@ -4039,7 +4219,7 @@ class Orchestrator:
                     {'id': call_id, 'type': 'function',
                      'function': {'name': 'read_result', 'arguments': {'job_id': child['id']}}}]})
             if update.get('kind') == 'run_end':
-                self._record_blocker(mode, child['result'], self._delegate_target(child['action']))
+                self._record_blocker(mode, child['result'], self._delegate_target(child['action'], child.get('manuscript')))
             pending = {'call': {'id': call_id, 'type': 'function',
                                 'function': {'name': 'delegate', 'arguments': copy.deepcopy(child.get('action') or {})}},
                        'status': 'complete', 'child_id': child['id'], 'batch_id': child.get('batch_id')}
@@ -4050,7 +4230,7 @@ class Orchestrator:
         # Keep identical bindings on a wake and on a fresh start from a card.
         return {'run': update['run'], 'skill': action['mode'], 'action': copy.deepcopy(action),
                 'exact': bool(update.get('exact') or update.get('proof') or update.get('plan_id')), 'held': None,
-                **{k: copy.deepcopy(update[k]) for k in ('plan_id', 'inputs', 'requires', 'proof', 'proof_override',
+                **{k: copy.deepcopy(update[k]) for k in ('plan_id', 'inputs', 'requires', 'manuscript', 'proof', 'proof_override',
                                                          'reason', 'web_restriction') if k in update}}
 
     def _scheduled_receipt(self, rid, receipt):
@@ -4239,7 +4419,7 @@ class Orchestrator:
             'child_id': existing['id'] if existing is not None else None,
             'call': {'id': call_id, 'type': 'function', 'function': {'name': 'start_run', 'arguments': {'run': rid}}}}
         try:
-            target = self._delegate_target(args)
+            target = self._delegate_target(args, entry.get('manuscript'))
         except (ValueError, TypeError, OSError):
             target = None
         blocker = None if reattach else self._blocked(args.get('mode'), target)
@@ -4249,6 +4429,8 @@ class Orchestrator:
             return result
         if entry.get('plan_id'):
             holder['plan_id'] = entry['plan_id']
+            if 'manuscript' in entry:
+                holder['manuscript'] = entry['manuscript']
         child = self._child(holder, args, fresh=True)
         with self._state_lock:
             child['start'] = rid
@@ -4395,6 +4577,16 @@ class Orchestrator:
                     self.state['tool_call_retried'] = True
                     self.state['tool_call_recovery_pending'] = True
                     self._warning('The model returned invalid tool arguments; retrying once before executing any action.')
+                    self._save()
+                    continue
+                if (tools_enabled and not warning and not assistant.get('tool_calls')
+                        and self.state['last_call'].get('ignored_packet')
+                        and not self.state['tool_call_retried'] and self._call_room()
+                        and (self.state.get('proof_routing') or {}).get('assignment_recovery')):
+                    # The outstanding assignment needs a real call. Give one opportunity to submit it
+                    # through normal validation. Never execute the text as a command.
+                    self.state['tool_call_retried'] = True
+                    self.state['tool_call_recovery_pending'] = True
                     self._save()
                     continue
                 self.state['tool_call_recovery_pending'] = False

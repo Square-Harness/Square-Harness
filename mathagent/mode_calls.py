@@ -380,18 +380,6 @@ class ModeOrchestrator(Orchestrator):
                       or (self.state or {}).get('proof_routing', {}).get('effort') or 'high')
             if args.get('effort') != chosen:
                 raise ValueError(f'The selected Proof effort is {chosen}; preparation cannot change it')
-        selected = (self.required_mode or (self.state or {}).get('required_mode') or
-                    ('prove' if (self.state or {}).get('proof_routing_required') else None))
-        if selected and mode and mode != selected and not self._companion_call(args):
-            ran = [child for child in (self.state or {}).get('children', [])
-                   if (child.get('action') or {}).get('mode') == selected]
-            if ran and not any(child.get('status') == 'complete' and isinstance(child.get('result'), dict)
-                               and child['result'].get('status') not in ('failed', 'error', 'incomplete') for child in ran):
-                # The user chose this worker: after it failed, retry it or answer; never swap in another one.
-                selected_note = ('Proof mode is required for this request' if (self.state or {}).get('proof_routing_required')
-                                 else f'@{selected} was selected')
-                raise ValueError(f'{selected_note} and its worker did not finish. Retry @{selected} with a '
-                                 'narrower objective, or answer with what it saved and say that it did not finish.')
         route = (self.state or {}).get('proof_routing') or {}
         # A new delegation must not bypass a scheduled prerequisite, including on a recovery turn.
         # (The reading that designs a talk is no task of the plan, which _plan_talk took the slides out of.)
@@ -405,9 +393,30 @@ class ModeOrchestrator(Orchestrator):
                         args.get(k) == task.get(k) for k in ('files', 'format', 'templates', *TASK_OPTIONS))))
         planned = any(matches(t) for t in roots)
         if deferred and not planned and not preflight:
-            if not any(matches(t) and self._ready_inputs(t) is not None for t in deferred) or self.state.get('later_runs'):
+            bound = any(p.get('manuscript') and p['call']['function']['arguments'] is args
+                        for p in self.state.get('pending_calls', ()))
+            if self.state.get('later_runs') or not any(
+                    matches(t) and (bound or not t.get('manuscript')) and self._ready_inputs(t) is not None for t in deferred):
                 raise ValueError('This task is controlled by its saved prerequisites. Do not start a second copy.')
             planned = True
+        selected = (self.required_mode or (self.state or {}).get('required_mode') or
+                    ('prove' if (self.state or {}).get('proof_routing_required') else None))
+        if selected and mode and mode != selected and not self._companion_call(args):
+            # A planned sibling is part of this dispatch, even if it finishes before we
+            # validate again. Only earlier batches can make this a fallback attempt.
+            batch = next((p.get('batch_id') for p in (self.state or {}).get('pending_calls', ())
+                          if p['call']['function']['arguments'] is args), None) if planned else None
+            ran = [child for child in (self.state or {}).get('children', [])
+                   if (child.get('action') or {}).get('mode') == selected
+                   and (not batch or child.get('batch_id') != batch)]
+            if ran and not any(child.get('status') == 'complete' and isinstance(child.get('result'), dict)
+                               and child['result'].get('status') not in (
+                                   'failed', 'error', 'incomplete', 'invalid_action', 'blocked') for child in ran):
+                # The user chose this worker: after it failed, retry it or answer; never swap in another one.
+                selected_note = ('Proof mode is required for this request' if (self.state or {}).get('proof_routing_required')
+                                 else f'@{selected} was selected')
+                raise ValueError(f'{selected_note} and its worker did not finish. Retry @{selected} with a '
+                                 'narrower objective, or answer with what it saved and say that it did not finish.')
         if mode in USER_MODES:
             if (mode == 'python_lab' and mode != (self.required_mode or self.state.get('required_mode'))
                     and route.get('policy_version', 0) < 32 and not is_ds4(self.agent)):
@@ -466,7 +475,7 @@ class ModeOrchestrator(Orchestrator):
         pending = next((p for p in delegates if p['status'] == 'pending'
                         and p['call']['function']['arguments'].get('mode') in REVIEW_MODES), None)
         if (pending is None or state.get('review_fanout') is not None or not (state.get('proof_routing') or {}).get('compare_literature')
-                or (state.get('review_reference') or {}).get('followup')
+                or ('manuscript' not in pending and (state.get('review_reference') or {}).get('followup'))
                 or any(p['call']['function']['arguments'].get('mode') == 'literature' for p in delegates)
                 or any(c['action']['mode'] == 'literature' for c in state['children'])):
             return  # no new review, a reply to an earlier report, or a literature review asked for in its own right
@@ -477,7 +486,7 @@ class ModeOrchestrator(Orchestrator):
         elif self.web_restriction() != 'none':
             reason = 'the request excludes online search, so no literature review was started beside the report'
         else:
-            goal, reason = self._literature_goal(pending['call']['function']['arguments'])
+            goal, reason = self._literature_goal(pending['call']['function']['arguments'], pending.get('manuscript'))
         if goal is None:
             state['review_fanout'] = {'status': 'none', 'reason': reason}
             self._save()
@@ -496,10 +505,13 @@ class ModeOrchestrator(Orchestrator):
         state['review_fanout'] = {'status': 'started', 'call': call['id'], 'request': goal}
         self._save()
 
-    def _literature_goal(self, args):
+    def _literature_goal(self, args, manuscript=None):
         """(goal, None), or (None, why no literature question could be written)."""
         try:
             reference = (self.state.get('review_reference') or {}).get('source') or {}
+            if manuscript:
+                from .workers import _writeup_manuscript
+                reference = _writeup_manuscript(self.agent.workspace.root, manuscript)
             if isinstance(reference.get('content'), str):
                 text = reference['content']
             else:
@@ -527,19 +539,38 @@ class ModeOrchestrator(Orchestrator):
         return (goal, None) if goal else (None, 'the question of the literature review could not be written in public '
                                                 'words from the manuscript')
 
+    @staticmethod
+    def _sole_review_task(decision):
+        tasks = decision.get('tasks') or []
+        return (decision.get('route') == 'workers' and len(tasks) == 1
+                and not any(decision.get(key) for key in ('later', 'question', 'assignment_recovery', 'chat_recap'))
+                and all(d.get('producer') in (None, '', tasks[0].get('id')) for d in decision.get('deliverables') or []))
+
     def _review_reply(self):
         """Return the reviewer's saved report directly, plus a literature comparison when requested."""
         state = self.state
         fan = state.get('review_fanout')
-        review = next((c for c in reversed(state['children']) if c['action']['mode'] in REVIEW_MODES), None)
+        single = len(state['children']) == 1
+        kinds = (*REVIEW_MODES, 'quick_review', 'typo_check') if single else REVIEW_MODES
+        review = next((c for c in reversed(state['children']) if c['action']['mode'] in kinds), None)
         if review is None or review['status'] != 'complete':
             return None
         companion = next((c for c in state['children'] if c.get('companion') == 'review'), None)
         decision = state.get('proof_routing') or {}
-        whole_turn = (state.get('required_mode') in REVIEW_MODES or state.get('automatic_source_mode') in REVIEW_MODES
-                      or (decision.get('route') == 'workers' and len(decision.get('tasks') or []) == 1
-                          and not any(decision.get(key) for key in ('later', 'question', 'assignment_recovery'))))
-        report = (review.get('result') or {}).get('answer')
+        mode = review['action']['mode']
+        modes = REVIEW_MODES if mode in REVIEW_MODES else (mode,)
+        whole_turn = (state.get('required_mode') in modes or state.get('automatic_source_mode') in modes
+                      or self._sole_review_task(decision))
+        result = review.get('result') or {}
+        # A failed identification needs new input. A second guess in chat can
+        # bypass the checker's refusal and give a verdict on a different proof.
+        error = result.get('error')
+        if (whole_turn and single and isinstance(error, dict)
+                and error.get('scope') == 'input' and error.get('retryable') is False and error.get('message')):
+            return self._worker_reply(review, error['message'])
+        if mode not in REVIEW_MODES:
+            return None
+        report = result.get('answer')
         if (not whole_turn or any(c is not review and c is not companion for c in state['children'])
                 or not isinstance(report, str) or not report.strip()
                 or (companion is not None and companion['status'] != 'complete')):
@@ -562,6 +593,8 @@ class ModeOrchestrator(Orchestrator):
         if companion is not None and result.get('status') in ('complete', 'partial') and companion.get('job_id'):
             try:
                 saved = _read_state(_job_directory(root, companion['job_id']), companion['job_id'])
+                if saved.get('survey') and not saved.get('review_complete'):
+                    return missing_position('the companion survey has unresolved checks. Its draft and sources remain on its card')
                 references = [row for row in saved.get('references') or [] if isinstance(row, dict) and type(row.get('k')) is int]
                 text = saved.get('draft') or ''
             except (OSError, ValueError, KeyError, TypeError):
@@ -885,7 +918,7 @@ class ModeOrchestrator(Orchestrator):
                                 'messages_scope': 'current_turn', 'images': []}
             fan['child_id'] = child['id']
             self._save()
-        if args['mode'] == 'referee' and self.state.get('review_reference'):
+        if args['mode'] == 'referee' and 'manuscript' not in child and self.state.get('review_reference'):
             child['context']['review_reference'] = copy.deepcopy(self.state['review_reference'])
         if args['mode'] == 'prove' and self.state.get('proof_preparation', {}).get('status') == 'fallback':
             # Keep the exact original history in history, and all user/source
@@ -939,6 +972,18 @@ class ModeOrchestrator(Orchestrator):
         if workspace is None or tool not in ('search_text', 'read_file'):
             return 'Tool error: file inspection is unavailable here'
         self.emit('progress', 'Looking at the workspace files…')
+        path = arguments.get('path')
+        if tool == 'read_file' and isinstance(path, str) and path in self.state.get('writeup_targets', {}):
+            saved = self.agent.earlier_result(None, run=path.removeprefix('writeup://')) or {}
+            if saved.get('job_id') != self.state['writeup_targets'][path] or not saved.get('report'):
+                return 'Tool error: the saved Write-up is unavailable.'
+            rows = saved['report'].splitlines()
+            start = arguments.get('start_line', 1)
+            end = arguments.get('end_line', len(rows))
+            if type(start) != int or type(end) != int or start < 1 or end < start:
+                return 'Tool error: give a valid line range.'
+            excerpt = '\n'.join(f'{i}: {rows[i-1]}' for i in range(start, min(len(rows), end) + 1))
+            return excerpt + ('\n[Only part of this saved result is available.]' if saved.get('cut') else '')
         excerpt = self._workspace_excerpt(workspace, tool, arguments)
         frames = self._presentation_frames(workspace, tool, arguments, excerpt, remember=False)
         return excerpt + ('\n\n' + frames if frames else '')
@@ -983,6 +1028,13 @@ class ModeOrchestrator(Orchestrator):
                 if decision.get('assignment_recovery'):
                     instruction += (' Some proposed assignments could not be validated. Read the original request '
                                     'and use the available ordinary tools for its remaining objectives.')
+                # A sole stopped assignment is ready for an explanation. No replacement search,
+                # even via a different skill. Keep unrelated branches and scheduled starts available.
+                if (len(self.state['children']) == 1 and len(decision.get('tasks') or ()) == 1
+                        and decision['tasks'][0]['mode'] in self._budget_stopped_modes()
+                        and not any(decision.get(k) for k in ('later', 'question', 'assignment_recovery', 'chat_recap'))
+                        and not self.state.get('due') and not self._delivery_pending()):
+                    return super()._payload([], instruction=instruction)
                 attempts, waiting, unsure = routed_attempts(self.state)
                 can_start = bool(tools) and not self.state.get('force_final')
                 # Work of this request still running in the background: what needs its result starts after it (5.5).
@@ -1335,6 +1387,15 @@ class ModeOrchestrator(Orchestrator):
                             'edit to include the findings marked as unreviewed.')
                 return self._worker_reply(proof, reason + ' The requested proof was not written. The files are unchanged.'
                                           + held)
+        decision = self.state.get('proof_routing') or {}
+        children = self.state['children']
+        if (len(children) == 1 and children[0]['action']['mode'] == 'typo_check'
+                and (self.state.get('automatic_source_mode') == 'typo_check' or self._sole_review_task(decision))):
+            # A typo check the routing chose as the whole turn ("find the typos in this document") is shown as written,
+            # as a selected one is: a rewrite by the Assistant changed its tables and dropped their tickboxes. When the
+            # turn owes something more (a recap, an answer of the Assistant's own), the Assistant writes that and the
+            # report follows it as written (orchestrator._typo_reports).
+            mode = 'typo_check'
         if mode in ('referee', 'detailed_review', 'typo_check'):
             child = next((c for c in reversed(self.state['children']) if c['action']['mode'] == mode), None)
             if child is not None and child['status'] == 'complete':
@@ -1350,6 +1411,9 @@ class ModeOrchestrator(Orchestrator):
             if later and later[0].get('id'):
                 if not getattr(self, 'background_runs', False):
                     self._advance_graph()
+                    if self.state.pop('finish_after_graph', False):
+                        self.state['force_final'] = True
+                        self._save()
             else:
                 self._start_ready_calculation()
         if handoff is None:
@@ -1422,6 +1486,8 @@ class ModeOrchestrator(Orchestrator):
                 spec.update(plan_id=task['id'], exact=True, plan_runs=roots, requires=task['requires'],
                             after=[roots[k] for k in task['after'] if k in roots],
                             after_tasks=[k for k in task['after'] if k not in roots])
+                if task.get('manuscript'):
+                    spec['manuscript'] = task['manuscript']
             else:
                 spec.update(after=list(by_call.values()), exact=bool(len(later) == 1 and task.get('authorization')
                                                                     and routed_python_task(state, task)))
@@ -1460,7 +1526,7 @@ class ModeOrchestrator(Orchestrator):
         route = state['proof_routing']
         while self._action_room() and not state.get('force_final'):
             sent = {c.get('id') for m in state['messages'] for c in m.get('tool_calls', [])}
-            batch = []
+            batch, manuscripts = [], {}
             for i, task in enumerate(route['later'], len(route['tasks'])):
                 uid = f"{state['id']}_routed_{i}"
                 if uid in sent or task.get('needs_consent'):
@@ -1468,6 +1534,9 @@ class ModeOrchestrator(Orchestrator):
                 inputs = self._ready_inputs(task)
                 if inputs is None:
                     continue
+                if task.get('manuscript'):
+                    source = inputs[task['after'].index(task['manuscript'])]['result']
+                    manuscripts[uid] = {'job_id': source.get('job_id'), 'sha256': source.get('document_sha256')}
                 # Child context already carries the preceding tool receipts. Supply accepted proofs in full.
                 if task['mode'] in ('document', 'revise', 'writeup'):
                     for c in inputs:
@@ -1477,7 +1546,8 @@ class ModeOrchestrator(Orchestrator):
                               'function': {'name': 'delegate', 'arguments': self._task_action(task, route)}})
             if not batch:
                 return
-            self._prepare_calls({'role': 'assistant', 'content': '', 'tool_calls': batch})
+            self._prepare_calls({'role': 'assistant', 'content': '', 'tool_calls': batch},
+                                manuscripts=manuscripts, routed=True)
             super()._complete_pending()
 
     def _start_ready_calculation(self):
@@ -1629,6 +1699,8 @@ class ModeOrchestrator(Orchestrator):
             # answer call (in the run that skipped it, the direct answer goes ahead).
             if not allow_tools:
                 raise AgentError('The request needs a routing decision, but further actions are disabled; saved work is unchanged.')
+            if getattr(self.agent, 'writeup_targets', None) and not state.get('notes'):
+                state.setdefault('writeup_targets', dict(self.agent.writeup_targets))
             state['proof_routing'] = {'status': 'running'}
             self._save()
             self.emit('progress', 'Selecting the appropriate workflow…')

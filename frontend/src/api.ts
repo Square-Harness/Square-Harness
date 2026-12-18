@@ -29,7 +29,7 @@ export type Defaults = {
   literature_presets?: Partial<Record<EffortLevel, { seconds: number; requests: number }>>
   budget_profile?: string
   effort_presets?: Partial<Record<EffortLevel, {
-    tries: number; minutes: number; tokens: number; research_tokens: number; input: number
+    tries: number; minutes: number; tokens: number | null; research_tokens: number | null; input: number | null
     requests: number; chars: number; solve_tokens: number; verify_tokens: number
     repair_tokens?: number; proof_seconds?: number; proof_call_seconds?: number
   }>> | null
@@ -91,6 +91,8 @@ export type MemoryOverview = { enabled: boolean; projects_off: string[]; user: M
 export type Personalization = {
   instructions: string
   macros: string
+  /** The typo check's words to keep: words accepted as written, and notes (sentences) its models follow. */
+  typo_words: string
   revision: string
 }
 
@@ -136,6 +138,8 @@ type ChatSubmission = {
   content: string
   button?: TurnButton
   files: string[]
+  /** Files supplied to locate quotations, without permission to share the whole file. */
+  quote_only?: string[]
   upload_ids: string[]
   reasoning_effort?: ThinkingLevel | 'none'
   /** Passages of earlier replies quoted with the message (Reply, components/ReplyQuote.tsx; mathagent/quotes.py). */
@@ -567,6 +571,8 @@ export type WriteupPlan = {
 export type CompileResult = {
   available: boolean
   ok: boolean
+  pdf_too_large?: boolean
+  figure_inputs?: Record<string, string> | null
   errors: { file: string | null; line: number | null; message: string }[]
   log: string | null
   failing_sections: number[]
@@ -613,6 +619,8 @@ export type ReviewCoverage = {
 
 export type ResearchDetail = {
   owner_task?: TaskSummary | null
+  budget_resource?: 'tokens' | 'input_tokens' | 'seconds' | null
+  server_input_limit?: number | null
   /** The run of the conversation that owns this job (null for a standalone job), and that conversation's state. */
   run?: JobRun | null
   conversation_state?: ConversationState | null
@@ -654,6 +662,10 @@ export type ResearchDetail = {
   sections?: WriteupSection[]
   document?: string
   conversion_source?: string | null
+  deliver?: 'folder' | 'download'
+  review_pending?: boolean
+  review_delivered?: boolean
+  unverified_figures?: boolean
   section_lines?: [number, number][]
   compile?: CompileResult | null
   outputs?: { tex?: string; pdf?: string | boolean; download?: string; source?: string; body?: string; review?: string; bib?: string }
@@ -667,6 +679,7 @@ export type ResearchDetail = {
   candidates?: { round: number; score: number[]; readiness: string | null; compile_ok: boolean; selected: boolean }[]
   // Literature reviews (pipeline literature-review-v2) only.
   references?: ReviewReference[]
+  survey?: boolean
   review_evidence_count?: number
   coverage?: ReviewCoverage | null
   macros?: string[]
@@ -731,6 +744,8 @@ export type RouteMode = 'investigate' | 'prove' | 'explore' | 'check' | 'literat
   | 'notes'
 
 export type TranscriptItem = AgentOrigin & {
+  /** Exact corrections indexed by the line of the saved Assistant reply. */
+  typo_rows?: import('./tickTables').TickRows
   /** A message of the user: the passages of earlier replies it quoted (Reply). */
   quotes?: ReplyQuote[]
   /** A message asked from Markdown notes: the notes, and the lines of the block it is about (`quoted`: that block was
@@ -761,6 +776,7 @@ export type TranscriptItem = AgentOrigin & {
   stats?: { eval_count?: number; prompt_eval_count?: number; done_reason?: string }
   tool_calls?: ToolCall[]
   tool_name?: string
+  tool_call_id?: string
   discarded?: boolean
   files?: string[]
   attached_files?: string[]
@@ -816,11 +832,19 @@ export type RecordEntry = {
 export type ResearchIndex = { revision?: string; scope: string; entries: RecordEntry[]; scopes: { key: string; count: number }[] }
 export type OfficeFormat = 'docx' | 'xlsx' | 'pdf'
 export type OfficeCell = string | number | boolean | null
-export type OfficeTable = { headers?: string[]; rows: OfficeCell[][]; range?: string; start_row?: number; block?: number }
+export type OfficeTable = {
+  headers?: string[]; rows: OfficeCell[][]; range?: string; start_row?: number; block?: number; merges?: string[]; source?: string
+}
+export type OfficePage = { sheet?: string; offset: number; column_offset?: number }
 export type OfficePreview = {
   kind?: OfficeFormat
+  preview_shortened?: boolean
   next_offset?: number | null
+  column_offset?: number
+  next_column_offset?: number | null
   row_count?: number
+  total_label?: string
+  chart?: boolean
   warnings?: string[]
   sheets?: (OfficeTable & { name: string })[]
   sheet_names?: string[]
@@ -829,7 +853,7 @@ export type OfficePreview = {
   paragraphs?: string[]
   paragraph_styles?: string[]
   paragraph_blocks?: number[]
-  placeholders?: { name: string; count: number; fillable?: boolean }[]
+  placeholders?: { name: string; count: number; fillable?: boolean; fillable_count?: number }[]
   tables?: OfficeTable[]
   fields?: { name: string; value: OfficeCell; type?: string }[]
   pages?: { number: number; text: string; method: 'native' | 'ocr' | 'missing' }[]
@@ -928,7 +952,7 @@ export type WorkspaceFolder = { name: string; path: string; project: boolean; it
 export type FolderFiles = { path: string; crumbs: { name: string; path: string }[]; folders: WorkspaceFolder[]; files: WorkspaceFile[]; truncated: boolean }
 export type ProjectFile = { path: string; name: string; size: number; updated_at: string }
 /** An explicit extra allowance for resuming a job: recorded in its state and report. */
-export type AllowanceAdditions = { add_tokens?: number; add_seconds?: number; add_rounds?: number }
+export type AllowanceAdditions = { add_tokens?: number; add_input_tokens?: number; remove_input_limit?: boolean; add_seconds?: number; add_rounds?: number }
 export type JobResumeOptions = { version?: number; chat?: string }
 /** `task` is null when a conversation job's Resume only resumed its conversation's turn later or waits for it. */
 export type JobResumeResult = { task: TaskSummary | null; id: string; conversation_state?: ConversationState | null }
@@ -1075,6 +1099,10 @@ async function zip(path: string, body: unknown): Promise<Blob> {
 
 export type StartResult = { task: TaskSummary; id: string | null }
 
+function officeWindow({ sheet, offset, column_offset }: OfficePage) {
+  return { offset: String(offset), ...(sheet && { sheet }), ...(column_offset !== undefined && { column_offset: String(column_offset) }) }
+}
+
 export const api = {
   status: () => get<Status>('/api/status'),
   setThinking: (level: ThinkingLevel) => post<{ thinking: ThinkingLevel }>('/api/thinking', { level }),
@@ -1119,11 +1147,11 @@ export const api = {
     return get<DocumentCitation>('/api/documents/' + encodeURIComponent(id) + query)
   },
   documentContent: (id: string) => get<CitedDocument>('/api/documents/' + encodeURIComponent(id) + '?content=1'),
-  viewFile: (path: string, page?: { sheet?: string; offset: number }) => get<ViewedFile>(
-    '/api/files/view?' + new URLSearchParams({ path, ...(page && { offset: String(page.offset), ...(page.sheet && { sheet: page.sheet }) }) })),
+  viewFile: (path: string, page?: OfficePage) => get<ViewedFile>(
+    '/api/files/view?' + new URLSearchParams({ path, ...(page && officeWindow(page)) })),
   /** More of a Word or Excel deliverable than the preview kept with it: the rows (or paragraphs) after `offset`. */
-  officeView: (url: string, page: { sheet?: string; offset: number }) => get<{ office: OfficePreview }>(
-    url + '/view?' + new URLSearchParams({ offset: String(page.offset), ...(page.sheet && { sheet: page.sheet }) })),
+  officeView: (url: string, page: OfficePage) => get<{ office: OfficePreview }>(
+    url + '/view?' + new URLSearchParams(officeWindow(page))),
   /** A LaTeX source's line in its PDF; the saved source is compiled first when needed, unless `unsaved`. */
   /** A replacement confirmation names the exact PDF shown when the viewer asked. */
   compileFile: (path: string, pdf_sha?: string) => post<FileCompile>('/api/files/compile', { path, rebuild: !!pdf_sha, pdf_sha }),
@@ -1163,7 +1191,9 @@ export const api = {
   deleteProof: (id: string) => request<{ ok: boolean }>('DELETE', `/api/proofs/${id}`),
 
   researches: () => get<{ jobs: ResearchListItem[] }>('/api/research'),
-  research: (id: string, chat?: string | null) => get<ResearchDetail>(`/api/research/${id}` + (chat ? '?chat=' + encodeURIComponent(chat) : '')),
+  research: (id: string, chat?: string | null) => get<ResearchDetail>(`/api/research/${id}?compact=1` + (chat ? '&chat=' + encodeURIComponent(chat) : '')),
+  // A passage can still be shown from the full tool journal if its original document is unavailable.
+  researchJournal: async (id: string) => (await get<ResearchDetail>(`/api/research/${id}`)).evidence,
   reviewEvidence: (id: string) => get<{ items: ReviewEvidence[] }>(`/api/research/${id}/review-evidence`),
   researchSources: (id: string) => get<{ sources: { id: string; path: string; sha256: string; content: string }[] }>(`/api/research/${id}/sources`),
   researchArtifact: (id: string, name: string) => get<Artifact>(`/api/research/${id}/artifacts/${name}`),

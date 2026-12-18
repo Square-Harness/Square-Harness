@@ -13,13 +13,13 @@ import stat
 from uuid import uuid4
 from zipfile import ZipFile
 
-from .. import images, project_index
+from .. import images, project_index, revisions
 from ..agent import AgentError
 from ..investigation import load_record
 from ..numerics.artifacts import ExperimentStore
 from ..style import macro_definitions
 from ..tools import decode_text, is_project_notebook
-from . import store
+from . import share_outputs, store
 
 MAX_ARCHIVE = 128 * 1024 * 1024
 MAX_SNAPSHOT = 32 * 1024 * 1024
@@ -45,19 +45,22 @@ def _label(mode):
     return store.ROUTE_NAMES.get(mode, str(mode or 'Result').replace('_', ' ').capitalize())
 
 
-_PUBLIC_SOURCE_TOOLS = {'open_url', 'search_web', 'read_page', 'search_page', 'read_references', 'search_papers',
-                        'find_quotes', 'lookup_identifier', 'open_paper', 'read_paper', 'search_paper'}
-
-
-def _source_text(value):
-    """Display literature passages and bibliographic records without the transport, cache or request metadata."""
-    if isinstance(value, list):
-        return _paragraphs(*(_source_text(row) for row in value))
-    if not isinstance(value, dict):
-        return ''
-    fields = ('title', 'description', 'abstract', 'passage', 'text', 'quote', 'doi', 'url')
-    rows = ('record', 'records', 'results', 'references', 'matches', 'sections')
-    return _paragraphs(*(value.get(k) for k in fields), *(_source_text(value[k]) for k in rows if k in value))
+def _published(chat):
+    """Keep original positions (Office deliveries refer to them), but no discarded inputs or their work."""
+    items = chat['transcript']
+    dropped = {i['chain'] for i in items if i.get('role') == 'user' and i.get('discarded') and i.get('chain')}
+    kept = [{} if i.get('discarded') or i.get('chain') in dropped or i.get('turn_id') in dropped else i
+            for i in items]
+    parent = chat.get('assistant_state') or {}
+    if parent.get('id') in dropped:
+        parent = {}
+    elif dropped:
+        parent = {**parent, 'children': [c for c in parent.get('children') or [] if c.get('turn_id') not in dropped]}
+    title = chat.get('title')
+    first = next((i for i in items if i.get('role') == 'user'), {})
+    if chat.get('title_source') != 'manual' and (first.get('discarded') or first.get('starts')):
+        title = next((store.one_line(i['content'], 80) for i in kept if i.get('role') == 'user' and not i.get('starts')), '')
+    return {**chat, 'title': title, 'transcript': kept, 'assistant_state': parent}
 
 
 def _read_regular(root, relative, limit):
@@ -96,7 +99,7 @@ class _Snapshot:
         self.aliases = {}
         self.attachments_by_path = {}
         self.included = {}
-        self.plan_jobs = set()
+        self.plan_tasks = []
         self.text_bytes = 0
 
     def warn(self, text):
@@ -121,10 +124,13 @@ class _Snapshot:
             self.aliases[url] = ident
         return ident
 
-    def entry(self, group, title, text, *, section=None, role=None, time=None, files=()):
-        self.text_bytes += len(text.encode()) + len(title.encode())
+    def count_text(self, *parts):
+        self.text_bytes += sum(len(text.encode()) for text in parts)
         if self.text_bytes > MAX_SNAPSHOT:
             raise ShareTooLarge('This conversation and notebook exceed the 32 MiB sharing limit.')
+
+    def entry(self, group, title, text, *, section=None, role=None, time=None, files=()):
+        self.count_text(title, text)
         entry = {'title': title, 'text': text}
         if section:
             entry['section'] = section
@@ -140,8 +146,20 @@ class _Snapshot:
     def attachments(self, item):
         files = []
         paths = item.get('attached_files')
+        if paths is None:
+            if item.get('files') or item.get('images') or item.get('queued_images'):
+                self.warn('Some older files have no record of explicit attachment and were omitted.')
+            return files
+        # Older viewers added every quoted file as if the user had attached it.
+        # Where the two cases cannot be distinguished, publish only the passage.
+        quoted = item.get('quote_only')
+        if quoted is None:
+            sources = [q['file'] for q in item.get('quotes') or [] if q.get('file')]
+            quoted = [name for name in paths if any(path == name or path.endswith('/' + name) for path in sources)]
+        if quoted:
+            paths = [name for name in paths if name not in quoted]
         refs = [ref for ref in item.get('images') or item.get('queued_images') or []
-                if paths is None or ref['name'] in paths]
+                if ref['name'] in paths]
         snapped = {ref['name'] for ref in refs}
         for ref in refs:
             name = ref['name']
@@ -150,12 +168,7 @@ class _Snapshot:
                 files.append(self.file(name, data, aliases=(name, '/api/images/' + ref['sha256'])))
             except _UNAVAILABLE:
                 self.warn(f'The saved image “{_name(name)}” is unavailable.')
-        # Project files may be added automatically to "files". Only explicit attachments are public.
-        if paths is None:
-            paths = [] if self.chat.get('project_id') or item.get('project_snapshot') else item.get('files', [])
-            if not paths and item.get('files'):
-                self.warn('Some older attachments have no saved distinction from project files and were omitted.')
-        for name in dict.fromkeys(paths or []):
+        for name in dict.fromkeys(paths):
             if name in snapped:
                 continue
             if name in self.attachments_by_path:
@@ -176,8 +189,25 @@ class _Snapshot:
                 self.warn(f'The attached file “{_name(name)}” was unavailable when this copy was made.')
         return files
 
+    def revision(self, item):
+        outputs = item.get('outputs') or {}
+        if outputs.get('reverted'):
+            return 'This revision was reverted.'
+        if outputs.get('partly_reverted'):
+            return 'Part of this revision was reverted.'
+        if not outputs.get('revision'):
+            return ''
+        try:
+            record = revisions.load(self.root, self.chat['id'], outputs['revision'])
+        except _UNAVAILABLE:
+            return ''  # A newer version can replace the original pair.
+        if record.get('reverted'):
+            return 'This revision was reverted.'
+        if record.get('partial_sha') or record.get('reverted_blocks'):
+            return 'Part of this revision was reverted.'
+        return ''
+
     def transcript(self, view):
-        calls = []
         # Link answers to public message positions. Internal chat, chain and run IDs stay private.
         questions = {}
         for item in view['transcript']:
@@ -192,55 +222,31 @@ class _Snapshot:
                 title = 'Chat author'
             elif role == 'assistant':
                 title = 'Square Harness'
-                calls = [call.get('function') or {} for call in item.get('tool_calls') or []]
+                if item.get('tool_calls'):
+                    continue
                 self.readings(item.get('readings'))
-                if calls or item.get('discarded'):
-                    continue  # Tool requests and discarded drafts are not replies.
             elif role == 'review':
                 title = 'Fresh-context review'
-            elif role == 'notice':
-                # The public reader never displays controller diagnostics. Older notices can contain
-                # private server addresses without any marker identifying them as endpoint errors.
-                continue
-            elif role == 'route':
+            elif role == 'route' and item.get('mode') == 'clarify':
                 title = _label(item.get('mode'))
-                text = _paragraphs(item.get('question') or item.get('request') or text, item.get('status'), item.get('outcome'))
-            elif role == 'experiment':
-                title = 'Numerical experiment'
-                text = _paragraphs(item.get('purpose'), item.get('run_status'))
-            elif role == 'tool':
-                tool = item.get('tool_name') or 'tool'
-                call = calls.pop(0) if calls else {}
-                title = 'Tool · ' + tool.replace('_', ' ')
-                if tool == 'memory':
-                    continue  # The Assistant's notes are never part of a shared page.
-                if tool in _PUBLIC_SOURCE_TOOLS:
-                    try:
-                        text = _source_text(json.loads(text))
-                    except (ValueError, TypeError):
-                        text = ''
-                elif tool == 'read_file' and call.get('name') == tool:
-                    args = call.get('arguments') or {}
-                    if isinstance(args, str):
-                        try:
-                            args = json.loads(args)
-                        except ValueError:
-                            args = {}
-                    file_id = self.aliases.get(args.get('path')) if isinstance(args, dict) else None
-                    files = [file_id] if file_id else []
-                    text = text if file_id else ''
-                else:
-                    # Workspace tools may contain other conversations' private files or findings.
-                    # Native specialist and experiment results are collected separately from their real records.
-                    text = ''
+                text = item.get('question') or item.get('request') or text
+            elif role == 'route' and item.get('mode') == 'revise':
+                role, title, text = 'revision', 'Revision', self.revision(item)
             else:
+                # Tool results (including file reads) and private controller data are never
+                # reader messages. Export deliverables only from their own saved records.
                 continue
-            if text or files or role in ('experiment', 'tool'):
+            if text or files or (role == 'user' and item.get('quotes')):
                 entry = self.entry(self.messages, title, text, role=role, time=item.get('time'), files=files)
-                chain = item.get('chain')
+                if role == 'user' and item.get('quotes'):
+                    entry['quotes'] = [{'text': q['text'], 'comment': q.get('comment', ''),
+                                        **({'file': True} if 'file' in q else {})} for q in item['quotes']]
+                    for quote in entry['quotes']:
+                        self.count_text(quote['text'], quote['comment'])
+                chain = item.get('chain') or item.get('turn_id')
                 if chain and role == 'user':
                     questions[chain] = len(self.messages) - 1
-                elif role in ('assistant', 'route'):
+                elif role in ('assistant', 'route', 'revision'):
                     # Null means a standalone reply. Older snapshots omit the field entirely.
                     entry['reply_to'] = questions.get(chain)
 
@@ -252,6 +258,12 @@ class _Snapshot:
     def plan(self, view, investigation_view):
         current = view.get('investigation') or {}
         seen = set()
+        # A private view may select the last investigation even from a discarded row.
+        active = (self.chat.get('assistant_state') or {}).get('investigation') or {}
+        if current.get('id') != active.get('id') and not any(
+                current.get('id') in (row.get('investigation_id'), row.get('clarification_id'))
+                for row in view['transcript']):
+            current = {}
         for item in view['transcript']:
             ident = item.get('investigation_id') or item.get('clarification_id')
             if not ident or ident == current.get('id') or ident in seen:
@@ -260,26 +272,11 @@ class _Snapshot:
             try:
                 record = load_record(self.root, ident)
                 if record.get('chat_id') == self.chat['id']:
-                    self.plan_record(investigation_view(record))
+                    self.plan_tasks.extend(investigation_view(record)['tasks'])
             except _UNAVAILABLE:
                 self.warn('An earlier saved investigation plan is unavailable.')
         if current:
-            self.plan_record(current)
-        for agent in view.get('agents') or []:
-            self.entry(self.notebook, _label(agent.get('mode')), _paragraphs(agent.get('objective'),
-                       agent.get('status'), agent.get('outcome'), (agent.get('error') or {}).get('code')),
-                       section='Agents', time=agent.get('started_at'))
-
-    def plan_record(self, plan):
-        self.entry(self.notebook, 'Investigation', _paragraphs(plan.get('statement'), plan.get('reading'),
-                   plan.get('phase'), plan.get('synthesis')), section='Plan')
-        for task in plan['tasks']:
-            self.entry(self.notebook, _label(task['mode']), _paragraphs(task.get('objective'), task.get('claim'),
-                       task.get('status'), task.get('reason')), section='Plan')
-            job = task.get('job_id')
-            if isinstance(job, str) and store._ID.fullmatch(job):
-                folder = {'prove': 'proofs', 'check': 'checks'}.get(task['mode'], 'research')
-                self.plan_jobs.add((folder, job))
+            self.plan_tasks.extend(current['tasks'])
 
     def experiment(self, job):
         runs = ExperimentStore(self.root)
@@ -300,12 +297,13 @@ class _Snapshot:
             except _UNAVAILABLE:
                 self.warn(f'The experiment file “{_name(name)}” is unavailable.')
         value = result.get('result')
-        text = _paragraphs(result.get('purpose'), result.get('status'),
-                           '~~~python\n' + result['code'] + '\n~~~' if result.get('code') else '',
-                           result.get('stdout'), result.get('stderr'),
-                           json.dumps(value, ensure_ascii=False, indent=2) if value is not None else '')
-        self.entry(self.notebook, 'Numerical experiment', text, section='Results', files=files)
-        return files
+        parts = (result.get('stdout'), result.get('stderr'),
+                 json.dumps(value, ensure_ascii=False, indent=2) if value is not None else '')
+        output = '\n\n'.join(part for part in parts if part)
+        entry = self.entry(self.notebook, 'Numerical experiment', '', section='Results', files=files)
+        entry['experiment'] = {key: result.get(key) or '' for key in ('purpose', 'status', 'code')}
+        entry['experiment']['output'] = output
+        self.count_text(*entry['experiment'].values())
 
     def research(self, job):
         detail = store.research_detail(self.root, job)
@@ -314,21 +312,25 @@ class _Snapshot:
         files = []
         prefix = f'/api/research/{job}/'
         if kind == 'writeup':
+            if detail.get('unverified_figures'):
+                self.warn('The shared write-up omits unverified figures and any PDF that could contain them.')
             main = outputs.get('download') or outputs.get('tex')
             if main and detail.get('document'):
                 files.append(self.file(main, detail['document'].encode(), aliases=(prefix + 'tex',)))
             # The native job keeps the generated bytes for both folder and download deliveries.
             # The possibly nested user-facing output name is never used as a filesystem location.
-            directory = Path('.mathagent', 'research', job, 'artifacts')
+            directory = Path('.mathagent', 'research', job, 'review' if detail.get('review_delivered') else 'artifacts')
             for key, filename, limit in (('pdf', 'compiled.pdf', store.UPLOAD_BYTES), ('body', 'body.tex', store.UPLOAD_BYTES),
                                          ('source', 'source.zip', store.SOURCE_BUNDLE_BYTES)):
                 name = outputs.get(key)
-                if not name:
+                if not name or (key == 'pdf' and detail.get('unverified_figures')):
                     continue
                 if name is True and key == 'pdf':
                     name = str(Path(_name(main or 'writeup.tex')).with_suffix('.pdf'))
                 try:
                     data = _read_regular(self.root, directory / filename, limit)
+                    if key == 'source':
+                        data = store.delivered_bundle(data, detail.get('compile'))
                     files.append(self.file(name, data, aliases=(prefix + key,)))
                 except _UNAVAILABLE:
                     self.warn(f'The {title} {key} download is unavailable.')
@@ -363,25 +365,23 @@ class _Snapshot:
                                *(response.get('notes') or []))
             self.entry(self.notebook, f'Proof review {number}', text or 'Review unavailable.', section='Results')
 
-    def results(self, view):
+    def results(self):
+        share_outputs.collect(self, _read_regular)
         # Assign a separate scope to this chat even when its private Findings tab spans a project.
         chat_id = self.chat['id']
-        owned = store._chat_evidence(self.chat) | self.plan_jobs
+        owned = store._chat_evidence(self.chat, plan_tasks=self.plan_tasks)
         if not owned:
             return
-        entries = [row for row in project_index.collect(self.root) if row.get('chat_id') in (None, chat_id)]
+        entries = [row for row in project_index.collect(self.root)
+                   if row.get('chat_id') is None or (row['chat_id'] == chat_id and (row['folder'], row['job_id']) in owned)]
         scope = 'chat:' + chat_id
         record = project_index.scoped(entries, {key: {chat_id} for key in owned}, {chat_id: scope}, scope)
         for row in record['entries']:
             owned.add((row['folder'], row['job_id']))
-            if not project_index._carries_nothing(row):
-                self.entry(self.notebook, row['summary'] if row['kind'] == 'source' and row['summary'] else _label(row['mode']),
-                           _paragraphs(row['task']['text'], row['status'], row['summary']), section='Findings')
-        experiment_files = {}
         for folder, job in sorted(owned):
             try:
                 if folder == 'experiments':
-                    experiment_files[job] = self.experiment(job)
+                    self.experiment(job)
                 elif folder == 'research':
                     self.research(job)
                 elif folder == 'proofs':
@@ -408,19 +408,29 @@ class _Snapshot:
                 label = {'experiments': 'experiment', 'answers': 'worker answer', 'proofs': 'proof', 'checks': 'check',
                          'research': 'specialist output'}.get(folder, 'result')
                 self.warn(f'A saved {label} is unavailable.')
-        for item, msg in zip((i for i in view['transcript'] if i.get('role') == 'experiment'),
-                             (m for m in self.messages if m['role'] == 'experiment')):
-            if files := experiment_files.get(item['experiment']):
-                msg['files'] = files
 
     def finish(self, view, base):
         def public_link(match):
-            ident = self.aliases.get(match[2])
-            return match[1] + 'files/' + ident + match[3] if ident else match[0]
+            ident = self.aliases.get(match[2].removeprefix('./'))
+            if ident:
+                return match[1] + 'files/' + ident + match[3]
+            if match[2].startswith('/api/'):
+                return match[1] + match[3]  # Omitted file. Its private URL contains internal IDs.
+            return match[0]
+
         used = set()
+
+        def display(text):
+            text = _MARKDOWN_URL.sub(public_link, text)
+            used.update(_TEX_COMMAND.findall(text))
+            return text
+
         for entry in self.messages + self.notebook:
-            entry['text'] = _MARKDOWN_URL.sub(public_link, entry['text'])
-            used.update(_TEX_COMMAND.findall(entry['text']))
+            entry['text'] = display(entry['text'])
+            for quote in entry.get('quotes', ()):
+                if not quote.get('file'):
+                    quote['text'] = display(quote['text'])
+                quote['comment'] = display(quote['comment'])
         # Use the display defaults plus the explicit attachments and user text collected above.
         # The private chat renderer also reads source files selected by jobs, including unshared ones.
         definitions = store.chat_macros(self.root, {'transcript': []}, base) if used else {}
@@ -431,7 +441,7 @@ class _Snapshot:
             if name not in macros and name in definitions:
                 macros[name] = definitions[name]
                 used.update(_TEX_COMMAND.findall(macros[name]))
-        document = {'title': view['title'] or 'Shared conversation', 'mode': view['mode'],
+        document = {'title': self.chat['title'] or 'Shared conversation', 'mode': view['mode'],
                     'messages': self.messages, 'notebook': self.notebook, 'files': self.files,
                     'warnings': self.warnings, 'math_macros': macros}
         data = json.dumps(document, ensure_ascii=False, separators=(',', ':')).encode()
@@ -441,11 +451,13 @@ class _Snapshot:
 
 
 def export(root, chat, view, investigation_view, output, *, base=None):
+    chat = _published(chat)
+    view = {**view, 'transcript': [row for row, kept in zip(view['transcript'], chat['transcript']) if kept]}
     with ZipFile(output, 'w') as archive:
         snapshot = _Snapshot(root, chat, archive)
         snapshot.transcript(view)
         snapshot.plan(view, investigation_view)
-        snapshot.results(view)
+        snapshot.results()
         snapshot.finish(view, base or root)
     if output.tell() > MAX_ARCHIVE:
         raise ShareTooLarge('This chat exceeds the sharing limit of 128 MiB.')

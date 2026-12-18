@@ -701,8 +701,8 @@ def rename_profile(root, name, new):
     old = style_path(root, name)
     profile.update(name=new, updated_at=_now())
     save_profile(root, profile)
-    old.unlink(missing_ok=True)
     choice = load_choice(root)
+    old.unlink(missing_ok=True)
     if choice.get('style') == name:
         _atomic_write(choice_path(root), json.dumps({**choice, 'style': new}, ensure_ascii=False).encode('utf-8'))
     return public_profile(profile)
@@ -713,8 +713,9 @@ def delete_profile(root, name):
     they choose automatically again."""
     path = style_path(root, name)
     load_profile(root, name)  # an unknown or damaged name fails here
+    choice = load_choice(root)
     path.unlink()
-    if load_choice(root).get('style') == name:
+    if choice.get('style') == name:
         _atomic_write(choice_path(root), json.dumps({'mode': 'auto'}).encode('utf-8'))
 
 
@@ -1366,6 +1367,15 @@ def load_choice(root):
         value = {}
     if not isinstance(value, dict) or value.get('mode') not in CHOICE_MODES:
         return {'mode': 'auto'}
+    if value['mode'] in ('style', 'domain'):
+        try:
+            profile = load_profile(root, value.get('style'))
+        except (OSError, ValueError):
+            return {'mode': 'auto'}
+        if (profile['name'] != value['style'] or
+                (value['mode'] == 'domain' and not any(isinstance(d, dict) and d.get('name') == value.get('domain')
+                                                       for d in profile['domains']))):
+            return {'mode': 'auto'}
     return {k: value[k] for k in ('mode', 'style', 'domain') if isinstance(value.get(k), str)}
 
 

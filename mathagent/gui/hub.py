@@ -36,20 +36,20 @@ from ..backends import LlamaCpp, MeasuredStreamCancellation, OpenAICompatible, R
 from ..api_profiles import MLX, DeepInfra, create_profile_client, resolve_api_profile
 from ..deepinfra import TITLE_OUTPUT_TOKENS, TITLE_SECONDS
 from ..openrouter import LEGACY_MODEL as LEGACY_OPENROUTER_MODEL, SUPPORTED_MODELS, OpenRouter
-from ..model_limits import (MODEL_OUTPUT_TOKENS, substantive_output, output_limit, is_ds4, PROOF_CALL_SECONDS, workflow_budget,
+from ..model_limits import (MODEL_OUTPUT_TOKENS, substantive_output, output_limit, is_ds4, UNLIMITED_SECONDS, workflow_budget,
                             HOSTED_DS4, ProviderChanged, for_model)
 from ..ledger import LedgerError, ProofStore
 from ..literature import LiteratureTools, UNLIMITED_SOURCE
 from ..proof import TERMINAL as PROOF_TERMINAL, ProofRunner, budget_stop, unsettled_interrupts
 from ..proof_support import complete_proof_evidence
-from ..research import _job_directory, _read_state
+from ..research import _job_directory, _read_state, check_input_change, exhausted_resource
 from ..prompts import FRESH_REVIEW
 from ..litreview import ReviewRunner, review_outcome as _review_outcome
 from ..workers import REVIEW_MODES, run_worker
 from ..refcheck import CheckRunner, nested_checker
 from ..review import ReviewBase, runner_class as review_runner, runner_for_state
 from ..style import StyleRunner, load_choice, style_path
-from ..source_tasks import (RESTRICTIONS, apply_source_plan, explore_sources,
+from ..source_tasks import (RESTRICTIONS, apply_source_plan, exclude_file, explore_sources,
                             named_explore_sources, restrict, source_context, stricter)
 from ..explore_samples import MAX_EXPLORE_SAMPLES, combined_reading
 from ..proof_routing import resolve_source_scope
@@ -123,6 +123,24 @@ class _ChatWorkerHost:
     def sandbox(self):
         """The process's Python sandbox: the Review binds its referees' sessions (policy "review") itself."""
         return self.hub.sandbox
+
+    def editable_writeup(self, target, job_id, previous):
+        """Resolve the turn's own delivery only at dispatch, after the complete plan passed admission."""
+        chat = store.load_chat(self.root, self.chat_id)
+        run = target.removeprefix('writeup://')
+        record = self.hub._model_runs(chat).get(run)
+        if not job_id or self.hub._delivered_writeup(chat, record) != job_id:
+            raise WorkerInputError('This conversation no longer has that saved Write-up.')
+        if previous:
+            copy = self.hub.writeup_copy(job_id)
+            if not copy or copy['tex'] != previous:
+                raise WorkerInputError('The working copy of the Write-up changed or was removed.')
+        else:
+            copy = self.hub.writeup_to_folder(job_id, self.chat_id, for_revision=self.child['id'])
+        path = store.root_file(self.base, copy['tex'])
+        if path != self.base / copy['tex'] or not path.is_relative_to(self.root):
+            raise WorkerInputError('The working copy is outside the open folder.')
+        return copy['tex'], path.relative_to(self.root).as_posix()
 
     def previous_writeup(self):
         return self.hub._previous_writeup(self.root, self.chat_id, getattr(self, 'child', {}).get('turn_id'))
@@ -1729,7 +1747,7 @@ class Hub:
             'event': spec.get('event', 'schedule'), 'action': spec['action'],
             'after': list(spec.get('after') or []), 'for': chain_id,
             'settings': settings, 'exact': bool(spec.get('exact')),
-            **{key: spec[key] for key in ('plan_id', 'plan_runs', 'after_tasks', 'requires') if key in spec},
+            **{key: spec[key] for key in ('plan_id', 'plan_runs', 'after_tasks', 'requires', 'manuscript') if key in spec},
             'origin': {'by': 'routing', 'chain': chain_id, 'task': spec.get('task')},
             'card': {'chain': chain_id}} for spec in specs], live=self.runs.live_check)
         self.bus.publish('chat_saved', chat=chat_id)
@@ -2080,19 +2098,59 @@ class Hub:
         self.loop.poke(chat_id)  # a message saved behind the stopped reply starts now
         return {'status': 'stopped'}
 
+    def extension_limit(self, kind, resource, conversation):
+        """An explicit operator ceiling still applies when a user extends a smaller job limit."""
+        if resource == 'rounds' and not getattr(self.args, 'proof_rounds_explicit', False):
+            return None
+        limits = [getattr(self.args, kind + '_' + resource, None)]
+        if conversation:
+            limits.append(getattr(self.args, 'assistant_' + resource, None))
+        return min((n for n in limits if n is not None and not (resource == 'seconds' and n == UNLIMITED_SECONDS)), default=None)
+
+    def _check_extension(self, kind, state, additions, conversation):
+        if kind == 'research':
+            check_input_change(state, additions.get('input_tokens', 0), additions.get('remove_input_limit', False),
+                               self.extension_limit(kind, 'input_tokens', conversation))
+            if state['status'] == 'budget_exhausted':
+                resource = exhausted_resource(state)
+                if resource == 'input_tokens' and not (additions.get('input_tokens') or additions.get('remove_input_limit')):
+                    raise ValueError('Resume this job from its page with a larger input allowance.')
+                if resource in ('tokens', 'seconds') and not additions.get(resource):
+                    unit = 'output tokens' if resource == 'tokens' else 'working time'
+                    raise ValueError(f'Resume this job from its page with more {unit}.')
+                if not additions and state.get('kind') != 'referee':
+                    raise ValueError('This job stopped on its allowance. Check the stop reason before resuming.')
+        for key, name in (('seconds', 'seconds'), ('tokens', 'output tokens'), ('rounds', 'attempts')):
+            if not additions.get(key):
+                continue
+            current = state['settings'].get('max_' + key)
+            if current is None or (key == 'seconds' and current == UNLIMITED_SECONDS):
+                raise ValueError(f'This job has no cumulative limit on {name}.')
+            ceiling = self.extension_limit(kind, key, conversation)
+            if ceiling is not None and current + additions[key] > ceiling:
+                raise ValueError(f'The server allows at most {ceiling:,} {name} for this job.')
+
     def resume_job(self, kind, job_id, *, version=None, chat_hint=None, queue=True, additions=None):
         """A job page's Resume. A job a conversation owns: Resume all of that conversation, and, when the job's run has
         ended while the job can go on, continue it as a new page run (the only use of budget additions). A standalone
         job resumes as before. Returns {'task', 'state'}."""
         additions = {k: v for k, v in (additions or {}).items() if v}
         found = self.job_run(kind, job_id, chat_hint, scan=True)
+        # Reject ineffective resumes before waking other runs or repointing the existing card.
+        if found is not None and found[1].get('state') in runs.FINAL:
+            saved = ProofStore.load(self.root, job_id).state if kind == 'proof' else store.research_state(self.root, job_id)
+            self._check_extension(kind, saved, additions, True)
+            if kind == 'proof' and budget_stop(saved) and not additions and not unsettled_interrupts(saved):
+                raise ValueError('Resume this proof from its page with more tokens, time or attempts.')
         if found is None:
             if kind == 'proof':
                 task = self.resume_proof(job_id, queue=queue, add_tokens=additions.get('tokens', 0),
                                          add_seconds=additions.get('seconds', 0), add_rounds=additions.get('rounds', 0))
             else:
                 task = self.resume_research(job_id, queue=queue, additional_seconds=additions.get('seconds', 0),
-                                            additional_tokens=additions.get('tokens', 0))
+                                            additional_tokens=additions.get('tokens', 0),
+                                            additional_input_tokens=additions.get('input_tokens', 0),
+                                            remove_input_limit=additions.get('remove_input_limit', False))
             return {'task': task.summary(), 'state': None}
         chat_id, record = found
         if record.get('state') in runs.ACTIVE:
@@ -2504,9 +2562,9 @@ class Hub:
                 record = revisions.revert(self.root, chat_id, revision_id, force=bool(force))
             else:
                 record, text = revisions.revert_block(self.root, chat_id, revision_id, block, expected)
-            if record.get('reverted'):
-                store.update_item(self.root, chat_id, index,
-                                  outputs={**chat['transcript'][index]['outputs'], 'reverted': record['reverted']})
+            # Keep the action on the card even after a later edit replaces the saved version pair.
+            change = {'reverted': record['reverted']} if record.get('reverted') else {'partly_reverted': True}
+            store.update_item(self.root, chat_id, index, outputs={**chat['transcript'][index]['outputs'], **change})
         note = self._recompile_revision(chat_id, record, text) if text is not None and not record.get('reverted') else ''
         self.bus.publish('chat_saved', chat=chat_id)
         self.bus.publish('files', path=record['path'])
@@ -2732,8 +2790,8 @@ class Hub:
                     solve_tokens=None, verify_tokens=None, ctx=None, queue=False, on_update=None, model=None):
         args = self.model_args(model)
         rounds = args.proof_rounds if rounds is None else rounds
-        tokens = args.proof_tokens if tokens is None else tokens
-        seconds = args.proof_seconds if seconds is None else seconds
+        tokens = min((n for n in (args.proof_tokens, tokens) if n is not None), default=None)
+        seconds = min(args.proof_seconds, seconds) if seconds is not None else args.proof_seconds
         solve = args.proof_solve_tokens if solve_tokens is None else solve_tokens
         verify = args.proof_verify_tokens if verify_tokens is None else verify_tokens
         repair = args.proof_repair_tokens
@@ -2808,6 +2866,7 @@ class Hub:
                 raise Busy(f'This proof stopped on its allowance ({state["status"].replace("_", " ")}). '
                            'Resume it with more budget (tokens, time or attempts) to continue.')
         if additions:
+            self._check_extension('proof', state, additions, on_update is not None)
             ProofRunner.check_additions(state, additions)
 
         def work(task):
@@ -2845,9 +2904,9 @@ class Hub:
     def _research_budgets(self, rounds=None, tokens=None, input_tokens=None, seconds=None, requests=None, chars=None, *, model=None):
         args = self.model_args(model)
         return dict(max_rounds=args.research_rounds if rounds is None else rounds,
-                    max_tokens=args.research_tokens if tokens is None else tokens,
-                    max_input_tokens=args.research_input_tokens if input_tokens is None else input_tokens,
-                    max_seconds=args.research_seconds if seconds is None else seconds,
+                    max_tokens=min((n for n in (args.research_tokens, tokens) if n is not None), default=None),
+                    max_input_tokens=min((n for n in (args.research_input_tokens, input_tokens) if n is not None), default=None),
+                    max_seconds=min(args.research_seconds, seconds) if seconds is not None else args.research_seconds,
                     max_requests=min(n for n in (requests, args.research_requests, UNLIMITED_SOURCE) if n is not None),
                     max_chars=min(n for n in (chars, args.research_chars, UNLIMITED_SOURCE) if n is not None))
 
@@ -2876,6 +2935,8 @@ class Hub:
             agent, _ = self._engine(task, mode=kind, source_request=goal)
             if variant == 'review':
                 agent.personal_context = personalization.context(personalization.load(self.base))
+            if variant == 'typos':
+                agent.typo_words = personalization.load(self.base)['typo_words']
             images.bind(agent, image_refs)
             self._ensure_model(agent)
             if kind == 'literature':  # a literature review written from verified records
@@ -2967,9 +3028,13 @@ class Hub:
             return runner.start(goal, name=name, source_files=list(source_files), template_files=list(template_files), **budgets)
         return self._started(self._begin('research', None, LABELS['style'], goal or name, work, queue=queue, on_update=on_update, model=model))
 
-    def resume_research(self, job_id, queue=False, additional_seconds=0, additional_tokens=0, *, on_update=None):
+    def resume_research(self, job_id, queue=False, additional_seconds=0, additional_tokens=0, *,
+                        additional_input_tokens=0, remove_input_limit=False, on_update=None):
         self._job_owner_refusal(job_id, on_update, 'job')  # one run per job: never beside the conversation's
         state = store.research_state(self.root, job_id)
+        additions = {k: v for k, v in (('tokens', additional_tokens), ('seconds', additional_seconds),
+                                      ('input_tokens', additional_input_tokens), ('remove_input_limit', remove_input_limit)) if v}
+        self._check_extension('research', state, additions, on_update is not None)
         # Old reading lists go to ReviewRunner too: it keeps them readable and refuses to resume them.
         runner_class = (WriteupRunner if state['kind'] == 'writeup' else StyleRunner if state['kind'] == 'style' else
                         ReviewRunner if state.get('pipeline') in (ReviewRunner.PIPELINE, ReviewRunner.LEGACY_PIPELINE)
@@ -2991,7 +3056,8 @@ class Hub:
             runner.cancel = task.cancel
             runner.sandbox = self.sandbox
             runner.emit = self._job_emit(task, runner, 'research')
-            return runner.resume(job_id, additional_seconds=additional_seconds, additional_tokens=additional_tokens)
+            return runner.resume(job_id, additional_seconds=additional_seconds, additional_tokens=additional_tokens,
+                                 additional_input_tokens=additional_input_tokens, remove_input_limit=remove_input_limit)
         label = (LABELS['summarize'] if state.get('variant') == 'summary' else
                  VARIANT_LABELS.get(store._variant(state)) or LABELS.get(state['kind'], LABELS['writeup']))
         task = self._begin('research', job_id, label, state['goal'], work, queue=queue, on_update=on_update,
@@ -3089,7 +3155,7 @@ class Hub:
             pdf = None
         return {'tex': entry['tex'], 'pdf': pdf, 'outdated': outdated}
 
-    def _writeup_assets(self, job_id):
+    def _writeup_assets(self, job_id, *, required=False):
         """The files a write-up's LaTeX needs beside it to compile (figures, class and style files, a bibliography),
         from the source bundle its job keeps: {name relative to the document: bytes}; {} when it needs none."""
         import io
@@ -3102,10 +3168,12 @@ class Hub:
                         if name not in ('document.tex', 'document-body.tex', 'document.pdf')
                         and not Path(name).is_absolute()
                         and not any(part in ('', '.', '..') or part.startswith('.') for part in Path(name).parts)}
-        except (store.NotFound, LedgerError, OSError, ValueError, zipfile.BadZipFile):
+        except (store.NotFound, LedgerError, OSError, ValueError, zipfile.BadZipFile) as exc:
+            if required:
+                raise WorkerInputError('The saved Write-up source bundle could not be verified.') from exc
             return {}
 
-    def writeup_to_folder(self, job_id, chat_id=None, update=False, text=None):
+    def writeup_to_folder(self, job_id, chat_id=None, update=False, text=None, *, for_revision=None):
         """Copy a write-up kept with its job (a conversation's write-up is not written into the folder) into the
         folder, under a name from its title, where the file viewer edits and compiles it: the folder of the
         conversation's project, otherwise the open folder. A write-up whose LaTeX needs other files to compile
@@ -3123,11 +3191,13 @@ class Hub:
         was updated in place), 'kept' (the edited copy left as it was, when the new version went to a new file)},
         relative to the interface root."""
         from ..documents import available_path
-        from ..writeup import _slug, create_new
+        from ..writeup import _slug, create_new, unverified_figures
         from . import texsync
         state = store.research_state(self.root, job_id)
         if state.get('kind') != 'writeup' or not state.get('document'):
             raise store.NotFound('This write-up has no document yet')
+        if for_revision and unverified_figures(state):
+            raise WorkerInputError('The saved build predates figure verification. Rebuild with the intended figures first.')
         if text is not None and not isinstance(text, str):
             raise ValueError('text is the edited LaTeX source')
         folder = self._chat_folder(chat_id)
@@ -3139,6 +3209,13 @@ class Hub:
         with self._copies_lock:
             copies = self._writeup_copies()
             earlier = self.writeup_copy(job_id)
+            # A crash while building the copy can precede the worker's first checkpoint. Only its
+            # original owner may finish that copy, and only while its source is unchanged.
+            if earlier and for_revision:
+                prior = copies[job_id]
+                if (prior.get('revision_child') != for_revision or earlier['outdated']
+                        or store.root_file(self.base, earlier['tex']).read_bytes() != document):
+                    raise WorkerInputError('This Write-up now has a working copy. Select that file for the revision.')
             tex = None
             if earlier is not None:
                 wanted = update and earlier['outdated']
@@ -3154,8 +3231,19 @@ class Hub:
                     tex = None
             if tex is None:
                 kept = earlier['tex'] if earlier is not None else None
-                assets = self._writeup_assets(job_id)
-                if assets:
+                required = for_revision and bool((state.get('outputs') or {}).get('source'))
+                assets = self._writeup_assets(job_id, required=bool(required))
+                if for_revision and (len(assets) > revisions.ASSET_FILES
+                        or sum(map(len, assets.values())) > revisions.ASSET_BYTES
+                        or any(Path(name).suffix.lower() not in revisions.ASSET_SUFFIXES
+                               or len(Path(name).parts) > revisions.ASSET_DEPTH + 1
+                               or set(Path(name).parts[:-1]).intersection(revisions.SKIP) for name in assets)):
+                    raise WorkerInputError('The folder compiler cannot load every asset in this Write-up. '
+                                           'The original source bundle remains available.')
+                if for_revision and not set((state.get('compile') or {}).get('figure_inputs') or {}).issubset(assets):
+                    raise WorkerInputError('A verified figure is missing from the saved Write-up bundle.')
+                # Never compile an automatic copy against unrelated neighbours, even with no bundled assets.
+                if assets or for_revision:
                     # Its own folder, new: the files it needs keep their names beside it.
                     home = available_path(folder, stem, with_pdf=False)
                     home.mkdir()
@@ -3167,7 +3255,11 @@ class Hub:
             if fresh:
                 copies[job_id] = {'tex': relative(tex), 'source_sha': revisions.sha256(document),
                                   'copy_sha': revisions.sha256(document)}
+                if for_revision:
+                    copies[job_id].update(revision_child=for_revision, version_id=revisions.new_id())
                 self._save_writeup_copies(copies)
+            elif for_revision:
+                fresh = True  # complete the interrupted copy with the same version id
         pdf = tex.with_suffix('.pdf')
         if not fresh and edit is None:
             return {'tex': relative(tex), 'pdf': relative(pdf) if pdf.is_file() else None, 'compiled': False,
@@ -3177,7 +3269,8 @@ class Hub:
             store.save_text(self.base, relative(tex), edit, revisions.sha256(tex.read_bytes()))
         self.bus.publish('files', path=relative(tex))
         built = texsync.compile_source(self.base, self.root, relative(tex))
-        if not built['ok'] and not replaced and not pdf.exists() and (state.get('outputs') or {}).get('pdf'):
+        if (not built['ok'] and not replaced and not pdf.exists() and (state.get('outputs') or {}).get('pdf')
+                and not edit and not unverified_figures(state)):
             create_new(pdf, store.research_pdf(self.root, job_id))
         if pdf.is_file():
             self.bus.publish('files', path=relative(pdf))
@@ -3186,11 +3279,15 @@ class Hub:
             after_pdf = (store.research_pdf(self.root, job_id) if edit is not None and (state.get('outputs') or {}).get('pdf')
                          else pdf.read_bytes() if pdf.is_file() and edit is None else None)
             revisions.save_version(self.root, chat_id, {
-                'id': str(uuid.uuid4()), 'kind': 'create', 'origin': 'writeup', 'job_id': job_id, 'chat_id': chat_id,
+                'id': copies[job_id].get('version_id') or revisions.new_id(), 'kind': 'create', 'origin': 'writeup',
+                'job_id': job_id, 'chat_id': chat_id,
                 'path': tex.relative_to(self.root).as_posix(), 'format': 'tex', 'created': store._now(),
                 'request': 'Copied into the folder from a write-up of the conversation.',
                 'after_sha': revisions.sha256(document), 'after_pdf_sha': revisions.sha256(after_pdf) if after_pdf else None,
                 'warnings': []}, after=document, after_pdf=after_pdf)
+        if for_revision and not built['ok'] and (state.get('outputs') or {}).get('pdf'):
+            raise WorkerInputError('The original Write-up compiled, but the folder could not reproduce its PDF. '
+                                   'The source and original PDF were kept without applying any edits.')
         return {'tex': relative(tex), 'pdf': relative(pdf) if pdf.is_file() else None, 'compiled': built['ok'],
                 'replaced': replaced, 'kept': kept}
 
@@ -3229,9 +3326,28 @@ class Hub:
 
     def writeup_review(self, job_id, action):
         """The author's answer to the review offered with a delivered write-up: run it now, or leave the document."""
-        WriteupRunner.decide_review(self.root, job_id, action)
-        if action != 'run':
+        if action == 'skip':
+            # A paused review has its own page run. Resolve only that run, in order with Resume all.
+            owner = self.job_run('research', job_id, scan=True)
+            with ExitStack() as locks:
+                if owner:
+                    locks.enter_context(self._control_lock(owner[0]))
+                    owner = self._latest_job_run(owner[0], job_id)
+                if owner and owner[1]['state'] in runs.ACTIVE:
+                    raise Busy('Pause the review before skipping it.')
+                WriteupRunner.decide_review(self.root, job_id, action)
+                state = store.research_state(self.root, job_id)
+                if owner and owner[1]['kind'] == 'page' and owner[1]['state'] == 'paused':
+                    chat_id, page = owner
+                    saved, _, _ = store.apply_run(self.root, chat_id, page['id'], 'reconcile', live=self.runs.live_check,
+                                                  result={'status': state['status']},
+                                                  card={'status': 'done', 'outputs': state.get('outputs') or {}})
+                    self._publish_runs(chat_id, saved)
+                    self.bus.publish('chat_saved', chat=chat_id)
+            self.bus.publish('job', job='research', id=job_id, status=state['status'], phase=state['phase'],
+                             updated_at=state['updated_at'])
             return None
+        WriteupRunner.decide_review(self.root, job_id, action)
         # The review is a second stretch of work the author asked for: it gets room of its own, at most what the
         # writing was given (and at most 15 minutes), on top of what the writing left.
         state = store.research_state(self.root, job_id)
@@ -3249,6 +3365,14 @@ class Hub:
         """Resume a research job from its page's own buttons: through its conversation's run when one owns it (a new
         page run once that run has ended), on its own otherwise."""
         found = self.job_run('research', job_id, scan=True)
+        if additional_tokens or additional_seconds:
+            # The optional write-up review may request extra room up to the configured server limits.
+            settings = store.research_state(self.root, job_id)['settings']
+            def available(key, amount):
+                limit = self.extension_limit('research', key, found is not None)
+                return amount if limit is None or not amount else min(amount, max(0, limit - settings['max_' + key]))
+            additional_tokens = available('tokens', additional_tokens)
+            additional_seconds = available('seconds', additional_seconds)
         if found is None:
             return self.resume_research(job_id, additional_seconds=additional_seconds, additional_tokens=additional_tokens)
         chat_id, record = found
@@ -3325,10 +3449,7 @@ class Hub:
                     projects.context(project_snapshot), agent.workspace.notes.others_context()) if part)
                 images.bind(agent, image_refs)
                 for name in excluded:
-                    try:
-                        agent.workspace.excluded_files.add(agent.workspace.path(name, pdf=True))
-                    except ValueError:
-                        pass
+                    exclude_file(agent.workspace, name)
                 agent.workspace.pin_files(text_files, selected_only=selected_documents or scope == 'given_sources_only')
                 restrict(agent.workspace.literature, scope, text_files)
                 self._show_experiments(agent.workspace, self.root, chat_id, task, persist=False)
@@ -3437,11 +3558,7 @@ class Hub:
                     capture.emit(kind, value)
             runner = CheckRunner(agent, emit=emit)
             try:
-                limits = {}
-                if is_ds4(agent):
-                    work_limit = workflow_budget('high', self.model_args(task.model))
-                    limits = dict(max_tokens=work_limit['tokens'], max_seconds=work_limit['seconds'],
-                                  max_input_tokens=self.args.research_input_tokens)
+                limits = {'max_' + key: value for key, value in workflow_budget(self.model_args(task.model)).items()}
                 # Pin candidate entries. The Check objective decides whether to audit the list.
                 material = bibcheck.attached_material(Workspace(root, read_types=store.read_types(root)), files)
                 result = runner.start(question, effort='high', **limits, material=material,
@@ -3554,7 +3671,7 @@ class Hub:
 
     def post_message(self, chat_id, content, files=(), *, required_mode=None, required_effort=None,
                      reasoning_effort=None, upload_ids=(), model=None, button=None, starts=None, taking=(), quotes=None,
-                     notes_anchor=None):
+                     notes_anchor=None, quote_only=None):
         """Save a user message and its `message` event in one write (W1) and poke the loop (3.2). Returns
         {'chain', 'task' (the Task of the step that will answer it), 'waiting_for_reply'}. `starts`: the planned run
         this message starts (a start message, stage 3 3.3: a card's Start, or due work with no open chain); its item
@@ -3590,6 +3707,8 @@ class Hub:
                     **({'required_effort': required_effort} if required_effort else {}),
                     **({'button': button} if button else {}),
                     **({'quotes': quotes} if quotes else {}),
+                    # The viewer gave the worker these files only to locate quoted passages.
+                    **({'quote_only': quote_only} if quotes and quote_only is not None else {}),
                     **({'notes_anchor': notes_anchor} if notes_anchor else {}),
                     **({'starts': starts, 'start_kind': 'scheduled' if taking else 'card'} if starts else {}),
                     # the memory review never keeps anything from a message sent with notes off
@@ -4256,6 +4375,7 @@ class Hub:
                 check_assistant_transport(previous['transport'], destination)
             main.review_reference = review_reference
             main.scope_chat_id = chat_id
+            main.writeup_targets = {}
             main.file_versions = revisions.Versions(root, chat_id, main.workspace)  # the files its workers wrote (file_changes)
 
             def earlier_result(job_id, transcript=fresh['transcript'], run=None, source=chat_id):
@@ -4330,11 +4450,16 @@ class Hub:
                     else:
                         state = store.research_state(root, job_id)
                         saved = {'report': state.get('report') or state.get('document') or state.get('draft') or ''}
+                        if state.get('kind') == 'writeup' and state.get('document'):
+                            saved = {'report': state['document']}
                 except (FileNotFoundError, ValueError, LedgerError, store.NotFound):
                     return None
                 room = main.workspace.result_chars
                 cut = [name for name, text in saved.items() if len(text) > room]
-                return {'job_id': job_id, 'mode': item.get('mode'), 'status': item.get('status'),
+                status = item.get('status')
+                if item.get('mode') == 'writeup':
+                    status = state.get('status') or status
+                return {'job_id': job_id, 'mode': item.get('mode'), 'status': status,
                         **({'error': item['error']} if item.get('error') else {}),
                         **{name: text[:room] for name, text in saved.items()},
                         **({'cut': cut, 'note': 'The saved text is longer than one result.'} if cut else {})}
@@ -4352,6 +4477,9 @@ class Hub:
                     if not isinstance(record, dict) or record.get('state') not in ('finished', 'failed'):
                         return None
                     saved = record.get('value') or {}
+                    if record.get('skill') == 'writeup' and (job := self._delivered_writeup(latest, record)):
+                        delivery = store.research_state(root, job)
+                        saved = {'report': delivery.get('document'), 'status': delivery.get('status')}
                     web = record.get('skill') == 'web_research'
                     if web and not saved:
                         # The turn may already have consumed the run's value. Recover only the
@@ -4387,6 +4515,8 @@ class Hub:
                 found = {'run': run, 'skill': store.ROUTE_NAMES.get(record.get('skill'), record.get('skill') or 'Work'),
                          'mode': record.get('skill'), 'text': text, 'evidence_ready': runs.evidence_ready(record),
                          'outcome': (record.get('result') or {}).get('outcome') or saved.get('status') or 'finished'}
+                if record.get('skill') == 'writeup':
+                    found['status'] = saved.get('status') or (record.get('result') or {}).get('status')
                 if web and saved.get('web_sources'):
                     if saved.get('web_sources_only') or not text:
                         found['web_sources_only'] = True
@@ -4408,12 +4538,13 @@ class Hub:
             main.project_snapshot = project_snapshot
             main.unavailable_source_files = unavailable_sources
             main.personal_context = personal_context
+            main.typo_words = personalization.load(self.base)['typo_words']  # read by a typo check it starts
             main.proof_offer_open = proof_offer_open
             # What routing must know to leave a message about that work to the Assistant (first steps only).
             main.current_work = None if resume else self._routing_work(fresh)
             # Its own finished work, and that of other conversations given a file of this message (_linked_results).
             main.earlier_results = None if resume else (
-                [*(self._routing_results(fresh) or ()),
+                [*(self._routing_results(fresh, main.writeup_targets) or ()),
                  *self._linked_results(fresh, [*attached_files, *([notes_turn['context']['path']] if notes_turn else [])])]
                 or None)
             main.project_context = projects.context(project_snapshot)
@@ -4978,18 +5109,12 @@ class Hub:
                            'project': (project_snapshot or {}).get('id') if event['scope'] == 'project' else None}}
 
     def _assistant_limits(self, model, agent, *, investigate=False):
-        """The Assistant's configured limits and time allowance (no new caps): (configured, initial seconds,
-        adaptive limits, investigation seconds)."""
+        """Use an explicit parent ceiling when set. Approved investigation plans may narrow it."""
         configured = {key: getattr(self.model_args(model), argument, None) for key, argument in (
             ('max_tokens', 'assistant_tokens'), ('max_input_tokens', 'assistant_input_tokens'),
             ('max_seconds', 'assistant_seconds'))}
-        adaptive_seconds = max(effort.level(mode, 'high', self.args)['minutes'] * 60 for mode in JOB_MODES) + 300
-        investigation_seconds = 6 * adaptive_seconds + 600
-        if investigate:
-            adaptive_seconds = investigation_seconds
-        initial_seconds = configured['max_seconds'] or (PROOF_CALL_SECONDS if is_ds4(agent) else 900)
-        adaptive = {'max_seconds': max(initial_seconds, adaptive_seconds)} if configured['max_seconds'] is None else {}
-        return configured, initial_seconds, adaptive, investigation_seconds
+        seconds = configured['max_seconds'] or UNLIMITED_SECONDS
+        return configured, seconds, {}, seconds
 
     def _delegate_run(self, step, chat_id, parent, action, child, save, *, frozen):
         """Start a step's delegated run (runs.start_delegated) and return at once (5.1): {'status': 'started', 'run'}.
@@ -5036,10 +5161,23 @@ class Hub:
                           'request': (action or {}).get('request') or record.get('request') or ''})
         return found or None
 
-    def _routing_results(self, chat):
+    @staticmethod
+    def _delivered_writeup(chat, record):
+        """Only a finished run and its own published card can designate a saved source."""
+        if not record or record.get('skill') != 'writeup' or record.get('state') != 'finished':
+            return None
+        job = (record.get('job') or {}).get('id')
+        _, card = store._run_card(chat, record['id'])
+        if (job and card and card.get('mode') == 'writeup' and card.get('status') == 'done'
+                and card.get('job_id') == job and (card.get('outputs') or {}).get('download')):
+            return job
+        return None
+
+    def _routing_results(self, chat, writeup_targets=None):
         """Finished work and saved partial answers for routing (proof_routing.EARLIER_RESULTS): run id, skill,
         request and how it ended, oldest first; an investigation's plan tasks belong to its run and are left out."""
         found = []
+        copies = None
         for record in self._model_runs(chat).values():
             if ((record.get('state') != 'finished' and not runs.partial_answer(record))
                     or (record.get('origin') or {}).get('by') == 'investigation'):
@@ -5049,6 +5187,16 @@ class Hub:
                           'skill': store.ROUTE_NAMES.get(record.get('skill'), record.get('skill') or 'Work'),
                           'request': record.get('request') or '',
                           'outcome': result.get('outcome') or result.get('status') or 'finished'})
+            if writeup_targets is not None and (job := self._delivered_writeup(chat, record)):
+                if copies is None:
+                    copies = self._writeup_copies()
+                try:
+                    path = store.root_file(self.base, (copies.get(job) or {}).get('tex'))
+                    found[-1]['folder_copy'] = path.relative_to(self.root).as_posix()
+                except (LookupError, ValueError, OSError):
+                    target = 'writeup://' + record['id']
+                    found[-1]['edit_target'] = target
+                    writeup_targets[target] = job
         return found or None
 
     # Workers whose result is the file they write: the file itself holds their work.
@@ -5127,7 +5275,14 @@ class Hub:
                 entry['proof_override'] = True
         if plan_id:
             entry['plan_id'] = plan_id
-            entry['inputs'] = [rid for rid in record.get('after') or () if rid not in (proof or {}).get('runs', ())]
+            manuscript = record.get('manuscript_run')
+            if manuscript:
+                writer = records.get(manuscript) or {}
+                result = writer.get('value') or writer.get('result') or {}
+                entry['manuscript'] = {'job_id': (writer.get('job') or {}).get('id'),
+                                       'sha256': result.get('document_sha256')}
+            entry['inputs'] = [rid for rid in record.get('after') or ()
+                               if rid != manuscript and rid not in (proof or {}).get('runs', ())]
             entry['requires'] = list(record.get('requires') or ())
         if scope in RESTRICTIONS:
             entry['web_restriction'] = scope
@@ -5335,6 +5490,7 @@ class Hub:
         agent, _ = self._engine(handle, mode='explore', think=False, source_request=frozen.get('source_request') or '',
                                 restriction=frozen.get('web_restriction'))
         agent.personal_context = frozen.get('personal_context', '')
+        agent.typo_words = personalization.load(self.base)['typo_words']  # read by a typo check this run starts
         agent.notes_context = self._run_notes(chat_id, frozen, view, agent)
         agent.scope_chat_id = chat_id
         agent.index_view = view.get('index_view')
@@ -5391,16 +5547,18 @@ class Hub:
             return ''
         # Notes switched off since the delegation (for everything or for the chain's project, post_message's rule):
         # the worker gets none.
-        # RunContext has no live Memory. Pass only the switch check to its worker, including on resume.
+        # RunContext has no live Memory. Keep the switches and revisions checkable during the run.
         project = (view.get('project_snapshot') or {}).get('id')
         agent.notes_gate = lambda: memory.switched_off(self.base, project)
         if agent.notes_gate():
             return ''
         seen = frozen.get('notes_seen')
         current = self._memory(self.root, chat_id, view.get('project_snapshot'), conversations=False)
-        if isinstance(seen, dict) and not current.stale(seen):
-            return notes
-        return current.context(memory.context_chars(agent.workspace.result_chars), worker=True)
+        if not isinstance(seen, dict) or not seen or current.stale(seen):
+            notes = current.context(memory.context_chars(agent.workspace.result_chars), worker=True)
+            seen = dict(current.seen)
+        agent.notes_changed = lambda: not seen or bool(current.stale(seen))
+        return notes
 
     def _assistant_worker(self, task, root, chat_id, parent, budget, action, child, save, source_request, state_lock,
                           run=None):
@@ -5614,6 +5772,8 @@ class Hub:
                 return state.get('version') == 2 and (state['status'] not in PROOF_TERMINAL or budget_stop(state))
             if skill in runs.RESEARCH_MODES:
                 state = store.research_state(self.root, job)
+                if state.get('review_offer') == 'declined' and state.get('phase') == 'done':
+                    return False  # A draft kept after skipping the review is a finished delivery.
                 return state.get('status') not in ('complete', 'reviewed')
         except (ValueError, OSError, LedgerError, store.NotFound):
             return False

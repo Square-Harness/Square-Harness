@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 import { REVIEW_PIPELINE, type WorkProgress } from './api.ts'
-import { count } from './format.ts'
+import { count, plural } from './format.ts'
 
 export const PHASES: Record<string, string> = {
   verify: 'Verifying', fix: 'Correcting', literature: 'Checking references', sweep: 'Searching scholarly records',
@@ -17,7 +17,7 @@ export const PHASES: Record<string, string> = {
   review: 'Reviewing the draft', revise: 'Revising the draft', section: 'Writing sections',
   assemble: 'Assembling the document', compile: 'Compiling', repair: 'Repairing',
   export: 'Saving the document', done: 'Work saved',
-  search: 'Searching zbMATH, arXiv, Semantic Scholar and Crossref', expand: 'Following citations',
+  search: 'Searching scholarly sources', expand: 'Following citations',
   rank: 'Selecting the works', outline: 'Planning the review',
 }
 
@@ -42,6 +42,8 @@ export function workProgressText(progress: WorkProgress, status: string, running
   const pending = Math.max(0, progress.total - completed)
   const coverage = `${count(completed)} of ${count(progress.total)} ${progress.unit} finished`
   if (running && !completed) return phaseLabel(progress.phase, pipeline)
+  // A survey decides on further tools as it reads. Its pending batch is not a forecast of the whole review.
+  if (running && progress.unit === 'tools') return `${phaseLabel(progress.phase, pipeline)} · ${plural(completed, 'tool call')} finished.`
   if (running) return `${phaseLabel(progress.phase, pipeline)} · ${coverage}.`
   if (status === 'failed' || status === 'error') return `Work stopped. ${coverage}${pending ? `; ${count(pending)} pending` : ''}.`
   if (status === 'paused' || status === 'running') return `Paused. ${coverage}${pending ? `; ${count(pending)} pending` : ''}.`

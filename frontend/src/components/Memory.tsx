@@ -113,7 +113,9 @@ function Group({ name, count, off, open, onToggle, children }: {
   </section>
 }
 
-/** The user's own standing text (instructions and LaTeX macros), typed here and saved when a field is left and when
+const differs = (a: Personalization, b: Personalization) => a.instructions !== b.instructions || a.macros !== b.macros || a.typo_words !== b.typo_words
+
+/** The user's own standing text (instructions, LaTeX macros, the typo check's words to keep), typed here and saved when a field is left and when
  * the page closes. A reload (a note moved into the instructions, another window) replaces what is shown only while
  * nothing is typed. */
 function useInstructions() {
@@ -136,7 +138,7 @@ function useInstructions() {
   function persist(): Promise<boolean> {
     if (busy.current) return busy.current.then((ok) => ok ? persist() : false)
     const typed = typedNow.current, last = savedNow.current
-    if (!typed || !last || (typed.instructions === last.instructions && typed.macros === last.macros)) return Promise.resolve(true)
+    if (!typed || !last || !differs(typed, last)) return Promise.resolve(true)
     setState('saving')
     setSaveError('')
     busy.current = api.savePersonalization({ ...typed, revision: last.revision }).then((saved) => {
@@ -160,7 +162,7 @@ function useInstructions() {
     setDraft(next)
     setState('idle')
   }
-  const changed = !!draft && !!base && (draft.instructions !== base.instructions || draft.macros !== base.macros)
+  const changed = !!draft && !!base && differs(draft, base)
   return { value, error, saveError, edit, persist,
     status: state === 'saving' ? 'Saving…' : changed ? 'Saved when you leave a field or close.' : state === 'saved' ? 'Saved.' : '' }
 }
@@ -300,6 +302,12 @@ export function MemorySettings({ onClose, initial = null }: { onClose: () => voi
                   onChange={(event) => own.edit({ macros: event.target.value })} />
               </label>
             </div>
+            <label className="field">
+              <span className="field-label">Typo check: words to keep</span>
+              <span className="field-hint">Words the typo check accepts as written (names, terms of your field, your own spellings), separated by spaces or commas. A sentence is an instruction it follows, for example <i>Keep “well-posedness” with its hyphen.</i> It starts with common terms of mathematics. A spelling you ask the assistant to keep is saved as one of its notes below, which the typo check reads too.</span>
+              <textarea className="mono-input" rows={4} maxLength={20000} spellCheck={false} value={own.value.typo_words} onBlur={() => { void own.persist() }}
+                onChange={(event) => own.edit({ typo_words: event.target.value })} />
+            </label>
             <div className="field personal-style">
               <a className="btn" href={href('style')} onClick={(event) => {
                 // The page changes only once the text is saved.

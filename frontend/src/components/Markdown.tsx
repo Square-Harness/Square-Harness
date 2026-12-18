@@ -5,7 +5,8 @@
 // no raw HTML, no external images, KaTeX with trust disabled, and only http(s)/mailto links.
 // The one image source allowed is an image saved by a sandbox run in this folder, which the
 // authenticated /api/artifacts endpoint serves after validating its id and name.
-import { Children, cloneElement, Fragment, isValidElement, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode, type RefObject } from 'react'
+import { Fragment, memo, useContext, useEffect, useMemo, useRef, type ReactNode, type RefObject } from 'react'
+import { continuedList, useSectionCount } from './MarkdownSections'
 import { renderToString } from 'katex'
 import { KATEX, MathMacros, macrosKey } from './MathMacros'
 import ReactMarkdown, { type Components } from 'react-markdown'
@@ -25,6 +26,8 @@ import { citationChat, citationTarget, openViewer, useRoute, viewerHref } from '
 import { CopyButton, useLoad } from './common'
 import { CreateFile } from './BlockFile'
 import { FileIcon } from './Icons'
+import { numberTicks, type TickRows } from '../tickTables'
+import { rehypeTickTables, TickAllCell, TickCell, TickProvider } from './TickTables'
 import { highlight, languageOfFence, MAX_COLOURED, type Language } from '../highlight'
 import type { Element } from 'hast'
 import './CodeEditor.css'
@@ -205,11 +208,17 @@ type Props = {
   fromEnd?: boolean
   /** Typeset and keep one section of the text (or the whole of a short one, 0) without drawing anything: Warmup. */
   only?: number
+  /** The text may be a typo check's report: the ☐ column of its tables becomes tickboxes when `onSendTicked` is
+   * given (a conversation), and is left out otherwise (the check's own page). Any other text keeps its ☐. */
+  ticks?: boolean
+  tickRows?: TickRows
+  /** Sends the ticked corrections of a typo check's report; resolves to whether the message was sent. */
+  onSendTicked?: (text: string) => Promise<boolean>
 }
 
 const FIRST_CHARS = 1200
 
-export const Markdown = memo(function Markdown({ children, className, onCite, flagged, inline, mathProse, papers, quiet, live, only, fromEnd, prepared, tasks }: Props) {
+export const Markdown = memo(function Markdown({ children, className, onCite, flagged, inline, mathProse, papers, quiet, live, only, fromEnd, prepared, tasks, ticks, tickRows, onSendTicked }: Props) {
   const macros = useContext(MathMacros)
   const katex = useMemo(() => ({ ...KATEX, macros: { ...macros }, ...(quiet ? { errorColor: 'currentColor' } : {}) }), [macros, quiet])
   const components = useMemo<Components>(() => ({
@@ -252,6 +261,15 @@ export const Markdown = memo(function Markdown({ children, className, onCite, fl
     // Compact previews keep heading text and inline math without heading size.
     ...(inline ? { p: inlineText, h1: inlineText, h2: inlineText, h3: inlineText,
       h4: inlineText, h5: inlineText, h6: inlineText } : {}),
+    // The box column of a typo check's tables (TickTables.tsx): tickboxes in a conversation, left out elsewhere.
+    td: ({ node: _node, ...props }) => {
+      const fields = props as Record<string, unknown>
+      return fields['data-tick'] !== undefined ? <TickCell id={String(fields['data-tick'])} /> : <td {...props} />
+    },
+    th: ({ node: _node, ...props }) => {
+      const fields = props as Record<string, unknown>
+      return fields['data-tick-all'] !== undefined ? <TickAllCell rows={String(fields['data-tick-all'])} /> : <th {...props} />
+    },
     cite: (props) => {
       const fields = props as Record<string, unknown>
       const ref = String(fields['data-cite'] || '')
@@ -270,7 +288,10 @@ export const Markdown = memo(function Markdown({ children, className, onCite, fl
       )
     },
   }), [onCite, flagged, inline, live, quiet, tasks])
-  const source = useMemo(() => prepared ? children || '' : normalizeMath(children || '', mathProse), [children, mathProse, prepared])
+  const source = useMemo(() => {
+    const text = tickRows ? numberTicks(children || '', tickRows) : children || ''
+    return prepared ? text : normalizeMath(text, mathProse)
+  }, [children, mathProse, prepared, tickRows])
   const plugins = useMemo<PluggableList>(() => {
     const list: PluggableList = [remarkGfm, remarkMath]
     if (!inline && !quiet) list.push(remarkDocumentLines)
@@ -298,73 +319,30 @@ export const Markdown = memo(function Markdown({ children, className, onCite, fl
     while (n < sections.length && chars < FIRST_CHARS) chars += sections[fromEnd ? sections.length - 1 - n++ : n++].text.length
     return n
   }, [sections, fromEnd])
-  const [shown, setShown] = useState(0)
-  const count = Math.max(shown, first)
+  const count = useSectionCount(sections && only === undefined ? sections.length : 0, first, box, fromEnd)
   const tree = useMemo(() => {
     const make = (text: string) => ReactMarkdown({
       remarkPlugins: plugins, components, urlTransform: safeUrl, children: text,
-      rehypePlugins: [rehypeNumericColumns, [rehypeUnknownMacros, katex], [rehypeKatex, katex]],
+      rehypePlugins: [rehypeNumericColumns, ...(ticks ? [rehypeTickTables] : []), [rehypeUnknownMacros, katex], [rehypeKatex, katex]],
     })
     if (whole) return only === undefined ? make(source) : null
-    const key = (text: string, cont = false) => [inline ? 'i' : 'b', quiet ? 'q' : '', cont ? 'c' : '', macrosKey(macros), text].join('\u0000')
+    const key = (text: string, cont = false) => [inline ? 'i' : 'b', quiet ? 'q' : '', cont ? 'c' : '', ticks ? 't' : '', macrosKey(macros), text].join('\u0000')
     if (!sections) return only === undefined || only === 0 ? typesetOnce(key(source), source.length, () => make(source)) : null
     const one = (section: Section) => typesetOnce(key(section.text, section.cont), section.text.length,
       () => (section.cont ? continuedList(make(section.text)) : make(section.text)))
     if (only !== undefined) { if (sections[only]) one(sections[only]); return null }
-    // Only the sections put on the page so far (see `count` below) are typeset and drawn.
+    // Only the sections put on the page so far (see `count` above) are typeset and drawn.
     const hidden = sections.length - Math.min(count, sections.length)
     return sections.map((section, index) => (fromEnd ? index >= hidden : index < sections.length - hidden)
       ? <Fragment key={index}>{one(section)}</Fragment> : null)
-  }, [plugins, components, source, sections, only, count, fromEnd, katex, whole, inline, quiet, macros])
-  // A text in sections is put on the page over several frames, so that no single frame carries all of it: its
-  // typesetting when it was not prepared, then thousands of elements to create and lay out (78 formulas froze Firefox
-  // for 0.2 to 0.5 s, measured 2026-12-05). What the reader sees first comes first (`first`), the rest follows at a
-  // pace set by the machine: more sections per frame while frames stay short, fewer when one runs long.
-  const total = sections && only === undefined ? sections.length : 0
-  const pace = useRef({ step: 1, at: 0 })
-  const held = useRef<{ scroller: HTMLElement; bottom: number } | null>(null)
-  useLayoutEffect(() => {
-    const before = held.current, root = box.current
-    held.current = null
-    if (!before || !root) return
-    const moved = root.getBoundingClientRect().bottom - before.bottom
-    // Only when the new sections came in above the top of the view (and the browser has not already made up for it).
-    if (moved > 0 && root.getBoundingClientRect().top < before.scroller.getBoundingClientRect().top) before.scroller.scrollTop += moved
-  }, [count])
-  useEffect(() => {
-    if (count >= total) return
-    const frame = requestAnimationFrame((now) => {
-      const took = pace.current.at ? now - pace.current.at : 0
-      if (took && took < 28) pace.current.step = Math.min(4, pace.current.step + 1)
-      else if (took > 45) pace.current.step = 1
-      pace.current.at = now
-      // Sections arriving above what is on screen must not move it: where the text ends on screen is noted now and
-      // put back once they are in (the effect below).
-      const root = box.current, scroller = fromEnd ? root?.closest<HTMLElement>('.chat-scroll') : null
-      held.current = root && scroller ? { scroller, bottom: root.getBoundingClientRect().bottom } : null
-      setShown(Math.min(total, count + pace.current.step))
-    })
-    return () => cancelAnimationFrame(frame)
-  }, [count, total])
+  }, [plugins, components, source, sections, only, count, fromEnd, katex, whole, inline, quiet, macros, ticks])
   if (only !== undefined) return null
   return (
     <Wrapper ref={box as RefObject<HTMLDivElement & HTMLSpanElement>} className={(inline ? 'prose-inline' : 'prose') + (className ? ' ' + className : '')}>
-      {tree}
+      {inline || !ticks ? tree : <TickProvider key={source} rows={tickRows} onSend={onSendTicked}>{tree}</TickProvider>}
     </Wrapper>
   )
 })
-
-/** A piece of a long list typeset apart from its beginning: its list is marked so that the pieces read as one list
- * (content.css, .md-cont). */
-function continuedList(tree: ReactNode): ReactNode {
-  if (!isValidElement(tree)) return tree
-  const children = Children.toArray((tree.props as { children?: ReactNode }).children)
-  const at = children.findIndex((child) => isValidElement(child))
-  const list = children[at]
-  if (!isValidElement(list) || (list.type !== 'ol' && list.type !== 'ul')) return tree
-  children[at] = cloneElement(list as ReactElement<{ className?: string }>, { className: 'md-cont' })
-  return <>{children}</>
-}
 
 // Typeset texts kept for the next drawing, the most recently used last, up to a total of TYPESET_CHARS characters.
 const TYPESET_CHARS = 3_000_000

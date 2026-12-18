@@ -238,8 +238,11 @@ export const ROLES: Record<string, RoleInfo> = {
 
 // Roles of a literature review (pipeline literature-review-v2). Several names are also
 // roles of other jobs (scope, check, write…), so a review's calls are looked up here first.
-// Sections and the introduction are prose; the other calls answer in JSON.
 const REVIEW_ROLES: Record<string, RoleInfo> = {
+  author: { active: 'Researching and writing the literature review', name: 'Author' },
+  researcher: { active: 'Investigating sources and checking the draft', name: 'Independent researcher' },
+  survey: { active: 'Researching and drafting the review', name: 'Survey' },
+  audit: { active: 'A second reader is checking the draft against the sources', name: 'Independent check' },
   scope: { active: 'Defining the scope of the review', name: 'Scope', structured: true },
   screen: { active: 'Screening records', name: 'Screen', structured: true },
   card: { active: 'Extracting results from source passages', name: 'Source passages', structured: true },
@@ -347,6 +350,7 @@ export function toolLine(call: ToolCall, result?: string): string {
     if (receipt.status === 'paused') return `The ${runName(receipt.mode, run)} paused`
     return `Result of the ${runName(receipt.mode, run)}`
   }
+  if (receipt.error) return fn.name.replaceAll('_', ' ') + ' · Failed'
   if (fn.name === 'start_run') return `Started the ${runName(receipt.mode, args.run)}`
   if (fn.name === 'propose_run') return `Proposed a ${runName(args.skill, receipt.run)}`
   if (fn.name === 'schedule_run') return `Scheduled ${field(args.run) ? 'the proposed ' + field(args.run) : 'a ' + runName(args.skill, null)}`
@@ -379,6 +383,18 @@ export function toolLine(call: ToolCall, result?: string): string {
     case 'read_page': case 'search_page': return 'Read a web page'
     case 'read_references': return 'Read the references of a web page'
     case 'search_web': return 'Searched the web for “' + short(text('query'), 60) + '”'
+    case 'search_papers': return 'Search papers for “' + short(text('query')) + '”' + (text('provider') ? ' · ' + text('provider') : '')
+    case 'lookup_identifier': return 'Look up ' + short(text('identifier'))
+    case 'find_quotes': return 'Find citations to ' + short(text('title') || text('author'))
+    case 'read_work': {
+      const paper = typeof args.work === 'number' ? 'the paper in record ' + args.work : 'a paper'
+      if (text('query')) return 'Find “' + short(text('query')) + '” in ' + paper
+      const start = typeof args.start_line === 'number' ? args.start_line : 1
+      const range = typeof args.end_line === 'number' ? `lines ${start}–${args.end_line}` : `from line ${start}`
+      return `Read ${paper} · ${range}`
+    }
+    case 'read_manuscript': return 'Read a pinned manuscript'
+    case 'read_research_evidence': return 'Revisit ' + text('evidence_id')
     case 'check_reference': return 'Checked a reference'
   }
   const parts = Object.entries(args).map(([key, value]) => `${key} ${typeof value === 'string' ? value : JSON.stringify(value)}`)

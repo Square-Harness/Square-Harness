@@ -15,7 +15,7 @@ The model runs on your computer or on a GPU in your lab. The assistant proves
 statements and checks the proofs, finds and verifies references, builds reading
 lists, referees manuscripts, explains results, writes up notes in LaTeX and runs
 numerical experiments. You use it in a web app (on a computer or a phone) or in
-the terminal. The current release is version 1.2.0.
+the terminal. The current release is version 1.3.1.
 
 Self-hosting on your own computer or research GPU is the primary setup. For a
 temporary hosted-model test, `--backend openai --api-profile deepinfra`
@@ -73,17 +73,25 @@ conversation and its files without an account. **Conversation** labels the two
 speakers **User** and **Square Harness**. In **Notebook**, select a result to read
 it, or open a numerical experiment to see its figures, output and Python code.
 Open **Files** to preview text and TeX, view figures, open a PDF or download
-a copy. Files include explicit attachments and saved outputs such as reports
-and write-ups. Starting a suggested or scheduled job leaves its workspace inputs
+a copy. Files include explicit attachments and saved outputs such as reports,
+write-ups, generated Office files, documents and TikZ figures. A quotation
+includes the selected passage and your comment. Quoting a file by itself
+does not publish the rest of that file. Starting a suggested or scheduled job leaves its workspace inputs
 private unless you also attached them. Check the visible messages and results
 for quotations from those files before sharing. Ordinary attachments reflect their contents when the owner
-creates or updates the link. The file list identifies unavailable attachments.
+creates or updates the link. Generated documents and figures come from the
+saved delivery. If that version is gone or cannot be verified, the file
+list reports the omission. The conversation marks revisions you reverted
+in whole or in part and keeps the original reply for context.
 Other conversations and project-wide findings stay private. New copies group
 answers with the questions they belong to, even when several questions arrived
-before the first answer. Server notices stay out of the copy.
+before the first answer. Discarded messages, tool calls, raw tool results
+and server notices stay out of new copies.
 
 **Update shared copy** replaces the published snapshot at the same link.
-Until then, readers see the messages and files from the last publication.
+Until then, readers see the messages and files from the last publication,
+even after a software update. Review the attachments and generated files
+before updating an older link.
 **Revoke link** withdraws the page and its downloads. Sharing again creates a
 new link. Deleting the conversation also revokes its link. Copies a reader
 has already downloaded remain on their device.
@@ -135,12 +143,11 @@ limits. Research workers fit each request to its available context, explicit lim
 remaining budget. Proof fits each solve and independent verification to the available
 context and remaining output. New jobs use the High workflow profile.
 
-| Proof effort | Solver passes | Solve / repair | Review | Total output allowance |
-| --- | ---: | ---: | ---: | ---: |
-| High | 5 | 384,000 | 384,000 | 5,760,000 |
+| Proof effort | Solver passes | Solve / repair | Review |
+| --- | ---: | ---: | ---: |
+| High | 5 | 384,000 | 384,000 |
 
-These are ceilings, not target lengths. The total allows one solve and up to
-two reviews per pass: a review may be retried once if its response format is
+The token counts apply to each call. A review may be retried once if its response format is
 invalid or it is truncated. A repair or output-limit continuation consumes another solver
 pass. Resuming an interrupted call keeps the same solver pass; interrupted
 reviews do not consume the one format retry. A call you pause (or that a
@@ -158,10 +165,11 @@ defaults to High and is separate from workflow limits. In the interface, the
 or queueing a message records the displayed level for the turn. Its workers use that level whenever
 they reason, including after you resume. Changing the picker sets a new
 default for later turns. Each Proof call can use up
-to three hours by default, configurable with `--proof-call-seconds`. Five
-passes allow up to 5,760,000 generated tokens and 45 hours of active work.
-Explicit numeric budgets and the provider's spending allowance can stop the job
-earlier. With a smaller budget, Proof gives both the solver and verifier a share.
+to three hours by default, configurable with `--proof-call-seconds`.
+New jobs have no default cumulative input, output or working-time ceiling.
+A limit you or the server operator choose, an approved investigation plan or
+the account spending allowance can still stop the job. With limited output,
+Proof gives both the solver and verifier a share.
 The verifier must receive the exact task and the entire candidate. If they cannot
 fit, Proof retains the candidate and reports that verification was unavailable.
 A paused job keeps its saved allowances.
@@ -176,7 +184,7 @@ report, Square Harness can retry that response up to twice within the
 remaining time and token limits. The allowance includes required reasoning.
 It discards the partial response and keeps completed tool results. It never
 automatically restarts an answer you have already seen streaming.
-Literature can continue screening other sources and report gaps. If work
+Literature review saves the evidence collected so far. If work
 pauses, **Resume** continues from the saved state.
 When final usage is missing, the harness counts a streamed estimate (see above)
 or the full reservation after a provider failure. This conservative allowance
@@ -193,8 +201,7 @@ of a proof target skip the separate reasoning step. Kimi uses low reasoning
 for these two decisions. When the model checks
 whether independent jobs share a prerequisite, asks to inspect a file,
 receives images or corrects a plan, it uses the
-selected reasoning level. This shortcut applies only
-to routing. You can still select a skill explicitly or ask for a direct reply.
+selected reasoning level. You can still select a skill explicitly or ask for a direct reply.
 
 Each file can use different results. For example, when you request two notes with
 separate proofs, each note can start as soon as its own proof passes review.
@@ -207,6 +214,13 @@ one answer, or keep that restriction for the conversation. A worker can have
 a narrower scope. Asking to use more files or to lift a standing restriction
 needs a current instruction from you. When the source is ambiguous, identify
 the file or the result you want the Assistant to use.
+
+In a conversation, you can ask Explore or Literature to use only a
+particular public paper. Give its arXiv identifier or DOI and ask the
+worker to read it. When online access is available, the worker can retrieve
+the named paper while other searches stay off. Include the arXiv version
+when the edition matters. If you have disabled online access, or if the
+publisher requires further navigation, attach a readable copy.
 
 The Assistant can answer elementary questions itself. A nontrivial proof
 request goes to Proof. The decision and its usage are saved with the turn.
@@ -245,7 +259,10 @@ numbering. Each location in the report names the archive file and its line
 is listed as outside the review; macros are not expanded. Ask about a named file
 or result when a bundle contains several documents.
 
-For literature lookup, ordinary arXiv links open the HTML or PDF. An explicit
+For literature lookup, ordinary arXiv links open the HTML or PDF. If the HTML
+exceeds the download or text limit, the reader tries the PDF under the same
+limits. It preserves any requested version. Within a workspace, verified
+copies of the same edition can save a second download. An explicit
 source URL such as `https://arxiv.org/src/2207.09284v1` requests TeX.
 For Manuscript Review, attach the TeX bundle to review the author's source.
 Review can also use a matching source already in its cache. For other arXiv
@@ -643,23 +660,32 @@ a preview and a native download. Open **Files read for this result** in a
 preview to return to the inspected files.
 
 - **Excel.** Read selected sheets and ranges from an .xlsx workbook or CSV.
-  Create an .xlsx workbook with a table and SUM formulas for selected numeric
-  columns. The preview shows the sheet as a spreadsheet does, with its header
-  in row 1 and the checked total in its own row, and for compatible two-column
-  tables a bar chart. **Show all rows** reads the rest of a long table.
-  Formula values read from an existing workbook are its saved values.
+  Use **Next columns** or **Next rows** to move around a workbook. Merged cells
+  show their value once. A continuation points back to the first cell.
+  Formula results are the values saved by the source workbook and can be stale.
+  For statistics, give the data range without its headings. For example, if
+  B1 is a year and B2 through B4 are measurements, select B2:B4. An automatic
+  summary can also use a text heading followed by numbers. It shows the range,
+  count, sum, mean and both sample and population standard deviations. The
+  selection must fit on one page and contain no formulas or merged cells.
+  Columns with gaps or mixed data below the heading get no summary.
+
+  For a new workbook, ask for a table and SUM formulas on the columns to add.
+  You can specify the label for the total row. The default is Σ. You can also
+  request a bar chart in the preview of a short two-column table of categories
+  and nonnegative values. **Show all rows** opens the full worksheet for paging.
   The editable data for a new workbook must fit in 4 MiB of JSON. Sheet
   dimensions, numeric precision and package size also limit what can be saved.
-  A large table can be read by sheet and range even when its preview is omitted.
-  For an Excel selection that fits on one page and contains no formulas,
-  the Assistant can also read a summary of each numeric column. It gives the
-  range, count, sum, mean and both sample and population standard deviations.
-  A column with gaps or mixed data below its heading gets no summary.
-- **Word.** Read paragraphs and tables from .docx. To generate a document,
-  attach a template with placeholders such as {{meeting_date}}. The finished
-  file keeps the template's styles. The preview shows its text and tables in
-  the order of the document. A placeholder left without a value stays visible
-  and is listed on the result.
+- **Word.** The text view includes the current text of revisions, saved field
+  results, equations in linear form, tables, headers, footers and referenced
+  notes. Check equation notation, font-specific symbols and list numbering
+  against the original. Text boxes appear where they are anchored.
+  To generate a document, attach a template with placeholders such as
+  {{meeting_date}}. The preview identifies occurrences that cannot be edited
+  safely, including those in protected fields. Deleted rows and cells are
+  omitted. Tracked insertions are visible but read-only. Multiline values
+  keep their line breaks. The finished file keeps its styles and lists
+  placeholders still visible.
 - **PDF.** Read native text by page, and use local OCR for scanned pages when
   Poppler and Tesseract are installed. A page may contain a typed heading
   and a scanned body. The Assistant can read both and distinguish the OCR
@@ -675,6 +701,16 @@ is saved as a new version, and the earlier ones stay available. A template or
 form is attached to the message that uses it. A later message can reuse the
 one saved with an earlier result. Deleting a conversation deletes its Office
 files.
+
+**Pages** uses a local, isolated LibreOffice converter when installed. If it
+is unavailable or conversion fails, use **Text** or **Table**, or download the
+original. The server discards the rendered PDF after the request. Embed linked
+resources in the file before previewing it. For password-protected files,
+save a copy without the password first.
+
+A Word or Excel package can expand to 64 MiB in total, with at most 1,024
+parts. Individual parts other than streamed worksheets are limited to 16 MiB.
+If the file exceeds these limits, split it into smaller files.
 
 The Assistant can continue reading a long paragraph or cell beyond its
 first preview. Spreadsheet labels remain literal even when they resemble
@@ -945,8 +981,8 @@ refused with a short message and the buttons redraw to the current state.
 - **Job pages** show live output, every attempt and review, sources, budgets and
   saved files. **Pause** saves at the next checkpoint and **Resume** continues with
   the remaining budget. When a proof or literature job stopped on a limit,
-  **Resume with more budget…** lets you add output tokens, working time and (for
-  a proof) attempts; the page says what will be added, and the addition is
+  open the job to adjust its allowance. You can add working time, output
+  tokens, research input tokens or proof attempts. The change is
   recorded in the job and its report. **Delete…** on a proof page moves an idle
   proof to the workspace trash after a confirmation. A job started by a
   conversation belongs to it: **Pause all** and **Stop all** on its page pause or
@@ -1008,7 +1044,16 @@ refused with a short message and the buttons redraw to the current state.
     reduced motion, and no background is drawn when it asks for more contrast.
     All of these are remembered in this browser. It also opens **Learn my writing style** and saves standing chat
     instructions and LaTeX commands across folders under the same GUI root. New chat turns and write-ups apply
-    these preferences alongside the current request and any project notes.
+    these preferences alongside the current request and any project notes. On the **Memory** page, with your
+    instructions, **Typo check: words to keep** lists
+    the words every typo check accepts as written (names, terms of your field, your own spellings), separated by
+    spaces or commas; a sentence there ("Keep “well-posedness” with its hyphen.") is an instruction the typo
+    check follows. It starts with common terms of mathematics that dictionaries lack. When you tell the
+    Assistant that a flagged word is right, or to keep a spelling, it saves that as one of its notes (listed on
+    the same page); the typo check gives those notes (their first 6,000 characters) to the calls that judge its
+    corrections. The worker checks Memory permissions again before sending a request, including a retry.
+    If you disable Memory or change a note during a check, the worker drops its previous copy.
+    Requests already sent cannot be recalled.
   - **About** lists the skills with their `@` commands, explains which ones the
     Assistant can call itself, and warns that forcing a skill can lead to errors.
 - **On a phone**: launch with `--gui-host 0.0.0.0` and open the printed address
@@ -1296,9 +1341,12 @@ it, and what you change in it.
    **Resume** continues it. A job whose progress cannot be saved (a full
    disk) pauses the same way before its next model call. Once a conversation
    reaches 16 MiB, the interface refuses new messages, card starts and reviews
-   before calling the model. Your draft stays in the box so you can copy it
-   into a new chat. Work already in progress can still be saved up to the
-   64 MiB file limit. If a reply would exceed that limit, it may not appear
+   before calling the model. This counts the full conversation after restoring
+   repeated text, so the file on disk may be smaller. A Linux server running
+   low on memory can refuse a request earlier. You can try again after other
+   work finishes. Your draft stays in the box so you can copy it into a new
+   chat. Work already in progress can still be saved up to 64 MiB, counting
+   the full conversation. If a reply would exceed that limit, it may not appear
    in the conversation even after you click **Resume**.
    After a restart, work that was running comes
    back paused and nothing starts until **Resume**; work begun on another
@@ -1674,8 +1722,14 @@ or attempts) can continue with an explicit extra allowance: more output tokens,
 seconds or attempts (`POST /api/proofs/<id>/resume` with `add_tokens`,
 `add_seconds` or `add_rounds`; in the terminal, `--resume-add-tokens`,
 `--resume-add-seconds` and `--resume-add-rounds` with `/resume`). Literature and
-review jobs accept extra tokens and seconds the same way. Each addition is
-recorded in the job and its report; nothing is added otherwise. Resuming a proof
+review jobs also accept `add_input_tokens` (in the terminal,
+`--resume-add-input-tokens` with `/research-resume`). Input counts the
+material sent on every call, including repeated text. Open the stopped job
+and select **Resume** to add input or, when permitted, choose **Resume without
+input limit**. This changes only the saved job. The account allowance and
+model context still apply. The job keeps saved passages and completed stages.
+An unfinished reading pass may need to read sources again. The report records
+each change. Resuming a proof
 that finished with a result is refused, as is resuming a proof that a running
 conversation is using: pause the conversation first.
 
@@ -1689,6 +1743,10 @@ candidate versions and saved allowances are retained. Completed old jobs remain
 readable without an upgrade.
 
 ### Explore
+
+When you select Explore for one answer, it can research the supporting
+questions itself. If you also request an independent check, the two
+tasks can start together.
 
 When you ask for an explanation and reading suggestions, Explore can deliver
 both together. It can check the identity and relevance of a recommended work,
@@ -1828,46 +1886,48 @@ uses that review's saved records and the full texts it cached.
 
 ### Literature review
 
-Ask the mathematical question you want to investigate. You can specify an audience, a length, or a particular setting. Literature review opens with the problem and what the sources establish. It organises the remaining results around the differences that matter for the answer, such as competing hypotheses, a counterexample or a later improvement. It chooses the works its reader needs. A teaching question can ask for a worked example and a short reading path. A survey can ask for broader coverage or a complete catalogue. A focused question normally calls for 600–1,500 words. A broad survey can use 3,000–4,000. A comparison table is optional. The chat shows the review itself and offers Markdown and BibTeX downloads: **Download review (.md)** is a standalone Markdown file (title, text with numbered citations, numbered reference list with DOI and arXiv links, mathematics as `$…$`), and **BibTeX (.bib)** holds the works the text cites, in citation order, with keys such as `erdos1947theory`.
+Use `@literature`, New literature review or `/literature` and ask the
+question you want to investigate. You can specify the setting, the audience
+and papers or claims to check.
 
-A literature review checks claims against source passages, including
-claims in tables. A correction can require a second reading of dependent
-claims. This can take more time. The comparison in a companion review
-keeps the original mathematical notation and lists the references used
-for each result. A shared author name alone cannot establish priority.
+For a new review with unrestricted online access, an author and an
+independent researcher start together on the selected model. The author
+searches, reads and writes a draft. The researcher looks for missing work
+and checks the draft against the sources. The author can inspect the
+passages behind each suggested change and accept, revise or decline it.
+Both readers share the job's allowances. You see one **Literature review**
+in the conversation. Open **Steps** to see the two readers' calls.
 
-The search uses zbMATH, arXiv, Crossref and Semantic Scholar. For a key paper available by DOI, it can use OpenAIRE to locate a deposited manuscript. It follows references from relevant works, including papers with different terminology. Search terms, claims in a supplied brief and works recalled by the model are leads to investigate. Each citation in the review points to a retrieved record. A dagger in the references identifies works for which the review used only an abstract, a secondary review or a bibliographic record. When a result comes from a secondary review, the reference identifies it as such. The other entries used passages from the paper. A new outline chooses which additional works to recommend under **Further reading**. The references include all works cited in the published text. Older saved outlines can list other works assigned to the plan. A bibliography entry establishes the identity of a work but a precise theorem still depends on its hypotheses and on the passage supporting it.
+The chat displays the saved review. **Matched sources** lists the records
+that could be linked to the answer. The numbers in this list are separate
+from any numbering the author used. Open **Sources** to inspect saved
+passages. A dagger marks a record without a saved passage from the paper.
+A passage shows what a reader consulted. It cannot certify every claim
+about a paper. An abbreviated citation may have no match.
 
-Every sentence of a section is checked against the available evidence. A first pass names the source sentences that carry it, and a second compares it with those passages. A checker can correct a local error or withhold a sentence it cannot support. When the proof of an attribution comes from a later paper, the citation can identify both the original work and the account that was read. When a check fails, the export withholds unchecked claims and keeps the underlying source material accessible. A partial result identifies gaps, including a review based entirely on abstracts, an unavailable section check or an interrupted search. Neither a completed check nor a search that returned no later paper establishes that a question is open. When the question names an object after people (a "Boulard–Carillo conjecture") that no retrieved record mentions, the review's title and first paragraph say that no work defining or studying it was found, and the works it discusses are presented as nearby literature only. When the request excludes online research, the review identifies the cached sources it used; an arXiv rate limit (HTTP 429) is reported as such, with the advice to resume later. Open **Evidence** on the job page to inspect a numbered reference. Each entry links to the paper or registry and shows the saved source passage with its line range, the source-record abstract excerpt, or a bibliographic record. Papers already read appear there while the review runs.
+Download the review as Markdown or the matched references as BibTeX.
+Where a source supplied a title and an identifier or link but no byline,
+check the missing author information before using the entry.
+When a check is interrupted, the saved draft can appear as a partial
+review. Check the warning and job report. Even a completed survey can
+miss a reference or misinterpret a theorem. A failed search cannot show
+that a question is open.
 
-When a model stream stops during screening, the review keeps finished classifications, continues with other candidates, and can retry the affected candidates in smaller groups. A request that the provider accepts without starting to answer is submitted again after 25 seconds, on every key. If the provider repeatedly fails, the review pauses. Before final selection, the Markdown and BibTeX downloads identify provisional references from the retrieved registry records. The token meter shows how much output the provider reported and how much of the allowance is held for calls with unknown usage.
+Offline reviews and those restricted to specified sources use a single
+author. A companion survey beside a Referee report receives the public
+question without the manuscript attachments. A separate reader checks it
+before it can inform the report. Unresolved checks keep the survey on its
+own card. Older paused reviews resume their original workflow with their
+saved allowances. New reviews use High workflow effort.
 
-When a later review needs the same arXiv paper, it can reuse the exact revision
-already read in this workspace. If the registry identifies a new revision, the
-worker reads and stores it separately, so the earlier review's citations still
-open the passages it used. While arXiv spaces its downloads, the worker can
-read articles from other sites and process papers already in the workspace.
+Other active reviews can affect how long a paper takes to arrive. arXiv
+transfers run one at a time. A metadata query can proceed while the
+website waits between page visits. On a shared server an administrator
+can set [a common queue](llm-development.md#shared-arxiv-access) for
+all account backends. Each account keeps its own searches and papers.
+The workspace can reuse a cached paper. A request for a specific arXiv
+revision must match that version.
 
-New Literature reviews use High effort in the Assistant, the standalone form,
-the terminal and the companion survey beside a Referee report. The companion
-searches using its public question. It receives no manuscript attachments.
-The review screens the candidates it collects for the question and ranks
-relevant works. For a narrative survey it reads the directly relevant works
-and related primary results first. When a topic in the plan lacks a primary
-passage, it tries another ranked source. It seeks the full text of the works
-the outline uses, including sources assigned to a brief comparison.
-A systematic request can ask for full-text assessment of every selected work.
-If the main paper is inaccessible, an assigned comparison paper or an
-attributed bibliographic review can still support a discussion. A title
-alone cannot support a mathematical conclusion.
-
-After checking, the writer can revisit a missing qualification or a
-comparison that lost a premise. It sees the objections, the surviving text
-and the sources. The review keeps the checked text and adds a revision only
-if it passes a fresh source check. This can take extra time. An accepted
-addition does not certify that the search answered every question.
-When draft material is withheld, the status gives the number of sections
-whose checks finished and the number of draft units withheld, when recorded.
 An operator can set a source-request or evidence allowance. With the defaults,
 source access continues until the workflow deadline, cancellation or another
 configured budget stops it. Local profiles normally allow 20 minutes. Hosted
@@ -1922,6 +1982,11 @@ of a line. Keep-alives and empty tool fragments do not extend those limits.
 The review kinds work on a proof you paste, or on a manuscript you attach
 (TeX gives the best results: formulas extracted from a PDF can be garbled).
 
+If a TeX archive contains several papers, name the document to read, for
+example `supplement.tex`. The reader follows its inputs within the archive.
+The report gives the original filenames and line numbers and a map for
+references to the assembled text.
+
 - **Proof Check** (`@proof_check`): is this proof correct? It checks one result. Asked about a
   whole document with several proofs ("is this note correct?"), it checks nothing,
   lists the proofs and asks which one, or suggests a whole-paper Review; when it checks
@@ -1931,6 +1996,15 @@ The review kinds work on a proof you paste, or on a manuscript you attach
   through different lenses: line by line, adversarially, the results it uses.
   When an attached proof is written in prose, the checker can locate its
   statement and argument by line before running the same verification passes.
+  If a number occurs in several sections, include the section or quote the
+  statement. For TeX, a label is especially useful. The number estimated
+  from the source can differ from the printed number. To supply the numbers
+  for labelled statements, attach the current auxiliary file alongside the
+  TeX file, for example `paper.aux` with `paper.tex`. The auxiliary file
+  supplies numbering only. If the checker cannot identify the proof or
+  tell where a nested argument ends, it asks you to quote the statement
+  and proof together. If a statement has several proofs, specify which
+  one to check.
   A new Proof Check uses the High profile. Its verifier passes examine distinct
   aspects of the proof, and a fresh call rechecks each alleged error. Two
   different objections on the same line are checked separately. Quotations
@@ -1952,6 +2026,12 @@ The review kinds work on a proof you paste, or on a manuscript you attach
   problem. Offline, the paper must already be cached or attached.
   You can specify a focus such as “check the proof of Theorem 1.4”.
   Two readers independently read the same manuscript with your question in view.
+  When Review starts from a conversation, readers see your earlier instructions
+  and can look up earlier replies and tool results in the copy saved for this
+  review. Later messages do not change that copy. If the reader has to
+  finish without tools, it receives the full conversation when it fits.
+  Otherwise it can use the excerpts it retrieved. If those are missing or
+  exceed the remaining allowance, the reading is marked partial.
   A notice immediately above the first finished reading identifies it as
   preliminary. When both readings are ready, a final reader checks their
   findings against the manuscript, including
@@ -1968,13 +2048,62 @@ The review kinds work on a proof you paste, or on a manuscript you attach
   For an ordinary review, the agent can look up individual citations as needed.
 
 - **Typo check** (`@typo`): the typos and presentation problems of a
-  manuscript, and nothing else. The paper is proofread in parts of about 220
-  lines (each call with the whole paper in view) for typos, misprinted formulas,
-  undefined symbols, wrong cross-references and unclear sentences; every
-  suggested correction is then checked against the paper (a formula change with
-  its computation; names and bibliography entries are never "corrected"). No
-  proof is checked and there is no recommendation. About 16 calls and 2.5
-  minutes with DS4 for a 3,000-line paper.
+  manuscript, and nothing else, in the language it is written in. No proof is
+  checked and there is no recommendation. The reading skips bibliography
+  entries and resumes for later sections, including appendices.
+  - The language of each part comes from the source (babel, polyglossia,
+    `\selectlanguage`, Markdown front matter), else from its words; an abstract
+    in English in a French paper is read as English.
+  - On a TeX or Markdown source that fits in one call, three readings run:
+    rules without a model (a display that ends without its period, an undefined
+    label, two spellings of one term and, on English text only, a doubled word
+    or a wrong article), the language read twice in small units, paragraph by
+    paragraph, with each correction given a second look by a model in its
+    paragraph, and the formulas read part by part with the paper's notation in
+    view (the notation itself is compared across the whole paper), shown as
+    places to check, never "corrected". None of this verifies a correction. A PDF, or
+    a paper too long for one call, is proofread part by part, and every remark
+    is checked against the paper.
+  - When the server has **LanguageTool** (installed once by its administrator,
+    see the install guide), it also reads the parts written in a language it
+    knows (about 30) for grammar and spelling; its corrections get the same second look.
+    Without it the typo check still runs, and its report says what was not
+    checked.
+  - When the model and its output allowance support reasoning, the first
+    language reading, the second look and the word check use light reasoning
+    if available. On a test manuscript this helped with an
+    agreement that a formula separates from its noun. A 3,000-line paper took
+    about four and a half minutes. With the reasoning level of the message set
+    to "none" the check takes about two minutes and misses more of those.
+  - One place gets one row: when two corrections touch the same words, the
+    report keeps one.
+  - A word no dictionary knows goes to the **word check**: a model sees the
+    places the word is used (the words around up to 30 of them, and the line of
+    each) and decides whether it is misspelled (corrected, even
+    when the authors repeat it), right as written (a name, a term of the field,
+    a word of another language), or possibly written that way on purpose. The
+    last ones are listed under **Spellings to confirm**: questions for the
+    authors. They have no tickboxes. You can ask separately for a change.
+  - Words you want accepted as written go on the **Memory** page, under
+    **Typo check: words to keep**. This protects a term even when an edit
+    changes just its hyphen. The model is asked to preserve names. The
+    spelling check stops before a recognized bibliography.
+  - The report gives one table per kind of remark (place, text, suggested
+    correction, why): formulas to check, typos and language, spellings to
+    confirm, references and labels, and **Repeated slips**, where the same
+    correction made at several places (a word misspelled throughout, "allows
+    to" eight times) is one row listing every place. **What was checked** is
+    one paragraph: the proofs were not checked, and a language that only the
+    model could check (no LanguageTool or no dictionary for it) is named.
+  - In a conversation, tick a proposed correction to select it. The box in a
+    table header selects the whole table. A line and column distinguish
+    repeated passages on the same line. **Send the ticked corrections** asks
+    Revise to apply just those selections, grouped by manuscript. A formula
+    is sent with the instruction to correct it only if it is wrong.
+    You can review or revert the revision. If sending fails, your selection
+    stays in place. Reports on PDFs and source archives are read-only.
+    For tickboxes, check an editable text file in chat. The job page and
+    older reports without saved correction details remain read-only.
 
 - **Explain**: an explanation of a text for a mathematician from another field:
   a result and its proof, a page, a section, a whole paper, a screenshot, or a
@@ -2006,6 +2135,7 @@ In the web app, use `/convert-markdown` with a selected Markdown file,
 `/convert-previous` for the preceding answer, or `/compile` for the saved
 write-up. These local operations can run without a model call. The terminal
 also accepts `/convert-markdown` and `/compile` with a job ID.
+In the job list, a Markdown conversion appears under its title or source filename.
 
 Turns rough notes, a draft, a PDF or the results of a conversation into a LaTeX
 document in your own style: an article, cleaned-up notes, lecture notes, an
@@ -2040,6 +2170,13 @@ introduction, exercises, solutions, exam questions) is written in sections of
 its own, and any new mathematics in them is marked as generated: a document
 that contains some is a draft until it has been checked.
 
+When you ask for a typo check or a review of the document being written,
+the checker reads a copy of the LaTeX source delivered by Write-up. You can
+also ask it to check the original paper instead. A report on a download
+has no boxes to tick for edits, since the download has no file in your
+folder to change. If the document fails to compile, or a draft is waiting
+for your decision about a mathematical review, the check stays blocked.
+
 Write-up and its summary form can justify a requested specialization from the supplied
 hypotheses. Their mathematical fidelity check examines the derivation and
 keeps a draft warning when a step needs another hypothesis or remains unproved.
@@ -2048,10 +2185,11 @@ To convert a finished review, ask “Write it in a LaTeX document please” dire
 after the review in the same conversation. You can also ask this after a written
 Markdown answer, or attach a Markdown file and ask to convert it. Write-up uses
 the saved text directly, including any coverage warnings in a partial review,
-and keeps its equations, headings and references in source order. A character
-pdfLaTeX cannot print becomes its math command (≤, α) or else `?` (such as the
-replacement character a broken encoding leaves in a retrieved title); the reply
-names it. The card
+and keeps its equations, headings and references in source order. Deep lists
+and quotations continue with indentation when LaTeX reaches its nesting limit.
+The source keeps Unicode or uses an equivalent LaTeX command for symbols such
+as ≤ and α. If pdfLaTeX has no mapping for a character, the PDF shows `?`
+and the checks give its Unicode number. The card
 provides the LaTeX source and a PDF when compilation succeeds. When the review
 has a matching saved BibTeX file, the source ZIP includes it.
 The PDF preview recognizes standard LaTeX and AMS mathematical notation,
@@ -2114,9 +2252,22 @@ What it uses:
   conversation are passed as a pinned bibliography with fixed keys; the writer
   does not need to recreate their metadata. Your own `.bib` takes precedence.
   A work the literature search could not confirm is never cited.
-- **Figures** the text includes are taken from the folders of the attached files
-  or from your folder (`.pdf`, `.png`, `.jpg`). A missing figure is drawn as a
-  placeholder.
+- **Figures** come from your attachments, the conversation's experiments
+  or your folder, subject to your file selection. If you limit folder access,
+  attach any PNG or JPEG files you want to use. The source ZIP includes
+  only figures the compiler opened. A commented line, an unused macro or a
+  skipped branch does not add a figure. When you use a PDF as a figure,
+  the ZIP can include the entire file even if the document shows only
+  one page. Check the sources before sharing. A figure can take up to
+  20 MB, and all figures together up to 60 MB. Repeated uses count once.
+  A missing figure or one that exceeds the allowance gets a placeholder in
+  a generated document. The PDF itself must be smaller than 20 MB to download.
+  If it is larger, you can still download the sources and compile them locally.
+  If compilation fails or an older job lacks a record of the figures used,
+  the ZIP omits unverified figures. New shares also omit any PDF that could
+  contain them. You can still download your saved PDF separately. Existing
+  files and previously shared copies stay unchanged. Update or revoke an
+  older share if it might include a private file.
 
 With one complete LaTeX manuscript selected, an explicit request such as
 “add the proof steps to the end of my document” keeps the manuscript and inserts
@@ -2262,19 +2413,25 @@ How it works:
    it** under that reply (or **Yes** on the write-up's page) reopens the job
    for the review, with time and output tokens of its own on top of what the
    writing was given, and delivers the reviewed version; **No** leaves the
-   document as it is. Until then its page says **Written, not reviewed**, and
-   generated mathematics, which only the review checks, keeps it a draft. A
+   document as it is. If the review stops, you can still read and download
+   the original document. Resume the review to continue from where it stopped,
+   or choose **Skip review** to keep the original. Until a review finishes,
+   the page says **Written, not reviewed**. Generated mathematics, which only
+   the review checks, keeps the document a draft. A
    summary, the terminal and `POST /api/writeup` without `ask_review` run the
    review directly. Slides are not reviewed this way and the question is not
    asked. With Poppler and a model that reads images, the writer checks the
-   rendered slides in batches and can rewrite frames with layout defects. The
-   reply says how many PDF pages were checked, including overlays. Unverified
-   changes leave the deck a draft. The mathematics on slides is not reviewed.
-   Nor is a poster's: its page is fitted from what LaTeX measures (the blocks
-   are dealt into balanced columns, the type is set between 28 and 34 pt at A0
-   so that the columns are full and nothing runs off the page, and the blocks
-   are rewritten from the measures of the page when they hold too much or leave
-   a column partly empty), then looked at in the same way.
+   rendered slides, retries uncertain pages and can repair individual frames.
+   After an edit it recompiles the deck and checks changed pages again.
+   The report counts the PDF pages checked, including overlays. If pages
+   remain unchecked or a layout problem remains, the deck stays a draft.
+   Check the mathematics yourself and fill in any missing title details.
+   A poster's mathematics is not reviewed either: its page is fitted from what
+   LaTeX measures (the blocks are dealt into balanced columns, the type is set
+   between 28 and 34 pt at A0 so that the columns are full and nothing runs
+   off the page, and the blocks are rewritten from the measures of the page
+   when they hold too much or leave a column partly empty), then looked at in
+   the same way.
    For a written document, a fresh check compares it with your material and request. It looks for a result,
    hypothesis or constant that changed, something left out, mathematics added
    where the text restates your notes, a generated exercise or solution that is
@@ -2352,11 +2509,16 @@ other at the same place (**View the PDF** and **View source** in the header, or
 no PDF. A PDF compiled before write-ups kept their SyncTeX data is shown at an
 estimated place, and says so; the same switch works on the write-up's own page.
 
-The write-up is kept with its job, not in your folder, until you do something
-that needs a file there: save an edit, compile, or reply to a passage. It is
-then copied into your folder (the project's folder in a project's
-conversation) under a name from its title, with your edit, its PDF is built
-there, and the viewer goes on with that file, a file like any other. A write-up
+The conversation keeps the original write-up. You can ask about it without
+creating a file or uploading it again. When you ask the Assistant to change
+it, Revise creates a working copy in its own directory in your folder
+(or the project's folder) with the source and its saved assets. Further edits
+use your current copy. If the folder compiler cannot use the saved bundle,
+the original download remains available. When several write-ups could
+match, identify the one you want by title.
+
+Saving an edit, compiling or replying to a passage in the viewer also creates
+a copy when needed. The viewer then uses that file and builds its PDF there. A write-up
 whose LaTeX needs other files (figures, a class or style file, a bibliography)
 is copied with them into a folder of its own. The viewer's header says whether
 the write-up is in your folder yet. The copy joins the conversation's files:
@@ -2378,7 +2540,11 @@ comments it still holds.
 The saved copy is deleted with the conversation. From the New write-up
 form or the terminal, the `.tex`, the PDF and the body alone (`-body.tex`) are
 written in your folder, and an existing file is never replaced. A sources ZIP,
-which also holds the body as `document-body.tex`, is saved alongside them. Code
+which also holds the body as `document-body.tex`, is saved alongside them.
+The source extension is always lowercase `.tex` so the PDF viewer can find it.
+If any name is taken, the whole set gets the same new number. If the folder
+becomes unavailable, use the downloads on the write-up page. **Body .tex**
+downloads the text alone, even for a document saved in your folder. Code
 listings use the executed sandbox source rather than a model's reconstruction.
 Compilation failures are reported as unfinished drafts, with the compiler error
 in plain words. When your template itself fails (a package or class that is not
@@ -2617,6 +2783,11 @@ needs poppler on the machine (`pdftoppm`). In a Beamer presentation, a slide
 you name by its number ("slide 3") is page 3 of the PDF as you see it, also
 when a frame shown in steps takes several pages; when that page is not the
 third frame of the source, the reply says which frame was changed.
+Revise compares compiler warnings with the original presentation. If an edit
+introduces a new overflow or excessive shrinkage, or makes one worse, it tries
+to repair the edit before saving. The report lists any remaining warnings
+and which pages of the saved PDF the worker saw. A check of one revised page
+only covers that page.
 When it finishes, the file is saved in place and the reply explains the
 changes in plain words, from the actual difference between the two versions:
 what the document now says (what a new exercise asks and how it is solved, what
@@ -3034,6 +3205,10 @@ The web app's access token is in the
 `.mathagent/` folder of `--gui-root` (the workspace by default). Git ignores
 `.mathagent/`, but a backup or a copied folder still contains your unpublished
 work.
+
+Back up the workspace before updating. Conversations in the old format
+remain readable. On the next save, the app may store repeated text once.
+Earlier releases cannot open files saved in this new format.
 
 What leaves your computer:
 

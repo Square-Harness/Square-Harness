@@ -30,6 +30,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import tempfile
 import time
@@ -42,21 +43,26 @@ from .call_policy import CONTEXT_MARGIN, count_input
 from .jsonutil import loads as json_loads, loads_single
 from .format_request import can_recover_previous_markdown, conversion_source, package_removal_target
 from .ledger import _atomic_write, _bytes, _directory, _now, _regular
-from . import texcheck
+from . import texcheck, texfiles
 from . import poster
 from . import tikz
-from .texcheck import POSITIONAL as _POSITIONAL
+from .texcheck import (CODE_BLOCK as _CODE_BLOCK, LISTING_INLINE as _LISTING_INLINE, POSITIONAL as _POSITIONAL,
+                       mask_tex as _mask_tex)
 from .research import PINNED_SOURCE_BYTES, ResearchBudget, ResearchRunner, _job_directory, _read_state, remaining_limit
 from .style import (_group, annotated, definition_body, departure_line, environment_definitions, grouped,
                     list_profiles, macro_definitions, needed_macros, settable, style_digest, uses)
 from .worker_errors import WorkerInputError
+from .tools import implicit_images_allowed, numbered_names, publish_new, unlink_if_unchanged
 from .model_limits import output_limit, input_limit, is_ds4, substantive_output
 
 TEMPLATE_SUFFIXES = ('.sty', '.cls', '.tex', '.bib')
 GRAPHIC_SUFFIXES = ('.pdf', '.png', '.jpg', '.jpeg')
 FIGURE_BYTES, FIGURES_BYTES = 20_000_000, 60_000_000
+PDF_LIMIT = 20_000_000
+SOURCE_FILES_BYTES = FIGURES_BYTES + 4_000_000
 SOURCE_BUNDLE_BYTES = 100_000_000
-_GRAPHIC = re.compile(r'\\includegraphics\*?\s*(?:\[[^\]]*\]\s*)?\{([^{}]+)\}')
+_FOLDER_WARNING = 'Could not save to the folder. The files are available for download.'
+_GRAPHIC = re.compile(r'(?<!\\)(?:\\\\)*\\includegraphics\*?\s*(?:\[[^\]]*\]\s*)?\{([^{}]+)\}')
 _CITE = re.compile(r'\\(?:no|paren|text|auto|foot|super)?cite[pt]?\*?\s*(?:\[[^\]]*\]\s*){0,2}\{([^{}]*)\}')
 _BIB_ENTRY = re.compile(r'@\s*([A-Za-z]+)\s*\{\s*([^,\s{}]+)\s*,', re.M)
 _LOADED = r'\\(?:usepackage|RequirePackage)\s*(?:\[[^\]]*\]\s*)?\{[^}]*\b(?:%s)\b[^}]*\}'
@@ -70,10 +76,6 @@ MISSING_FIGURES = r'''% Figures not found next to the material are drawn as fram
 \makeatother'''
 
 
-_CODE_BLOCK = re.compile(r'\\begin\{(verbatim\*?|Verbatim\*?|lstlisting\*?|minted\*?)\}.*?\\end\{\1\}', re.S)
-_INLINE_CODE = re.compile(r'\\verb(?![A-Za-z])\*?([^\s])(?:(?!\1)[^\r\n])*\1')
-
-
 def _protect_code(text, *, comments=False):
     blocks = []
     prefix = 'SQUARELITERAL'
@@ -82,10 +84,7 @@ def _protect_code(text, *, comments=False):
     def save(match):
         blocks.append(match.group(0))
         return f'{prefix}{len(blocks) - 1}END'
-    masked = _CODE_BLOCK.sub(save, text)
-    masked = _INLINE_CODE.sub(save, masked)
-    if comments:
-        masked = re.sub(r'(?<!\\)%[^\r\n]*', save, masked)
+    masked = _mask_tex(text, save, comments)
     def restore(value):
         return re.sub(re.escape(prefix) + r'(\d+)END', lambda m: blocks[int(m.group(1))], value)
     return masked, restore
@@ -93,9 +92,64 @@ def _protect_code(text, *, comments=False):
 
 def _uncommented(tex):
     # Commands, labels and percent signs inside a code listing are literal text.
-    tex = _CODE_BLOCK.sub(lambda m: '\\begin{' + m.group(1) + '}\n\\end{' + m.group(1) + '}', tex)
-    tex = _INLINE_CODE.sub('', tex)
-    return re.sub(r'(?<!\\)%.*', '', tex)
+    def omit(match):
+        if match.re is _LISTING_INLINE:
+            return r'\lstinline{}'  # Keep the package dependency, never the listing's contents.
+        return ('\\begin{' + match[1] + '}\n\\end{' + match[1] + '}' if match.re is _CODE_BLOCK else '')
+    return _mask_tex(tex, omit, True)
+
+
+def _graphic_candidates(name):
+    return [name] if Path(name).suffix.lower() in GRAPHIC_SUFFIXES else [name + s for s in GRAPHIC_SUFFIXES]
+
+
+def _unused_graphics(document, filenames):
+    """Keep only the first matching file for each active graphicx reference."""
+    graphics = {n for n in filenames if Path(n).suffix.lower() in GRAPHIC_SUFFIXES}
+    if not graphics:
+        return set()
+    # Appended manuscripts may say ./figures/a while the archive stores figures/a.pdf.
+    by_path = {Path(n): n for n in graphics}
+    for name in _GRAPHIC.findall(_uncommented(document)):
+        for candidate in _graphic_candidates(name.strip()):
+            if (path := Path(candidate)) in by_path:
+                graphics.discard(by_path[path])
+                break
+    return graphics
+
+
+def unverified_figures(state):
+    """An old PDF can itself contain a figure read outside the job's permissions."""
+    return ((state.get('compile') or {}).get('figure_inputs') is None
+            and (any(Path(f['name']).suffix.lower() in GRAPHIC_SUFFIXES for f in state.get('source_files') or ())
+                 or bool(_GRAPHIC.search(_uncommented(state.get('document') or '')))))
+
+
+def delivered_bundle(data, compiled):
+    """Only share graphics whose bytes were read by this build from authorized inputs.
+
+    Old archives have no recorder evidence. Keep their source text and leave the saved copy alone.
+    """
+    figures = (compiled or {}).get('figure_inputs') or {}
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as saved:
+            graphics = [m for m in saved.infolist() if Path(m.filename).suffix.lower() in GRAPHIC_SUFFIXES]
+            if not graphics:
+                return data
+            if sum(m.file_size for m in saved.infolist()) > SOURCE_BUNDLE_BYTES:
+                raise ValueError('Source bundle exceeds the download limit')
+            omit = {m for m in graphics if m.filename not in figures
+                    or hashlib.sha256(saved.read(m)).hexdigest() != figures[m.filename]}
+            if not omit:
+                return data
+            clean = io.BytesIO()
+            with zipfile.ZipFile(clean, 'w', compression=zipfile.ZIP_DEFLATED) as bundle:
+                for member in saved.infolist():
+                    if member not in omit:
+                        bundle.writestr(member.filename, saved.read(member))
+            return clean.getvalue()
+    except zipfile.BadZipFile as exc:
+        raise ValueError('Invalid write-up source bundle') from exc
 
 
 def latex_text(text):
@@ -130,16 +184,18 @@ def _clip(text, limit):
 
 def todo_comments(body):
     """The text of each % TODO comment of a body, with the comment lines that continue it."""
-    items, current = [], None
-    for line in body.splitlines():
-        match = re.search(r'(?<!\\)%\s*TODO\b:?\s*(.*)', line)
-        if match:
+    items, current, previous = [], None, 0
+    for comment in texcheck.literal_spans(body):
+        if not comment[0].startswith('%'):
+            continue
+        if match := texcheck.TODO.match(comment[0]):
             current = [match.group(1).strip()]
             items.append(current)
-        elif current is not None and re.match(r'\s*%', line):
-            current.append(line.strip().lstrip('%').strip())
+        elif current is not None and re.fullmatch(r'(?:\r\n?|\n)[ \t]*', body[previous:comment.start()]):
+            current.append(comment[0].lstrip('%').strip())
         else:
             current = None
+        previous = comment.end()
     return [' '.join(part for part in item if part)[:500] for item in items]
 
 
@@ -366,11 +422,11 @@ def tidy_numbering(body, protected=(), material=''):
     """Number only the formulas the text refers to: a label nothing references (and that the author's
     material does not have) is removed, the other rows of a multi-line display get \\notag, and a display
     left without labels is unnumbered (starred), unless the author's material has that display as it is."""
-    body, restore = _protect_code(body)
-    from_material = lambda content: ' '.join(content.split()) in material
     text = _uncommented(body)
     # A % TODO comment that cites a formula keeps its label: the author settles the point with it.
     referenced = set(reference_keys(text)) | set(reference_keys(' '.join(todo_comments(body))))
+    body, restore = _protect_code(body, comments=True)
+    from_material = lambda content: ' '.join(restore(content).split()) in material
     # A custom command can reference a label too. If the key occurs outside its declaration,
     # leave the label and its number alone rather than guessing what the command does.
     other_text = _LABEL.sub('', text)
@@ -394,8 +450,9 @@ def tidy_numbering(body, protected=(), material=''):
         if name in ('equation', 'multline'):
             return f'\\begin{{{name}}}{argument}{content}\\end{{{name}}}'
         rows = _rows(content)
-        rows = [row if _LABEL.search(row) or re.search(r'\\(?:notag|nonumber|tag)\b', row) or not row.strip()
-                else row.rstrip() + ' \\notag' for row in rows]
+        # A newline can end a comment. Keep it before inserting a command or the next row separator.
+        rows = [row if _LABEL.search(row) or re.search(r'\\(?:notag|nonumber|tag)\b', row)
+                else row + ' \\notag' for row in rows]
         return f'\\begin{{{name}}}{argument}' + '\\\\'.join(rows) + f'\\end{{{name}}}'
 
     return restore(pattern.sub(tidy, body))
@@ -961,8 +1018,6 @@ def _compile_files(tex, files, assets):
 
 
 _LISTING_INPUT = re.compile(r'\\lstinputlisting\s*(?:\[[^\]]*\]\s*)?\{([^{}]+)\}')
-_LISTING_INLINE = re.compile(r'\\lstinline\b\*?[ \t]*(?:\[[^\]\r\n]*\][ \t]*)?'
-                             r'(?:\{([^}\r\n]*)\}|([^\s{])([^\r\n]*?)\2)')
 _LISTING_MATH = {
     'α': r'\alpha', 'β': r'\beta', 'γ': r'\gamma', 'δ': r'\delta', 'ε': r'\epsilon', 'ζ': r'\zeta',
     'η': r'\eta', 'θ': r'\theta', 'ι': r'\iota', 'κ': r'\kappa', 'λ': r'\lambda', 'μ': r'\mu',
@@ -976,25 +1031,39 @@ _LISTING_MATH = {
     '∫': r'\int', '∂': r'\partial', '∇': r'\nabla',
 }
 _LISTING_HEADER = '% UTF-8 characters used in code listings'
-# Characters outside ASCII, Latin-1 and Latin Extended-A that pdfLaTeX prints with T1, utf8 inputenc and textcomp.
-_PRINTABLE_PUNCTUATION = frozenset('–—‘’‚“”„†‡•…‰‹›€™')
+_CONVERSION_FALLBACK = r"""\newcommand{\sqhfallback}[2]{%
+  \ifcsname u8:\detokenize{#1}\endcsname\else
+    \DeclareUnicodeCharacter{#2}{?}\typeout{SQH substitution U+#2}%
+  \fi}
+"""
 
 
-def typesettable(text):
-    """(text, replaced) for a document converted from Markdown: pdfLaTeX stops at the first character it cannot
-    print. A mathematical one becomes its command (as in code listings); any other, such as the replacement
-    character U+FFFD that a broken encoding leaves in a retrieved title, becomes '?'. Idempotent."""
-    out, replaced = [], []
+def typesettable(text, *, legacy=False):
+    """Keep Unicode in converted sources. The compiler decides which characters need a fallback."""
+    out = []
     for char in unicodedata.normalize('NFC', text):
         macro = _LISTING_MATH.get(char)
         if macro:
             out.append(r'\ensuremath{' + macro + '}' if macro.startswith('\\') else macro)
-        elif char in '\t\n\r' or ' ' <= char <= '~' or 0xA0 <= ord(char) < 0x180 or char in _PRINTABLE_PUNCTUATION:
-            out.append(char)
-        else:
+        elif legacy and not (char in '\t\n\r' or ' ' <= char <= '~' or 0xA0 <= ord(char) < 0x180
+                             or char in '–—‘’‚“”„†‡•…‰‹›€™'):
+            # Only for matching already delivered conversions against their pinned Markdown.
             out.append('?')
-            replaced.append(f'U+{ord(char):04X}')
-    return ''.join(out), list(dict.fromkeys(replaced))
+        elif not legacy and char == '\u202f':
+            out.append(r'\,{}')  # narrow no-break space
+        else:
+            out.append(char)
+    return ''.join(out)
+
+
+def _conversion_document(document):
+    """Use the loaded inputenc mappings, as for listings. Keep the original text even for missing glyphs."""
+    document = typesettable(document)
+    if document.isascii():
+        return document
+    chars = dict.fromkeys(c for c in document if not c.isascii())
+    declarations = ''.join(r'\sqhfallback{' + c + '}{' + f'{ord(c):04X}' + '}\n' for c in chars)
+    return document.replace(r'\begin{document}', _CONVERSION_FALLBACK + declarations + r'\begin{document}', 1)
 
 
 def prepare_listing_document(document, assets):
@@ -1136,24 +1205,42 @@ def _compiler_text(path):
             previous, piece = piece, following
 
 
+def _recorded_inputs(folder, contents):
+    """Intersect the last TeX pass's recorder with the scratch files we supplied."""
+    used = set()
+    try:
+        with Path(folder, 'document.fls').open(encoding='utf-8', errors='replace') as stream:
+            for line in stream:
+                if not line.startswith('INPUT '):
+                    continue
+                path = Path(line[6:].rstrip('\r\n'))
+                if path.is_relative_to(folder):
+                    path = path.relative_to(folder)
+                if str(path) in contents:
+                    used.add(str(path))
+    except OSError:
+        return None
+    return used if 'document.tex' in used else None
+
+
 def compile_latex(tex, files=(), timeout=60, assets=(), cancel=None, synctex=False):
     """Compile with latexmk in a scratch folder: no shell escape, paranoid file access.
 
     `files` are template texts, written under their base names; `assets` are (relative path, bytes)
     pairs such as figures, written at that path so that \\includegraphics{figures/x} finds them.
-    With `synctex`, the result also has the SyncTeX data ('synctex', gzip bytes) of a successful compile."""
+    With `synctex`, the result also has the SyncTeX data ('synctex', a file-backed gzip map) of a successful compile."""
     exe = shutil.which('latexmk')
     if exe is None:
         return {'available': False, 'ok': False, 'errors': [], 'log': '', 'pdf': None}
-    with tempfile.TemporaryDirectory(prefix='square-writeup-') as folder:
+    with tempfile.TemporaryDirectory(prefix='square-writeup-', dir=texfiles.scratch()) as folder:
         contents = _compile_files(tex, files, assets)
         for name, data in contents.items():
             target = Path(folder, name)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
-        env = dict(os.environ, openin_any='p', openout_any='p', shell_escape='f', max_print_line='1000')
+        env = dict(os.environ, TMPDIR=folder, openin_any='p', openout_any='p', shell_escape='f', max_print_line='1000')
         # -norc: a user's latexmkrc may move document.log (for example $aux_dir), and the log is read below.
-        command = [exe, '-norc', '-pdf', '-interaction=nonstopmode', '-halt-on-error', '-file-line-error',
+        command = [exe, '-norc', '-pdf', '-recorder', '-interaction=nonstopmode', '-halt-on-error', '-file-line-error',
                    '-no-shell-escape', *(['-synctex=1'] if synctex else []), 'document.tex']
         timed_out = False
         # What the compiler prints is also in document.log, which is read below: it goes nowhere else.
@@ -1188,8 +1275,14 @@ def compile_latex(tex, files=(), timeout=60, assets=(), cancel=None, synctex=Fal
                     pages[m.group(1)] = int(m.group(2))
         # Packages are listed at the start of the log, of which only the end is kept.
         hyperref, page_count, log = False, None, ''
+        substitutions = {}
+        conversion = _CONVERSION_FALLBACK in tex
         for previous, piece, last in _compiler_text(log_path):
             window = previous + piece
+            if conversion:
+                # The preamble can fall outside the retained log tail.
+                for code in re.findall(r'(?m)^SQH substitution (U\+[0-9A-F]{4,6})\n', window):
+                    substitutions[code] = None
             # A match that ends with the window may go on in the next piece, where it is looked at again.
             hyperref = hyperref or any(m.end() < len(window) or last
                                        for m in re.finditer(r'[/(]hyperref\.sty\b', window))
@@ -1197,19 +1290,21 @@ def compile_latex(tex, files=(), timeout=60, assets=(), cancel=None, synctex=Fal
                 written = re.search(r'Output written on document\.pdf \((\d+) pages?', window)
                 page_count = int(written.group(1)) if written else None
             log = (log + piece)[-60000:]
-        pdf = (pdf_path.read_bytes() if process.returncode == 0 and not timed_out and pdf_path.exists()
-               and pdf_path.stat().st_size < 20_000_000 else None)
+        produced = process.returncode == 0 and not timed_out and pdf_path.exists()
+        too_large = produced and pdf_path.stat().st_size >= PDF_LIMIT
+        pdf = pdf_path.read_bytes() if produced and not too_large else None
         sync_path = Path(folder, 'document.synctex.gz')
-        sync = sync_path.read_bytes() if synctex and pdf is not None and sync_path.is_file() else None
+        sync = texfiles.PinnedFile(sync_path) if synctex and pdf is not None and sync_path.is_file() else None
+        # A large PDF can still have a deliverable source ZIP. SyncTeX is optional.
+        used = _recorded_inputs(folder, contents) if produced else None
+        figures = None if used is None else {
+            n: hashlib.sha256(contents[n]).hexdigest() for n in used if Path(n).suffix.lower() in GRAPHIC_SUFFIXES}
         if sync:
-            # latexmk's recorder lists the workspace inputs that contributed to this PDF.
-            recorder = Path(folder, 'document.fls')
-            entries = recorder.read_text(errors='replace').splitlines() if recorder.is_file() else []
-            used = {str(Path(line[6:]).relative_to(folder)) if Path(line[6:]).is_relative_to(folder)
-                    else str(Path(line[6:])) for line in entries if line.startswith('INPUT ')}
-            # Bibliography files can be opened by BibTeX outside TeX's recorder.
-            inputs = {name: hashlib.sha256(data).hexdigest() for name, data in contents.items()
-                      if name != 'document.tex' and (not entries or name in used or Path(name).suffix in ('.bib', '.bst'))}
+            # BibTeX opens some files outside TeX's recorder. When it is missing, track
+            # every input for SyncTeX invalidation, never for publishing graphics.
+            inputs = {name: (figures or {}).get(name) or hashlib.sha256(data).hexdigest()
+                      for name, data in contents.items() if name != 'document.tex'
+                      and (used is None or name in used or Path(name).suffix in ('.bib', '.bst'))}
     errors = [{'file': name, 'line': int(line), 'message': message.strip()[:300]}
               for name, line, message in texcheck.file_line_errors(log)]
     if not errors:
@@ -1217,10 +1312,16 @@ def compile_latex(tex, files=(), timeout=60, assets=(), cancel=None, synctex=Fal
                   for line in log.splitlines() if line.startswith('! ')]
     if timed_out:
         errors.insert(0, {'file': None, 'line': None, 'message': f'Compilation stopped after {timeout} seconds'})
+    if too_large:
+        errors.insert(0, {'file': None, 'line': None, 'message':
+                          f'The compiled PDF must be smaller than {PDF_LIMIT // 1_000_000} MB. '
+                          'Reduce the image sizes or compile the source ZIP locally.'})
     if not errors and pdf is None:
         errors = [{'file': None, 'line': None, 'message': 'LaTeX produced no PDF; see the log'}]
     return {'available': True, 'ok': pdf is not None, 'errors': errors[:20], 'log': log, 'pdf': pdf,
+            'pdf_too_large': too_large, 'figure_inputs': figures,
             'references': reference_diagnostics(log) if pdf else {}, 'hyperref': hyperref,
+            **({'unprintable': list(substitutions)} if conversion else {}),
             'pages': pages, 'page_count': page_count,
             **({'synctex': sync, 'input_digests': inputs if sync else {}} if synctex else {})}
 
@@ -1428,8 +1529,6 @@ def slides_drawing(drawings=()):
     return SLIDES_DRAWING + rules + '\n' if rules else ''
 
 
-# One visual check can trigger repairs. Re-check the resulting deck once, without starting another repair cycle.
-LOOK_ROUNDS = 2
 LOOK_DEFECTS = ('cut off at the right edge', 'cut off at the bottom', 'elements overlap', 'nearly empty', 'too crowded',
                 'figure or caption misplaced', 'too small to read')
 LOOK_SYSTEM = ('You look at the slides of a presentation as its audience will see them and report defects of layout. '
@@ -1438,17 +1537,17 @@ LOOK_SYSTEM = ('You look at the slides of a presentation as its audience will se
 LOOK_ADVICE = {
     'cut off at the right edge': 'make what runs past the edge narrower: break the formula over several lines, shorten '
                                  'the text, or move the wide formula or block out of the columns to the full width',
-    'cut off at the bottom': 'say the same in fewer words, drop the least important line, or limit the height of the picture',
+    'cut off at the bottom': 'reflow the text or limit the height of the picture',
     'elements overlap': 'give each column only what fits its width (the column widths sum to at most 0.96\\textwidth), '
                         'and put a wide formula below the columns at full width; in a drawing, move each label to free '
-                        'space beside what it names and remove a label that repeats another',
+                        'space beside what it names',
     'nearly empty': 'use the room of the slide for what the frame already holds: set its main statement or formula '
                     'larger (\\Large or \\LARGE) inside a pointbox, give its figure more height, set its lines in '
-                    '\\large and space them out (\\bigskip), or add the simple drawing that shows its point; add no '
+                    '\\large and space them out (\\bigskip); add no '
                     'claim, and keep the frame (it is one step of the talk)',
-    'too crowded': 'keep the one thing the frame is for and cut the rest',
+    'too crowded': 'reflow dense text and tables using the available width; avoid automatic frame shrinking',
     'figure or caption misplaced': 'put each picture directly above its one-line caption, one picture to a column',
-    'too small to read': 'enlarge the picture or the text concerned, removing what the frame can do without'}
+    'too small to read': 'enlarge the affected picture or text; remove frame shrink and reflow the contents'}
 # How a presentation cites: where the work is used, in small print, as talks do.
 SLIDES_CITATIONS = ('Do not use \\cite. Cite a work on the frame that uses it, by a mark [n] in the text and a short '
                     'line in \\footnotesize at the bottom of that frame: [n] First author et al., year (one or two '
@@ -1502,17 +1601,64 @@ BEAMER_LOOK = r"""%% The look of the slides (%(name)s, %(template)s). Two colour
 \setbeamertemplate{footline}{%(foot)s}"""
 
 
+def _frame_content(frame):
+    """Compare ordered words and values, allowing TeX layout commands and their size arguments to change."""
+    text = _uncommented(frame)
+    literals = [m[0] for m in texcheck.literal_spans(frame) if not m[0].startswith('%')]
+    expressions = []
+    def track(match):
+        expressions.extend(mathematics(match[0]))
+        return '\0'
+    text = _FORMULA.sub(track, text)
+    text = re.sub(r'(\\begin\{(?:frame|columns?|minipage)\}|\\(?:includegraphics|column))\s*\[[^\]\n]*\]', r'\1', text)
+    text = re.sub(r'\\(?:vspace|hspace|vskip|hskip|column|begin\{(?:column|minipage)\})\*?\s*'
+                  r'\{\s*[+-]?[\d.]+\s*(?:\\(?:line|column|text|paper)(?:width|height)|pt|cm|mm|em|ex|in)\s*\}', '', text)
+    text = re.sub(r'\\fontsize\s*\{[\d.]+(?:pt)?\}\s*\{[\d.]+(?:pt)?\}', '', text)
+    text = re.sub(r'\\(?:begin|end)\{[a-zA-Z*]+\}|\\[a-zA-Z]+\*?', ' ', text)
+    text = re.sub(r'(?<=\d)\{([,.])\}(?=\d)', r'\1', text)
+    return literals, expressions, re.findall(r'\0|\\[%&#$]|[^\W\d_]+|[+-]?\d+(?:[.,]\d+)*', text)
+
+
+def beamer_shrink_warnings(log):
+    """Keep the location of every excessive shrink, even identical warnings on different frames."""
+    messages = re.finditer(r'Class beamer Warning:\s*Frame text is shrunk by a factor of\s*'
+                           r'(\d+(?:\.\d+)?)\s+percent instead of\s+\d+(?:\.\d+)?\s+percent(?:\s+on input line (\d+))?\.?',
+                           re.sub(r'\n\(beamer\)\s+', ' ', log or ''))
+    return [{'line': int(m[2]) if m[2] else None, 'percent': float(m[1]), 'message': ' '.join(m[0].split())}
+            for m in messages]
+
+
 def layout_findings(reply, shown):
-    """Only an interpretable answer about these pages counts towards visual coverage."""
+    """Keep useful observations independently. An unplaceable entry casts doubt on coverage of the whole batch."""
     slides = reply.get('slides') if isinstance(reply, dict) else None
+    found, uncertain, clean = {}, set(), set()
+    misplaced = False
     if not isinstance(slides, list):
-        raise ValueError('Missing slide findings')
+        return found, set(shown)
     for item in slides:
-        if (not isinstance(item, dict) or type(item.get('slide')) is not int or item['slide'] not in shown
-                or not isinstance(item.get('defects'), list) or not item['defects']
-                or any(d not in LOOK_DEFECTS for d in item['defects']) or not isinstance(item.get('where'), str)):
-            raise ValueError('Invalid slide finding')
-    return slides
+        page = item.get('slide') if isinstance(item, dict) else None
+        if type(page) is not int or page not in shown:
+            misplaced = True
+            continue
+        defects, where = item.get('defects'), item.get('where')
+        if not isinstance(defects, list) or not isinstance(where, str):
+            uncertain.add(page)
+            continue
+        if not defects and not where.strip():
+            clean.add(page)
+            continue  # Some readers explicitly include the pages with nothing to report.
+        valid = [d for d in defects if d in LOOK_DEFECTS]
+        if not valid or not where.strip() or len(valid) != len(defects):
+            uncertain.add(page)
+        if valid and where.strip():
+            prior = found.setdefault(page, {'slide': page, 'defects': [], 'where': ''})
+            prior['defects'] = list(dict.fromkeys(prior['defects'] + valid))
+            prior['where'] = ' '.join(filter(None, (prior['where'], where.strip())))
+            if {'nearly empty', 'too crowded'} <= set(prior['defects']):
+                uncertain.add(page)
+    if misplaced:
+        uncertain.update(set(shown) - found.keys())
+    return found, uncertain | (clean & found.keys())
 
 
 def beamer_look(key='', palette=None, template=None, tint=None):
@@ -1550,8 +1696,11 @@ def logo_row(body):
     if not frame:
         return body
     text = frame.group(0)
-    logos = re.findall(r'\\logoplaceholder(?:\[[^\]\n]*\])?', text)
-    if not logos:
+    # Move only complete standalone rows. A closing bracket inside a braced optional
+    # argument is part of the logo, and text sharing its line must never be discarded.
+    command = re.compile(r'\\logoplaceholder\b(?:[ \t]*\[(?:[^\[\]{}\n]|\{[^{}\n]*\})*\])?')
+    logos = command.findall(text)
+    if not logos or _uncommented(text).count(r'\logoplaceholder') != len(logos):
         return body
     row = '\\begin{center}' + '\\hfill'.join(logos) + '\\end{center}\n' if len(logos) == 1 else '\\hfill'.join(logos) + '\\par\n'
     first = text.index(logos[0])
@@ -1567,6 +1716,9 @@ def logo_row(body):
             if taken < len(lines) and re.fullmatch(r'\s*\\end\{center\}\s*', lines[taken]):
                 taken += 1
             break
+    surrounding = command.sub('', '\n'.join(lines[:taken]))
+    if not re.fullmatch(r'(?:\s|\\(?:begin\{center\}|end\{center\}|centering\b|hfill\b|par\b))*', surrounding):
+        return body
     head = text[:begin]
     head = re.sub(r'\\begin\{center\}\s*$', '', head)
     # A center that wrapped more than the logos (the whole title block) keeps its opening, after the row.
@@ -1641,34 +1793,11 @@ def untitled_blocks(body):
     return _UNTITLED_BLOCK.sub(lambda m: '\\begin{pointbox}' + m.group(1) + '\\end{pointbox}', body)
 
 
-# What holds no citation mark in a presentation: comments, mathematics and drawings.
+# Spans protected from slide punctuation changes.
 _UNMARKED = re.compile(r'(?<!\\)%[^\n]*|\$\$.*?\$\$|(?<!\\)\$.*?(?<!\\)\$|(?<!\\)\\\(.*?\\\)|(?<!\\)\\\[.*?\\\]|'
                        r'\\begin\{(equation|align|gather|multline|eqnarray|displaymath|tikzpicture)(\*?)\}.*?\\end\{\1\2\}', re.S)
-_CITATION_MARK = re.compile(r'(?<![\\\w\])])\[(\d{1,3}(?:\s*,\s*\d{1,3})*)\]')
 
 
-def renumber_citations(body):
-    """The citation marks of a presentation renumbered in the order the talk first cites the works (rule B13): the
-    first work cited is [1], whatever its number in the paper, and a work cited again keeps its number. A number is a
-    work when a line of the slides gives it (`[37] Author, year`); marks in mathematics, drawings and comments, and
-    brackets that are not works (an interval [0, 1]), are left alone. Idempotent."""
-    kept = [m.span() for m in _UNMARKED.finditer(body)]
-    marks = [m for m in _CITATION_MARK.finditer(body) if not any(a <= m.start() < b for a, b in kept)]
-    numbers = lambda mark: [n.strip() for n in mark.group(1).split(',')]
-    works = {mark.group(1) for mark in marks if re.match(r'\s*[A-Z\\{]', body[mark.end():mark.end() + 3])}
-    order = {}
-    for mark in marks:
-        if all(n in works for n in numbers(mark)):
-            for n in numbers(mark):
-                order.setdefault(n, str(len(order) + 1))
-    if all(old == new for old, new in order.items()):
-        return body
-    out, last = [], 0
-    for mark in marks:
-        if all(n in order for n in numbers(mark)):
-            out += [body[last:mark.start()], '[' + ', '.join(order[n] for n in numbers(mark)) + ']']
-            last = mark.end()
-    return ''.join(out) + body[last:]
 # Packages of a paper's style file that are safe to load in a Beamer presentation (mathematics and drawing only).
 BEAMER_PACKAGES = ('amsmath', 'amssymb', 'amsfonts', 'amsthm', 'mathtools', 'mathrsfs', 'stmaryrd', 'bbm', 'bm', 'dsfont',
                    'esint', 'cancel', 'tikz', 'pgfplots', 'tikz-cd', 'graphicx', 'subcaption', 'booktabs', 'algorithm',
@@ -1695,7 +1824,8 @@ OUTLINE_SCHEMA = _OBJECT({
     'language': _TEXT, 'title': _TEXT, 'short_title': _TEXT, 'instruction': _TEXT, 'requirements': _TEXTS,
     'rules': {'type': 'array', 'items': _OBJECT({'rule': _TEXT, 'stance': {'type': 'string', 'enum': ['break', 'keep']},
                                                  'quote': _TEXT})},
-    'code': {'type': 'boolean'}, 'keep_latex': {'type': 'boolean'}, 'assemble': {'type': 'boolean'}, 'storyline': _TEXT, 'size': {'type': 'string', 'enum': ['short', 'section', 'paper']},
+    'code': {'type': 'boolean'}, 'keep_latex': {'type': 'boolean'}, 'keep_latex_quote': _TEXT,
+    'assemble': {'type': 'boolean'}, 'storyline': _TEXT, 'size': {'type': 'string', 'enum': ['short', 'section', 'paper']},
     'central': _TEXTS, 'informal': _TEXT, 'obstacle': _TEXT, 'example': _TEXT,
     'experiments': {'type': 'array', 'items': _OBJECT({'what': _TEXT, 'metric': _TEXT, 'comparison': _TEXT,
                                                        'conclusion': _TEXT})},
@@ -1724,7 +1854,7 @@ POSTER_LOOK_SCHEMA = _OBJECT({'blocks': {'type': 'array', 'items': _OBJECT({
     'block': {'type': 'integer'}, 'defects': {'type': 'array', 'items': {'type': 'string', 'enum': list(poster.LOOK_DEFECTS)}},
     'where': _TEXT})}})
 LOOK_SCHEMA = _OBJECT({'slides': {'type': 'array', 'items': _OBJECT({
-    'slide': {'type': 'integer'}, 'defects': {'type': 'array', 'items': {'type': 'string', 'enum': list(LOOK_DEFECTS)}},
+    'slide': {'type': 'integer'}, 'defects': {'type': 'array', 'minItems': 1, 'items': {'type': 'string', 'enum': list(LOOK_DEFECTS)}},
     'where': _TEXT})}})
 
 OUTLINE_SYSTEM = '''You prepare a LaTeX write-up for a mathematician. Do not write the document. Read the user's request and the
@@ -1747,7 +1877,9 @@ exactly. Only what the request itself says in so many words,
 never the material or the notes; an empty list otherwise.
 code: true when the request asks for the code of the conversation's computations (listings, the script, the
 implementation) in the document. keep_latex: true only when the
-request asks to leave the LaTeX source as it is (its references, labels or warnings), false otherwise. assemble: true
+request explicitly forbids changing the LaTeX source itself. In keep_latex_quote copy that instruction exactly
+from the user's request, otherwise give an empty string. Preserving content or style allows layout corrections.
+assemble: true
 when the request asks to merge, assemble or combine existing LaTeX texts into one document rather than to write from
 notes, false otherwise.
 inventory: every definition, statement, proof, example, remark and computation of the material, each with a short id
@@ -3211,44 +3343,54 @@ def personal_preferences(context):
             'macros': macro_definitions(notation.group(1)) if notation else {}}
 
 
-def create_new(path, data, numbered=''):
-    """Write `data` to a new file at `path`, or at the first free name after it (stem-2, stem-3...; with `numbered`,
-    a suffix of the stem such as '-source', stem-source-2...), and return the path written. The complete file is
-    written aside, then linked to its name: a link never replaces an existing file, so a name taken meanwhile is
-    skipped, and a reader never sees half a file."""
+def create_new(path, data):
+    """Write a complete new file, numbering it if another file already has that name."""
     path = Path(path)
-    stem, suffix = path.stem, path.suffix
-    base = stem[:-len(numbered)] if numbered and stem.endswith(numbered) else stem
-    fd, temporary = tempfile.mkstemp(prefix=f'.{path.name}.', dir=path.parent)
-    try:
-        with os.fdopen(fd, 'wb') as stream:
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-        number = 2
-        while True:
-            try:
-                os.link(temporary, path)
-                return path
-            except FileExistsError:
-                pass
-            except OSError:
-                # No hard links on this file system: an exclusive creation keeps the same guarantee.
-                try:
-                    exclusive = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-                except FileExistsError:
-                    pass
-                else:
-                    with os.fdopen(exclusive, 'wb') as stream:
-                        stream.write(data)
-                    return path
-            path = path.with_name(f'{base}{numbered}-{number}{suffix}' if numbered else f'{stem}-{number}{suffix}')
-            number += 1
-    finally:
-        try:
-            os.unlink(temporary)
-        except FileNotFoundError:
-            pass
+    name, _ = publish_new(path.parent, path.name, data, sync=True)
+    return path.with_name(name)
+
+
+def _folder_paths(workspace, output, variant, sources):
+    """One free stem for the whole delivery, even when today's build has no PDF.
+
+    Validate before the job starts and choose again at publication. The parent
+    may not exist yet, so read the file system limits from its nearest ancestor.
+    """
+    note = next((s for s in sources if s['id'].startswith('M') and s['id'] != 'M0'), None)
+    name = output or ('summary.tex' if variant == 'summary' else
+                      Path(note['path']).stem + '-writeup.tex' if note else 'writeup.tex')
+    path = workspace.path(name)
+    if path.suffix.lower() != '.tex' or Path(name).suffix.lower() != '.tex':
+        raise ValueError('The output must be a workspace-relative .tex file')
+    folder = path.parent
+    if folder != (workspace.root / name).parent.resolve():
+        raise ValueError('Choose a write-up output that does not link to another folder.')
+    ancestor = folder
+    while not ancestor.exists() and ancestor != workspace.root:
+        ancestor = ancestor.parent
+    if not ancestor.is_dir() or not os.access(ancestor, os.W_OK | os.X_OK):
+        raise ValueError('Choose a writable folder for the write-up. Part of the output path is not a writable directory.')
+    name_limit = os.pathconf(ancestor, 'PC_NAME_MAX')
+    path_limit = os.pathconf(ancestor, 'PC_PATH_MAX')
+    if name_limit > 0 and any(len(os.fsencode(p)) > name_limit for p in folder.relative_to(ancestor).parts):
+        raise ValueError('Choose a shorter folder name for the write-up.')
+    # The PDF viewer looks for a lowercase .tex sibling, even on case-sensitive volumes.
+    requested = Path(name)
+    for candidate in numbered_names(requested.with_suffix('.tex').name):
+        stem = Path(candidate).stem
+        paths = {'tex': folder / candidate, 'body': folder / (stem + '-body.tex'),
+                 'source': folder / (stem + '-source.zip'), 'pdf': folder / (stem + '.pdf')}
+        longest = paths['source']
+        if ((name_limit > 0 and len(os.fsencode(longest.name)) > name_limit)
+                or (path_limit > 0 and len(os.fsencode(longest)) >= path_limit)):
+            if not output and name != 'writeup.tex':
+                yield from _folder_paths(workspace, 'writeup.tex', variant, sources)
+                return
+            raise ValueError('Choose a shorter write-up output path. The file names must also fit the source ZIP and body.')
+        if requested.suffix != '.tex' and os.path.lexists(paths['tex'].with_suffix(requested.suffix)):
+            continue  # An existing source with the requested spelling must not inherit our PDF.
+        if not any(os.path.lexists(p) for p in paths.values()):
+            yield paths
 
 
 def has_text(body):
@@ -3386,6 +3528,31 @@ def split_sections(body):
     return [body[a:b] for a, b in zip([0] + cuts, cuts + [len(body)])]
 
 
+def delivery_folder(directory, state):
+    """Only a checkpoint with the completed review switches readers to its files."""
+    if state.get('review_delivered'):
+        _directory(directory / 'review')
+        return directory / 'review'
+    return directory / 'artifacts'
+
+
+def review_pending(state):
+    if state.get('review_pending'):
+        return True
+    # Older jobs cleared readiness on acceptance. Only recover an unchanged initial delivery.
+    return (state.get('review_offer') == 'accepted' and state.get('status') in ('paused', 'running')
+            and state.get('phase') == 'check' and not state.get('reviews') and not state.get('revisions')
+            and bool((state.get('outputs') or {}).get('pdf')) and state.get('readiness') is None)
+
+
+def before_review(directory, state):
+    if state.get('review_pending'):
+        _directory(directory / 'review')
+        return _read_state(directory / 'review', state['id'])
+    return {**state, 'readiness': 'draft' if state.get('gates') else 'ready',
+            'selected': _digest(state['body']) if state.get('body') else None}
+
+
 class WriteupRunner(ResearchRunner):
     """Write-ups and summaries. A `conversation` (the Assistant's record) is one more source;
     `scoped` lets the request choose what to write up from it; the `summary` variant follows the
@@ -3421,6 +3588,8 @@ class WriteupRunner(ResearchRunner):
 
     def _recover(self):
         super()._recover()
+        if not self.state.get('review_pending') and review_pending(self.state):
+            self._begin_review(before_review(self.directory, self.state))
         previous = getattr(self, 'previous_markdown', None)
         if can_recover_previous_markdown(self.state, previous):
             self.state['sources'].extend(self._previous_sources(previous))
@@ -3490,10 +3659,6 @@ class WriteupRunner(ResearchRunner):
             raise ValueError('Each template must be text')
         if sum(len(content.encode()) for _, content in texts) > PINNED_SOURCE_BYTES:
             raise ValueError('The templates exceed the pinned-source storage allowance')
-        if output:
-            path = self.agent.workspace.path(output)
-            if path.suffix.lower() != '.tex':
-                raise ValueError('The output must be a workspace-relative .tex file')
         found = re.findall(r'(?<![\w/])[\w./-]+\.(?:tex|md|txt|pdf)\b', goal)
         # With no file, notes or conversation, the request is what there is to work from, whatever its length: notes
         # pasted under it, or the subject and the content the user asks for. The outline then lists what the document
@@ -3542,27 +3707,47 @@ class WriteupRunner(ResearchRunner):
             runner.state['progress'] = runner._progress()
             _atomic_write(runner.directory / 'state.json', _bytes(json.dumps(runner.state, ensure_ascii=False, indent=2)))
 
+    def _begin_review(self, original):
+        folder = self.directory / 'review'
+        _directory(folder, create=True)
+        _atomic_write(folder / 'state.json', _bytes(json.dumps(original, ensure_ascii=False)))
+        self.state['review_pending'] = True
+
     @classmethod
     def decide_review(cls, root, job_id, action):
-        """The author's answer to the review offered with a delivered write-up: 'run' (the job reopens at its check:
-        the review, its revisions and the selection, then a new export) or 'skip' (the document stays as delivered)."""
+        """Keep the delivered version until the optional review exports its own result."""
         if action not in ('run', 'skip'):
             raise ValueError('Answer with run or skip')
         runner = cls.__new__(cls)
         runner.directory = _job_directory(root, job_id)
         with runner._lock():
-            runner.state = _read_state(runner.directory, job_id)
-            if (runner.state.get('kind') != 'writeup' or runner.state.get('status') not in ('partial', 'complete')
-                    or runner.state.get('review_offer') != 'offered'):
+            state = runner.state = _read_state(runner.directory, job_id)
+            offered = (state.get('status') in ('partial', 'complete') and state.get('review_offer') == 'offered')
+            if state.get('kind') != 'writeup' or not (offered or action == 'skip' and review_pending(state)):
                 raise ValueError('This write-up is not offering a review')
             if action == 'run':
-                runner.state.update(review_offer='accepted', status='paused', phase='check', readiness=None, selected=None,
-                                    stop_reason='Reviewing the document.')
+                runner._begin_review(state)
+                state.update(review_offer='accepted', status='paused', phase='check',
+                             selected=None, stop_reason='Reviewing the document.')
             else:
-                runner.state['review_offer'] = 'declined'
-            runner.state['updated_at'] = _now()
-            runner.state['progress'] = runner._progress()
-            _atomic_write(runner.directory / 'state.json', _bytes(json.dumps(runner.state, ensure_ascii=False, indent=2)))
+                if not offered:
+                    # Restore the delivery, never its old bill or allowances.
+                    original = before_review(runner.directory, state)
+                    for key in ('calls', 'tokens_charged', 'input_tokens_charged', 'seconds_used', 'settings',
+                                'allowance_additions', 'time_extensions', 'literature_snapshot', 'rounds_started'):
+                        if key in state:
+                            original[key] = state[key]
+                    state = runner.state = original
+                state.update(review_offer='declined', phase='done',
+                             status='complete' if state.get('readiness') == 'ready' else 'partial')
+                if not offered:
+                    state.pop('worker_error', None)
+                    state['stop_reason'] = 'Review stopped. The original write-up is still available.'
+            state['updated_at'] = _now()
+            state['progress'] = runner._progress()
+            _atomic_write(runner.directory / 'state.json', _bytes(json.dumps(state, ensure_ascii=False, indent=2)))
+            if not offered:
+                runner._report()
 
     @classmethod
     def reopen_for_repair(cls, root, job_id, hint='', *, request_id=None, package=None, expected_digest=None):
@@ -3622,13 +3807,19 @@ class WriteupRunner(ResearchRunner):
                 raise ValueError('The selected write-up changed before compilation. Select the current document again.')
             attempt = {'request_id': request_id, 'time': _now(), 'previous_log': (s.get('compile') or {}).get('log')}
             document = s['document']
-            published_pdf = bool((s.get('outputs') or {}).get('pdf') and (self.directory / 'artifacts' / 'compiled.pdf').is_file())
+            delivery = delivery_folder(self.directory, s)
+            published_pdf = bool((s.get('outputs') or {}).get('pdf') and (delivery / 'compiled.pdf').is_file())
             note = None
             if s.get('conversion_source'):
-                _, body, expected, note, replaced = self._render_conversion()
-                # A conversion saved before its text was made typesettable compiles as it is converted now.
-                if not note and (typesettable(document)[0] != expected or typesettable(s['body'])[0] != body
-                                 or s.get('source_files')):
+                _, body, expected, note = self._render_conversion()
+                saved = (s['body'], document)
+                verified = saved == (body, expected)
+                if not note and not verified:
+                    # Check both generations of prior exports exactly. Compile only the current checked rendering.
+                    _, old_body, old_document, _ = self._render_conversion(legacy=True)
+                    verified = saved == (old_body, old_document) or saved == (
+                        typesettable(old_body, legacy=True), typesettable(old_document, legacy=True))
+                if not note and (not verified or s.get('source_files')):
                     note = 'The saved LaTeX or its dependencies differ from the verified Markdown conversion.'
                 elif not note:
                     document = expected
@@ -3636,7 +3827,7 @@ class WriteupRunner(ResearchRunner):
                 answer = 'The saved LaTeX was not compiled. ' + note
                 attempt['preview_note'] = note
             else:
-                assets = [(f['name'], self._source_bytes(f)) for f in s.get('source_files', [])]
+                assets = self._assets()
                 if not s.get('conversion_source') and not s.get('append_source') and not published_pdf:
                     document = prepare_listing_document(document, assets)
                 self.emit('notice', 'Compiling the saved document with latexmk.')
@@ -3644,6 +3835,8 @@ class WriteupRunner(ResearchRunner):
                                        synctex=True)
                 if not result['available']:
                     answer = 'The saved LaTeX could not be compiled because latexmk is unavailable.'
+                elif result.get('pdf_too_large'):
+                    answer = result['errors'][0]['message']
                 elif not result['ok']:
                     error = next((e for e in result['errors'] if 'Fatal error' not in e['message']), {})
                     location = (str(error['file']) + ', line ' + str(error['line']) + ': ') if error.get('file') else ''
@@ -3652,12 +3845,13 @@ class WriteupRunner(ResearchRunner):
                 log = self._artifact('compile-log', result['log'] or 'No log.') if result['available'] else None
                 attempt.update(log=log, ok=result['ok'], document_sha256=hashlib.sha256(document.encode()).hexdigest())
                 changed = document != s['document']
+                figures_changed = (result.get('figure_inputs') or {}) != ((s.get('compile') or {}).get('figure_inputs') or {})
                 if result['ok'] or (not changed and not published_pdf):
                     if changed:
                         s['body_line'] = s.get('body_line', 1) + document.count('\n') - s['document'].count('\n')
                         s['draft'] = s['document'] = document
                     if s.get('conversion_source'):
-                        s.update(preview_note=None, body=body, unprintable=replaced)
+                        s.update(preview_note=None, body=body, unprintable=[])
                     self._record_compile(result, log, document)
                     if not s.get('conversion_source'):
                         self._check_source()
@@ -3671,8 +3865,8 @@ class WriteupRunner(ResearchRunner):
                         if s['gates']:
                             answer += ' The document is a draft because ' + '; '.join(g['message'] for g in s['gates']) + '.'
                         answer += ' Download the PDF from the Write-Up card.'
-                    if result['ok'] and (changed or not (s.get('outputs') or {}).get('source')
-                                         or not (self.directory / 'artifacts' / 'source.zip').is_file()
+                    if result['ok'] and (changed or figures_changed or not (s.get('outputs') or {}).get('source')
+                                         or not (delivery / 'source.zip').is_file()
                                          or not published_pdf and s.get('deliver') != 'download'):
                         self._export(preserve_document=True)
                     elif result['ok'] and s.get('deliver') == 'download':
@@ -3694,6 +3888,16 @@ class WriteupRunner(ResearchRunner):
         if getattr(self, '_writeup_operation', None) is not None:
             return []
         return super()._inferred_sources(goal)
+
+    def _create(self, goal, kind, settings, sources, skill, **kwargs):
+        # The pinned sources determine the default name. Check it before
+        # saving a template, publishing a job or making a model call.
+        if self._deliver == 'folder' or self._output:
+            try:
+                next(_folder_paths(self.agent.workspace, self._output, self._variant, sources))
+            except (OSError, RuntimeError) as exc:
+                raise ValueError('Choose a shorter, writable workspace path for the write-up.') from exc
+        return super()._create(goal, kind, settings, sources, skill, **kwargs)
 
     def _skill_folder(self, kind):
         return 'summarize' if self._variant == 'summary' else kind
@@ -3730,6 +3934,7 @@ class WriteupRunner(ResearchRunner):
         return {'personal': personal_preferences(getattr(self.agent, 'personal_context', '') or ''),
                 'phase': 'style', 'output_name': self._output, 'variant': self._variant, 'scoped': self._scoped,
                 'attached_files': self._attached_files, 'append_requested': self._append_requested,
+                'figure_scope': self._figure_scope(),
                 'writeup_operation': self._writeup_operation,
                 'slides_requested': self._slides_requested, 'poster_requested': self._poster_requested,
                 'drawings': self._drawings,
@@ -3824,13 +4029,22 @@ class WriteupRunner(ResearchRunner):
         source_id = self.state.get('append_source')
         return next((s for s in self.state['sources'] if s['id'] == source_id), None) if source_id else None
 
+    def _figure_scope(self):
+        workspace = self.agent.workspace
+        def relative(paths):
+            return sorted(str(p.relative_to(workspace.root)) for p in paths if p.is_relative_to(workspace.root))
+        return {'selected': relative(workspace.pinned) if workspace.selected_files_only else None,
+                'raster': implicit_images_allowed(workspace),
+                'pdf': '.pdf' in workspace.allowed_types, 'pinned': relative(workspace.pinned),
+                'excluded': relative(workspace.excluded_files)}
+
     def _pdf_bytes(self, source):
         """Reopen only a selected, workspace-local PDF under the original import limit."""
         from .literature import MAX_BYTES
         workspace = self.agent.workspace
         path = workspace.path(source['path'], pdf=True)
-        if (path != Path(workspace.root).resolve() / source['path'] or not path.is_file() or path in workspace.excluded_files
-                or workspace.selected_files_only and path not in workspace.pinned):
+        if (path != Path(workspace.root).resolve() / source['path'] or not path.is_file()
+                or not self._figure_allowed(Path(source['path']))):
             raise ValueError('The PDF is no longer available for this write-up.')
         with path.open('rb') as stream:
             data = stream.read(MAX_BYTES + 1)
@@ -3863,7 +4077,8 @@ class WriteupRunner(ResearchRunner):
                                        'pages': info['pages']}
             for figure in figures:
                 try:
-                    self._pin_file(figure['name'], figure['data'])
+                    if not self._pin_figure(figure['name'], figure['data'], {'path': source['path']}):
+                        continue
                 except ValueError:
                     continue
                 found.append({'name': figure['name'], 'number': figure['number'], 'page': figure['page'],
@@ -4288,7 +4503,7 @@ class WriteupRunner(ResearchRunner):
         else:
             raise ValueError('Unknown write-up phase: ' + phase)
 
-    def _render_conversion(self):
+    def _render_conversion(self, *, legacy=False):
         try:
             from .markdown_tex import convert_markdown
         except ModuleNotFoundError as exc:
@@ -4297,16 +4512,17 @@ class WriteupRunner(ResearchRunner):
             raise WorkerInputError('Install markdown-it-py to convert Markdown locally.', code='markdown_parser_missing') from exc
         source = next(s for s in self.state['sources'] if s['id'] == self.state['conversion_source'])
         try:
-            body, document, preview_note = convert_markdown(source['content'])
+            body, document, preview_note = convert_markdown(source['content'], legacy=legacy)
         except ValueError as exc:
             raise WorkerInputError(str(exc), code='markdown_conversion_failed') from exc
-        (body, replaced), (document, _) = typesettable(body), typesettable(document)
-        return source, body, document, preview_note, replaced
+        if not legacy:
+            body, document = typesettable(body), _conversion_document(document)
+        return source, body, document, preview_note
 
     def _convert_markdown(self):
-        source, body, document, preview_note, replaced = self._render_conversion()
+        source, body, document, preview_note = self._render_conversion()
         self.state.update(body=body, document=document, title=Path(source['path']).stem,
-                          source_files=[], checks=[], phase='compile', preview_note=preview_note, unprintable=replaced)
+                          source_files=[], checks=[], phase='compile', preview_note=preview_note, unprintable=[])
         if preview_note:
             self.state.update(gates=[{'gate': 'G1', 'message': preview_note}], readiness='draft', phase='export')
 
@@ -4570,10 +4786,7 @@ class WriteupRunner(ResearchRunner):
             return
         dangling = list(dict.fromkeys(key for s in self._notes_in() if s['path'].lower().endswith('.tex')
                                       for key in reference_problems(s['content'])[0]))
-        folders = [Path(self.agent.workspace.root, folder) for folder in self._figure_folders()]
-        figures = list(dict.fromkeys(_GRAPHIC.findall(_uncommented(self._whole_material())) + sorted(
-            p.name for folder in folders if folder.is_dir() for p in folder.iterdir()
-            if p.suffix.lower() in GRAPHIC_SUFFIXES and not p.name.startswith('.'))))
+        figures = list(dict.fromkeys(_GRAPHIC.findall(_uncommented(self._whole_material())) + self._figure_names()))
         keys = [key for key, *_ in self._bibliography()] + [e['key'] for e in self.state.get('bibliography') or []]
         head = ('Fix the skeleton of the document the outline plans, as the system message says.\n\nOUTLINE:\n'
                 + self._outline_text()
@@ -4893,13 +5106,18 @@ class WriteupRunner(ResearchRunner):
                                               + ' input. Check the plan before proceeding.')
             needs.append(need)
         given = {part for s in kept for part in s['parts']}
+        freeze = text(raw.get('keep_latex_quote'))
+        request = (self.state.get('reference_context') or {}).get('query') or self.state.get('goal')
+        keep_latex = raw.get('keep_latex') is True
+        if kind == 'slides':
+            keep_latex = keep_latex and bool(freeze and freeze.casefold() in text(request).casefold())
         outline = {'kind': kind, 'scope': pick(raw.get('scope'), ('document', 'part'), 'document'),
                    'language': language_name(raw.get('language')), 'title': text(raw.get('title')),
                    'short_title': text(raw.get('short_title')), 'instruction': text(raw.get('instruction')),
                    'requirements': requirements, 'rule_requests': requests, 'set_aside': set_aside,
                    'inventory': inventory, 'problems': problems, 'notation': notation,
                    'sections': kept, 'needs': needs, 'dropped_sections': dropped, 'code': bool(raw.get('code')),
-                   'keep_latex': raw.get('keep_latex', False) is True, 'assemble': raw.get('assemble', False) is True,
+                   'keep_latex': keep_latex, 'assemble': raw.get('assemble', False) is True,
                    'pages': (float(raw['pages']) if isinstance(raw.get('pages'), (int, float)) and not isinstance(raw.get('pages'), bool)
                              and raw['pages'] > 0 else max(1.0, round(len(self._whole_material()) / 3000))),
                    'files': [{'file': text(f.get('file')), 'heading': text(f.get('heading')), 'flat': f.get('flat') is True}
@@ -5916,12 +6134,14 @@ class WriteupRunner(ResearchRunner):
                 self.state.pop(key, None)
         self.state['body'] = self._portable_material(self.state['body'])
         self._paste_drawings()
+        self.state['missing_figures'] = []
         if source := self._append_source():
             self._assemble_append(source)
             return
         for source in self._templates_in():
             if not (source['path'].lower().endswith('.tex') and '\\begin{document}' in source['content']):
                 self._pin_file(Path(source['path']).name, source['content'].encode('utf-8'))
+        self.state['body'] = self._portable_material(self.state['body'])
         template = next((s for s in self._templates_in(('.tex',)) if '\\begin{document}' in s['content']), None)
         planned = (self.state.get('outline') or {}).get('title')
         title = (self.state.get('title') or (ascii_punctuation(latex_text(planned)) if planned else '')
@@ -5937,7 +6157,7 @@ class WriteupRunner(ResearchRunner):
             # The preamble defines exercise, solution and \\points; a definition of them in the text would clash.
             self.state['body'] = drop_definitions(self.state['body'], ('exercise', 'solution', 'points'))
         body = self.state['body'] = self._standardise(self.state['body'])
-        abstract = self.state['abstract'] = self._standardise(self.state.get('abstract') or '')
+        abstract = self.state['abstract'] = self._figures(self._standardise(self.state.get('abstract') or ''), portable=True)
         self.state['abstract_assembled'] = _digest(abstract)
         # The AMS classes want the abstract before \\maketitle (they print it in the title block); the others after.
         front = '\\begin{abstract}\n' + abstract + '\n\\end{abstract}\n' if abstract else ''
@@ -5954,7 +6174,8 @@ class WriteupRunner(ResearchRunner):
             # (Recognised by what only a title frame holds, or as a first frame that is plain: its marker over another
             # frame, such as the collaborators, is no title frame.)
             first = re.search(r'\\begin\{frame\}(\[[^\]]*\])?', _uncommented(body))
-            body = self.state['body'] = renumber_citations(logo_row(body))
+            # The writer numbers citations (B13). Renumbering inferred brackets can give two works the same mark.
+            body = self.state['body'] = logo_row(body)
             written = ((first and 'plain' in (first.group(1) or ''))
                        or re.search(r'\\(?:titlepage|maketitle|inserttitle|logoplaceholder)\b', _uncommented(body)))
             title_line = '' if written else (
@@ -6043,11 +6264,8 @@ class WriteupRunner(ResearchRunner):
                 raise WorkerInputError(f'The selected companion {name} conflicts with a download filename.',
                                        code='invalid_worker_input')
             self._pin_file(name, item['content'].encode())
-        body = self.state['body']
-        assets, missing = self._figures(source['content'] + '\n' + body)
-        for name, data in assets:
-            self._pin_file(name, data)
-        self.state['missing_figures'] = missing
+        self._figures(source['content'])
+        body = self.state['body'] = self._portable_material(self.state['body'])
         block = self.state['block'] = '' if self.state.get('readiness') == 'ready' else self._checks_block(body)
         prefix += '\n\n' + block
         self.state['body_line'] = prefix.count('\n') + 1
@@ -6283,20 +6501,25 @@ class WriteupRunner(ResearchRunner):
         fitted['trying'] = True  # until this text compiles
         return True
 
+    def _poster_looks(self):
+        """How many times the compiled poster is looked at: once for each round of layout repairs that the job allows
+        (its `max_rounds`, which also bounds the repairs of slides, _repair_slides), then once to record what is
+        left."""
+        return int(self.state['settings'].get('max_rounds') or 1) + 1
+
     def _look_poster(self):
         """Look at the compiled poster. Its page is rendered whole and in four enlarged quarters; one call lists
         the blocks with a defect of layout (poster.LOOK_DEFECTS), by their headings, and where it is; each such block
         is rewritten by a call that sees the page, and the document is assembled, compiled and fitted again. At most
-        LOOK_ROUNDS looks: the last one changes nothing and records what is left (gate G7). A look that gives no
+        _poster_looks looks: the last one changes nothing and records what is left (gate G7). A look that gives no
         usable answer is not counted as one, and blocks rewritten after a look are 'pending' until a look has seen
         them (gate G7)."""
         from . import images, pdf_figures
         look = self.state.setdefault('look', {'rounds': 0, 'seen': None, 'fixed': [], 'left': []})
-        body, pdf = self.state['body'], self.directory / 'artifacts' / 'compiled.pdf'
-        if look['rounds'] >= LOOK_ROUNDS or look['seen'] == _digest(body) or not pdf.is_file() or not self._affordable():
+        body, data = self.state['body'], self._slide_pdf()
+        if look['rounds'] >= self._poster_looks() or look['seen'] == _digest(body) or not data or not self._affordable():
             self.state['phase'] = 'check'
             return
-        data = pdf.read_bytes()
         page = poster.setup(body)
         width, height = page['width'] * 72 / 25.4, page['height'] * 72 / 25.4  # the page in PDF points
         boxes = [None] + [(x * 0.47 * width, y * 0.47 * height, (x * 0.47 + 0.53) * width, (y * 0.47 + 0.53) * height)
@@ -6334,7 +6557,7 @@ class WriteupRunner(ResearchRunner):
             return
         look['rounds'] += 1
         look.update(seen=_digest(body), pending=False)
-        final = look['rounds'] >= LOOK_ROUNDS
+        final = look['rounds'] >= self._poster_looks()
         look['left'] = found if final else []
         if final or not found:
             self.state['phase'] = 'check'
@@ -6349,9 +6572,6 @@ class WriteupRunner(ResearchRunner):
             defects = list(dict.fromkeys(d for item in items for d in item['defects']))
             heading, begin, end, environment = named[index]
             block = body[begin:end]
-            if not self._rewritable(block):
-                continue
-            self._rewritten(block)
             where = '; '.join(item['where'] for item in items if item['where'])
             instruction = (poster.REWRITE % {
                 'attached': ' (the whole page is attached)',
@@ -6441,7 +6661,6 @@ class WriteupRunner(ResearchRunner):
     def _package_preamble(self, preamble, body):
         """Packages the text needs and the preamble lacks, and placeholders for figures that are not there."""
         text, lines = _uncommented(body), []
-        self.state['missing_figures'] = []
         if re.search(r'\\begin\{lstlisting\*?\}|\\lst(?:inputlisting|inline|set)\b', text):
             if not re.search(_LOADED % 'listings', preamble):
                 lines.append('\\usepackage{listings}')
@@ -6468,9 +6687,7 @@ class WriteupRunner(ResearchRunner):
         if _GRAPHIC.search(text):
             if not re.search(_LOADED % 'graphicx|graphics', preamble):
                 lines.append('\\usepackage{graphicx}')
-            _, missing = self._figures(body)
-            self.state['missing_figures'] = missing
-            if missing:
+            if self.state.get('missing_figures'):
                 lines.append(MISSING_FIGURES)
         if '\\drawing{' in text:
             lines.append(MISSING_DRAWING)
@@ -6511,8 +6728,8 @@ class WriteupRunner(ResearchRunner):
                           '"): give them a label and refer with \\eqref.')
         missing = self.state.get('missing_figures') or []
         if missing:
-            note = ('Figures not found next to the material (drawn as placeholders): ' + ', '.join(missing) +
-                    '. Put them in the folder, next to the pinned files.')
+            note = ('Figures unavailable or over the size allowance (shown as placeholders): ' + ', '.join(missing) +
+                    '. Check the selected files and figure sizes.')
             points.append(note)
             if note not in self.state['warnings']:
                 self.state['warnings'].append(note)
@@ -6577,19 +6794,86 @@ class WriteupRunner(ResearchRunner):
                 folders.append(parent)
         return folders + ([''] if '.' not in folders else [])
 
-    def _figure(self, folder, name):
-        """The workspace file a figure name refers to (graphicx tries .pdf, .png, .jpg), or None."""
-        root = Path(self.agent.workspace.root).resolve()
-        relative = Path(folder, name) if folder not in ('', '.') else Path(name)
-        if relative.is_absolute() or any(part == '..' or part.startswith('.') for part in relative.parts):
-            return None
-        candidates = ([relative] if relative.suffix.lower() in GRAPHIC_SUFFIXES else
-                      [relative.with_name(relative.name + suffix) for suffix in GRAPHIC_SUFFIXES])
-        for candidate in candidates:
-            path = (root / candidate).resolve()
-            if (path.is_relative_to(root) and not any(p.startswith('.') for p in path.relative_to(root).parts)
-                    and path.is_file() and path.stat().st_size <= FIGURE_BYTES):
-                return path
+    def _figure_allowed(self, relative, *, captured=False):
+        """A resume may narrow the selection, but may not reopen the whole workspace."""
+        workspace = self.agent.workspace
+        path = workspace.root / relative
+        scope = self.state.get('figure_scope') or {}
+        selected = scope.get('selected')
+        if (relative.is_absolute() or not relative.parts or any(p.startswith('.') for p in relative.parts)
+                or path in workspace.excluded_files or str(relative) in scope.get('excluded', ())):
+            return False
+        if captured:
+            return True  # Explicit image snapshots are bound separately from the text/PDF selection.
+        # An older job cannot establish permission to pick up a new image from disk.
+        if images.is_image(relative) and (scope.get('raster') is not True or not implicit_images_allowed(workspace)):
+            return False
+        if not scope:
+            # Earlier versions did not save the complete selection or exclusions.
+            selected = [s['path'] for s in self.state['sources']]
+        if relative.suffix.lower() == '.pdf' and (
+                ('.pdf' not in workspace.allowed_types and path not in workspace.pinned)
+                or (not scope.get('pdf', True) and str(relative) not in scope.get('pinned', ()))):
+            return False
+        return ((not workspace.selected_files_only or path in workspace.pinned)
+                and (selected is None or str(relative) in selected))
+
+    def _figure_names(self):
+        workspace = self.agent.workspace
+        names = {image['name'] for image in self.state.get('images', [])
+                 if self._figure_allowed(Path(image['name']), captured=True)}
+        pdf = ('.pdf' in workspace.allowed_types and not workspace.selected_files_only
+               or any(p.suffix.lower() == '.pdf' for p in workspace.pinned))
+        if not pdf and not implicit_images_allowed(workspace):
+            return sorted(names)
+        for folder in self._figure_folders():
+            parent = Path(folder)
+            if parent.is_absolute() or any(p.startswith('.') for p in parent.parts):
+                continue
+            try:
+                fd = images._directory(workspace.root, parent.parts)
+                try:
+                    for name in os.listdir(fd):
+                        if (Path(name).suffix.lower() in GRAPHIC_SUFFIXES and self._figure_allowed(parent / name)
+                                and stat.S_ISREG(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode)):
+                            names.add(name)
+                finally:
+                    os.close(fd)
+            except OSError:
+                continue
+        return sorted(names)
+
+    def _workspace_figure(self, name):
+        """Prefer the captured image, even if a different file now has its name."""
+        from .agent import AgentError
+        workspace = self.agent.workspace
+        names = _graphic_candidates(name)
+        for folder in self._figure_folders():
+            for candidate in names:
+                relative = Path(folder, candidate)
+                image = next((i for i in self.state.get('images', []) if i['name'] == str(relative)), None)
+                if not self._figure_allowed(relative, captured=bool(image)):
+                    continue
+                if image:
+                    try:
+                        return candidate, images.read(workspace.root, image['sha256'])[0], {'path': str(relative)}
+                    except (AgentError, OSError):
+                        return None
+                try:
+                    parent = images._directory(workspace.root, relative.parts[:-1])
+                    try:
+                        fd = os.open(relative.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+                    finally:
+                        os.close(parent)
+                    with os.fdopen(fd, 'rb') as stream:
+                        info = os.fstat(fd)
+                        if (stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                                and 0 < info.st_size <= FIGURE_BYTES):
+                            data = stream.read(FIGURE_BYTES + 1)
+                            if len(data) == info.st_size:
+                                return candidate, data, {'path': str(relative)}
+                except (OSError, ValueError):
+                    continue
         return None
 
     def _pdf_page(self, source, page, name):
@@ -6607,49 +6891,100 @@ class WriteupRunner(ResearchRunner):
             image = pdf_figures.page_image(data, page)
             if not image or len(image) > min(FIGURE_BYTES, pdf_figures.MAX_BYTES - sum(used.values())):
                 return None
-            self._pin_file(name, image)
+            if not self._pin_figure(name, image, {'path': source['path']}):
+                return None
         except (OSError, ValueError):
             return None
         used[name] = len(image)
         return image
 
-    def _figures(self, body):
-        """(assets, missing): the figures the text includes, as (path in the document, bytes), and those not found."""
-        assets, missing, total = [], [], 0
-        for name in dict.fromkeys(n.strip() for n in _GRAPHIC.findall(_uncommented(body))):
-            names = {name}
-            if self.state.get('append_source') and Path(name).suffix.lower() not in GRAPHIC_SUFFIXES:
-                names.update(name + suffix for suffix in GRAPHIC_SUFFIXES)
-            pinned = next((f for f in self.state.get('source_files', []) if f['name'] in names), None)
-            if pinned:
-                data = self._source_bytes(pinned)
-                assets.append((pinned['name'], data))
-                total += len(data)
-                continue
-            page = re.fullmatch(r'(.+)-page-([1-9][0-9]*)\.png', name)
-            source = (self.state.get('pdf_page_sources') or {}).get(page[1]) if page else None
-            if source:
-                image = self._pdf_page(source, int(page[2]), name) if len(page[2]) <= len(str(source['pages'])) else None
-                if image is None:
-                    missing.append(name)
-                else:
-                    assets.append((name, image))
-                    total += len(image)
-                continue
-            path = next((p for folder in self._figure_folders() if (p := self._figure(folder, name))), None)
-            if path is None:
-                from .numerics.artifacts import ExperimentStore
-                experiments = ExperimentStore(self.agent.workspace.root)
-                for experiment in reversed(self.state.get('experiment_ids', [])):
-                    path = experiments.figure(experiment, name)
-                    if path is not None:
-                        break
-            if path is None or total + path.stat().st_size > FIGURES_BYTES:
+    def _resolve_figure(self, name, portable):
+        """Pin a dependency once. Appended manuscripts keep their original relative names."""
+        names = _graphic_candidates(name) if self.state.get('append_source') else [name]
+        files = self.state.get('source_files', [])
+        pinned = next((f for n in names for f in files if f['name'] == n), None)
+        if pinned:
+            return pinned['name'] if self._pinned_figure_allowed(pinned) else None
+        page = re.fullmatch(r'(.+)-page-([1-9][0-9]*)\.png', name)
+        source = (self.state.get('pdf_page_sources') or {}).get(page[1]) if page else None
+        if source:
+            if len(page[2]) <= len(str(source['pages'])) and self._pdf_page(source, int(page[2]), name):
+                return name
+            return None
+        asset = self._workspace_figure(name)
+        if asset is None and self.state.get('experiment_ids'):
+            from .numerics.artifacts import ExperimentStore
+            experiments = ExperimentStore(self.agent.workspace.root)
+            for experiment in reversed(self.state['experiment_ids']):
+                path = experiments.figure(experiment, name)
+                if path is not None:
+                    original = name if Path(name).suffix.lower() in GRAPHIC_SUFFIXES else name + path.suffix
+                    asset = original, path.read_bytes(), {'experiment': experiment}
+                    break
+        if asset is None:
+            return None
+        target, data, origin = asset
+        if portable:
+            target = 'figures/' + hashlib.sha256(data).hexdigest()[:12] + '-' + Path(target).name
+        elif Path(target).is_absolute() or any(p.startswith('.') for p in Path(target).parts):
+            return None
+        if self._pin_figure(target, data, origin):
+            return target
+        return None
+
+    def _pinned_figure_allowed(self, record):
+        """A portable basename is not the path the user allowed. Keep that path across resumes."""
+        origin = record.get('figure') or {}
+        if 'experiment' in origin:
+            return origin['experiment'] in self.state.get('experiment_ids', ())
+        # A legacy pin has no origin. An identical, explicitly captured image is independent evidence.
+        captured = next((i['name'] for i in self.state.get('images', ()) if i['sha256'] == record['sha256']
+                         and (not origin or origin.get('path') == i['name'])), None)
+        path = origin.get('path') or captured
+        return bool(path) and self._figure_allowed(Path(path), captured=bool(captured))
+
+    def _pin_figure(self, name, data, origin):
+        files = self.state.get('source_files', [])
+        if not any(f['name'] == name for f in files):
+            total = sum(f['bytes'] for f in files if Path(f['name']).suffix.lower() in GRAPHIC_SUFFIXES)
+            if (total + len(data) > FIGURES_BYTES
+                    or sum(f['bytes'] for f in files) + len(data) > SOURCE_FILES_BYTES):
+                return False
+        record = self._pin_file(name, data)
+        record['figure'] = origin
+        return True
+
+    def _figures(self, body, *, portable=False):
+        masked, restore = _protect_code(body, comments=True)
+        resolved = {}
+        missing = self.state.setdefault('missing_figures', [])
+        def graphic(match):
+            name = match[1].strip()
+            if name not in resolved:
+                resolved[name] = self._resolve_figure(name, portable)
+            target = resolved[name]
+            if not target and name not in missing:
                 missing.append(name)
-                continue
-            total += path.stat().st_size
-            assets.append((name if Path(name).suffix.lower() in GRAPHIC_SUFFIXES else name + path.suffix, path.read_bytes()))
-        return assets, missing
+            if not portable or not target:
+                return match[0]
+            return match[0][:match.start(1) - match.start()] + target + '}'
+        return restore(_GRAPHIC.sub(graphic, masked))
+
+    def _assets(self, *, export=False):
+        """Compile only authorized candidates. Export only the ones the compiler actually used."""
+        files = self.state.get('source_files', [])
+        unused = _unused_graphics(self.state['document'], (f['name'] for f in files))
+        verified = (self.state.get('compile') or {}).get('figure_inputs') or {}
+        assets = []
+        for record in files:
+            name = record['name']
+            if Path(name).suffix.lower() in GRAPHIC_SUFFIXES:
+                if name in unused or not self._pinned_figure_allowed(record):
+                    continue
+                if export and verified.get(str(Path(name))) != record['sha256']:
+                    continue
+            assets.append((name, self._source_bytes(record)))
+        return assets
 
     def _pin_file(self, name, data):
         relative = Path(name)
@@ -6660,16 +6995,18 @@ class WriteupRunner(ResearchRunner):
         if known:
             if self._source_bytes(known) != data:
                 raise ValueError('Conflicting write-up source: ' + name)
-            return
+            return known
         folder = self.directory / 'artifacts' / 'sources'
         _directory(folder, create=True)
         for part in relative.parts[:-1]:
             folder = folder / part
             _directory(folder, create=True)
-        if sum(f['bytes'] for f in files) + len(data) > FIGURES_BYTES + 4_000_000:
-            raise ValueError('Write-up source files exceed 64 MB')
+        if sum(f['bytes'] for f in files) + len(data) > SOURCE_FILES_BYTES:
+            raise WorkerInputError('The source files exceed 64 MB. Reduce the template or figure sizes.',
+                                   code='writeup_source_too_large')
         _atomic_write(folder / relative.name, data)
         files.append({'name': name, 'sha256': hashlib.sha256(data).hexdigest(), 'bytes': len(data)})
+        return files[-1]
 
     def _source_bytes(self, record):
         relative = Path(record['name'])
@@ -6682,7 +7019,7 @@ class WriteupRunner(ResearchRunner):
         _regular(path)
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
         with os.fdopen(fd, 'rb') as stream:
-            data = stream.read(FIGURES_BYTES + 4_000_001)
+            data = stream.read(SOURCE_FILES_BYTES + 1)
         if len(data) != record['bytes'] or hashlib.sha256(data).hexdigest() != record['sha256']:
             raise ValueError('A pinned write-up source changed: ' + record['name'])
         return data
@@ -6708,19 +7045,7 @@ class WriteupRunner(ResearchRunner):
         self.state['code_files'] = names
 
     def _portable_material(self, body):
-        # The only hidden paths we resolve are hashed artifacts of this conversation's runs.
-        masked, restore = _protect_code(body)
-        def graphic(match):
-            name = match.group(1).strip()
-            assets, _ = self._figures(match.group(0))
-            if not assets:
-                return match.group(0)
-            original, data = assets[0]
-            target = (name if any(f['name'] == name for f in self.state.get('source_files', [])) else
-                      'figures/' + hashlib.sha256(data).hexdigest()[:12] + '-' + Path(original).name)
-            self._pin_file(target, data)
-            return match.group(0).replace('{' + match.group(1) + '}', '{' + target + '}')
-        body = restore(_GRAPHIC.sub(graphic, masked))
+        body = self._figures(body, portable=True)
         code_files = self.state.get('code_files', [])
         if len(code_files) == 1:
             command = '\\lstinputlisting[language=Python]{' + code_files[0] + '}'
@@ -6852,7 +7177,7 @@ class WriteupRunner(ResearchRunner):
         probing = False
         while True:
             self._check_time()
-            assets = [(f['name'], self._source_bytes(f)) for f in self.state.get('source_files', [])]
+            assets = self._assets()
             if not self.state.get('conversion_source'):
                 previous = self.state['document']
                 prepared = _without_packages(previous, self.state.get('omitted_packages') or ())
@@ -6863,7 +7188,8 @@ class WriteupRunner(ResearchRunner):
                     self.state['document'] = self.state['draft'] = prepared
             result = compile_latex(self.state['document'], timeout=max(0.1, deadline - time.monotonic()),
                                    assets=assets, cancel=cancel, synctex=True)
-            if (self.state.get('conversion_source') or self.state.get('append_source')
+            if (self.state.get('layout_proposal') or self.state.get('conversion_source')
+                    or self.state.get('append_source') or result.get('pdf_too_large')
                     or result['ok'] or not result['available'] or time.monotonic() >= deadline):
                 # An append repair can fix the new passage; it must preserve the original preamble.
                 break
@@ -6919,7 +7245,8 @@ class WriteupRunner(ResearchRunner):
         self.state.pop('compile_package_edit', None)
         # Passage repairs go on round after round until `repair_done`; a saved job from before the rounds has
         # only `repaired`.
-        done = self.state.get('repair_done', self.state['repaired'] and 'repair_rounds' not in self.state)
+        done = (result.get('pdf_too_large') or
+                self.state.get('repair_done', self.state['repaired'] and 'repair_rounds' not in self.state))
         self.state['math_accents'] = list(dict.fromkeys(_MATH_ACCENT.findall(result['log'] or '')))
         undo = self.state.get('revision_undo')
         if result['ok']:
@@ -6937,6 +7264,9 @@ class WriteupRunner(ResearchRunner):
             if note not in self.state['warnings']:
                 self.state['warnings'].append(note)
             self.state['phase'] = 'assemble'
+        elif self.state.get('layout_proposal'):
+            # A layout edit is a proposal. Judge the rendered result before doing anything else to it.
+            self.state['phase'] = self._after_tidy() if result['ok'] else 'check'
         elif result['available'] and not result['ok'] and undo is not None:
             # A revision broke the compile: its changed sections are undone, one at a time; the model repairs a first
             # draft only.
@@ -7024,23 +7354,9 @@ class WriteupRunner(ResearchRunner):
             if new != body:
                 fixed.append({'what': what, 'where': line, 'before': before[:200], 'after': after[:200]})
                 body = new
-        calls = 0
-        for points, line in reversed(tall):  # from the last: a rewritten frame changes the lines after it
-            at, span = line - first + 1, texcheck.frame_span(body, line - first + 1)
-            chunk = '\n'.join(body.split('\n')[span[0]:span[1] + 1]) if span else ''
-            if span and points > 25 and calls < 4 and self._rewritable(chunk) and self._affordable():
-                # Too much on the slide: the writer shortens the frame, once.
-                calls += 1
-                self._rewritten(chunk)
-                try:
-                    refit = self._refit_frame(chunk, points)
-                except ResearchBudget:
-                    refit = None
-                if refit:
-                    rows = body.split('\n')
-                    rows[span[0]:span[1] + 1] = refit.split('\n')
-                    change('\n'.join(rows), f'a frame {points:g}pt too tall for its slide rewritten to fit', chunk, refit, at)
-                    continue
+        # Keep model edits for the candidate comparison after the first compile.
+        for points, line in reversed(tall):
+            at = line - first + 1
             change(texcheck.fit_frame(body, at, points), f'a frame {points:g}pt too tall for its slide made to fit '
                    '(set slightly smaller, or its figure limited in height)', line=at)
         kinds = {w['kind'] for w in warnings}
@@ -7095,7 +7411,7 @@ class WriteupRunner(ResearchRunner):
                               'where': None, 'before': key, 'after': label})
             body = new
         overfull = [w for w in warnings if w['kind'] == 'overfull' and where(w)]
-        if overfull and not called and self._affordable():
+        if overfull and not self._slides() and not called and self._affordable():
             lines = body.split('\n')
             a, b = self._passage_span(lines, where(overfull[0]) - 1)
             passage = '\n'.join(lines[a:b + 1])
@@ -7187,9 +7503,14 @@ class WriteupRunner(ResearchRunner):
             self.state['block_refreshed'] = digest
             self.state['phase'] = 'assemble'
             return
+        # Assembly can normalize an edit back to a source we already checked.
+        repeated = self.state.pop('layout_proposal', None) and any(
+            c['id'] == digest for c in self.state.get('candidates', []))
         self._record_candidate(digest)
         if self.state.get('selected') is not None:
             self.state['phase'] = 'export'
+        elif self._slides() and not repeated and self._repair_slides(digest):
+            self.state['phase'] = 'assemble'
         elif self._should_revise(digest):
             self.state['phase'] = 'revise'
         elif (self.state.get('review_round', 0) < min(3, self._rounds()) and (self.state.get('compile') or {}).get('ok')
@@ -7218,7 +7539,11 @@ class WriteupRunner(ResearchRunner):
         """`tex`: the text compiled. With the PDF go its SyncTeX map and that text (the document saved later can
         differ from it: export drops the marker lines), for a click in the PDF to open the .tex at that line
         (gui/texsync.job_inverse)."""
-        artifacts = self.directory / 'artifacts'
+        artifacts = delivery_folder(self.directory, self.state)
+        if self.state.get('review_pending'):
+            artifacts = self.directory / 'review'
+            _directory(artifacts)
+            self.state['review_compiled'] = True
         if result['pdf']:
             _atomic_write(artifacts / 'compiled.pdf', result['pdf'])
         else:
@@ -7232,10 +7557,16 @@ class WriteupRunner(ResearchRunner):
                 (artifacts / name).unlink(missing_ok=True)
         self.state['undefined'] = [n for n in undefined_names(result['log']) if n not in (self.state.get('supplied_macros') or {})]
         self.state['compile'] = {'available': result['available'], 'ok': result['ok'], 'errors': result['errors'],
+                                 'pdf_too_large': bool(result.get('pdf_too_large')),
+                                 'figure_inputs': result.get('figure_inputs'),
                                  'log': log_name, 'pdf': bool(result['pdf']), 'hyperref': bool(result.get('hyperref')),
                                  'pages': result.get('pages') or {}, 'page_count': result.get('page_count'),
                                  'references': (result.get('references') or reference_diagnostics(result['log']))
                                  if result['ok'] else {}}
+        if self._slides() and result['pdf']:
+            self.state['compile']['pdf_sha256'] = hashlib.sha256(result['pdf']).hexdigest()
+        if self.state.get('conversion_source') and 'unprintable' in result:
+            self.state['unprintable'] = result['unprintable']
         self.state['log_warnings'] = texcheck.log_warnings(result['log'] or '', self.state.get('body_line', 1))
         if not result['ok']:
             # First-pass reference warnings often disappear as soon as the source compiles.
@@ -7440,6 +7771,8 @@ class WriteupRunner(ResearchRunner):
         compile_state = s.get('compile') or {}
         if not compile_state.get('available'):
             fail('G1', 'LaTeX is not installed here, so it was not compiled')
+        elif compile_state.get('pdf_too_large'):
+            fail('G1', compile_state['errors'][0]['message'])
         elif not compile_state.get('ok'):
             errors = compile_state.get('errors', [])
             error = next((e for e in errors if 'Fatal error' not in e['message']), {})
@@ -7456,9 +7789,8 @@ class WriteupRunner(ResearchRunner):
         if s.get('conversion_source'):
             if any(w['message'].startswith('Missing character:') for w in s.get('log_warnings', [])):
                 fail('G8', 'the PDF font is missing characters from the source')
-            if s.get('unprintable'):
-                fail('G8', 'LaTeX cannot print ' + ', '.join(s['unprintable']) + ' from the source; the PDF shows ? in '
-                     + ('its' if len(s['unprintable']) == 1 else 'their') + ' place')
+            if s.get('unprintable') and compile_state.get('ok'):
+                fail('G8', 'the PDF uses ? for ' + ', '.join(s['unprintable']) + ' with this LaTeX setup')
             return failed
         problems = [f for f in s['checks'] if texcheck.gate(f) == 'G3']
         if problems:
@@ -7508,12 +7840,10 @@ class WriteupRunner(ResearchRunner):
             fail('G8', 'the compile log warns: ' + '; '.join(w['message'][:120] for w in held[:3])
                  + ('; ...' if len(held) > 3 else ''))
         look = s.get('look') or {}
-        if look.get('pending'):
-            fail('G7', 'the layout changes could not be fully checked on the recompiled '
-                 + ('poster' if self._poster() else 'slides'))
-        left = look.get('left') or []
-        fitted = s.get('poster') or {}
         if self._poster():
+            fitted, left = s.get('poster') or {}, look.get('left') or []
+            if look.get('pending'):
+                fail('G7', 'the layout changes could not be fully checked on the recompiled poster')
             if fitted.get('pages', 1) > 1:
                 fail('G7', f'the poster runs over {fitted["pages"]} pages: text stands outside its blocks')
             if fitted.get('over'):
@@ -7526,7 +7856,10 @@ class WriteupRunner(ResearchRunner):
             if left:
                 fail('G7', f'{len(left)} block{"s still show" if len(left) > 1 else " still shows"} a defect of layout, seen on '
                      'the rendered poster: ' + '; '.join(f'{d["block"]} ({", ".join(d["defects"])})' for d in left[:6]))
-        elif left:
+        elif self._slides() and compile_state.get('ok') and not self._look_complete():
+            fail('G7', 'the visual layout review did not cover every page of the compiled slides')
+        left = look.get('left') if not self._poster() and self._look_current() else []
+        if left:
             fail('G7', f'{len(left)} slide{"s still show" if len(left) > 1 else " still shows"} a defect of layout, seen on '
                  'the rendered slides: ' + '; '.join(f'slide {d["slide"]} ({", ".join(d["defects"])})' for d in left[:6]))
         tall = [f for f in s['checks'] if f['rule'] == 'tall-frame']
@@ -7599,22 +7932,32 @@ class WriteupRunner(ResearchRunner):
         on slides, which are verified in their own way (_slides_verified)."""
         return self.state.get('review_offer') in ('pending', 'offered', 'declined') or self._slides() or self._poster()
 
+    def _look_current(self):
+        look, compiled = self.state.get('look') or {}, self.state.get('compile') or {}
+        return (compiled.get('ok') and compiled.get('pdf_sha256')
+                and look.get('pdf_sha256') == compiled['pdf_sha256'] and look.get('reading') == _digest(self.state['body']))
+
+    def _look_complete(self):
+        look = self.state.get('look') or {}
+        return (self._look_current() and look.get('seen') == look['reading'] and look.get('pages', 0) > 0
+                and look.get('checked') == look['pages'] == (self.state['compile'].get('page_count') or look['pages']))
+
     def _slides_verified(self):
         """What the verification of a presentation covered, for its messages. Slides are verified in their own way,
         without a question to the author: each frame is fitted to its slide from the compile log (_tidy), then the
-        compiled slides are looked at by the model and the frames with a defect of layout are rewritten (_look).
+        compiled slides are looked at by the model and the frames with a defect of layout are rewritten (_repair_slides).
         Neither reads the mathematics."""
         look = self.state.get('look') or {}
         if self._poster():
             return self._poster_verified()
-        if 'checked' in look:
+        if 'checked' in look and self._look_current():
             checked, pages = look['checked'], look['pages']
             coverage = f'{checked} of {pages} pages checked' if pages else 'no pages verified'
-            status = 'complete' if look.get('seen') else 'incomplete'
+            status = 'complete' if self._look_complete() else 'incomplete'
             seen = (f'Visual layout review {status} ({coverage}). Frames rewritten: {len(look["fixed"])}. '
                     f'Defects reported on the checked pages: {len(look["left"])}.')
-        elif look.get('rounds'):  # older jobs saved no page counts
-            seen = 'A visual layout review ran. Its page coverage was not recorded.'
+        elif look.get('rounds'):
+            seen = 'A visual layout review ran. Coverage of the delivered slides is unconfirmed.'
         else:
             try:
                 able = self._can_look()
@@ -7622,6 +7965,12 @@ class WriteupRunner(ResearchRunner):
                 able = True
             seen = ('The compiled slides were not looked at' + ('' if able else ' (this needs poppler and a model that '
                     'reads images)') + ': only the compile log was checked for frames that run off their slide.')
+        title = re.search(r'\\begin\{frame\}.*?\\end\{frame\}', _uncommented(self.state.get('document', '')), re.S)
+        if title:
+            if re.search(r'\\logoplaceholder\b', title[0]):
+                seen += ' The title frame contains a logo placeholder.'
+            if re.search(r'(?:^|[\s{])\[[^]\n]+\]', title[0], re.M):
+                seen += ' Check the bracketed fields on the title frame before presenting.'
         return seen + ' Their mathematical content was not reviewed.'
 
     def _poster_verified(self):
@@ -8201,6 +8550,19 @@ class WriteupRunner(ResearchRunner):
                   'body': self.state['body'], 'model_definitions': self.state.get('model_definitions', ''),
                   'compile_ok': bool((self.state.get('compile') or {}).get('ok')), 'score': [blockers, majors, minors],
                   'hard': hard, 'readiness': self.state['readiness'], 'ledger': copy.deepcopy(self._ledger())}
+        if self._slides():
+            look = self.state.get('look') or {}
+            # Never trade away compilation, source validity or coverage to clear a visual finding.
+            record['layout'] = [int(not record['compile_ok']), hard,
+                                sum(g['gate'] not in ('G7', 'G8') for g in self.state['gates']),
+                                sum(w.get('count', 1) for w in self.state.get('log_warnings') or []
+                                    if w['kind'] in ('class', 'float')),
+                                int(not self._look_complete()),
+                                max(0, (look.get('pages') or 0) - (look.get('checked') or 0)),
+                                sum(len(item['defects']) for item in look.get('left') or [])]
+            from . import revisions
+            record['compiler_layout'] = revisions._slide_layout(self.state['document'], self._compile_log())
+            record['look'] = copy.deepcopy(look)
         candidates = self.state.setdefault('candidates', [])
         existing = next((i for i, c in enumerate(candidates) if c['id'] == digest), None)
         if existing is None:
@@ -8706,6 +9068,29 @@ class WriteupRunner(ResearchRunner):
                     {'environment': name, 'rule': issue.get('rule', ''), 'problem': issue.get('problem', '')[:300],
                      'before': ' '.join(a.split())[:400], 'after': ' '.join(b.split())[:400]})
 
+    def _best_slide_candidate(self):
+        """Only accept a layout edit on measurable improvement, with no category getting worse."""
+        from . import revisions
+        best = None
+        for i, candidate in enumerate(self.state['candidates']):
+            if 'layout' not in candidate:  # no comparable evidence on older jobs
+                continue
+            current = candidate['layout']
+            if best is not None:
+                prior = self.state['candidates'][best]
+                previous = prior['layout']
+                defects = lambda c: {(item['slide'], d) for item in c['look'].get('left') or [] for d in item['defects']}
+                if (any(a > b for a, b in zip(current, previous)) or defects(candidate) - defects(prior)
+                        or set(prior['look'].get('checked_pages', ())) - set(candidate['look'].get('checked_pages', ()))):
+                    continue
+                before, after = prior.get('compiler_layout'), candidate.get('compiler_layout')
+                if before and after and revisions._worse_layout(before, after):
+                    continue
+                if current == previous and not (before and after and revisions._worse_layout(after, before)):
+                    continue
+            best = i
+        return best
+
     def _select(self):
         """The best candidate: compiled first, then the fewest (blockers, majors, minors), the latest on a tie. Its
         text, title and definitions become the document's; it is assembled and checked again if it is not the
@@ -8718,6 +9103,8 @@ class WriteupRunner(ResearchRunner):
         # is the best, unless the source checker finds more wrong in it than in an earlier one.
         best = min(range(len(candidates)), key=lambda i: (not candidates[i]['compile_ok'],
                                                           candidates[i].get('hard', candidates[i]['score'][0]), -i))
+        if self._slides() and (layout := self._best_slide_candidate()) is not None:
+            best = layout
         chosen = candidates[best]
         self.state['selected'] = chosen['id']
         if best != len(candidates) - 1:
@@ -8725,9 +9112,14 @@ class WriteupRunner(ResearchRunner):
             if chosen.get('ledger') is not None:
                 self.state['ledger'] = copy.deepcopy(chosen['ledger'])
             later = candidates[-1]
-            self.state['dropped_version'] = (f'A later version (round {later["round"] + 1}) was dropped: '
-                                             + ('it did not compile.' if not later['compile_ok'] else
-                                                'the source checker found more in it.'))
+            if 'look' in chosen:
+                self.state['look'] = copy.deepcopy(chosen['look'])
+                self.state['layout_proposal'] = True
+                self.state['dropped_version'] = 'A layout edit was discarded because it did not improve the checked deck.'
+            else:
+                self.state['dropped_version'] = (f'A later version (round {later["round"] + 1}) was dropped: '
+                                                 + ('it did not compile.' if not later['compile_ok'] else
+                                                    'the source checker found more in it.'))
         if chosen['id'] == _digest(self.state['body']):
             self.state['phase'] = 'export'
             return
@@ -9003,32 +9395,19 @@ class WriteupRunner(ResearchRunner):
             a, b = max(0, a - 1), min(len(lines) - 1, b + 1)
         return a, b
 
-    @staticmethod
-    def _frame_key(frame):
-        """What identifies a frame across rewrites: its headline (a rewrite keeps it)."""
-        title = re.search(r'\\begin\{frame\}(?:<[^>\n]*>)?(?:\[[^\]]*\])?\s*\{((?:[^{}]|\{[^{}]*\})*)\}', frame)
-        return _digest(' '.join((title.group(1) if title else frame[:80]).split()))
-
-    def _rewritable(self, frame):
-        """A frame is rewritten by a repair at most twice in a job."""
-        return (self.state.get('frame_rewrites') or {}).get(self._frame_key(frame), 0) < 2
-
-    def _rewritten(self, frame):
-        counts = self.state.setdefault('frame_rewrites', {})
-        counts[self._frame_key(frame)] = counts.get(self._frame_key(frame), 0) + 1
-
     def _after_tidy(self):
         """The phase after the compile log is settled: slides are looked at before they are checked."""
-        if self._poster() and self._poster_fit():
-            return 'assemble'  # the columns or the size of the type changed: compiled again, then measured again
-        look = self.state.get('look') or {}
-        return ('look' if (self._slides() or self._poster()) and look.get('rounds', 0) < LOOK_ROUNDS and self._can_look()
-                else 'check')
+        if self._poster():
+            if self._poster_fit():
+                return 'assemble'  # the columns or the size of the type changed: compiled again, then measured again
+            looks = (self.state.get('look') or {}).get('rounds', 0)
+            return 'look' if looks < self._poster_looks() and self._can_look() else 'check'
+        return 'look' if self._slides() and self._can_look() else 'check'
 
     def _can_look(self):
         """Whether the compiled slides can be shown to the model: poppler to render them, a model that reads images."""
         from . import images, pdf_figures
-        if (self.state.get('outline') or {}).get('keep_latex') or not pdf_figures.available():
+        if not pdf_figures.available():
             return False
         return images.supported(getattr(images._transport(self.agent.client), 'profile', None), self.agent.model)
 
@@ -9042,149 +9421,196 @@ class WriteupRunner(ResearchRunner):
         finally:
             images.bind(self.agent, own)
 
+    def _slide_pdf(self):
+        compiled = self.state['compile']
+        pdf = delivery_folder(self.directory, self.state) / 'compiled.pdf'
+        try:
+            _regular(pdf)
+            data = pdf.read_bytes()
+        except (ValueError, OSError):
+            return None
+        if data and hashlib.sha256(data).hexdigest() == compiled.get('pdf_sha256'):
+            return data
+        return None
+
+    def _look_batch(self, group):
+        """Review one request of numbered contact sheets. Fit the actual image byte budget."""
+        from . import images
+        shown = [n for ids, _ in group for n in ids]
+        if (len(group) > images.MAX_IMAGES or any(len(png) > images.MAX_IMAGE_BYTES for _, png in group)
+                or sum(len(png) for _, png in group) > images.MAX_TOTAL_BYTES):
+            if len(group) == 1:
+                return {}, set(shown)
+            cut = len(group) // 2
+            left, a = self._look_batch(group[:cut])
+            right, b = self._look_batch(group[cut:])
+            return {**left, **right}, a | b
+        if not self._affordable():
+            return {}, set(shown)
+        try:
+            refs = [images.snapshot_bytes(self.agent.workspace.root, f'slides-{ids[0]:02d}-{ids[-1]:02d}.png', png)
+                    for ids, png in group]
+            instruction = (
+                f'Inspect every Beamer slide in these images. The large numbers above the slides are {shown}. '
+                'Report only visible layout defects affecting readability or placement: ' + '; '.join(LOOK_DEFECTS)
+                + '. For each affected slide give its number, one or more defects and a precise location in "where". '
+                'Check columns, tables, edges, footers and labels in drawings. Intentional whitespace and short '
+                'title or transition slides are fine. Omit clean slides. If all are clean return {"slides":[]}.')
+            result = self._seen(refs, 'look', instruction, cap=4096, format_schema=LOOK_SCHEMA, think=False,
+                                minimum_output=512, trailer='Answer with the JSON object only.')
+            if result['complete'] and isinstance(result['text'], str):
+                return layout_findings(loads_single(result['text']), shown)
+        except (ResearchBudget, ValueError, OSError):
+            pass
+        return {}, set(shown)
+
     def _look(self):
-        """Review the rendered deck in bounded batches. Recheck all pages after any frame rewrites."""
+        """Inspect the rendered PDF. Reuse an observation only for identical pixels at the same page number."""
         if self._poster():
             return self._look_poster()
         from . import images, pdf_figures
-        look = self.state.setdefault('look', {'rounds': 0, 'seen': None, 'fixed': [], 'left': []})
-        body, pdf = self.state['body'], self.directory / 'artifacts' / 'compiled.pdf'
-        digest = _digest(body)
-        if look['rounds'] >= LOOK_ROUNDS or look['seen'] == digest or not pdf.is_file() or not self._affordable():
-            self.state['phase'] = 'check'
+        s, data = self.state, self._slide_pdf()
+        if not data:
+            s.pop('look', None)
+            s['phase'] = 'check'
             return
-        data = pdf.read_bytes()
-        rows = body.split('\n')
-        opens = [i for i, row in enumerate(rows) if texcheck.BEGIN_FRAME.search(_uncommented(row))]
-        spans = [span for span in (texcheck.frame_span(body, i + 1) for i in opens) if span]
-        first = self.state.get('body_line', 1)
-        head = texcheck.frame_count(_uncommented('\n'.join(self.state['document'].split('\n')[:first - 1])))
-        numbers = pdf_figures.frame_numbers(data)
-        count = (self.state.get('compile') or {}).get('page_count') or len(numbers)
-        if look.get('reading') != digest or look.get('pages') != count:
-            look.update(reading=digest, pages=count, checked=0, seen=None, left=[], next_page=1)
-        if not count:
-            self.state['phase'] = 'check'
+        if self._look_complete():
+            s['phase'] = 'check'
             return
-        # A missing footer on an overlay deck is ambiguous. Review it, but never guess the frame to edit.
-        frame_of = {}
-        if count == head + len(spans):
-            frame_of = {page: page - head - 1 for page in range(1, count + 1)}
-        elif len(numbers) == count:
-            frame_of = {page: number - head - 1 for page, number in enumerate(numbers, 1) if number}
-        final = look['rounds'] + 1 >= LOOK_ROUNDS
-        self.emit('notice', 'Looking at the compiled slides' + (' once more' if final else ''))
-        # Two slides to an image keep small labels legible. Render only what fits in the next request.
+        count = s['compile'].get('page_count') or len(pdf_figures.frame_numbers(data))
+        look = s.setdefault('look', {})
+        look.setdefault('fixed', [])
+        look.update(reading=_digest(s['body']), pdf_sha256=s['compile']['pdf_sha256'], pages=count,
+                    checked=0, checked_pages=[], seen=None, left=[], pending=True)
+        cache = look.setdefault('reviewed', {})
+        self.emit('notice', 'Looking at the compiled slides')
         batch = 2 * images.MAX_IMAGES
-        found = look['left']
-        for start in range(look['next_page'], count + 1, batch):
-            if not self._affordable():
-                break
+        for start in range(1, count + 1, batch):
             end = min(start + batch - 1, count)
             try:
                 pages = pdf_figures.page_pixels(data, first=start, last=end, dpi=190)
-                if not pages:
-                    break
-                group = pdf_figures.contact_sheets(pages, per_sheet=2, columns=1, first=start)
-                if [n for ids, _ in group for n in ids] != list(range(start, end + 1)):
+                if len(pages) != end - start + 1:
                     continue
-                if (any(len(png) > images.MAX_IMAGE_BYTES for _, png in group)
-                        or sum(len(png) for _, png in group) > images.MAX_TOTAL_BYTES):
-                    continue
-                refs = [images.snapshot_bytes(self.agent.workspace.root, f'slides-{numbers_[0]:02d}-{numbers_[-1]:02d}.png', png)
-                        for numbers_, png in group]
-                instruction = (
-                    f'These images are contact sheets of a Beamer presentation: slides {start} to {end}, two to an '
-                    'image, the large number above a slide being its number. Look at every slide as the audience will '
-                    'see it and report the slides that have a defect of layout, among: '
-                    + '; '.join(LOOK_DEFECTS) + '. For each, `where` says what is affected and where on the slide, precisely '
-                    'enough to repair it ("the block Proposition 3.2, on the right, runs past the right edge"). Look '
-                    'closely where a formula or a block meets the neighbouring column or the edge of the slide, and '
-                    'inside each drawing: a label printed over a line, a curve or another label is "elements overlap". A picture '
-                    'is too small only when the whole picture is tiny on the slide (a thumbnail): small tick labels or '
-                    'legends inside a plot of normal size are not a defect. A slide is nearly empty when its content '
-                    'covers less than about half of it (a few lines or one formula alone, with the rest blank); a title slide is not. A slide without such a defect is not reported: '
-                    'no matters of taste, nothing on the mathematics or the wording.')
-                result = self._seen(refs, 'look', instruction, cap=4096, format_schema=LOOK_SCHEMA, think=False,
-                                    minimum_output=512, trailer='Answer with the JSON object only.')
-                if result['complete']:
-                    found.extend(layout_findings(json_loads(result['text']), range(start, end + 1)))
-                    look['checked'] += len(pages)
-                    look['next_page'] = end + 1
-            except ResearchBudget:
-                break
+                signatures = {n: f'{w}x{h}:' + hashlib.sha256(rgb).hexdigest()
+                              for n, (w, h, rgb) in enumerate(pages, start) if w * h * 3 == len(rgb)}
+                needed = [n for n, key in signatures.items() if cache.get(str(n), {}).get('image') != key]
+                # Retry only ambiguous pages, one slide to an image. Invalid siblings never erase valid findings.
+                for focused in (False, True):
+                    if not needed:
+                        break
+                    if not focused and len(needed) == len(pages):
+                        group = pdf_figures.contact_sheets(pages, per_sheet=2, columns=1, first=start)
+                    else:
+                        group = [sheet for n in needed for sheet in pdf_figures.contact_sheets(
+                            [pages[n - start]], per_sheet=1, columns=1, first=n)]
+                    if [n for ids, _ in group for n in ids] != needed:
+                        continue
+                    found, uncertain = self._look_batch(group)
+                    for n in needed:
+                        if n not in uncertain:
+                            cache[str(n)] = {'image': signatures[n], 'finding': found.get(n)}
+                    needed = [n for n in needed if n in uncertain]
+                for n, key in signatures.items():
+                    entry = cache.get(str(n), {})
+                    if entry.get('image') == key:
+                        look['checked_pages'].append(n)
+                        look['checked'] += 1
+                        if entry['finding']:
+                            look['left'].append(entry['finding'])
             except (ValueError, OSError):
                 continue
-        look['rounds'] += 1
-        look.pop('reading')
-        look.pop('next_page')
-        self.state['phase'] = 'check'
-        if look['checked'] == count:
-            look.update(seen=digest, pending=False)
-        if final or not found:
-            return
-        # One rewrite per frame, from the last so that the lines of the earlier ones stay valid.
+        look['rounds'] = look.get('rounds', 0) + 1
+        if count and look['checked'] == count:
+            look.update(seen=look['reading'], pending=False)
+        s['phase'] = 'check'
+
+    def _repair_slides(self, digest):
+        """Propose local edits to the best checked candidate. A later compile and inspection judge the result."""
+        from . import images, pdf_figures
+        s, look = self.state, self.state.get('look') or {}
+        if (s['outline'].get('keep_latex') or not s['compile'].get('ok') or not self._affordable()
+                or len(s['candidates']) > int(s['settings'].get('max_rounds') or 1)
+                or self._best_slide_candidate() != len(s['candidates']) - 1):
+            return False
+        first = s.get('body_line', 1)
+        issues = [(f['line'] - first, 'cut off at the bottom' if f['rule'] == 'tall-frame' else 'cut off at the right edge',
+                   f['message']) for f in s['checks'] if f.get('line') and f['rule'] in ('tall-frame', 'overfull')]
+        issues.extend((w['line'] - first, 'too small to read', w['message'])
+                      for w in beamer_shrink_warnings(self._compile_log()) if w['line'])
+        found = look.get('left') if self._look_current() else []
+        if not (issues or found) or not (data := self._slide_pdf()):
+            return False
+        body = s['body']
+        rows = body.split('\n')
+        spans = [texcheck.frame_span(body, i + 1) for i, row in enumerate(rows)
+                 if texcheck.BEGIN_FRAME.search(_uncommented(row))]
+        head = texcheck.frame_count(_uncommented('\n'.join(s['document'].split('\n')[:first - 1])))
+        count = s['compile'].get('page_count') or look.get('pages')
+        # A missing footer on an overlay deck is ambiguous. Never guess which frame to edit.
+        frame_of = {}
+        if count == head + len(spans):
+            frame_of = {page: page - head - 1 for page in range(head + 1, count + 1)}
+        elif numbers := pdf_figures.frame_numbers(data):
+            if len(numbers) == count:
+                frame_of = {p: n - head - 1 for p, n in enumerate(numbers, 1) if n and head < n <= head + len(spans)}
         by_frame = {}
         for item in found:
-            index = frame_of.get(item['slide'])
-            if index is not None and 0 <= index < len(spans):
-                by_frame.setdefault(index, []).append(item)
+            if item['slide'] in frame_of:
+                by_frame.setdefault(frame_of[item['slide']], []).append(item)
+        for line, defect, message in issues:
+            for index, (begin, end) in enumerate(spans):
+                if begin <= line <= end:
+                    slide = next((p for p, i in frame_of.items() if i == index), None)
+                    by_frame.setdefault(index, []).append({'slide': slide, 'defects': [defect], 'where': message})
+                    break
+        # Keep paid proposals across checkpoints. Do not mutate the source partway through a pass.
+        edits = s.setdefault('slide_edits', {})
         changes = []
         for index in sorted(by_frame, reverse=True):
-            if not self._affordable():
-                break
             items = by_frame[index]
             defects = list(dict.fromkeys(d for item in items for d in item['defects']))
             begin, end = spans[index]
             chunk = '\n'.join(rows[begin:end + 1])
-            if not self._rewritable(chunk):
-                continue
             slide = items[0]['slide']
-            try:
-                image = pdf_figures.page_image(data, slide)
-                ref = images.snapshot_bytes(self.agent.workspace.root, f'slide-{slide:02d}.png', image) if image else None
-                self._rewritten(chunk)
-                fixed = self._rewrite_frame(chunk, defects, '; '.join(item['where'] for item in items if item['where']), ref)
-            except (ResearchBudget, ValueError, OSError):
-                break
-            if fixed:
-                rows[begin:end + 1] = fixed.split('\n')
+            key = f'{digest}:{index}'
+            if key not in edits:
+                if not self._affordable():
+                    break
+                try:
+                    image = pdf_figures.page_image(data, slide) if slide and self._can_look() else None
+                    ref = images.snapshot_bytes(self.agent.workspace.root, f'slide-{slide:02d}.png', image) if image else None
+                    edits[key] = self._rewrite_frame(chunk, defects, '; '.join(item['where'] for item in items), ref)
+                except ResearchBudget:
+                    break
+                except (ValueError, OSError):
+                    continue
+            if edits[key]:
+                rows[begin:end + 1] = edits[key].split('\n')
                 changes.append({'slide': slide, 'defects': defects, 'where': items[0]['where']})
-        if not changes:
-            return
-        # The old observations describe a different PDF. The next check establishes coverage of the revision.
-        look['fixed'].extend(changes)
+        s.pop('slide_edits', None)
+        proposed = '\n'.join(rows)
+        if not changes or any(c['id'] == _digest(proposed) for c in s['candidates']):
+            return False
+        look = s.setdefault('look', {})
+        look.setdefault('fixed', []).extend(changes)
         look.update(checked=0, pages=0, seen=None, left=[], pending=True)
-        self.state['body'] = '\n'.join(rows)
-        self.state['phase'] = 'assemble'
+        s['body'] = proposed
+        s['layout_proposal'] = True
+        return True
 
     def _rewrite_frame(self, frame, defects, where, ref=None):
         """One call that repairs the layout of a frame seen on its slide (attached when `ref` is given): the frame
         rewritten, never more or fewer frames than given (a merge drops a step of the talk: the theorem, the
         conclusion); None when the answer is not usable."""
         advice = ' '.join(f'For "{d}": {LOOK_ADVICE[d]}.' for d in defects)
-        instruction = ('This frame of a Beamer presentation (16:9) has a defect of layout, seen on the compiled slide'
-                       + (', which is attached' if ref else '') + ': ' + ', '.join(defects) + (f' ({where})' if where else '')
-                       + '. Rewrite it so that the defect is gone and the frame still makes its point. ' + advice
-                       + ' Do not add, drop or merge a frame: the talk keeps its frames. Keep its headline, its closing line, the same use of \\key and \\alert, the labels and '
-                       'the figure files; change no formula or statement that you keep. Output the frame, or the frames, '
-                       'only: no commentary.\n\n' + self._notation() + '\n\nFRAME:\n' + frame)
-        return self._frame_call(instruction, frame, ref, starts=('\\begin{frame}', '%', '\\section'))
+        instruction = ('Fix only the layout of this Beamer frame' + (' (rendering attached)' if ref else '')
+                       + ': ' + ', '.join(defects) + (f' ({where})' if where else '') + '. ' + advice
+                       + ' Preserve the headline, every statement, number, formula, citation, label and figure. '
+                       'If there is no defect or no safe fix, return it unchanged. Output the frame only.\n\n'
+                       + self._notation() + '\n\nFRAME:\n' + frame)
+        return self._frame_call(instruction, frame, ref)
 
-    def _refit_frame(self, frame, points):
-        """One call that makes a frame fit its slide: the frame rewritten shorter, or None when the answer is not
-        usable (_frame_call). Raises ResearchBudget when no call fits."""
-        instruction = (f'This frame of a Beamer presentation is {points:g}pt too tall for its slide (a slide is about '
-                       '250pt high): its content runs off the bottom. Rewrite it so that it fits and still makes its '
-                       'point: say the same in fewer words, drop the least important line, make a drawing smaller; the '
-                       'picture stays beside the text it illustrates. Do not add a frame: the talk keeps its number of '
-                       'frames. Change no formula or '
-                       'statement that you keep, keep the headline, the labels and the figure files, and the same use '
-                       'of \\key and \\alert. Output the frame only: no commentary.\n\n' + self._notation()
-                       + '\n\nFRAME:\n' + frame)
-        return self._frame_call(instruction, frame)
-
-    def _frame_call(self, instruction, frame, ref=None, starts=('\\begin{frame}', '%')):
+    def _frame_call(self, instruction, frame, ref=None):
         """One repair call on a frame of a presentation, its slide attached when `ref` is given: the frame as
         rewritten, or None when the answer is not usable (unfinished, unchanged, not starting as a frame does, another
         number of frames, a lost label or a figure file the frame did not have). Raises ResearchBudget when no call
@@ -9198,11 +9624,12 @@ class WriteupRunner(ResearchRunner):
         finally:
             self._repairing = False
         fixed = re.sub(r'^\s*```[a-zA-Z]*[ \t]*\n|\n```\s*$', '', result['text'].strip())
-        labels = lambda text: {label.strip() for label in _LABEL.findall(_uncommented(text))}
-        frames = texcheck.frame_count(fixed)
-        if (not result['complete'] or frames != texcheck.frame_count(frame) or frames != len(texcheck.END_FRAME.findall(fixed))
-                or not fixed.lstrip().startswith(starts) or fixed.strip() == frame.strip()
-                or labels(frame) - labels(fixed) or set(_GRAPHIC.findall(fixed)) - set(_GRAPHIC.findall(frame))):
+        old, new = _uncommented(frame).strip(), _uncommented(fixed).strip()
+        single = lambda t: (t.startswith('\\begin{frame}') and t.endswith('\\end{frame}')
+                            and texcheck.frame_count(t) == len(texcheck.END_FRAME.findall(t)) == 1)
+        if (not result['complete'] or not single(old) or not single(new) or new == old
+                or self._repair_guard(old, new) or not same_mathematics(old, new)
+                or _frame_content(frame) != _frame_content(fixed)):
             return None
         return fixed
 
@@ -9235,13 +9662,28 @@ class WriteupRunner(ResearchRunner):
             return None
         return fixed
 
-    def _free_path(self, name):
-        path = self.agent.workspace.path(name, pdf=True)
-        stem, number = path.stem, 2
-        while path.exists() or path.is_symlink():
-            path = path.with_name(f'{stem}-{number}{path.suffix}')
-            number += 1
-        return path
+    def _export_folder(self, body, archive, pdf_ok):
+        """Publish only under matching names. A racing writer gets the next free set."""
+        workspace, s = self.agent.workspace, self.state
+        files = {'tex': s['document'].encode('utf-8'), 'body': body, 'source': archive}
+        compiled = delivery_folder(self.directory, s) / 'compiled.pdf'
+        if pdf_ok and compiled.exists():
+            files['pdf'] = compiled.read_bytes()
+        for paths in _folder_paths(workspace, s.get('output_name'), s.get('variant'), s['sources']):
+            folder = paths['tex'].parent
+            folder.mkdir(parents=True, exist_ok=True)
+            published = {}
+            try:
+                for key, data in files.items():
+                    path = paths[key]
+                    _, published[path] = publish_new(folder, path.name, data, exact=True, sync=True)
+            except BaseException as exc:
+                for path, identity in published.items():
+                    unlink_if_unchanged(path, identity)
+                if isinstance(exc, FileExistsError):
+                    continue
+                raise
+            return {key: str(paths[key].relative_to(workspace.root)) for key in files}
 
     def _body_file(self):
         """The body alone, to paste into a paper or \\input: no title, block, bibliography wrapper or review marker.
@@ -9280,15 +9722,14 @@ class WriteupRunner(ResearchRunner):
                 and not self.state.get('append_source') and not preserve_document):
             self.state['document'] = without_markers(self.state['document'])
         archive = io.BytesIO()
-        assets = [(source['name'], self._source_bytes(source)) for source in self.state.get('source_files', [])]
+        assets = self._assets(export=True)
         contents = _compile_files(self.state['document'], (), assets)
         if self.state.get('conversion_source'):
             for source in self.state['sources']:
                 if source.get('conversion_bibliography'):
-                    contents['references.bib'] = typesettable(source['content'])[0].encode('utf-8')
+                    contents['references.bib'] = source['content'].encode('utf-8')
         body = (self.state['body'] if self.state.get('conversion_source') else self._body_file()).encode('utf-8')
         contents['document-body.tex'] = body
-        _atomic_write(self.directory / 'artifacts' / 'body.tex', body)
         with zipfile.ZipFile(archive, 'w', compression=zipfile.ZIP_DEFLATED) as bundle:
             for name, data in contents.items():
                 bundle.writestr(name, data)
@@ -9296,37 +9737,40 @@ class WriteupRunner(ResearchRunner):
         if len(source_bytes) > SOURCE_BUNDLE_BYTES:
             raise WorkerInputError('The complete source bundle exceeds the 100 MB download limit.',
                                    code='writeup_source_too_large')
-        _atomic_write(self.directory / 'artifacts' / 'source.zip', source_bytes)
         pdf_ok = bool((self.state.get('compile') or {}).get('ok'))
-        if self.state.get('deliver') == 'download':
-            # Kept with the job (the document in state.json, the PDF in artifacts/) until the user downloads it.
-            name = download_name(self.state)
-            self.state['outputs'] = {'download': name, 'pdf': pdf_ok, 'source': name[:-4] + '-source.zip',
-                                     'body': name[:-4] + '-body.tex'}
-            self.emit('notice', ('LaTeX source and PDF available: ' if pdf_ok else 'LaTeX source available without a PDF: ') + name)
-            return
-        workspace = self.agent.workspace
-        name = self.state.get('output_name')
-        if not name:
-            notes = [s for s in self._notes_in() if s['id'] != 'M0']
-            name = ('summary.tex' if self.state.get('variant') == 'summary' else
-                    (Path(notes[0]['path']).stem + '-writeup.tex') if notes else 'writeup.tex')
-        # The user named this new file when starting the job; nothing existing is replaced, even a file that
-        # appears while the job writes (another write-up, the user's editor): each name is created, never replaced.
-        tex = self._free_path(name)
-        tex.parent.mkdir(parents=True, exist_ok=True)
-        tex = create_new(tex, self.state['document'].encode('utf-8'))
-        outputs = {'tex': str(tex.relative_to(workspace.root))}
-        body_path = create_new(self._free_path(str(Path(outputs['tex']).with_name(tex.stem + '-body.tex'))), body)
-        outputs['body'] = str(body_path.relative_to(workspace.root))
-        compiled = self.directory / 'artifacts' / 'compiled.pdf'
-        if pdf_ok and compiled.exists():
-            pdf = create_new(self._free_path(str(Path(outputs['tex']).with_suffix('.pdf'))), compiled.read_bytes())
-            outputs['pdf'] = str(pdf.relative_to(workspace.root))
-        bundle_path = create_new(tex.with_name(tex.stem + '-source.zip'), source_bytes, numbered='-source')
-        outputs['source'] = str(bundle_path.relative_to(workspace.root))
-        self.state['outputs'] = outputs
-        self.emit('notice', 'Wrote ' + outputs['tex'] + (' and ' + outputs['pdf'] if 'pdf' in outputs else ''))
+        artifacts = delivery_folder(self.directory, self.state)
+        if self.state.get('review_pending'):
+            if not pdf_ok:
+                raise WorkerInputError('The reviewed version did not compile. The original is still available.',
+                                       code='review_compile_failed')
+            original, artifacts = artifacts, self.directory / 'review'
+            _directory(artifacts)
+            if not self.state.get('review_compiled'):
+                # The review kept the original text without a new compile.
+                for name in ('compiled.pdf', 'compiled.synctex.gz', 'compiled.synctex.json'):
+                    if (original / name).exists():
+                        _atomic_write(artifacts / name, texfiles.PinnedFile(original / name))
+            _regular(artifacts / 'compiled.pdf')
+        _atomic_write(artifacts / 'body.tex', body)
+        _atomic_write(artifacts / 'source.zip', source_bytes)
+        if self.state.pop('review_pending', False):
+            self.state.pop('review_compiled', None)
+            self.state['review_delivered'] = True
+        if self.state.get('deliver') != 'download':
+            try:
+                outputs = self._export_folder(body, source_bytes, pdf_ok)
+            except (OSError, ValueError, RuntimeError):
+                # The destination may have changed since admission. The job
+                # already holds the complete files and can serve them directly.
+                self.emit('notice', _FOLDER_WARNING)
+            else:
+                self.state['outputs'] = outputs
+                self.emit('notice', 'Wrote ' + outputs['tex'] + (' and ' + outputs['pdf'] if 'pdf' in outputs else ''))
+                return
+        name = download_name(self.state)
+        self.state['outputs'] = {'download': name, 'pdf': pdf_ok, 'source': name[:-4] + '-source.zip',
+                                 'body': name[:-4] + '-body.tex'}
+        self.emit('notice', ('LaTeX source and PDF available: ' if pdf_ok else 'LaTeX source available without a PDF: ') + name)
 
     def _finish(self):
         """Complete only when the gate says ready (see _check); a draft is partial, with what failed. A write-up
@@ -9348,12 +9792,15 @@ class WriteupRunner(ResearchRunner):
                            and has_text(self.state.get('body') or '') and self._rounds() > 0)
             if offered:
                 self.state['review_offer'] = 'offered'
+        fallback = self.state.get('deliver') == 'folder' and (self.state.get('outputs') or {}).get('download')
         if self.state.get('conversion_source'):
             outcome = ('The PDF compiled successfully.' if ready else
                        ' '.join(g['message'][:1].upper() + g['message'][1:].rstrip('.') + '.' for g in gates))
             src = next(item for item in self.state['sources'] if item['id'] == self.state['conversion_source'])
             label = 'the previous answer' if src.get('origin') else 'the Markdown file'
             self.state['stop_reason'] = (f'Converted {label} to LaTeX. ' + outcome).rstrip()
+            if fallback:
+                self.state['stop_reason'] += ' ' + _FOLDER_WARNING
             return
         self.state['stop_reason'] = ('Ready: written, compiled and checked; read it before using it.' if ready else
                                      'Draft: ' + '; '.join(g['message'] for g in gates) + '.' if gates else
@@ -9364,6 +9811,8 @@ class WriteupRunner(ResearchRunner):
         elif self.state.get('review_offer') in ('pending', 'offered', 'declined'):
             self.state['stop_reason'] = (('Written and compiled' if ready else self.state['stop_reason'].rstrip('.'))
                                          + '; its mathematical content was not reviewed.')
+        if fallback:
+            self.state['stop_reason'] += ' ' + _FOLDER_WARNING
 
     def _compiled_references(self):
         """Read old compile checkpoints without changing their stored documents."""

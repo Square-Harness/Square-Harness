@@ -329,28 +329,46 @@ statement, give statement_start = statement_end = 0."""
 LOCATE_SCHEMA = {
     'type': 'object', 'additionalProperties': False,
     'required': ['kind', 'name', 'statement_start', 'statement_end', 'start_line', 'end_line'],
-    'properties': {'kind': {'type': 'string', 'enum': ['result', 'passage', 'none']},
+    'properties': {'kind': {'type': 'string', 'enum': ['result']},
                    'name': {'type': 'string'},
                    'statement_start': {'type': 'integer'}, 'statement_end': {'type': 'integer'},
                    'start_line': {'type': 'integer'}, 'end_line': {'type': 'integer'}},
 }
-LOCATE_QUICK_PROOF_SCHEMA = {
-    'type': 'object', 'additionalProperties': False, 'required': ['matches'],
-    'properties': {'matches': {'type': 'array', 'maxItems': 2, 'items': {
-        **LOCATE_SCHEMA, 'properties': {**LOCATE_SCHEMA['properties'], 'kind': {'type': 'string', 'enum': ['result']}}}}},
+
+
+def locate_quick_proof_schema(numbers):
+    properties = {
+        'requested_number': {'type': 'string', 'enum': ['', *sorted(numbers)]},
+        'qualifier': {'type': 'string'},
+        'matches': {'type': 'array', 'maxItems': 2, 'items': LOCATE_SCHEMA},
+    }
+    return {'type': 'object', 'additionalProperties': False, 'required': list(properties), 'properties': properties}
+
+
+LINE_RANGES = {'type': 'array', 'items': {
+    'type': 'object', 'additionalProperties': False, 'required': ['start_line', 'end_line'],
+    'properties': {'start_line': {'type': 'integer'}, 'end_line': {'type': 'integer'}}}}
+PROOF_ENDS_SCHEMA = {
+    'type': 'object', 'additionalProperties': False, 'required': ['explanation', 'ranges'],
+    'properties': {'explanation': {'type': 'string'}, 'ranges': LINE_RANGES},
 }
-LOCATE_QUICK_PROOF_POLICY = """Identify the attempted proofs in the numbered source that match the user's request.
-For a request naming a particular result, return its match alone. For a general request, read the entire source and
-list up to two independent proved conclusions, in source order, even when one looks more important than the other.
-Steps of one argument belong together. Consider arguments in prose, including flawed ones. A single sentence can
-be a complete proof. The structural map is a hint. Check the text under relevant headings even when the map
-shows no proof there. For each match give kind "result",
-a short name, statement_start and statement_end for the statement and start_line and end_line for its argument,
-using the same line twice for a one-line argument. Return no matches if the requested proof is absent."""
-LOCATE_PROOF_POLICY = """The request below asks about {name}, stated at lines {start}-{end} of the numbered text; [page N]
-marks where a page starts. The text proves it elsewhere or in prose, without a "Proof" heading next to the statement.
-Return kind "result", the statement lines as given, and in start_line and end_line the first and last lines of the
-argument that proves it. Return kind "none", with all lines 0, when the text does not prove it. name: "{name}"."""
+PROOF_ENDS_POLICY = """Reconstruct the arguments from their goals. Closing marks may be missing.
+In the explanation, state each precise goal and trace the final inference back to the goal it addresses,
+even if the inference fails. A subproof ends when it establishes its own conclusion. Later steps applying
+that conclusion belong to the enclosing proof. The arguments may also be independent.
+Give a range for each listed proof, from its opening line to its last step. A one-line argument starts
+and ends on the same line. Return no ranges if the boundaries are unclear."""
+
+LOCATE_QUICK_PROOF_POLICY = """Identify proofs matching the request in the numbered source.
+requested_number is just the number of the requested statement without its type. For qualifier, copy
+the user's exact words selecting a section, label, title or subject beyond the type and number.
+Use an empty string for each missing field. Never infer a printed TeX number from statement order.
+Return no matches for a missing or unidentifiable result, both candidates for an ambiguous request,
+or up to two independent conclusions in source order for a general request. Consider prose and flawed proofs.
+Return a single match per result with its name, statement_start and statement_end for the statement,
+start_line and end_line for its full proof. Repeat a line number for a single line.
+An enclosing proof includes its nested arguments. The structural map is only a hint."""
+
 COMMENT_KINDS = ['typo', 'grammar', 'notation', 'definition', 'cross_reference', 'clarity', 'reference']
 READ_SCHEMA = {
     'type': 'object', 'additionalProperties': False, 'required': ['summary', 'comments'],
@@ -425,9 +443,7 @@ SCOPE_SCHEMA = {
         'field': {'type': 'string'},
         'contribution': {'type': 'string'},
         'main': {'type': 'array', 'items': {'type': 'string'}},
-        'notation': {'type': 'array', 'items': {
-            'type': 'object', 'additionalProperties': False, 'required': ['start_line', 'end_line'],
-            'properties': {'start_line': {'type': 'integer'}, 'end_line': {'type': 'integer'}}}},
+        'notation': LINE_RANGES,
         'closest': {'type': 'array', 'items': {'type': 'string'}},
         'queries': {'type': 'array', 'items': {'type': 'string'}},
     },
@@ -551,9 +567,7 @@ RECOMMENDATIONS = {'accept': 'Accept', 'minor_revision': 'Minor revision', 'majo
 
 FOLLOWUP_PLAN_SCHEMA = {
     'type': 'object', 'additionalProperties': False, 'required': ['ranges'],
-    'properties': {'ranges': {'type': 'array', 'items': {
-        'type': 'object', 'additionalProperties': False, 'required': ['start_line', 'end_line'],
-        'properties': {'start_line': {'type': 'integer'}, 'end_line': {'type': 'integer'}}}}},
+    'properties': {'ranges': LINE_RANGES},
 }
 FOLLOWUP_PLAN_POLICY = """This is a focused follow-up to a saved manuscript review, not a new full referee report.
 Identify the manuscript passages needed to answer the user's reply to the previous review. A comment number in

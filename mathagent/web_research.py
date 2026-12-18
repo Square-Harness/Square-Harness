@@ -550,6 +550,10 @@ def run_public_web(agent, request, *, as_of, broad, state, save, emit, previous_
             raise
         if not runner.state or not runner._sources()[0]:
             raise
+        # Keep the reason with the terminal checkpoint. An ordinary incomplete search can be
+        # retried. Replacing a job that reached its limit requires a new user request.
+        if isinstance(exc, AssistantBudget):
+            runner.state['web_budget_stop'] = str(exc) or 'The web search reached its allowance.'
         result = runner._finish('failed', warning=str(exc))
     if broad:
         agent.history = runner.conversation_history()  # Native child answer trails include the public source reads.
@@ -571,6 +575,8 @@ def run_public_web(agent, request, *, as_of, broad, state, save, emit, previous_
     if not answer.strip():
         sources_only = True
         answer, complete = 'The web search ended without a verified report.', False
-    return {'answer': answer, 'status': 'complete' if complete else 'incomplete',
+    stop = runner.state.get('web_budget_stop')
+    return {'answer': answer, 'status': 'budget_exhausted' if stop else 'complete' if complete else 'incomplete',
+            **({'stop_reason': stop} if stop else {}),
             'warnings': result['warnings'], **({'web_sources_only': True} if sources_only else {}),
             'web_sources': [{k: v for k, v in page.items() if k != 'resource_links'} for page in pages.values()]}
