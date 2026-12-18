@@ -49,9 +49,10 @@ export function ApprovalDialog() {
       setBusy(false)
     }
   }
-  const title = approval.kind === 'write' ? 'Approve this file change?' : approval.kind === 'python' ? 'Run this Python code?' : 'Confirm this action?'
+  const title = approval.kind === 'write' ? 'Approve this file change?' : approval.kind === 'python' ? 'Run this Python code?'
+    : approval.kind === 'sandbox' ? 'Give this run more sandbox resources?' : 'Confirm this action?'
   return (
-    <Modal key={approval.id} title={title} icon={approval.kind === 'python' ? <FlaskIcon /> : approval.kind === 'write' ? <PencilIcon /> : <CheckIcon />} tone="caution" onClose={busy ? undefined : () => { void decide(false) }} wide>
+    <Modal key={approval.id} title={title} icon={approval.kind === 'python' || approval.kind === 'sandbox' ? <FlaskIcon /> : approval.kind === 'write' ? <PencilIcon /> : <CheckIcon />} tone="caution" onClose={busy ? undefined : () => { void decide(false) }} wide>
       <p>Requested by {target ? <a href={href(mode, target)}>{titleText}</a> : titleText}.</p>
       {approval.kind === 'write' && (
         <>
@@ -65,12 +66,18 @@ export function ApprovalDialog() {
           <pre className="code-block">{body}</pre>
         </>
       )}
+      {approval.kind === 'sandbox' && (
+        <>
+          <p>The run asks for more time, memory or CPUs than the defaults. It stays in the sandbox, with no network and no access to your files.</p>
+          <pre className="code-block">{body}</pre>
+        </>
+      )}
       {approval.kind === 'confirm' && <pre className="code-block">{approval.preview}</pre>}
       <ErrorNote>{error}</ErrorNote>
       <div className="modal-actions">
         <button type="button" className="btn" disabled={busy} onClick={() => decide(false)}>Deny</button>
         <button type="button" className="btn btn-primary" disabled={busy} onClick={() => decide(true)}>
-          {approval.kind === 'write' ? 'Write the file' : approval.kind === 'python' ? 'Run the code' : 'Approve'}
+          {approval.kind === 'write' ? 'Write the file' : approval.kind === 'python' ? 'Run the code' : approval.kind === 'sandbox' ? 'Allow these resources' : 'Approve'}
         </button>
       </div>
     </Modal>

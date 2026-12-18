@@ -168,6 +168,12 @@ def load_policies(path=None):
 PREVIEW_CODE_LINES = 12
 
 
+class ResourceRequest(str):
+    """The preview of a request for more sandbox resources. A terminal shows the text; the interface reads ``kind``
+    to show a sandbox request, not the warning of unsandboxed Python (--allow-python)."""
+    kind = 'sandbox'
+
+
 def step_limit(policy, key, reached=None):
     """The largest value one escalation request may ask for: the ceiling. The user approves each request and
     sees its purpose and code, so no smaller step is imposed (it only cost extra runs to reach a needed limit)."""
@@ -226,7 +232,7 @@ def resolve(policy, requested, approve=None, *, purpose='', code='', reached=Non
     if raised:
         if not isinstance(purpose, str) or not purpose.strip():
             raise PolicyError('Larger limits need a purpose: say in one sentence why this run needs them.')
-        preview = _preview(policy, raised, purpose, code if isinstance(code, str) else '')
+        preview = ResourceRequest(_preview(policy, raised, purpose, code if isinstance(code, str) else ''))
         if approve is None or not approve(preview):
             raise PolicyError('The user did not approve the larger limits. Run within the defaults: '
                               + ', '.join(f'{k}={getattr(policy.defaults, k):g}' for k in raised))

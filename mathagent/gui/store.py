@@ -92,8 +92,9 @@ def experiment_item(experiment_id, status, artifacts, purpose=''):
                       'height': artifact.get('height'), 'bytes': artifact.get('bytes')})
     if not shown:
         return None
+    from ..numerics.executor import MAX_ARTIFACTS  # the run's own file cap: the card shows every file it returned
     return {'role': 'experiment', 'content': '', 'experiment': experiment_id, 'run_status': str(status or ''),
-            'purpose': str(purpose or '')[:300], 'artifacts': shown[:16], 'time': _now()}
+            'purpose': str(purpose or '')[:300], 'artifacts': shown[:MAX_ARTIFACTS], 'time': _now()}
 
 
 def _tool_experiment(message):

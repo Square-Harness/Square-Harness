@@ -297,6 +297,8 @@ def details(record):
     stdout = record.get('stdout') if isinstance(record.get('stdout'), str) else ''
     seconds = record.get('elapsed_seconds')
     message = record.get('message') if isinstance(record.get('message'), str) else ''
+    if not message and error and error.get('type') == 'ProcessExit':  # the runner's own report: the code raised nothing
+        message = 'It ended before reporting a result.'
     return {'run_status': status if isinstance(status, str) else None,
             'error': {k: str(error.get(k) or '')[:cap] for k, cap in (('type', 200), ('message', 1000), ('traceback', 3000))}
             if error else None,

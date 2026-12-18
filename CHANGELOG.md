@@ -19,6 +19,12 @@
 - A malformed `--python-limits` file stops the start with a clear "Python
   sandbox limits" error instead of a traceback, and a lowered `lab.ceiling`
   also lowers the Python Lab defaults you did not set.
+- The interface asks for more sandbox resources in its own dialog, which says
+  the run stays in the sandbox, instead of the warning for unsandboxed Python.
+- A run's card lists every file the run returned (up to 20, not 16), a chart
+  title with mathematical letters is checked as the interface counts it, a
+  figure is never displayed taller than the window, and the Outputs failure
+  line no longer ends in ".." nor calls a run that stopped early an error.
 - A sandbox run that returns a file named `record.json` is now saved with its
   output instead of being lost. The harness keeps its own record and code in
   the run's `.run/` subfolder; earlier runs stay readable. A run that cannot be
