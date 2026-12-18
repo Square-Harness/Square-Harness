@@ -13,7 +13,7 @@ import threading
 import time
 import uuid
 
-from . import bibcheck, briefs, documents, images, memory, notes, revisions, tikz
+from . import briefs, documents, images, memory, notes, revisions, tikz
 from .agent import AgentError
 from .assistant_budget import AssistantBudget
 from .backends import TokenBudgetError
@@ -1007,7 +1007,6 @@ def run_worker(host, parent, budget, action, child, save):
                 evidence = action.get('evidence') or 'auto'
                 result = runner.start(action['request'], effort=action['effort'], reference_context=child['context'],
                     job_id=native, max_requests=level['requests'], max_chars=level['chars'], source_files=local_files,
-                    material=bibcheck.attached_material(agent.workspace, local_files) if evidence in ('auto', 'bibliography') else '',
                     lookup=evidence,
                     max_tokens=allocation,
                     max_input_tokens=input_limit,

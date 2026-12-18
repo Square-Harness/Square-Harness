@@ -20,7 +20,7 @@ from .literature import LiteratureTools, UNLIMITED_SOURCE
 from .tools import schema
 
 
-RETRIEVAL = frozenset(('search_papers', 'search_web', 'find_quotes', 'lookup_identifier',
+RETRIEVAL = frozenset(('lookup_identifiers', 'search_papers', 'search_web', 'find_quotes', 'lookup_identifier',
                        'open_paper', 'open_url', 'read_paper', 'search_paper', 'read_page',
                        'search_page', 'read_references', 'read_work', 'trace_citations'))
 ELIGIBLE = RETRIEVAL | {'execute_python', 'check_reference'}
@@ -197,9 +197,10 @@ class ExploreTasks:
                 library.cancelled = self.original_cancelled
 
     @staticmethod
-    def schemas(original):
+    def schemas(original, *, compact=False):
         offered = copy.deepcopy(original)
         available = False
+        shared = ''
         for spec in offered:
             fn = spec['function']
             if fn['name'] in ELIGIBLE:
@@ -211,6 +212,10 @@ class ExploreTasks:
                     'type': 'boolean', 'description': 'For a background check, default true: join before writing the '
                     'final answer. Set false only for optional exploration that can be dropped without compromising '
                     'the requested scope or your verdict. An explicitly requested verification is required.'}
+                if compact and fn['name'] != 'check_reference':
+                    # Keep every tool and option. Describe common flags once when space is scarce.
+                    props = fn['parameters']['properties']
+                    shared = ''.join(f" {k}: {props[k].pop('description')}" for k in ('background', 'required_for_report'))
                 if fn['name'] == 'check_reference':
                     fn['parameters']['required'].append('required_for_report')
                     fn['parameters']['properties']['required_for_report']['description'] = (
@@ -220,7 +225,7 @@ class ExploreTasks:
                         'background and supply evidence only if finished before delivery.')
         if available:
             offered.append(schema('await_background_check', 'Wait for one submitted check when further work depends '
-                                  'on it. Completed checks arrive automatically; do not poll.',
+                                  'on it. Completed checks arrive automatically; do not poll.' + shared,
                                   {'check_id': {'type': 'string'}}, ['check_id']))
         return offered
 

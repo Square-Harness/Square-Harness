@@ -1860,11 +1860,19 @@ The log records what the reader consulted. It cannot certify the reader's
 interpretation. A result with no confirmed passage or bibliographic record
 carries an evidence warning.
 
-To audit a bibliography, ask for an entry-by-entry check and paste the list
-or attach a `.bib` file. You can mix BibTeX and numbered entries. The
-audit compares each entry with registry records and reports differences or
-missing evidence. A valid identifier alone may leave the title or authors
-unconfirmed. The audit does not check the theorems inside those papers.
+To audit a bibliography, ask for a check of each entry. Paste the list in
+the current message, attach files, or do both. You can mix BibTeX with
+numbered or wrapped references. For a long list, attach a file so the
+reader can work through it in parts. For a question about one result,
+specify the claim or location to check.
+
+The audit shows the supplied entry, the reader's finding and the registry
+records it used. It distinguishes a conflicting identifier from a difference
+in publication details. Unresolved entries or missing decisions leave the
+audit partial. The report identifies unchecked locations and lists material
+the reader classified as outside the bibliography. Check those choices when the formatting is
+ambiguous. A matching identifier alone cannot confirm authorship or the
+content of a theorem.
 
 Resuming a paused check keeps its source snapshots and saved observations.
 Checks started under the earlier workflow retain their original verification

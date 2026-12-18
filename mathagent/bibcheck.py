@@ -256,7 +256,21 @@ def check_entry(literature, entry):
     if entry['identifiers']:
         result['verdict'] = 'inconclusive'
         return result  # Never send the surrounding text of an identifier to a second registry.
-    query = entry['title'] or entry['raw']
+    # A wrapped reference can include private commentary or instructions.
+    # Legacy list jobs may retain a delimited title between the byline and year.
+    # Never send the raw text or text quoted in a trailing annotation.
+    query = entry['title']
+    if query and not entry['key']:
+        paired = (('"', '"'), ('“', '”'), ('‘', '’'), ("'", "'"), ('*', '*'), ('_', '_'))
+        lead, _, year = entry['raw'].rstrip('.').rpartition(',')
+        quoted = (left + query + right for left, right in paired)
+        if (not entry['authors'] or not entry['year'] or year.strip() != entry['year']
+                or not any(lead.endswith(t) and lead[:-len(t)].rstrip().endswith(',') for t in quoted)):
+            query = ''
+    if not query:
+        result['verdict'] = 'inconclusive'
+        result['notes'].append('A public title or identifier is needed to search the registries.')
+        return result
     for provider, search in (('crossref', query), ('zbmath', 'ti:' + query)):
         value = json.loads(literature.execute('search_papers', {'query': search, 'provider': provider, 'limit': CATALOG_PAGE}))
         result['asked'].append(provider)

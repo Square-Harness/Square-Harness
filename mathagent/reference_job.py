@@ -392,19 +392,20 @@ def result_for_agent(runner):
     return encode()
 
 
-def investigate(runner):
+def reader(runner, workspace_type=ManuscriptWorkspace):
     state, base = runner.state, runner.agent
     check = state['check']
     runner._cancel()
 
     private = [s['content'] for s in state['sources']]
+    if 'audit' in state:
+        private.extend((state['goal'], state.get('bibliography_material', '')))
     for key in ('reference_context', 'reading_request', 'explore_request'):
         private.extend(_private_text(state.get(key)))
     words = ' ' + ' '.join(' '.join(_public_words(text)) for text in private) + ' '
-    workspace = ManuscriptWorkspace(base.workspace, state['sources'], runner.literature, None,
-                                    lambda *_: None, words, {})
+    workspace = workspace_type(base.workspace, state['sources'], runner.literature, None,
+                               lambda *_: None, words, {})
     workspace.capture_evidence = _observe(runner)
-    workspace.check_answer = _quote_check(runner, workspace)
     if runner.literature and runner.literature.online and runner.literature.assigned_sources is None:
         workspace.tool_feedback = _search_feedback()
     workspace.compact_literature = True
@@ -415,6 +416,30 @@ def investigate(runner):
     agent.document_output_cap = getattr(base, 'document_output_cap', None)
     agent.turn_image_refs = state.get('images', [])
     agent.notebook_source = (state.get('reference_context') or {}).get('notebook_source', '')
+    return agent, workspace
+
+
+def run_reader(runner, agent, query):
+    def display(kind, text):
+        if kind in ('tool', 'notice'):
+            runner.emit(kind, text)
+
+    answer = agent.run(query, display, fresh=True, recover_empty_tool_answer=True, replay_private=True)
+    if 'audit' not in runner.state:
+        runner.state['draft'] = answer
+    if agent.last_stop_reason or not answer.strip():
+        runner._check_time()
+        if agent.client.remaining_tokens < MIN_CALL_OUTPUT:
+            raise ResearchBudget('The check needs additional output tokens.', resource='tokens')
+        raise AgentError(agent.last_stop_reason or 'The reader did not finish its answer.')
+    return answer
+
+
+def investigate(runner):
+    state = runner.state
+    check = state['check']
+    agent, workspace = reader(runner)
+    workspace.check_answer = _quote_check(runner, workspace)
     query = _assignment(runner)
     if state['evidence']:
         # Resume from observations, never interrupted calls, stale background tickets or reasoning.
@@ -426,18 +451,7 @@ def investigate(runner):
         elif prior:
             runner.emit('notice', 'Earlier results exceed the available context. Reopening sources as needed.')
 
-    def display(kind, text):
-        if kind in ('tool', 'notice'):
-            runner.emit(kind, text)
-
-    answer = agent.run(query, display, fresh=True, recover_empty_tool_answer=True, replay_private=True)
-    state['draft'] = answer
-    if agent.last_stop_reason or not answer.strip():
-        runner._check_time()
-        if client.remaining_tokens < MIN_CALL_OUTPUT:
-            raise ResearchBudget('The check needs additional output tokens.', resource='tokens')
-        raise AgentError(agent.last_stop_reason or 'The reader did not finish its answer.')
-    state['answer'] = answer
+    state['answer'] = run_reader(runner, agent, query)
     _sources(runner, workspace)
     rows = state['reference_rows']
     limitations = [state['qualification']] if state.get('qualification') else []

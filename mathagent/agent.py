@@ -103,12 +103,15 @@ def _fit_read_history(messages, projected, seen, *, literature=False):
     """Release already delivered reads first. Raw results remain in history and the original request stays exact."""
     reads = _PAGED_READS
     if literature:
-        reads = reads | {'review_sources', 'inspect_passage', 'read_work', 'search_paper', 'read_paper', 'trace_citations', 'search_papers', 'search_web'}
+        reads = reads | {'read_audit', 'record_audit', 'lookup_identifiers', 'lookup_identifier',
+                         'review_sources', 'inspect_passage', 'read_work', 'search_paper', 'read_paper', 'trace_citations', 'search_papers', 'search_web'}
     for i, content in seen.items():
         item = messages[i]
         if item.get('content') == content and item.get('tool_name') in reads:
             marker = '[Earlier reading omitted for context. Reopen the source using the preceding tool arguments.]'
             if len(projected.get(i, item.get('content', ''))) > len(marker):
+                if item.get('tool_name') in ('record_audit', 'lookup_identifiers'):
+                    marker = '[Earlier audit data saved. Use read_audit to review the records and decisions.]'
                 if item.get('tool_name') == 'execute_python':
                     # A sandbox run has side effects. Preserve the experiment ID for reading without a rerun.
                     try:
@@ -226,7 +229,7 @@ class Agent:
         schemas = self.workspace.schemas() if tools else []
         if tools and self.mode == 'explore':
             from .explore_tasks import ExploreTasks
-            schemas = ExploreTasks.schemas(schemas)
+            schemas = ExploreTasks.schemas(schemas, compact=getattr(self.workspace, 'compact_background', False))
         payload = self._payload([system, *context, *turn], schemas, self.think, desired, 0)
         try:
             _, fit = allocate_call(self.client, payload, desired, minimum=minimum)
@@ -327,7 +330,7 @@ class Agent:
 
         schemas = self.workspace.schemas()
         if tasks is not None:
-            schemas = tasks.schemas(schemas)
+            schemas = tasks.schemas(schemas, compact=getattr(self.workspace, 'compact_background', False))
         seen_tools, stalled_rounds = set(), 0
         # A background receipt can be replaced in place by evidence. Acknowledgement
         # and a compacted projection belong to the exact content, never just the index.
@@ -359,7 +362,7 @@ class Agent:
                     messages.append({'role': 'user', 'content': draft})
                     schemas = self.workspace.schemas()
                     if tasks is not None:
-                        schemas = tasks.schemas(schemas)
+                        schemas = tasks.schemas(schemas, compact=getattr(self.workspace, 'compact_background', False))
                     tools = schemas
                     # The new assignment is progress. Keep tool history and all hard limits.
                     stalled_rounds = 0
@@ -628,7 +631,7 @@ class Agent:
             elif (check_answer := getattr(self.workspace, 'check_answer', None)) is not None:
                 assistant['content'], feedback = check_answer(assistant['content'])
                 if feedback:
-                    emit('notice', 'Checking the draft against the cited passages.')
+                    emit('notice', 'Checking the draft against the saved evidence.')
                     messages.append({'role': 'user', 'content': feedback})
                     continue
             # Recovery notes belong only to that one request; scratch thinking is never kept in history.

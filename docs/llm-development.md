@@ -192,8 +192,10 @@ details, passages or links can change the conclusion.
 Crossref records retain volume, issue and page when supplied. A reader can
 scope `search_text` to a single allowed path, including on continuation.
 
-If a delegated bibliography request has no parseable entries,
-recheck the scope with the model. A confirmed list still needs parseable input.
+When a delegated list has no structural markers, ask the model to
+distinguish an audit from a focused question. A confirmed list can include
+unstructured text. Never substitute a delegated summary for the original
+message or flatten the selected files into one source.
 Keep full, hash-checked browser excerpts from ordinary HTML separate from
 paper passages. They can support the answer without becoming primary sources
 for Proof. Literature Review continues to require the article body.
@@ -1011,9 +1013,31 @@ interface and verify the version in the wheel, CLI, status API and start page.
   Model prose is never proof evidence. Keep explicit source exclusions through
   resume and on cache hits. An arXiv PDF request keeps its format. A missing
   HTML article body can fall back to the same edition's PDF.
-  For an automatic lookup, only a parseable list needs a scope decision.
-  An explicit bibliography audit goes directly to `bibcheck`.
-  Unmarked Check jobs resume with their saved plan and original verifier.
+  An automatic request with labelled or multiple blocks gets a scope
+  decision. The classifier selects the task without performing it.
+  For new bibliography audits (`check.audit_version = 1`), `bib_inventory`
+  indexes ranges in the current request and each selected source. Keep
+  duplicate occurrences separate. The same read-only Check reader uses
+  `read_audit`, `lookup_identifiers` and `record_audit`. It can group wrapped
+  lines, judge identity and editions, and explain discrepancies or exclusions.
+  Save the records, decisions and pending ranges across pause and resume.
+  Give rejected decisions back to that reader. Preserve structured entry
+  boundaries. A reader can confirm that a label on a wrapped line belongs to
+  the preceding citation. Check typed fields before resolving registry aliases.
+  Missing decisions or unresolved references make the result partial. Keep
+  unreviewed locations and non-citation decisions in the report. Only
+  unambiguous single-record agreements can supply Write-Up metadata. Keep
+  the original deposit date distinct from the date of a numbered revision.
+
+  Batch exact supplied identifiers within each provider's request format.
+  Respect the job's permissions, exclusions, account limits and registry
+  pacing on prefetch, ordinary search and cache reads. Do not send a raw
+  entry as a fallback query. Protect comments and notes even if an entry
+  is damaged. Keep cancellation in scope across batch lookups. Keep retrieval
+  failures distinct from absence of a record. When context is tight, share
+  repeated tool help, page inputs and continue from saved progress without
+  changing source boundaries.
+  Older jobs retain their saved plan, including `bibcheck` list reconciliation.
   The following selection and recall rules describe that legacy workflow.
   The selector receives registry identities and decides byline variants, type
   and scope. Preserve different identifiers and editions. Retain the identity

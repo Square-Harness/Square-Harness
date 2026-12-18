@@ -23,9 +23,13 @@ class _Index(SourceIndex):
         row = super()._source(record, identities)
         if record.get('authors') and row['authors'] == record['authors'] and record.get('title'):
             row['title'] = record['title']  # Prefer a bylined record over a search snippet.
-        if isinstance(record.get('published'), str) and record['published'][:4].isdecimal():
-            row.setdefault('year', int(record['published'][:4]))
-        for field in ('abstract', 'review', 'type'):
+        # Match a numbered preprint with its revision date. A supplied publication year takes priority.
+        revision = re.search(r'v([1-9]\d*)$', row.get('arxiv_id') or '')
+        revised = record.get('updated') if revision and revision[1] != '1' else None
+        date = revised or record.get('published')
+        if isinstance(date, str) and date[:4].isdecimal():
+            row.setdefault('year', int(date[:4]))
+        for field in ('abstract', 'review', 'type', 'publisher', 'volume', 'issue', 'page', 'published', 'updated'):
             if isinstance(record.get(field), str) and record[field]:
                 row.setdefault(field, record[field])
         return row
@@ -95,15 +99,23 @@ class LiteratureSources:
                 byline.setdefault(_arxiv_identity(row['arxiv_id']), []).append(row)
         for n, row in enumerate(rows, 1):
             record = {k: row.get(k) for k in ('year', 'venue', 'doi', 'url', 'abstract', 'review', 'type')}
+            record.update({k: row[k] for k in ('publisher', 'volume', 'issue', 'page', 'published', 'updated') if row.get(k)})
             record.update(n=n, title=row['title'] or row.get('url') or row['identifiers'][0],
                           authors=(row.get('authors') or []) if row['title'] else [], arxiv=row.get('arxiv_id'))
-            for identifier in row['identifiers']:
+            for raw in row['identifiers']:
+                identifier = _key(raw)
                 if identifier.startswith(('s2:', 'zbl:')):
                     field, _, value = identifier.partition(':')
                     record[field] = value
             versions = byline.get(record['arxiv'], ())
             if not record['authors'] and len(versions) == 1 and versions[0]['title']:
-                record.update({k: versions[0][k] for k in ('authors', 'year', 'title') if versions[0].get(k)})
+                bylined = versions[0]
+                record.update(authors=bylined['authors'], title=bylined['title'])
+                # This row refers to the work without a revision. Borrow the first
+                # deposit date, never the year of the numbered copy used for its byline.
+                published = bylined.get('published', '')[:4]
+                if not record.get('year') and published.isdecimal():
+                    record['year'] = int(published)
             pool.append(record)
         return pool, list(dict.fromkeys(self._matches(answer, pool)))
 
