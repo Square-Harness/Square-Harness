@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Typo checks and reviews planned for a new Write-up now read its delivered
+  LaTeX source, including when you approve a slide plan in a later turn.
 - Ask for changes to a Write-up in its conversation without uploading it
   again. Revise opens a working copy with the saved assets and uses that
   copy for subsequent edits.

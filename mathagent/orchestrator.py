@@ -1149,7 +1149,7 @@ class Orchestrator:
                for child in self.state['children']):
             return None
         args = pending['call']['function']['arguments']
-        return self._blocked(args.get('mode'), self._delegate_target(args))
+        return self._blocked(args.get('mode'), self._delegate_target(args, pending.get('manuscript')))
 
     def _identified(self, filename):
         """A workspace file the planners found for this request in this turn: assigned by the routing step, or
@@ -1233,9 +1233,11 @@ class Orchestrator:
         # objective, inputs, destination and permissions are not.
         return {k: v for k, v in action.items() if k != 'reason'}
 
-    def _delegate_target(self, args):
+    def _delegate_target(self, args, manuscript=None):
         files = self._worker_files(args)
         identity = self._action_identity({**args, 'files': files})
+        if manuscript:
+            identity['manuscript'] = manuscript
         return hashlib.sha256(json.dumps([self._source_key(files), identity],
                                          ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
@@ -2062,7 +2064,7 @@ class Orchestrator:
             return {'role': 'assistant', 'content': '', 'tool_calls': [retry]}, ''
         return assistant, ''
 
-    def _prepare_calls(self, assistant):
+    def _prepare_calls(self, assistant, *, manuscripts=None):
         calls = assistant['tool_calls']
         previous_ids = {call.get('id') for message in self.state['messages']
                         for call in message.get('tool_calls', [])}
@@ -2096,6 +2098,9 @@ class Orchestrator:
             elif batch_id is None:
                 batch_id = f"{self.state['id']}-b{self.state['main_calls']}-{len(previous_ids)}"
             pending.append({'call': copy.deepcopy(call), 'status': 'pending', 'child_id': None, 'batch_id': batch_id})
+            if manuscripts and call_id in manuscripts:
+                # Only the controller can bind a delivered document. Keep it out of tool arguments.
+                pending[-1]['manuscript'] = manuscripts[call_id]
             if (function['name'] == 'delegate' and arguments.get('mode') == 'prove'
                     and arguments.get('proof_role') in ('reply', 'input')):
                 pending[-1]['proof_role'] = pending[-1]['call']['function']['arguments'].pop('proof_role')
@@ -2640,6 +2645,7 @@ class Orchestrator:
         key = self._action_identity({**args, 'files': files})
         # `fresh`: a planned record must start, never be answered by an earlier identical child (3.4).
         duplicate = None if fresh else next((item for item in self.state['children'] if item['status'] == 'complete'
+                          and item.get('manuscript') == pending.get('manuscript')
                           and not _needs_input(item.get('result'))  # a write-up waiting for material is asked again
                           and not (args['mode'] == self.state.get('required_mode')
                                    and self._may_retry_selected(item.get('result') or {}))
@@ -2669,6 +2675,11 @@ class Orchestrator:
                         'messages_scope': 'current_turn',
                         'images': copy.deepcopy(self.state.get('images', []))},
         }
+        if 'manuscript' in pending:
+            binding = pending['manuscript']
+            if not binding.get('job_id') or not binding.get('sha256'):
+                raise ValueError('The selected write-up did not deliver a verifiable manuscript.')
+            child['manuscript'] = copy.deepcopy(binding)
         if pending.get('proof_role'):
             child['proof_role'] = pending['proof_role']
         if talk_step(args) == TALK_WRITE:
@@ -2792,7 +2803,8 @@ class Orchestrator:
                     child['result'] = copy.deepcopy(value)
                     child['job_id'] = value.get('job_id') or child['job_id'] or child['id']
                     child['status'] = 'complete'
-                    self._record_blocker(child['action']['mode'], value, self._delegate_target(child['action']))
+                    self._record_blocker(child['action']['mode'], value,
+                                         self._delegate_target(child['action'], child.get('manuscript')))
                     self._save()
             return {'job_id': child['job_id'], 'child_id': child['id'], 'mode': child['action']['mode'],
                     'result': copy.deepcopy(child['result']),
@@ -3352,6 +3364,16 @@ class Orchestrator:
             c['action']['mode'] == 'document' and (c.get('status') in ('running', 'pending')
                                                     or (c.get('result') or {}).get('needs'))
             for c in self.state['children'])
+        written = (result.get('mode') in ('writeup', 'summarize') and isinstance(value, dict)
+                   and value.get('answer') and not handed_back)
+        if finish and written:
+            # An earlier hand-back's "needs more material" is no longer true once a document is written.
+            self.state['warnings'] = [w for w in self.state['warnings'] if w != WRITEUP_NEEDS]
+            if (not getattr(self, 'background_runs', False)
+                    and any('manuscript' in t for t in (self.state.get('proof_routing') or {}).get('later', ()))):
+                # The synchronous controller still owes the checks planned after this write-up.
+                self.state['finish_after_graph'] = True
+                finish = False
         if required is not None and not handed_back and finish and not self._may_retry_selected(required):
             # An explicit document request has one durable reading/checking plan.
             # Synthesize its saved result, including pending coverage, instead
@@ -3377,12 +3399,10 @@ class Orchestrator:
             self._warning(WRITEUP_NEEDS)
         if not finish:
             return
-        if result.get('mode') in ('writeup', 'summarize') and isinstance(value, dict) and value.get('answer') and not handed_back:
+        if written:
             # A delivered document ends the turn: the user writes up results they checked, so no
             # critique of it and no second version; its ready message is the reply.
             self.state['force_final'] = True
-            # An earlier hand-back's "needs more material" is no longer true once a document is written.
-            self.state['warnings'] = [w for w in self.state['warnings'] if w != WRITEUP_NEEDS]
         if (result.get('mode') in ('document', 'tikz') and isinstance(value, dict) and value.get('document')
                 and not (self.state.get('proof_routing') or {}).get('later')):
             # A saved document holds the detailed answer: the reply is a short recap of it, written now,
@@ -3885,7 +3905,7 @@ class Orchestrator:
                     {'id': call_id, 'type': 'function',
                      'function': {'name': 'read_result', 'arguments': {'job_id': child['id']}}}]})
             if update.get('kind') == 'run_end':
-                self._record_blocker(mode, child['result'], self._delegate_target(child['action']))
+                self._record_blocker(mode, child['result'], self._delegate_target(child['action'], child.get('manuscript')))
             pending = {'call': {'id': call_id, 'type': 'function',
                                 'function': {'name': 'delegate', 'arguments': copy.deepcopy(child.get('action') or {})}},
                        'status': 'complete', 'child_id': child['id'], 'batch_id': child.get('batch_id')}
@@ -3896,7 +3916,7 @@ class Orchestrator:
         # Keep identical bindings on a wake and on a fresh start from a card.
         return {'run': update['run'], 'skill': action['mode'], 'action': copy.deepcopy(action),
                 'exact': bool(update.get('exact') or update.get('proof') or update.get('plan_id')), 'held': None,
-                **{k: copy.deepcopy(update[k]) for k in ('plan_id', 'inputs', 'requires', 'proof', 'proof_override',
+                **{k: copy.deepcopy(update[k]) for k in ('plan_id', 'inputs', 'requires', 'manuscript', 'proof', 'proof_override',
                                                          'reason', 'web_restriction') if k in update}}
 
     def _scheduled_receipt(self, rid, receipt):
@@ -4085,7 +4105,7 @@ class Orchestrator:
             'child_id': existing['id'] if existing is not None else None,
             'call': {'id': call_id, 'type': 'function', 'function': {'name': 'start_run', 'arguments': {'run': rid}}}}
         try:
-            target = self._delegate_target(args)
+            target = self._delegate_target(args, entry.get('manuscript'))
         except (ValueError, TypeError, OSError):
             target = None
         blocker = None if reattach else self._blocked(args.get('mode'), target)
@@ -4095,6 +4115,8 @@ class Orchestrator:
             return result
         if entry.get('plan_id'):
             holder['plan_id'] = entry['plan_id']
+            if 'manuscript' in entry:
+                holder['manuscript'] = entry['manuscript']
         child = self._child(holder, args, fresh=True)
         with self._state_lock:
             child['start'] = rid

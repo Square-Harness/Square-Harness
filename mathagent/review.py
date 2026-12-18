@@ -320,6 +320,7 @@ class ReviewBase(ResearchRunner):
         self._mutex = threading.Condition()  # reentrant, also wakes calls awaiting a reservation
         self._in_flight = 0
         self._lines_cache = {}
+        self._writeup_source = None
         self._phase_limit = None
 
     def resume(self, job_id, *, additional_seconds=0, additional_tokens=0):
@@ -364,7 +365,8 @@ class ReviewBase(ResearchRunner):
 
     # -- start -----------------------------------------------------------------------
 
-    def start(self, goal, *, kind='referee', source_files=(), target='', coverage=None, reference_context=None, **budgets):
+    def start(self, goal, *, kind='referee', source_files=(), target='', coverage=None, reference_context=None,
+              writeup_source=None, **budgets):
         if kind != 'referee':
             raise ValueError('The review workflows are referee jobs')
         source_files = images.capture(self.agent, source_files)
@@ -374,20 +376,33 @@ class ReviewBase(ResearchRunner):
         self._target = str(target or '').strip()
         self._reference = _reference_snapshot(reference_context)[0] if reference_context is not None else None
         roles = (self._reference or {}).get('file_roles', {})
-        self._support_only = bool(source_files) and all(roles.get(name) == 'supporting' for name in source_files)
+        self._writeup_source = writeup_source
+        self._support_only = bool(source_files) and not writeup_source and all(
+            roles.get(name) == 'supporting' for name in source_files)
         self._conversation_sources = False
-        has_paste = bool(manuscript.checkable(manuscript.build(goal, 'pasted-text.md')))
-        if not source_files and not has_paste and self.VARIANT not in MANUSCRIPT_VARIANTS:
+        if not writeup_source and not source_files and self.VARIANT not in MANUSCRIPT_VARIANTS:
             # "Check Lemma 2 in notes.md": a named workspace file is the source, not the pasted text.
-            source_files = self._inferred_sources(goal)
-        self._pasted = not source_files and self.VARIANT not in MANUSCRIPT_VARIANTS
+            if not manuscript.checkable(manuscript.build(goal, 'pasted-text.md')):
+                source_files = self._inferred_sources(goal)
+        self._pasted = not writeup_source and not source_files and self.VARIANT not in MANUSCRIPT_VARIANTS
         return super().start(goal, kind='referee', source_files=source_files,
                              reference_context=reference_context, **budgets)
 
     def _skill_folder(self, kind):
         return SKILLS[self.VARIANT]
 
+    def _inferred_sources(self, goal):
+        return [] if self._writeup_source else super()._inferred_sources(goal)
+
     def _pin(self, names, prefix):
+        if self._writeup_source:
+            supporting = super()._pin(names, 'S')
+            source = self._writeup_source
+            # The reader indexes snapshots by name, including any supporting workspace files.
+            paths = {Path(s['path']) for s in supporting}
+            while Path(source['path']) in paths:
+                source = dict(source, path='Write-up/' + source['path'])
+            return [source, *supporting]
         if getattr(self, '_pasted', False):
             return []
         # Conversation and linked manuscripts already use M1, M2, ... for their own sources.
@@ -826,8 +841,8 @@ class ReviewBase(ResearchRunner):
             names = re.findall(r'\\(?:bibliography|addbibresource)\s*(?:\[[^\]]*\])?\s*\{([^}]+)\}',
                                active + '\n' + '\n'.join(manuscript._active_tex(preamble.splitlines())))
             for name in (n.strip() for group in names for n in group.split(',')):
-                if source.get('source_archive'):
-                    continue  # Bibliography members are already pinned; never resolve an archive path on disk.
+                if source.get('source_archive') or source.get('writeup_job'):
+                    continue  # Saved snapshots have no neighbouring files in the workspace.
                 name = str(Path(source['path']).parent / (name if Path(name).suffix else name + '.bib'))
                 try:
                     path = self.agent.workspace.path(name)
@@ -954,7 +969,8 @@ class ReviewBase(ResearchRunner):
     def _packages(self, source, active=None):
         """The paper's own packages (\\usepackage{preamble} next to it, or a pinned .sty or .cls) and its .aux file:
         their theorem declarations and the numbers LaTeX printed, so that "Lemma A.4" means what the paper says."""
-        if not source['path'].lower().endswith(('.tex', '.ltx', '.latex')) or source.get('source_archive'):
+        if (not source['path'].lower().endswith(('.tex', '.ltx', '.latex'))
+                or source.get('source_archive') or source.get('writeup_job')):
             return '', ''
         packages, aux = [], ''
         aux_path = Path(source['path']).with_suffix('.aux')
@@ -985,7 +1001,7 @@ class ReviewBase(ResearchRunner):
 
     def _figure_input(self, source, name):
         """An \\input file that holds no section, statement or proof (a picture, a table): nothing to review."""
-        if source.get('source_archive'):
+        if source.get('source_archive') or source.get('writeup_job'):
             return False
         path = str(Path(source['path']).parent / (name if Path(name).suffix else name + '.tex'))
         text = self._workspace_text(path)
@@ -1026,6 +1042,8 @@ class ReviewBase(ResearchRunner):
         return len(self._numbered(sid, 1, len(self._lines(sid)), mark=False).encode()) // 3
 
     def _source_role(self, source):
+        if self.state['sources'][0].get('writeup_job'):
+            return 'primary' if source.get('writeup_job') else 'supporting'
         if source['path'].lower().endswith('.aux'):
             return 'supporting'
         if source['id'] == 'P1' or source.get('role') or source.get('requested_url'):
@@ -1046,6 +1064,8 @@ class ReviewBase(ResearchRunner):
         # Keep auxiliary labels pinned for _packages, even if the request names
         # them explicitly. They can never be the manuscript under review.
         pinned = self.state['sources']
+        if pinned and pinned[0].get('writeup_job'):
+            return  # The plan explicitly selects this output. Other attachments can still support the review.
         sources = [s for s in pinned if not s['path'].lower().endswith('.aux')]
         if not sources:
             raise WorkerInputError('Select the manuscript to check.', code='needs_source')
@@ -2187,7 +2207,7 @@ class PaperReviewRunner(ReviewBase):
                     or any(part == '..' or part.startswith('.') for part in path.parts)
                     or hashlib.sha256(source['content'].encode()).hexdigest() != source.get('sha256')):
                 raise WorkerInputError('The previous review manuscript snapshot is invalid.', code='needs_source')
-            if kwargs.get('source_files'):
+            if kwargs.get('writeup_source') or kwargs.get('source_files'):
                 raise WorkerInputError('Choose either a new manuscript or the saved review manuscript.', code='ambiguous_source')
             self._check_review_version(source)
             self._review_reference = reference
@@ -2197,7 +2217,7 @@ class PaperReviewRunner(ReviewBase):
 
     def _check_review_version(self, source):
         """Refuse ambiguous reuse when a local manuscript has been replaced since the saved report."""
-        if source.get('requested_url') or source.get('role') or source.get('id') == 'P1':
+        if source.get('writeup_job') or source.get('requested_url') or source.get('role') or source.get('id') == 'P1':
             return
         name = source.get('source_archive') or source['path']
         workspace = self.agent.workspace

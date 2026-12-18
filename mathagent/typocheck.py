@@ -1575,8 +1575,9 @@ class TypoLanes:
         question = block == 'ask'
         source = self._source(sid) if self.state.get('sources') else {}
         mapped = bool(source.get('line_map') or source.get('pages'))
-        # A PDF or an in-memory archive member has no text file for Revise to change.
-        editable = not source.get('source_archive') and revisions.shows_diff(source.get('path', ''))
+        # A job-only snapshot has no workspace file for Revise, even if a file shares its name.
+        editable = (not source.get('source_archive') and not source.get('writeup_job')
+                    and revisions.shows_diff(source.get('path', '')))
         headers = (['Place', 'Formula', 'What may be wrong'] if formula else
                    ['Place', 'Written', 'If it is not on purpose'] if question else
                    ['Place', 'Text', 'Suggested', 'Why'])

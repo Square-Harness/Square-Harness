@@ -2131,6 +2131,13 @@ introduction, exercises, solutions, exam questions) is written in sections of
 its own, and any new mathematics in them is marked as generated: a document
 that contains some is a draft until it has been checked.
 
+When you ask for a typo check or a review of the document being written,
+the checker reads a copy of the LaTeX source delivered by Write-up. You can
+also ask it to check the original paper instead. A report on a download
+has no boxes to tick for edits, since the download has no file in your
+folder to change. If the document fails to compile, or a draft is waiting
+for your decision about a mathematical review, the check stays blocked.
+
 Write-up and its summary form can justify a requested specialization from the supplied
 hypotheses. Their mathematical fidelity check examines the derivation and
 keeps a draft warning when a step needs another hypothesis or remains unproved.

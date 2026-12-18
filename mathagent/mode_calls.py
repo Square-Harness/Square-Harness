@@ -392,7 +392,10 @@ class ModeOrchestrator(Orchestrator):
                         args.get(k) == task.get(k) for k in ('files', 'format', 'templates', *TASK_OPTIONS))))
         planned = any(matches(t) for t in roots)
         if deferred and not planned and not preflight:
-            if not any(matches(t) and self._ready_inputs(t) is not None for t in deferred) or self.state.get('later_runs'):
+            bound = any(p.get('manuscript') and p['call']['function']['arguments'] is args
+                        for p in self.state.get('pending_calls', ()))
+            if self.state.get('later_runs') or not any(
+                    matches(t) and (bound or not t.get('manuscript')) and self._ready_inputs(t) is not None for t in deferred):
                 raise ValueError('This task is controlled by its saved prerequisites. Do not start a second copy.')
             planned = True
         selected = (self.required_mode or (self.state or {}).get('required_mode') or
@@ -470,7 +473,7 @@ class ModeOrchestrator(Orchestrator):
         pending = next((p for p in delegates if p['status'] == 'pending'
                         and p['call']['function']['arguments'].get('mode') in REVIEW_MODES), None)
         if (pending is None or state.get('review_fanout') is not None or not (state.get('proof_routing') or {}).get('compare_literature')
-                or (state.get('review_reference') or {}).get('followup')
+                or ('manuscript' not in pending and (state.get('review_reference') or {}).get('followup'))
                 or any(p['call']['function']['arguments'].get('mode') == 'literature' for p in delegates)
                 or any(c['action']['mode'] == 'literature' for c in state['children'])):
             return  # no new review, a reply to an earlier report, or a literature review asked for in its own right
@@ -481,7 +484,7 @@ class ModeOrchestrator(Orchestrator):
         elif self.web_restriction() != 'none':
             reason = 'the request excludes online search, so no literature review was started beside the report'
         else:
-            goal, reason = self._literature_goal(pending['call']['function']['arguments'])
+            goal, reason = self._literature_goal(pending['call']['function']['arguments'], pending.get('manuscript'))
         if goal is None:
             state['review_fanout'] = {'status': 'none', 'reason': reason}
             self._save()
@@ -500,10 +503,13 @@ class ModeOrchestrator(Orchestrator):
         state['review_fanout'] = {'status': 'started', 'call': call['id'], 'request': goal}
         self._save()
 
-    def _literature_goal(self, args):
+    def _literature_goal(self, args, manuscript=None):
         """(goal, None), or (None, why no literature question could be written)."""
         try:
             reference = (self.state.get('review_reference') or {}).get('source') or {}
+            if manuscript:
+                from .workers import _writeup_manuscript
+                reference = _writeup_manuscript(self.agent.workspace.root, manuscript)
             if isinstance(reference.get('content'), str):
                 text = reference['content']
             else:
@@ -902,7 +908,7 @@ class ModeOrchestrator(Orchestrator):
                                 'messages_scope': 'current_turn', 'images': []}
             fan['child_id'] = child['id']
             self._save()
-        if args['mode'] == 'referee' and self.state.get('review_reference'):
+        if args['mode'] == 'referee' and 'manuscript' not in child and self.state.get('review_reference'):
             child['context']['review_reference'] = copy.deepcopy(self.state['review_reference'])
         if args['mode'] == 'prove' and self.state.get('proof_preparation', {}).get('status') == 'fallback':
             # Keep the exact original history in history, and all user/source
@@ -1388,6 +1394,9 @@ class ModeOrchestrator(Orchestrator):
             if later and later[0].get('id'):
                 if not getattr(self, 'background_runs', False):
                     self._advance_graph()
+                    if self.state.pop('finish_after_graph', False):
+                        self.state['force_final'] = True
+                        self._save()
             else:
                 self._start_ready_calculation()
         if handoff is None:
@@ -1460,6 +1469,8 @@ class ModeOrchestrator(Orchestrator):
                 spec.update(plan_id=task['id'], exact=True, plan_runs=roots, requires=task['requires'],
                             after=[roots[k] for k in task['after'] if k in roots],
                             after_tasks=[k for k in task['after'] if k not in roots])
+                if task.get('manuscript'):
+                    spec['manuscript'] = task['manuscript']
             else:
                 spec.update(after=list(by_call.values()), exact=bool(len(later) == 1 and task.get('authorization')
                                                                     and routed_python_task(state, task)))
@@ -1498,7 +1509,7 @@ class ModeOrchestrator(Orchestrator):
         route = state['proof_routing']
         while self._action_room() and not state.get('force_final'):
             sent = {c.get('id') for m in state['messages'] for c in m.get('tool_calls', [])}
-            batch = []
+            batch, manuscripts = [], {}
             for i, task in enumerate(route['later'], len(route['tasks'])):
                 uid = f"{state['id']}_routed_{i}"
                 if uid in sent or task.get('needs_consent'):
@@ -1506,6 +1517,9 @@ class ModeOrchestrator(Orchestrator):
                 inputs = self._ready_inputs(task)
                 if inputs is None:
                     continue
+                if task.get('manuscript'):
+                    source = inputs[task['after'].index(task['manuscript'])]['result']
+                    manuscripts[uid] = {'job_id': source.get('job_id'), 'sha256': source.get('document_sha256')}
                 # Child context already carries the preceding tool receipts. Supply accepted proofs in full.
                 if task['mode'] in ('document', 'revise', 'writeup'):
                     for c in inputs:
@@ -1515,7 +1529,7 @@ class ModeOrchestrator(Orchestrator):
                               'function': {'name': 'delegate', 'arguments': self._task_action(task, route)}})
             if not batch:
                 return
-            self._prepare_calls({'role': 'assistant', 'content': '', 'tool_calls': batch})
+            self._prepare_calls({'role': 'assistant', 'content': '', 'tool_calls': batch}, manuscripts=manuscripts)
             super()._complete_pending()
 
     def _start_ready_calculation(self):

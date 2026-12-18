@@ -52,7 +52,8 @@ EVENTS = ('create', 'admit', 'pause', 'stop', 'interrupted', 'finish', 'fail', '
 FIELDS = ('id', 'kind', 'skill', 'request', 'effort', 'files', 'model', 'origin', 'for', 'state', 'reason', 'error',
           'stop_requested', 'boot', 'job', 'value', 'result', 'created_at', 'started_at', 'running_since', 'ended_at',
           'updated_at', 'seconds', 'target', 'checkpoint', 'frozen', 'usage',
-          'after', 'action', 'brief', 'exact', 'offer', 'version', 'plan_id', 'requires', 'proof_override', 'wait_only')
+          'after', 'action', 'brief', 'exact', 'offer', 'version', 'plan_id', 'requires', 'proof_override', 'wait_only',
+          'manuscript_run')
 
 MESSAGES = {'final': 'This job has already ended.', 'not_paused': 'This job is not paused.',
             'not_running': 'This job is already paused.', 'already_pausing': 'This job is already pausing.',
@@ -648,7 +649,7 @@ class RunHandle:
 
 # The keys of a chain's child kept in the chain while its run is open (2.4); the rest lives in the record's checkpoint.
 STUB_KEYS = ('id', 'native_id', 'status', 'action', 'job_id', 'batch_id', 'turn_id', 'card_index', 'run', 'call_id',
-             'files_left_out', 'source_key', 'result', 'companion')
+             'files_left_out', 'source_key', 'result', 'companion', 'manuscript')
 # The chain state keys a run's worker reads from its parent (4.2).
 PARENT_KEYS = ('id', 'query', 'images', 'files', 'required_mode', 'required_effort', 'resumed_checkpoint', 'high_effort',
                'workspace_paths', 'proof_routing', 'writeup_targets', 'index_view', 'as_of', 'previous_markdown', 'compile_job',
@@ -1235,6 +1236,8 @@ class RunExecutor:
                 error = value.get('error') if isinstance(value, dict) else None
                 result = {'status': value.get('status'), 'outcome': str((card or {}).get('outcome') or '')[:1000],
                           'answer_id': (card or {}).get('answer_id')}
+                if value.get('document_sha256'):
+                    result['document_sha256'] = value['document_sha256']
                 if isinstance(error, dict) and error.get('retryable') is True:
                     event, kwargs = 'pause_by_itself', {'error': error}
                 elif value.get('status') in FAILED or error:

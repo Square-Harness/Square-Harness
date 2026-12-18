@@ -405,6 +405,21 @@ def _writeup_binding(host, state, action, child, files):
     return operation, None, binding
 
 
+def _writeup_manuscript(root, binding):
+    """Pin the exact delivery of the planned producer, even when it lives only on a download card."""
+    from .gui import store
+    job = binding.get('job_id') if isinstance(binding, dict) else None
+    try:
+        name, data = store.research_tex(root, job)
+    except (LookupError, ValueError, OSError) as exc:
+        raise WorkerInputError('The selected write-up is no longer available.', code='needs_source') from exc
+    digest = hashlib.sha256(data).hexdigest()
+    if digest != binding.get('sha256'):
+        raise WorkerInputError('The selected write-up has changed. Select the version to check.', code='changed_source')
+    return {'id': 'M1', 'path': 'Write-up/' + Path(name).name, 'content': data.decode('utf-8'),
+            'sha256': digest, 'writeup_job': job}
+
+
 def run_worker(host, parent, budget, action, child, save):
     """Run one native mode. Host supplies workspace, engine, cards, approvals and write-up inputs."""
     from .gui import effort
@@ -999,6 +1014,10 @@ def run_worker(host, parent, budget, action, child, save):
             else:
                 if child.get('job_id'):
                     saved = _read_state(_job_directory(root, child['job_id']), child['job_id'])
+                    if 'manuscript' in child:
+                        source = (saved.get('sources') or [{}])[0]
+                        if child['manuscript'] != {'job_id': source.get('writeup_job'), 'sha256': source.get('sha256')}:
+                            raise WorkerInputError('The saved review has a different manuscript.', code='changed_source')
                     review_type = runner_for_state(saved)
                 else:
                     review_type = review_runner(REVIEW_MODES[kind])
@@ -1066,7 +1085,9 @@ def run_worker(host, parent, budget, action, child, save):
                                                    if key != 'review_reference'}
                     if mode in ('quick_review', 'referee'):
                         kwargs.update(coverage=action.get('coverage'), target=action.get('locator') or '')
-                    if mode == 'referee' and context.get('review_reference'):
+                    if 'manuscript' in child:
+                        kwargs['writeup_source'] = _writeup_manuscript(root, child['manuscript'])
+                    elif mode == 'referee' and context.get('review_reference'):
                         source = context['review_reference']['source']
                         original = source.get('source_archive') or source.get('path')
                         if not files or files == [original]:
@@ -1110,6 +1131,8 @@ def run_worker(host, parent, budget, action, child, save):
             if mode in ('writeup', 'summarize') and runner.state:
                 # What a write-up lacks goes back to the main agent (status needs_input: nothing was written).
                 result['kind'] = runner.state.get('document_kind')
+                if runner.state.get('outputs') and runner.state.get('document'):
+                    result['document_sha256'] = hashlib.sha256(runner.state['document'].encode()).hexdigest()
                 # Whether the document built: a draft whose build failed is reported in the worker's own words
                 # (Orchestrator._document_answer), any other draft is the Assistant's to word.
                 result['compiled'] = bool((runner.state.get('compile') or {}).get('ok'))

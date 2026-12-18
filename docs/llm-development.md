@@ -4427,6 +4427,23 @@ stops that start. Without background runs, `ModeOrchestrator._advance_graph`
 skips pending proposals and submits ready batches using completed children
 and the same success test.
 
+When a typo check, quick review or referee report directly depends on
+Write-up or its summary form, `proof_routing._bind_manuscripts` asks the
+selected model which manuscript to check. This bounded call uses normal
+reasoning to distinguish the writer's inputs from its output. It can select
+a writing task among those predecessors, keep the existing source or ask
+for clarification. An invalid reply also asks the user before work starts.
+The plan saves the choice in `manuscript`. A selected writer becomes a
+required input. Its GUI run ID is saved as `manuscript_run`. Synchronous
+plans finish the dependent checks before returning the writer's reply.
+
+Both paths bind the writer's job ID and SHA-256 to the review outside the
+model's tool arguments. Keep the digest in the compact run result after the
+full result is consumed. The reviewer pins the matching TeX download as
+its primary source, with any other assigned files as supporting material.
+If the delivery is missing or changed, stop the check. Resume an existing
+review from its pinned source. A download has no editable workspace path.
+
 `router.evidence_ready` checks the worker's result, including the review
 verdict for Proof. A write-up that ends as a draft (status `partial`) counts
 when its document compiled (the result's `compiled`): a typo check or a

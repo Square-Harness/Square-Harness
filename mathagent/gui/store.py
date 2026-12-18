@@ -2882,6 +2882,11 @@ def _make_planned(chat, records, specs):
             raise ValueError('Invalid prerequisite in the routing plan.')
         record['after'] = list(dict.fromkeys(after))
         record['requires'] = list(dict.fromkeys(required))
+        if spec.get('manuscript'):
+            rid = lookup.get(spec['manuscript'])
+            if rid not in required or records[rid]['skill'] not in ('writeup', 'summarize'):
+                raise ValueError('A manuscript must be a required write-up of this plan.')
+            record['manuscript_run'] = rid
         grant = record['action'].get('execution_grant')
         if grant and 'after' in grant:
             if set(record['after']) != {lookup.get(key) for key in grant['after']}:

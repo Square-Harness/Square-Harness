@@ -1742,7 +1742,7 @@ class Hub:
             'event': spec.get('event', 'schedule'), 'action': spec['action'],
             'after': list(spec.get('after') or []), 'for': chain_id,
             'settings': settings, 'exact': bool(spec.get('exact')),
-            **{key: spec[key] for key in ('plan_id', 'plan_runs', 'after_tasks', 'requires') if key in spec},
+            **{key: spec[key] for key in ('plan_id', 'plan_runs', 'after_tasks', 'requires', 'manuscript') if key in spec},
             'origin': {'by': 'routing', 'chain': chain_id, 'task': spec.get('task')},
             'card': {'chain': chain_id}} for spec in specs], live=self.runs.live_check)
         self.bus.publish('chat_saved', chat=chat_id)
@@ -5177,7 +5177,14 @@ class Hub:
                 entry['proof_override'] = True
         if plan_id:
             entry['plan_id'] = plan_id
-            entry['inputs'] = [rid for rid in record.get('after') or () if rid not in (proof or {}).get('runs', ())]
+            manuscript = record.get('manuscript_run')
+            if manuscript:
+                writer = records.get(manuscript) or {}
+                result = writer.get('value') or writer.get('result') or {}
+                entry['manuscript'] = {'job_id': (writer.get('job') or {}).get('id'),
+                                       'sha256': result.get('document_sha256')}
+            entry['inputs'] = [rid for rid in record.get('after') or ()
+                               if rid != manuscript and rid not in (proof or {}).get('runs', ())]
             entry['requires'] = list(record.get('requires') or ())
         if scope in RESTRICTIONS:
             entry['web_restriction'] = scope
