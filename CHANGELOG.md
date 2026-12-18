@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Rebuild the sandbox image** after updating (`python -m mathagent.numerics
+  build`): the sandbox runner changed. Until then Python Lab reports that the
+  image is out of date, and automatic numerical checks are skipped.
+- Python Lab runs the script as the real `__main__` module, so `pickle`,
+  `multiprocessing.Pool` and `ProcessPoolExecutor` work with the script's own
+  functions and classes.
+- A run keeps its result and output when its scratch space fills up, when it
+  writes a file name that is not UTF-8 or raises an error with such text, and
+  when rendering its open figures reaches the time limit; a warning says what
+  was lost. `plt.savefig('name')` without an extension no longer returns the
+  figure twice.
 - A sandbox run that returns a file named `record.json` is now saved with its
   output instead of being lost. The harness keeps its own record and code in
   the run's `.run/` subfolder; earlier runs stay readable. A run that cannot be

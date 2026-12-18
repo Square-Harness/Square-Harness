@@ -8,8 +8,10 @@ stdin: ``{code, nonce, timeout, seed, parameters, limits}``. stdout (the protoco
 JSON line and ``<<<SQH-END nonce>>>``. The code runs in a forked child; its own
 stdout/stderr go to files on the size-limited tmpfs and come back as head+tail
 excerpts, also when the child is killed at the memory or CPU limit (status
-``memory``/``timeout``). This script is not the security boundary; the container
-is, and the host kills it on overrun.
+``memory``/``timeout``). The child sends its result through a pipe, never the tmpfs
+the code may have filled: first without the open figures, then with them, so that a
+finished run whose figures could not be rendered in time keeps its result. This script
+is not the security boundary; the container is, and the host kills it on overrun.
 """
 import base64
 import io
@@ -20,11 +22,13 @@ import os
 import random
 import re
 import resource
+import select
 import shutil
 import signal
 import sys
 import time
 import traceback
+import types
 
 MAX_INPUT = 512 * 1024
 WORK = '/tmp/.sqh'
@@ -91,6 +95,8 @@ def structured_result(value, limit):
                 item = repr(item)
             elif item is not None and not isinstance(item, (str, int, float, bool)):
                 item = str(item)
+            if isinstance(item, str):
+                item = readable(item)
             if isinstance(item, str) and len(item) > limit - len(body):
                 raise ValueError('the structured string exceeds its byte allowance')
             write(json.dumps(item, ensure_ascii=False, allow_nan=False))
@@ -116,14 +122,22 @@ def read_capped(path, limit):
     return head.decode('utf-8', 'replace') + marker + tail.decode('utf-8', 'replace'), True
 
 
+def readable(text):
+    """Text that encodes as UTF-8. Undecodable bytes (a file name, surrogateescape) are shown escaped, as \\xe9."""
+    try:
+        return text.encode('utf-8', 'surrogateescape').decode('utf-8', 'backslashreplace')
+    except UnicodeEncodeError:  # a lone surrogate that is not an escaped byte
+        return text.encode('utf-8', 'backslashreplace').decode('utf-8')
+
+
 def format_error(exc, limit):
     frames = traceback.extract_tb(exc.__traceback__)
     # Keep the experiment's frames and anything it called; drop this driver's exec frame.
     while frames and frames[0].filename != SOURCE:
         frames.pop(0)
     lines = traceback.format_list(frames) + traceback.format_exception_only(type(exc), exc)
-    text = ''.join(lines)
-    return {'type': type(exc).__name__, 'message': str(exc)[:limit],
+    text = readable(''.join(lines))
+    return {'type': type(exc).__name__, 'message': readable(str(exc))[:limit],
             'traceback': text[-limit:]}
 
 
@@ -161,7 +175,13 @@ def track_saved_figures():
 
     def savefig(self, fname, *args, **kwargs):
         if isinstance(fname, (str, os.PathLike)):
-            self.__dict__.setdefault('_sqh_paths', []).append(os.path.abspath(os.fspath(fname)))
+            path = os.path.abspath(os.fspath(fname))
+            paths = self.__dict__.setdefault('_sqh_paths', [])
+            paths.append(path)
+            if kwargs.get('format') is None and not os.path.splitext(path)[1][1:]:
+                # Like Matplotlib, which then writes the file with its default format's extension.
+                import matplotlib
+                paths.append(path.rstrip('.') + '.' + str(matplotlib.rcParams['savefig.format']))
         return original(self, fname, *args, **kwargs)
     Figure.savefig = savefig
 
@@ -188,7 +208,21 @@ def output_files():
     return found
 
 
-def collect(limits, warnings):
+def temporary_space_full():
+    """A warning when the code filled the tmpfs, where its files and captured output live; else None."""
+    try:
+        space = os.statvfs('/tmp')
+    except OSError:
+        return None
+    if space.f_bavail:
+        return None
+    return (f'The temporary space (/tmp, {space.f_blocks * space.f_frsize // 2 ** 20} MB) is full: writing there failed '
+            '(No space left on device), so files and printed output may be incomplete.')
+
+
+def collect(limits, warnings, before_figures=None):
+    """The run's files, then its open figures. ``before_figures(artifacts)`` is called once there are figures
+    to render, so that the caller can report what it has before rendering takes time."""
     artifacts, names, total = [], set(), 0
     budget = int(limits.get('artifact_bytes', 0))
 
@@ -239,6 +273,8 @@ def collect(limits, warnings):
     if plt is not None:
         # Figures already saved to a collected file are not captured again.
         numbers = [n for n in plt.get_fignums() if not set(getattr(plt.figure(n), '_sqh_paths', ())) & saved_paths]
+        if numbers and before_figures is not None:
+            before_figures(list(artifacts))
         room = min(MAX_FIGURES, maximum - len(artifacts))
         if len(numbers) > room:
             warnings.append(f'Only the first {room} of {len(numbers)} open figures were saved')
@@ -273,8 +309,11 @@ def forbid_privilege_gain():
             raise OSError('no_new_privs is not in effect')
 
 
-def run_experiment(request, code, timeout, seed, limits, streams):
-    """In the forked child: run the code, collect its files, return the result (never raises)."""
+def run_experiment(request, code, timeout, seed, limits, streams, send=None):
+    """In the forked child: run the code, collect its files, return the result (never raises).
+
+    ``send(result)`` receives the result once before the open figures are rendered: the code has finished,
+    and rendering may still reach the time or memory limit."""
     try:  # The child, not this driver, is the one the kernel picks at the memory limit.
         with open('/proc/self/oom_score_adj', 'w') as adjust:
             adjust.write('1000')
@@ -284,8 +323,13 @@ def run_experiment(request, code, timeout, seed, limits, streams):
     cpu = int(math.ceil(timeout * max(1.0, float(limits.get('cpus', 1))))) + 2
     resource.setrlimit(resource.RLIMIT_CPU, (cpu, cpu + 2))
     output_bytes = int(limits.get('output_bytes', 20000))
-    namespace = {'__name__': '__main__', '__builtins__': __builtins__, 'OUTPUT_DIR': OUTPUT_DIR,
-                 'SEED': seed, 'PARAMS': request.get('parameters') or {}}
+    # The code runs as the real __main__ module, as with `python -c`: pickle, multiprocessing and typing
+    # find what it defines through sys.modules['__main__'] (this child only; the driver keeps its own).
+    main = types.ModuleType('__main__')
+    main.__dict__.update({'__builtins__': __builtins__, 'OUTPUT_DIR': OUTPUT_DIR,
+                          'SEED': seed, 'PARAMS': request.get('parameters') or {}})
+    sys.modules['__main__'] = main
+    namespace = main.__dict__
     if seed is not None:
         random.seed(seed)
         try:
@@ -324,6 +368,8 @@ def run_experiment(request, code, timeout, seed, limits, streams):
         sys.stderr.flush()
     except (OSError, ValueError):
         pass
+    if full := temporary_space_full():
+        warnings.append(full)
     result = {'status': status, 'error': error, 'elapsed_seconds': round(elapsed, 4)}
     if 'RESULT' in namespace:
         artifact_bytes = int(limits.get('artifact_bytes', 0))
@@ -335,21 +381,33 @@ def run_experiment(request, code, timeout, seed, limits, streams):
         except (ValueError, RecursionError, OverflowError, TypeError) as exc:
             result['result'] = {'unavailable': True, 'reason': str(exc), 'byte_limit': capacity}
             warnings.append('RESULT could not be returned in full. Return smaller pieces in separate runs.')
+
+    def finish(value, artifacts, notes):
+        value = dict(value, artifacts=artifacts)
+        for label, path in streams.items():
+            value[label], value[label + '_truncated'] = read_capped(path, output_bytes)
+        value['warnings'] = bounded_warnings(notes, output_bytes)
+        return value
+
+    def before_figures(artifacts):
+        if send is not None:
+            send(finish(result, artifacts, warnings + [
+                'The open figures were not saved: the run stopped while rendering them. Save each figure with '
+                'plt.savefig, smaller, or close the ones not needed.']))
+
     try:
-        result['artifacts'] = collect(limits, warnings)
+        artifacts = collect(limits, warnings, before_figures)
     except Exception as exc:
         warnings.append(f'Output collection failed: {type(exc).__name__}: {exc}'[:300])
-        result['artifacts'] = []
-    for label, path in streams.items():
-        result[label], result[label + '_truncated'] = read_capped(path, output_bytes)
-    result['warnings'] = bounded_warnings(warnings, int(limits.get('output_bytes', 20000)))
-    return result
+        artifacts = []
+    return finish(result, artifacts, warnings)
 
 
 
 def bounded_warnings(warnings, budget):
     result, remaining = [], budget
     for index, warning in enumerate(warnings):
+        warning = readable(warning)
         size = len(warning.encode('utf-8'))
         if size > remaining:
             result.append(f'{len(warnings) - index} further warnings exceeded the diagnostic byte limit.')
@@ -373,6 +431,8 @@ def stopped_result(status_code, timeout, elapsed, limits, streams, killed_at_dea
         status, error = 'error', {'type': 'ProcessExit', 'traceback': '',
                                   'message': f'The interpreter exited ({detail}) before reporting'}
     result = {'status': status, 'error': error, 'elapsed_seconds': round(elapsed, 4)}
+    if full := temporary_space_full():
+        warnings.append(full)
     try:  # Files it saved are still on the tmpfs; open figures died with it.
         result['artifacts'] = collect(limits, warnings)
     except Exception as exc:
@@ -417,40 +477,57 @@ def main():
                                   errors='backslashreplace', line_buffering=True)
 
     protocol.write(f'<<<SQH-START {nonce}>>>\n'.encode())
-    result_path = WORK + '/result.json'
     started = time.monotonic()
     # The code runs in a child: at the memory or CPU limit the kernel kills the child, and this
-    # driver (PID 1) still reports what it printed and saved before it stopped.
+    # driver (PID 1) still reports what it printed and saved before it stopped. The child sends
+    # length-prefixed results through a pipe; the last complete one is kept.
+    reader, writer = os.pipe()
     child = os.fork()
     if child == 0:
         protocol.close()
+        os.close(reader)
+        channel = os.fdopen(writer, 'wb')
+
+        def send(value):
+            body = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf-8')
+            channel.write(len(body).to_bytes(8, 'big') + body)
+            channel.flush()
         try:
-            result = run_experiment(request, code, timeout, seed, limits, streams)
-            body = json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
-            fd = os.open(result_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, 'wb') as stream:
-                stream.write(body.encode('utf-8'))
+            send(run_experiment(request, code, timeout, seed, limits, streams, send))
         except BaseException:
             os._exit(70)
         os._exit(0)  # Skip user atexit handlers and non-daemon threads.
+    os.close(writer)
+    os.set_blocking(reader, False)
+    pending, body = bytearray(), None
+
+    def receive(wait):
+        nonlocal body
+        while select.select([reader], [], [], wait)[0]:
+            try:
+                chunk = os.read(reader, 1 << 20)
+            except BlockingIOError:
+                return
+            if not chunk:
+                return
+            pending.extend(chunk)
+            wait = 0
+            while len(pending) >= 8 and len(pending) >= 8 + int.from_bytes(pending[:8], 'big'):
+                size = int.from_bytes(pending[:8], 'big')
+                body = bytes(pending[8:8 + size])
+                del pending[:8 + size]
     deadline = started + timeout + 1.5  # Before the host's own deadline (timeout + 3 s).
     killed = False
     while True:
+        receive(0.01)  # Read while the child writes: a full pipe would block it.
         pid, status_code = os.waitpid(child, os.WNOHANG)
         if pid:
             break
         if not killed and time.monotonic() > deadline:
             os.kill(child, signal.SIGKILL)  # Code that ignored the alarm (a long C call).
             killed = True
-        time.sleep(0.01)
+    receive(0)
     elapsed = time.monotonic() - started
-    body = None
-    if os.WIFEXITED(status_code) and os.WEXITSTATUS(status_code) == 0 and not killed:
-        try:
-            with open(result_path, 'rb') as stream:
-                body = stream.read()
-        except OSError:
-            body = None
     if body is None:
         body = json.dumps(stopped_result(status_code, timeout, elapsed, limits, streams, killed),
                           ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf-8')
