@@ -13,6 +13,9 @@
   when rendering its open figures reaches the time limit; a warning says what
   was lost. `plt.savefig('name')` without an extension no longer returns the
   figure twice.
+- A figure saved under a file name the sandbox does not return (a space, an
+  accent, more than 64 characters, an unsupported type) comes back as
+  `figure-N.png`, even when the script closed it after saving.
 - A sandbox run that returns a file named `record.json` is now saved with its
   output instead of being lost. The harness keeps its own record and code in
   the run's `.run/` subfolder; earlier runs stay readable. A run that cannot be

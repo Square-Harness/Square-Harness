@@ -166,8 +166,28 @@ def describe(figure):
     return {'axes': axes}
 
 
+# Figures saved only under a file that is not returned (a refused name or type, a folder not collected): kept
+# so that they come back as figure-N.png even when the code closed them after saving.
+UNRETURNED = []
+
+
+def returned_name(path):
+    """The name under which output_files() would return the file at ``path``, or None if it is not collected."""
+    folder, base = os.path.split(path)
+    if folder in (OUTPUT_DIR, '/tmp'):
+        return base
+    parent, sub = os.path.split(folder)
+    return f'{sub}-{base}' if parent == OUTPUT_DIR else None
+
+
+def returnable(path):
+    name = returned_name(path)
+    return bool(name and NAME.match(name) and os.path.splitext(name)[1].lower() in KINDS)
+
+
 def track_saved_figures():
-    """Remember where each Matplotlib figure was saved, so a saved figure is not captured twice."""
+    """Remember where each Matplotlib figure was saved, so a saved figure is not captured twice, and keep the
+    figures whose saved file cannot be returned."""
     try:
         from matplotlib.figure import Figure
     except ImportError:
@@ -183,6 +203,8 @@ def track_saved_figures():
                 # Like Matplotlib, which then writes the file with its default format's extension.
                 import matplotlib
                 paths.append(path.rstrip('.') + '.' + str(matplotlib.rcParams['savefig.format']))
+            if not any(returnable(p) for p in paths) and not any(f is self for f in UNRETURNED):
+                UNRETURNED.append(self)
         return original(self, fname, *args, **kwargs)
     Figure.savefig = savefig
 
@@ -228,13 +250,14 @@ def collect(limits, warnings, before_figures=None):
     budget = int(limits.get('artifact_bytes', 0))
 
     def add(name, kind, data, summary=None):
+        """True when the file is returned; False when it is skipped (duplicate name, budget)."""
         nonlocal total
         if name in names:
             warnings.append(f'Skipped duplicate output name {name}')
-            return
+            return False
         if total + len(data) > budget:
             warnings.append(f'Skipped {name}: the artifact budget ({budget} bytes) is exhausted')
-            return
+            return False
         total += len(data)
         if summary is not None:
             try:
@@ -246,6 +269,7 @@ def collect(limits, warnings, before_figures=None):
         names.add(name)
         artifacts.append({'name': name, 'kind': kind, 'b64': base64.b64encode(data).decode('ascii'),
                           'summary': summary})
+        return True
 
     candidates = output_files()
     files = [(name, entry) for name, entry in candidates if os.path.splitext(name)[1].lower() in KINDS]
@@ -262,7 +286,7 @@ def collect(limits, warnings, before_figures=None):
         if not NAME.match(name):
             warnings.append(f'Ignored {name[:80]}: a returned file name has at most {NAME_CHARACTERS} characters, '
                             'starts with a letter or digit and uses only letters, digits, . _ - (no spaces or '
-                            'accents). An open figure saved under it is returned as figure-N.png instead.')
+                            'accents). A figure saved under it is returned as figure-N.png instead.')
             continue
         try:
             fd = os.open(entry.path, os.O_RDONLY | os.O_NOFOLLOW)
@@ -271,21 +295,23 @@ def collect(limits, warnings, before_figures=None):
         except OSError as exc:
             warnings.append(f'Could not read {name}: {exc}'[:300])
             continue
-        add(name, KINDS[os.path.splitext(name)[1].lower()], data)
-        if name in names:
+        if add(name, KINDS[os.path.splitext(name)[1].lower()], data):
             saved_paths.add(os.path.abspath(entry.path))
     plt = sys.modules.get('matplotlib.pyplot')
-    if plt is not None:
-        # Figures already saved to a collected file are not captured again.
-        numbers = [n for n in plt.get_fignums() if not set(getattr(plt.figure(n), '_sqh_paths', ())) & saved_paths]
-        if numbers and before_figures is not None:
+    # The open figures, then those saved only under a file that was not returned, even if closed since.
+    figures = [plt.figure(n) for n in plt.get_fignums()] if plt is not None else []
+    figures += [f for f in UNRETURNED if not any(f is g for g in figures)]
+    # Figures already saved to a collected file are not captured again.
+    figures = [f for f in figures if not set(getattr(f, '_sqh_paths', ())) & saved_paths]
+    if figures:
+        if before_figures is not None:
             before_figures(list(artifacts))
         room = min(MAX_FIGURES, maximum - len(artifacts))
-        if len(numbers) > room:
-            warnings.append(f'Only the first {room} of {len(numbers)} open figures were saved')
-        for index, number in enumerate(numbers[:room], 1):
+        if len(figures) > room:
+            warnings.append(f'Only the first {room} of {len(figures)} figures were saved')
+        for index, figure in enumerate(figures[:room], 1):
+            number = getattr(figure, 'number', index)
             try:
-                figure = plt.figure(number)
                 width, height = figure.get_size_inches()
                 area = max(float(width) * float(height), 1e-6)
                 dpi = max(10.0, min(100.0, math.sqrt(MAX_PIXELS / area)))
@@ -492,8 +518,11 @@ def main():
         protocol.close()
         os.close(reader)
         channel = os.fdopen(writer, 'wb')
+        origin = os.getpid()
 
         def send(value):
+            if os.getpid() != origin:  # A process the code forked and did not end: one result, one writer.
+                return
             body = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf-8')
             channel.write(len(body).to_bytes(8, 'big') + body)
             channel.flush()
@@ -504,34 +533,53 @@ def main():
         os._exit(0)  # Skip user atexit handlers and non-daemon threads.
     os.close(writer)
     os.set_blocking(reader, False)
+    # A frame larger than the host reads is not a result: the code wrote into the pipe itself.
+    frame_bytes = int(limits.get('result_bytes') or 0)
     pending, body = bytearray(), None
+    closed = garbled = False
 
-    def receive(wait):
-        nonlocal body
-        while select.select([reader], [], [], wait)[0]:
+    def receive(wait, until):
+        """Read the pipe until it is empty or ``until`` (monotonic) passes: code that keeps writing into
+        it cannot hold the driver past its deadline."""
+        nonlocal body, closed, garbled
+        while not closed and select.select([reader], [], [], wait)[0]:
             try:
                 chunk = os.read(reader, 1 << 20)
             except BlockingIOError:
                 return
-            if not chunk:
+            if not chunk:  # Every writer closed it; a closed pipe stays readable, so stop selecting it.
+                closed = True
                 return
-            pending.extend(chunk)
-            wait = 0
-            while len(pending) >= 8 and len(pending) >= 8 + int.from_bytes(pending[:8], 'big'):
+            if not garbled:  # Once garbled, keep draining so that the writer does not block, store nothing.
+                pending.extend(chunk)
+            while len(pending) >= 8:
                 size = int.from_bytes(pending[:8], 'big')
+                if frame_bytes and size > frame_bytes:
+                    garbled = True
+                    pending.clear()
+                    break
+                if len(pending) < 8 + size:
+                    break
                 body = bytes(pending[8:8 + size])
                 del pending[:8 + size]
+            if time.monotonic() > until:
+                return
+            wait = 0
     deadline = started + timeout + 1.5  # Before the host's own deadline (timeout + 3 s).
     killed = False
     while True:
-        receive(0.01)  # Read while the child writes: a full pipe would block it.
+        if closed:
+            time.sleep(0.01)  # The code closed the pipe and still runs: wait for it without spinning.
+        else:
+            receive(0.01, deadline)  # Read while the child writes: a full pipe would block it.
         pid, status_code = os.waitpid(child, os.WNOHANG)
         if pid:
             break
         if not killed and time.monotonic() > deadline:
             os.kill(child, signal.SIGKILL)  # Code that ignored the alarm (a long C call).
             killed = True
-    receive(0)
+    # What the child wrote before it ended is in the pipe; a process it forked may still write there.
+    receive(0, max(deadline, time.monotonic()))
     elapsed = time.monotonic() - started
     if body is None:
         body = json.dumps(stopped_result(status_code, timeout, elapsed, limits, streams, killed),

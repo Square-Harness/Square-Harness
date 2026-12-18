@@ -378,11 +378,14 @@ class DockerExecutor:
     def _run_container(self, code, limits, *, seed, parameters, cancel, runtime_nnp):
         nonce = uuid.uuid4().hex
         name = f'sqh-py-{uuid.uuid4().hex[:16]}'
+        # Container output this host reads before it stops the run; the driver refuses a larger result frame.
+        cap = limits.output_bytes * 3 + limits.artifact_bytes * 4 // 3 + 200_000
         request = json.dumps({'code': code, 'nonce': nonce, 'timeout': limits.timeout_seconds, 'seed': seed,
                               'parameters': parameters or {},
                               'limits': {'output_bytes': limits.output_bytes, 'cpus': limits.cpus,
                                          'max_artifacts': MAX_ARTIFACTS,
-                                         'artifact_bytes': limits.artifact_bytes}}, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+                                         'artifact_bytes': limits.artifact_bytes, 'result_bytes': cap}},
+                             ensure_ascii=False, separators=(',', ':')).encode('utf-8')
         if len(request) > PROTOCOL_BYTES:
             raise ValueError(f'The encoded Python request exceeds the {PROTOCOL_BYTES}-byte sandbox protocol limit')
         marker = f'<<<SQH-START {nonce}>>>'.encode()
@@ -395,7 +398,6 @@ class DockerExecutor:
         try:
             proc = subprocess.Popen(self.command(name, limits, runtime_nnp), stdin=subprocess.PIPE,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=docker_environment(), **detach)
-            cap = limits.output_bytes * 3 + limits.artifact_bytes * 4 // 3 + 200_000
             readers = [threading.Thread(target=_reader, args=(proc.stdout, cap, out, overflow, marker, started), daemon=True),
                        threading.Thread(target=_reader, args=(proc.stderr, 65536, err, threading.Event()), daemon=True)]
             for reader in readers:
