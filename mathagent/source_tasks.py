@@ -209,7 +209,8 @@ def apply_source_plan(agent, state, decision, *, inspection=False):
     if workspace is None or not hasattr(workspace, 'pin_files'):
         return
     context = state.get('source_context') or source_context(agent)
-    roles = {row['source']: row['role'] for row in decision.get('source_roles', ())}
+    roles = {row['source']: row['role'] for row in decision.get('source_roles', ())
+             if not row['source'].startswith('writeup://')}  # saved runs have no path or external URL
     if not inspection:
         exclude_urls(getattr(workspace, 'literature', None), roles)
     prior = {name for group in context.get('prior_attachments', ()) for name in group}

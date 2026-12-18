@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Ask for changes to a Write-up in its conversation without uploading it
+  again. Revise opens a working copy with the saved assets and uses that
+  copy for subsequent edits.
+- Beamer layout checks keep usable findings from a mixed reply and retry
+  uncertain pages. The writer compares each repair with the earlier PDF,
+  reports incomplete coverage and leaves unresolved decks marked as drafts.
+  Revise checks for new or worse overflow and shrink warnings.
+- Slide citations keep their original marks. Numeric checks recognize TeX
+  braces around decimal and grouping punctuation.
+- The Assistant reports invalid delegation fields together and withholds
+  trailing tool packets emitted as prose.
+
 - Keep supporting research with the selected skill for a single answer.
   Independent tasks can start together even while that skill is starting.
 

@@ -1300,7 +1300,8 @@ interface and verify the version in the wheel, CLI, status API and start page.
     file is saved in the encoding its new text declares (`saved_codec`).
     For a standalone LaTeX file, with poppler installed and a model whose
     catalog entry reads images, the Draft also offers `look_document(line)`
-    (`revisions.LOOKS` per run). `Checker.look` compiles the working copy,
+    within the image count and byte allowances. Other LaTeX files retain the
+    `revisions.LOOKS` limit. `Checker.look` compiles the working copy,
     finds the line's page in the SyncTeX data (`revisions.page_of`: Beamer
     records a frame at its `\end{frame}`) and renders it
     (`pdf_figures.page_image`). When the line is in a `tikzpicture` or holds
@@ -1317,7 +1318,13 @@ interface and verify the version in the wheel, CLI, status API and start page.
     (environments, `\frame{...}`, a bare `\maketitle`; commented-out ones
     are skipped) and `revisions.shipped` reads from the SyncTeX data the line
     at which each page was shipped, which for Beamer is the end of its frame.
-    The file is compiled once before the work for this. A page no frame of
+    The first compile also records warning magnitudes by frame. Both Revise
+    and Write-up use `revisions._slide_layout` and `_worse_layout` to reject
+    new or worse overflow and excessive shrinkage. Revise can show changed
+    pages after a passing `check_document`. `slide_views` credits a view
+    only at the same page number with the same rendered image in the saved
+    PDF. A merged concurrent change invalidates this report.
+    A page no frame of
     the source makes (a section page, `\againframe`, a frame of an `\input`
     file) has a row without a frame number. A slide the user names by its
     number is the frame with that PDF page. The Draft gives the table again
@@ -1453,8 +1460,8 @@ interface and verify the version in the wheel, CLI, status API and start page.
     The switch uses the job's own SyncTeX map both ways
     (`texsync.job_inverse`, `texsync.job_forward`, sharing `_job_map`; an
     estimate without a map) and `resultPlaces.ts` carries the place to the
-    other result's tab. Nothing is in the folder until the reader saves an
-    edit, compiles or quotes a passage: `toFolder` then calls
+    other result's tab. Saving an edit, compiling or quoting a passage
+    from the viewer makes a working copy. `toFolder` calls
     `Hub.writeup_to_folder` (`POST /api/research/<job>/to-folder`, with the
     edit as `text`) and the viewer goes on with the copy (`leaveForCopy`,
     which closes the write-up's own tabs first). Once a copy exists the
@@ -1473,6 +1480,18 @@ interface and verify the version in the wheel, CLI, status API and start page.
     copy with `revisions.replace_file` when it still has `copy_sha`, and
     writes a new file otherwise. `GET` on the same path tells the card and the
     viewer whether the copy exists (`tex`, `pdf`, `outdated`).
+  - A request to change a delivered Write-up can also create the working
+    copy. Routing policy 38 exposes an `edit_target` for a finished Write-up
+    with a matching run and download card in this chat. A handle such as
+    `writeup://r3` belongs to Revise. It grants no filesystem or URL access.
+    The turn and its background worker freeze the mapping to the job ID.
+    Reading, routing, and preflight create nothing. At dispatch, verify
+    ownership and the input selection again. Copy verified assets into an
+    isolated directory even when the document needs no assets. Refuse an
+    incompatible bundle or a failed rebuild of a previously compiled source.
+    Only the same child may finish an interrupted copy. Later turns use
+    the existing workspace file through normal version checks. A task's
+    `uses` list supplies evidence and never designates a file to edit.
   - folders are confined to `--gui-root`.
 - Resolve `doc-…:Lstart-Lend` citations against the active workspace's cached
   literature document. Its extracted text defines the line numbers. Use the
@@ -3490,14 +3509,23 @@ two minutes, live, even when the frames were given) and `_slides_wait` lets
 that write-up through. When that design is the one the conversation made and
 the message answers it, the request and the files are those of that talk, as
 in `_slides_answer`.
-The paper review never runs on slides and is never offered
-(`WriteupRunner._review_held`): after `tidy` has fitted the frames that run
-off their slide, the `look` phase renders the PDF in batches sized to the image
-allowance. This needs Poppler and a model that reads images. The writer preserves
-planned backup frames. After a layout check, it can rewrite affected frames within
-the remaining budget and checks the new PDF once (`LOOK_ROUNDS`). Only batches
-with usable replies count towards coverage. Unverified rewrites keep the deck a
-draft at G7. `_slides_verified` reports the number of pages checked. The result's
+Slides have a separate layout review (`WriteupRunner._review_held`).
+After the initial fit, `look` uses Poppler and a vision-capable model.
+A malformed finding triggers a focused retry while usable siblings survive.
+A visual observation is reusable only at the same page number with identical
+pixels. Bind coverage to the compiled PDF and body. Missing coverage or
+unresolved visual findings block readiness at G7. A request to keep the
+source unchanged still allows inspection.
+
+Record the original candidate before asking for frame rewrites. Use body
+offsets for compiler line numbers and avoid guessing frame numbers for
+overlays. Recompile a proposal and inspect changed pages within the job's
+allowances. A candidate must improve the evidence without losing coverage,
+introducing a new reported visual defect or worsening a compiler warning.
+Keep the earlier version on a tie. Protect ordered text and values, code,
+figures, formulas and citation marks. The writer assigns the marks directly.
+A layout check cannot establish mathematical correctness.
+`_slides_verified` reports the number of pages checked. The result's
 `kind` is `slides`: `Orchestrator._slides_delivered` then has the Assistant
 word the short reply (`SLIDES_DELIVERED`), without a question. In the
 interface, the card of a reading that designed a talk carries `talk_design`

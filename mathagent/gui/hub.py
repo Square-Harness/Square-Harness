@@ -124,6 +124,24 @@ class _ChatWorkerHost:
         """The process's Python sandbox: the Review binds its referees' sessions (policy "review") itself."""
         return self.hub.sandbox
 
+    def editable_writeup(self, target, job_id, previous):
+        """Resolve the turn's own delivery only at dispatch, after the complete plan passed admission."""
+        chat = store.load_chat(self.root, self.chat_id)
+        run = target.removeprefix('writeup://')
+        record = self.hub._model_runs(chat).get(run)
+        if not job_id or self.hub._delivered_writeup(chat, record) != job_id:
+            raise WorkerInputError('This conversation no longer has that saved Write-up.')
+        if previous:
+            copy = self.hub.writeup_copy(job_id)
+            if not copy or copy['tex'] != previous:
+                raise WorkerInputError('The working copy of the Write-up changed or was removed.')
+        else:
+            copy = self.hub.writeup_to_folder(job_id, self.chat_id, for_revision=self.child['id'])
+        path = store.root_file(self.base, copy['tex'])
+        if path != self.base / copy['tex'] or not path.is_relative_to(self.root):
+            raise WorkerInputError('The working copy is outside the open folder.')
+        return copy['tex'], path.relative_to(self.root).as_posix()
+
     def previous_writeup(self):
         return self.hub._previous_writeup(self.root, self.chat_id, getattr(self, 'child', {}).get('turn_id'))
 
@@ -3037,7 +3055,7 @@ class Hub:
             pdf = None
         return {'tex': entry['tex'], 'pdf': pdf, 'outdated': outdated}
 
-    def _writeup_assets(self, job_id):
+    def _writeup_assets(self, job_id, *, required=False):
         """The files a write-up's LaTeX needs beside it to compile (figures, class and style files, a bibliography),
         from the source bundle its job keeps: {name relative to the document: bytes}; {} when it needs none."""
         import io
@@ -3050,10 +3068,12 @@ class Hub:
                         if name not in ('document.tex', 'document-body.tex', 'document.pdf')
                         and not Path(name).is_absolute()
                         and not any(part in ('', '.', '..') or part.startswith('.') for part in Path(name).parts)}
-        except (store.NotFound, LedgerError, OSError, ValueError, zipfile.BadZipFile):
+        except (store.NotFound, LedgerError, OSError, ValueError, zipfile.BadZipFile) as exc:
+            if required:
+                raise WorkerInputError('The saved Write-up source bundle could not be verified.') from exc
             return {}
 
-    def writeup_to_folder(self, job_id, chat_id=None, update=False, text=None):
+    def writeup_to_folder(self, job_id, chat_id=None, update=False, text=None, *, for_revision=None):
         """Copy a write-up kept with its job (a conversation's write-up is not written into the folder) into the
         folder, under a name from its title, where the file viewer edits and compiles it: the folder of the
         conversation's project, otherwise the open folder. A write-up whose LaTeX needs other files to compile
@@ -3071,11 +3091,13 @@ class Hub:
         was updated in place), 'kept' (the edited copy left as it was, when the new version went to a new file)},
         relative to the interface root."""
         from ..documents import available_path
-        from ..writeup import _slug, create_new
+        from ..writeup import _slug, create_new, unverified_figures
         from . import texsync
         state = store.research_state(self.root, job_id)
         if state.get('kind') != 'writeup' or not state.get('document'):
             raise store.NotFound('This write-up has no document yet')
+        if for_revision and unverified_figures(state):
+            raise WorkerInputError('The saved build predates figure verification. Rebuild with the intended figures first.')
         if text is not None and not isinstance(text, str):
             raise ValueError('text is the edited LaTeX source')
         folder = self._chat_folder(chat_id)
@@ -3087,6 +3109,13 @@ class Hub:
         with self._copies_lock:
             copies = self._writeup_copies()
             earlier = self.writeup_copy(job_id)
+            # A crash while building the copy can precede the worker's first checkpoint. Only its
+            # original owner may finish that copy, and only while its source is unchanged.
+            if earlier and for_revision:
+                prior = copies[job_id]
+                if (prior.get('revision_child') != for_revision or earlier['outdated']
+                        or store.root_file(self.base, earlier['tex']).read_bytes() != document):
+                    raise WorkerInputError('This Write-up now has a working copy. Select that file for the revision.')
             tex = None
             if earlier is not None:
                 wanted = update and earlier['outdated']
@@ -3102,8 +3131,19 @@ class Hub:
                     tex = None
             if tex is None:
                 kept = earlier['tex'] if earlier is not None else None
-                assets = self._writeup_assets(job_id)
-                if assets:
+                required = for_revision and bool((state.get('outputs') or {}).get('source'))
+                assets = self._writeup_assets(job_id, required=bool(required))
+                if for_revision and (len(assets) > revisions.ASSET_FILES
+                        or sum(map(len, assets.values())) > revisions.ASSET_BYTES
+                        or any(Path(name).suffix.lower() not in revisions.ASSET_SUFFIXES
+                               or len(Path(name).parts) > revisions.ASSET_DEPTH + 1
+                               or set(Path(name).parts[:-1]).intersection(revisions.SKIP) for name in assets)):
+                    raise WorkerInputError('The folder compiler cannot load every asset in this Write-up. '
+                                           'The original source bundle remains available.')
+                if for_revision and not set((state.get('compile') or {}).get('figure_inputs') or {}).issubset(assets):
+                    raise WorkerInputError('A verified figure is missing from the saved Write-up bundle.')
+                # Never compile an automatic copy against unrelated neighbours, even with no bundled assets.
+                if assets or for_revision:
                     # Its own folder, new: the files it needs keep their names beside it.
                     home = available_path(folder, stem, with_pdf=False)
                     home.mkdir()
@@ -3115,7 +3155,11 @@ class Hub:
             if fresh:
                 copies[job_id] = {'tex': relative(tex), 'source_sha': revisions.sha256(document),
                                   'copy_sha': revisions.sha256(document)}
+                if for_revision:
+                    copies[job_id].update(revision_child=for_revision, version_id=revisions.new_id())
                 self._save_writeup_copies(copies)
+            elif for_revision:
+                fresh = True  # complete the interrupted copy with the same version id
         pdf = tex.with_suffix('.pdf')
         if not fresh and edit is None:
             return {'tex': relative(tex), 'pdf': relative(pdf) if pdf.is_file() else None, 'compiled': False,
@@ -3125,7 +3169,8 @@ class Hub:
             store.save_text(self.base, relative(tex), edit, revisions.sha256(tex.read_bytes()))
         self.bus.publish('files', path=relative(tex))
         built = texsync.compile_source(self.base, self.root, relative(tex))
-        if not built['ok'] and not replaced and not pdf.exists() and (state.get('outputs') or {}).get('pdf'):
+        if (not built['ok'] and not replaced and not pdf.exists() and (state.get('outputs') or {}).get('pdf')
+                and not edit and not unverified_figures(state)):
             create_new(pdf, store.research_pdf(self.root, job_id))
         if pdf.is_file():
             self.bus.publish('files', path=relative(pdf))
@@ -3134,11 +3179,15 @@ class Hub:
             after_pdf = (store.research_pdf(self.root, job_id) if edit is not None and (state.get('outputs') or {}).get('pdf')
                          else pdf.read_bytes() if pdf.is_file() and edit is None else None)
             revisions.save_version(self.root, chat_id, {
-                'id': str(uuid.uuid4()), 'kind': 'create', 'origin': 'writeup', 'job_id': job_id, 'chat_id': chat_id,
+                'id': copies[job_id].get('version_id') or revisions.new_id(), 'kind': 'create', 'origin': 'writeup',
+                'job_id': job_id, 'chat_id': chat_id,
                 'path': tex.relative_to(self.root).as_posix(), 'format': 'tex', 'created': store._now(),
                 'request': 'Copied into the folder from a write-up of the conversation.',
                 'after_sha': revisions.sha256(document), 'after_pdf_sha': revisions.sha256(after_pdf) if after_pdf else None,
                 'warnings': []}, after=document, after_pdf=after_pdf)
+        if for_revision and not built['ok'] and (state.get('outputs') or {}).get('pdf'):
+            raise WorkerInputError('The original Write-up compiled, but the folder could not reproduce its PDF. '
+                                   'The source and original PDF were kept without applying any edits.')
         return {'tex': relative(tex), 'pdf': relative(pdf) if pdf.is_file() else None, 'compiled': built['ok'],
                 'replaced': replaced, 'kept': kept}
 
@@ -4222,6 +4271,7 @@ class Hub:
                 check_assistant_transport(previous['transport'], destination)
             main.review_reference = review_reference
             main.scope_chat_id = chat_id
+            main.writeup_targets = {}
             main.file_versions = revisions.Versions(root, chat_id, main.workspace)  # the files its workers wrote (file_changes)
 
             def earlier_result(job_id, transcript=fresh['transcript'], run=None, source=chat_id):
@@ -4296,11 +4346,16 @@ class Hub:
                     else:
                         state = store.research_state(root, job_id)
                         saved = {'report': state.get('report') or state.get('document') or state.get('draft') or ''}
+                        if state.get('kind') == 'writeup' and state.get('document'):
+                            saved = {'report': state['document']}
                 except (FileNotFoundError, ValueError, LedgerError, store.NotFound):
                     return None
                 room = main.workspace.result_chars
                 cut = [name for name, text in saved.items() if len(text) > room]
-                return {'job_id': job_id, 'mode': item.get('mode'), 'status': item.get('status'),
+                status = item.get('status')
+                if item.get('mode') == 'writeup':
+                    status = state.get('status') or status
+                return {'job_id': job_id, 'mode': item.get('mode'), 'status': status,
                         **({'error': item['error']} if item.get('error') else {}),
                         **{name: text[:room] for name, text in saved.items()},
                         **({'cut': cut, 'note': 'The saved text is longer than one result.'} if cut else {})}
@@ -4318,6 +4373,9 @@ class Hub:
                     if not isinstance(record, dict) or record.get('state') not in ('finished', 'failed'):
                         return None
                     saved = record.get('value') or {}
+                    if record.get('skill') == 'writeup' and (job := self._delivered_writeup(latest, record)):
+                        delivery = store.research_state(root, job)
+                        saved = {'report': delivery.get('document'), 'status': delivery.get('status')}
                     web = record.get('skill') == 'web_research'
                     if web and not saved:
                         # The turn may already have consumed the run's value. Recover only the
@@ -4353,6 +4411,8 @@ class Hub:
                 found = {'run': run, 'skill': store.ROUTE_NAMES.get(record.get('skill'), record.get('skill') or 'Work'),
                          'mode': record.get('skill'), 'text': text, 'evidence_ready': runs.evidence_ready(record),
                          'outcome': (record.get('result') or {}).get('outcome') or saved.get('status') or 'finished'}
+                if record.get('skill') == 'writeup':
+                    found['status'] = saved.get('status') or (record.get('result') or {}).get('status')
                 if web and saved.get('web_sources'):
                     if saved.get('web_sources_only') or not text:
                         found['web_sources_only'] = True
@@ -4380,7 +4440,7 @@ class Hub:
             main.current_work = None if resume else self._routing_work(fresh)
             # Its own finished work, and that of other conversations given a file of this message (_linked_results).
             main.earlier_results = None if resume else (
-                [*(self._routing_results(fresh) or ()),
+                [*(self._routing_results(fresh, main.writeup_targets) or ()),
                  *self._linked_results(fresh, [*attached_files, *([notes_turn['context']['path']] if notes_turn else [])])]
                 or None)
             main.project_context = projects.context(project_snapshot)
@@ -5003,10 +5063,23 @@ class Hub:
                           'request': (action or {}).get('request') or record.get('request') or ''})
         return found or None
 
-    def _routing_results(self, chat):
+    @staticmethod
+    def _delivered_writeup(chat, record):
+        """Only a finished run and its own published card can designate a saved source."""
+        if not record or record.get('skill') != 'writeup' or record.get('state') != 'finished':
+            return None
+        job = (record.get('job') or {}).get('id')
+        _, card = store._run_card(chat, record['id'])
+        if (job and card and card.get('mode') == 'writeup' and card.get('status') == 'done'
+                and card.get('job_id') == job and (card.get('outputs') or {}).get('download')):
+            return job
+        return None
+
+    def _routing_results(self, chat, writeup_targets=None):
         """Finished work and saved partial answers for routing (proof_routing.EARLIER_RESULTS): run id, skill,
         request and how it ended, oldest first; an investigation's plan tasks belong to its run and are left out."""
         found = []
+        copies = None
         for record in self._model_runs(chat).values():
             if ((record.get('state') != 'finished' and not runs.partial_answer(record))
                     or (record.get('origin') or {}).get('by') == 'investigation'):
@@ -5016,6 +5089,16 @@ class Hub:
                           'skill': store.ROUTE_NAMES.get(record.get('skill'), record.get('skill') or 'Work'),
                           'request': record.get('request') or '',
                           'outcome': result.get('outcome') or result.get('status') or 'finished'})
+            if writeup_targets is not None and (job := self._delivered_writeup(chat, record)):
+                if copies is None:
+                    copies = self._writeup_copies()
+                try:
+                    path = store.root_file(self.base, (copies.get(job) or {}).get('tex'))
+                    found[-1]['folder_copy'] = path.relative_to(self.root).as_posix()
+                except (LookupError, ValueError, OSError):
+                    target = 'writeup://' + record['id']
+                    found[-1]['edit_target'] = target
+                    writeup_targets[target] = job
         return found or None
 
     # Workers whose result is the file they write: the file itself holds their work.

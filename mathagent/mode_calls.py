@@ -956,6 +956,18 @@ class ModeOrchestrator(Orchestrator):
         if workspace is None or tool not in ('search_text', 'read_file'):
             return 'Tool error: file inspection is unavailable here'
         self.emit('progress', 'Looking at the workspace files…')
+        path = arguments.get('path')
+        if tool == 'read_file' and isinstance(path, str) and path in self.state.get('writeup_targets', {}):
+            saved = self.agent.earlier_result(None, run=path.removeprefix('writeup://')) or {}
+            if saved.get('job_id') != self.state['writeup_targets'][path] or not saved.get('report'):
+                return 'Tool error: the saved Write-up is unavailable.'
+            rows = saved['report'].splitlines()
+            start = arguments.get('start_line', 1)
+            end = arguments.get('end_line', len(rows))
+            if type(start) != int or type(end) != int or start < 1 or end < start:
+                return 'Tool error: give a valid line range.'
+            excerpt = '\n'.join(f'{i}: {rows[i-1]}' for i in range(start, min(len(rows), end) + 1))
+            return excerpt + ('\n[Only part of this saved result is available.]' if saved.get('cut') else '')
         excerpt = self._workspace_excerpt(workspace, tool, arguments)
         frames = self._presentation_frames(workspace, tool, arguments, excerpt, remember=False)
         return excerpt + ('\n\n' + frames if frames else '')
@@ -1655,6 +1667,8 @@ class ModeOrchestrator(Orchestrator):
             # answer call (in the run that skipped it, the direct answer goes ahead).
             if not allow_tools:
                 raise AgentError('The request needs a routing decision, but further actions are disabled; saved work is unchanged.')
+            if getattr(self.agent, 'writeup_targets', None) and not state.get('notes'):
+                state.setdefault('writeup_targets', dict(self.agent.writeup_targets))
             state['proof_routing'] = {'status': 'running'}
             self._save()
             self.emit('progress', 'Selecting the appropriate workflow…')

@@ -1491,8 +1491,6 @@ def slides_drawing():
     return SLIDES_DRAWING + rules + '\n' if rules else ''
 
 
-# One visual check can trigger repairs. Re-check the resulting deck once, without starting another repair cycle.
-LOOK_ROUNDS = 2
 LOOK_DEFECTS = ('cut off at the right edge', 'cut off at the bottom', 'elements overlap', 'nearly empty', 'too crowded',
                 'figure or caption misplaced', 'too small to read')
 LOOK_SYSTEM = ('You look at the slides of a presentation as its audience will see them and report defects of layout. '
@@ -1501,17 +1499,17 @@ LOOK_SYSTEM = ('You look at the slides of a presentation as its audience will se
 LOOK_ADVICE = {
     'cut off at the right edge': 'make what runs past the edge narrower: break the formula over several lines, shorten '
                                  'the text, or move the wide formula or block out of the columns to the full width',
-    'cut off at the bottom': 'say the same in fewer words, drop the least important line, or limit the height of the picture',
+    'cut off at the bottom': 'reflow the text or limit the height of the picture',
     'elements overlap': 'give each column only what fits its width (the column widths sum to at most 0.96\\textwidth), '
                         'and put a wide formula below the columns at full width; in a drawing, move each label to free '
-                        'space beside what it names and remove a label that repeats another',
+                        'space beside what it names',
     'nearly empty': 'use the room of the slide for what the frame already holds: set its main statement or formula '
                     'larger (\\Large or \\LARGE) inside a pointbox, give its figure more height, set its lines in '
-                    '\\large and space them out (\\bigskip), or add the simple drawing that shows its point; add no '
+                    '\\large and space them out (\\bigskip); add no '
                     'claim, and keep the frame (it is one step of the talk)',
-    'too crowded': 'keep the one thing the frame is for and cut the rest',
+    'too crowded': 'reflow dense text and tables using the available width; avoid automatic frame shrinking',
     'figure or caption misplaced': 'put each picture directly above its one-line caption, one picture to a column',
-    'too small to read': 'enlarge the picture or the text concerned, removing what the frame can do without'}
+    'too small to read': 'enlarge the affected picture or text; remove frame shrink and reflow the contents'}
 # How a presentation cites: where the work is used, in small print, as talks do.
 SLIDES_CITATIONS = ('Do not use \\cite. Cite a work on the frame that uses it, by a mark [n] in the text and a short '
                     'line in \\footnotesize at the bottom of that frame: [n] First author et al., year (one or two '
@@ -1577,17 +1575,64 @@ BEAMER_LOOK = r"""%% The look of the slides (%(name)s, %(template)s). Two colour
 \setbeamertemplate{footline}{%(foot)s}"""
 
 
+def _frame_content(frame):
+    """Compare ordered words and values, allowing TeX layout commands and their size arguments to change."""
+    text = _uncommented(frame)
+    literals = [m[0] for m in texcheck.literal_spans(frame) if not m[0].startswith('%')]
+    expressions = []
+    def track(match):
+        expressions.extend(mathematics(match[0]))
+        return '\0'
+    text = _FORMULA.sub(track, text)
+    text = re.sub(r'(\\begin\{(?:frame|columns?|minipage)\}|\\(?:includegraphics|column))\s*\[[^\]\n]*\]', r'\1', text)
+    text = re.sub(r'\\(?:vspace|hspace|vskip|hskip|column|begin\{(?:column|minipage)\})\*?\s*'
+                  r'\{\s*[+-]?[\d.]+\s*(?:\\(?:line|column|text|paper)(?:width|height)|pt|cm|mm|em|ex|in)\s*\}', '', text)
+    text = re.sub(r'\\fontsize\s*\{[\d.]+(?:pt)?\}\s*\{[\d.]+(?:pt)?\}', '', text)
+    text = re.sub(r'\\(?:begin|end)\{[a-zA-Z*]+\}|\\[a-zA-Z]+\*?', ' ', text)
+    text = re.sub(r'(?<=\d)\{([,.])\}(?=\d)', r'\1', text)
+    return literals, expressions, re.findall(r'\0|\\[%&#$]|[^\W\d_]+|[+-]?\d+(?:[.,]\d+)*', text)
+
+
+def beamer_shrink_warnings(log):
+    """Keep the location of every excessive shrink, even identical warnings on different frames."""
+    messages = re.finditer(r'Class beamer Warning:\s*Frame text is shrunk by a factor of\s*'
+                           r'(\d+(?:\.\d+)?)\s+percent instead of\s+\d+(?:\.\d+)?\s+percent(?:\s+on input line (\d+))?\.?',
+                           re.sub(r'\n\(beamer\)\s+', ' ', log or ''))
+    return [{'line': int(m[2]) if m[2] else None, 'percent': float(m[1]), 'message': ' '.join(m[0].split())}
+            for m in messages]
+
+
 def layout_findings(reply, shown):
-    """Only an interpretable answer about these pages counts towards visual coverage."""
+    """Keep useful observations independently. An unplaceable entry casts doubt on coverage of the whole batch."""
     slides = reply.get('slides') if isinstance(reply, dict) else None
+    found, uncertain, clean = {}, set(), set()
+    misplaced = False
     if not isinstance(slides, list):
-        raise ValueError('Missing slide findings')
+        return found, set(shown)
     for item in slides:
-        if (not isinstance(item, dict) or type(item.get('slide')) is not int or item['slide'] not in shown
-                or not isinstance(item.get('defects'), list) or not item['defects']
-                or any(d not in LOOK_DEFECTS for d in item['defects']) or not isinstance(item.get('where'), str)):
-            raise ValueError('Invalid slide finding')
-    return slides
+        page = item.get('slide') if isinstance(item, dict) else None
+        if type(page) is not int or page not in shown:
+            misplaced = True
+            continue
+        defects, where = item.get('defects'), item.get('where')
+        if not isinstance(defects, list) or not isinstance(where, str):
+            uncertain.add(page)
+            continue
+        if not defects and not where.strip():
+            clean.add(page)
+            continue  # Some readers explicitly include the pages with nothing to report.
+        valid = [d for d in defects if d in LOOK_DEFECTS]
+        if not valid or not where.strip() or len(valid) != len(defects):
+            uncertain.add(page)
+        if valid and where.strip():
+            prior = found.setdefault(page, {'slide': page, 'defects': [], 'where': ''})
+            prior['defects'] = list(dict.fromkeys(prior['defects'] + valid))
+            prior['where'] = ' '.join(filter(None, (prior['where'], where.strip())))
+            if {'nearly empty', 'too crowded'} <= set(prior['defects']):
+                uncertain.add(page)
+    if misplaced:
+        uncertain.update(set(shown) - found.keys())
+    return found, uncertain | (clean & found.keys())
 
 
 def beamer_look(key='', palette=None, template=None, tint=None):
@@ -1626,8 +1671,11 @@ def logo_row(body):
     if not frame:
         return body
     text = frame.group(0)
-    logos = re.findall(r'\\logoplaceholder(?:\[[^\]\n]*\])?', text)
-    if not logos:
+    # Move only complete standalone rows. A closing bracket inside a braced optional
+    # argument is part of the logo, and text sharing its line must never be discarded.
+    command = re.compile(r'\\logoplaceholder\b(?:[ \t]*\[(?:[^\[\]{}\n]|\{[^{}\n]*\})*\])?')
+    logos = command.findall(text)
+    if not logos or _uncommented(text).count(r'\logoplaceholder') != len(logos):
         return body
     row = '\\begin{center}' + '\\hfill'.join(logos) + '\\end{center}\n' if len(logos) == 1 else '\\hfill'.join(logos) + '\\par\n'
     first = text.index(logos[0])
@@ -1643,6 +1691,9 @@ def logo_row(body):
             if taken < len(lines) and re.fullmatch(r'\s*\\end\{center\}\s*', lines[taken]):
                 taken += 1
             break
+    surrounding = command.sub('', '\n'.join(lines[:taken]))
+    if not re.fullmatch(r'(?:\s|\\(?:begin\{center\}|end\{center\}|centering\b|hfill\b|par\b))*', surrounding):
+        return body
     head = text[:begin]
     head = re.sub(r'\\begin\{center\}\s*$', '', head)
     # A center that wrapped more than the logos (the whole title block) keeps its opening, after the row.
@@ -1717,34 +1768,11 @@ def untitled_blocks(body):
     return _UNTITLED_BLOCK.sub(lambda m: '\\begin{pointbox}' + m.group(1) + '\\end{pointbox}', body)
 
 
-# What holds no citation mark in a presentation: comments, mathematics and drawings.
+# Spans protected from slide punctuation changes.
 _UNMARKED = re.compile(r'(?<!\\)%[^\n]*|\$\$.*?\$\$|(?<!\\)\$.*?(?<!\\)\$|(?<!\\)\\\(.*?\\\)|(?<!\\)\\\[.*?\\\]|'
                        r'\\begin\{(equation|align|gather|multline|eqnarray|displaymath|tikzpicture)(\*?)\}.*?\\end\{\1\2\}', re.S)
-_CITATION_MARK = re.compile(r'(?<![\\\w\])])\[(\d{1,3}(?:\s*,\s*\d{1,3})*)\]')
 
 
-def renumber_citations(body):
-    """The citation marks of a presentation renumbered in the order the talk first cites the works (rule B13): the
-    first work cited is [1], whatever its number in the paper, and a work cited again keeps its number. A number is a
-    work when a line of the slides gives it (`[37] Author, year`); marks in mathematics, drawings and comments, and
-    brackets that are not works (an interval [0, 1]), are left alone. Idempotent."""
-    kept = [m.span() for m in _UNMARKED.finditer(body)]
-    marks = [m for m in _CITATION_MARK.finditer(body) if not any(a <= m.start() < b for a, b in kept)]
-    numbers = lambda mark: [n.strip() for n in mark.group(1).split(',')]
-    works = {mark.group(1) for mark in marks if re.match(r'\s*[A-Z\\{]', body[mark.end():mark.end() + 3])}
-    order = {}
-    for mark in marks:
-        if all(n in works for n in numbers(mark)):
-            for n in numbers(mark):
-                order.setdefault(n, str(len(order) + 1))
-    if all(old == new for old, new in order.items()):
-        return body
-    out, last = [], 0
-    for mark in marks:
-        if all(n in order for n in numbers(mark)):
-            out += [body[last:mark.start()], '[' + ', '.join(order[n] for n in numbers(mark)) + ']']
-            last = mark.end()
-    return ''.join(out) + body[last:]
 # Packages of a paper's style file that are safe to load in a Beamer presentation (mathematics and drawing only).
 BEAMER_PACKAGES = ('amsmath', 'amssymb', 'amsfonts', 'amsthm', 'mathtools', 'mathrsfs', 'stmaryrd', 'bbm', 'bm', 'dsfont',
                    'esint', 'cancel', 'tikz', 'pgfplots', 'tikz-cd', 'graphicx', 'subcaption', 'booktabs', 'algorithm',
@@ -1771,7 +1799,8 @@ OUTLINE_SCHEMA = _OBJECT({
     'language': _TEXT, 'title': _TEXT, 'short_title': _TEXT, 'instruction': _TEXT, 'requirements': _TEXTS,
     'rules': {'type': 'array', 'items': _OBJECT({'rule': _TEXT, 'stance': {'type': 'string', 'enum': ['break', 'keep']},
                                                  'quote': _TEXT})},
-    'code': {'type': 'boolean'}, 'keep_latex': {'type': 'boolean'}, 'assemble': {'type': 'boolean'}, 'storyline': _TEXT, 'size': {'type': 'string', 'enum': ['short', 'section', 'paper']},
+    'code': {'type': 'boolean'}, 'keep_latex': {'type': 'boolean'}, 'keep_latex_quote': _TEXT,
+    'assemble': {'type': 'boolean'}, 'storyline': _TEXT, 'size': {'type': 'string', 'enum': ['short', 'section', 'paper']},
     'central': _TEXTS, 'informal': _TEXT, 'obstacle': _TEXT, 'example': _TEXT,
     'experiments': {'type': 'array', 'items': _OBJECT({'what': _TEXT, 'metric': _TEXT, 'comparison': _TEXT,
                                                        'conclusion': _TEXT})},
@@ -1797,7 +1826,7 @@ OUTLINE_SCHEMA = _OBJECT({
         'blocking': {'type': 'boolean'}})}})
 
 LOOK_SCHEMA = _OBJECT({'slides': {'type': 'array', 'items': _OBJECT({
-    'slide': {'type': 'integer'}, 'defects': {'type': 'array', 'items': {'type': 'string', 'enum': list(LOOK_DEFECTS)}},
+    'slide': {'type': 'integer'}, 'defects': {'type': 'array', 'minItems': 1, 'items': {'type': 'string', 'enum': list(LOOK_DEFECTS)}},
     'where': _TEXT})}})
 
 OUTLINE_SYSTEM = '''You prepare a LaTeX write-up for a mathematician. Do not write the document. Read the user's request and the
@@ -1819,7 +1848,9 @@ exactly. Only what the request itself says in so many words,
 never the material or the notes; an empty list otherwise.
 code: true when the request asks for the code of the conversation's computations (listings, the script, the
 implementation) in the document. keep_latex: true only when the
-request asks to leave the LaTeX source as it is (its references, labels or warnings), false otherwise. assemble: true
+request explicitly forbids changing the LaTeX source itself. In keep_latex_quote copy that instruction exactly
+from the user's request, otherwise give an empty string. Preserving content or style allows layout corrections.
+assemble: true
 when the request asks to merge, assemble or combine existing LaTeX texts into one document rather than to write from
 notes, false otherwise.
 inventory: every definition, statement, proof, example, remark and computation of the material, each with a short id
@@ -5007,13 +5038,18 @@ class WriteupRunner(ResearchRunner):
                                               + ' input. Check the plan before proceeding.')
             needs.append(need)
         given = {part for s in kept for part in s['parts']}
+        freeze = text(raw.get('keep_latex_quote'))
+        request = (self.state.get('reference_context') or {}).get('query') or self.state.get('goal')
+        keep_latex = raw.get('keep_latex') is True
+        if kind == 'slides':
+            keep_latex = keep_latex and bool(freeze and freeze.casefold() in text(request).casefold())
         outline = {'kind': kind, 'scope': pick(raw.get('scope'), ('document', 'part'), 'document'),
                    'language': language_name(raw.get('language')), 'title': text(raw.get('title')),
                    'short_title': text(raw.get('short_title')), 'instruction': text(raw.get('instruction')),
                    'requirements': requirements, 'rule_requests': requests, 'set_aside': set_aside,
                    'inventory': inventory, 'problems': problems, 'notation': notation,
                    'sections': kept, 'needs': needs, 'dropped_sections': dropped, 'code': bool(raw.get('code')),
-                   'keep_latex': raw.get('keep_latex', False) is True, 'assemble': raw.get('assemble', False) is True,
+                   'keep_latex': keep_latex, 'assemble': raw.get('assemble', False) is True,
                    'pages': (float(raw['pages']) if isinstance(raw.get('pages'), (int, float)) and not isinstance(raw.get('pages'), bool)
                              and raw['pages'] > 0 else max(1.0, round(len(self._whole_material()) / 3000))),
                    'files': [{'file': text(f.get('file')), 'heading': text(f.get('heading')), 'flat': f.get('flat') is True}
@@ -6061,7 +6097,8 @@ class WriteupRunner(ResearchRunner):
             # (Recognised by what only a title frame holds, or as a first frame that is plain: its marker over another
             # frame, such as the collaborators, is no title frame.)
             first = re.search(r'\\begin\{frame\}(\[[^\]]*\])?', _uncommented(body))
-            body = self.state['body'] = renumber_citations(logo_row(body))
+            # The writer numbers citations (B13). Renumbering inferred brackets can give two works the same mark.
+            body = self.state['body'] = logo_row(body)
             written = ((first and 'plain' in (first.group(1) or ''))
                        or re.search(r'\\(?:titlepage|maketitle|inserttitle|logoplaceholder)\b', _uncommented(body)))
             title_line = '' if written else (
@@ -6744,7 +6781,8 @@ class WriteupRunner(ResearchRunner):
                     self.state['document'] = self.state['draft'] = prepared
             result = compile_latex(self.state['document'], timeout=max(0.1, deadline - time.monotonic()),
                                    assets=assets, cancel=cancel, synctex=True)
-            if (self.state.get('conversion_source') or self.state.get('append_source') or result.get('pdf_too_large')
+            if (self.state.get('layout_proposal') or self.state.get('conversion_source')
+                    or self.state.get('append_source') or result.get('pdf_too_large')
                     or result['ok'] or not result['available'] or time.monotonic() >= deadline):
                 # An append repair can fix the new passage; it must preserve the original preamble.
                 break
@@ -6806,7 +6844,10 @@ class WriteupRunner(ResearchRunner):
         undo = self.state.get('revision_undo')
         if result['ok']:
             self.state.pop('revision_undo', None)  # the revised text compiles: nothing to undo
-        if result['available'] and not result['ok'] and undo is not None:
+        if self.state.get('layout_proposal'):
+            # A layout edit is a proposal. Judge the rendered result before doing anything else to it.
+            self.state['phase'] = self._after_tidy() if result['ok'] else 'check'
+        elif result['available'] and not result['ok'] and undo is not None:
             # A revision broke the compile: its changed sections are undone, one at a time; the model repairs a first
             # draft only.
             self.state['phase'] = 'undo' if undo.get('sections') else 'check'
@@ -6893,23 +6934,9 @@ class WriteupRunner(ResearchRunner):
             if new != body:
                 fixed.append({'what': what, 'where': line, 'before': before[:200], 'after': after[:200]})
                 body = new
-        calls = 0
-        for points, line in reversed(tall):  # from the last: a rewritten frame changes the lines after it
-            at, span = line - first + 1, texcheck.frame_span(body, line - first + 1)
-            chunk = '\n'.join(body.split('\n')[span[0]:span[1] + 1]) if span else ''
-            if span and points > 25 and calls < 4 and self._rewritable(chunk) and self._affordable():
-                # Too much on the slide: the writer shortens the frame, once.
-                calls += 1
-                self._rewritten(chunk)
-                try:
-                    refit = self._refit_frame(chunk, points)
-                except ResearchBudget:
-                    refit = None
-                if refit:
-                    rows = body.split('\n')
-                    rows[span[0]:span[1] + 1] = refit.split('\n')
-                    change('\n'.join(rows), f'a frame {points:g}pt too tall for its slide rewritten to fit', chunk, refit, at)
-                    continue
+        # Keep model edits for the candidate comparison after the first compile.
+        for points, line in reversed(tall):
+            at = line - first + 1
             change(texcheck.fit_frame(body, at, points), f'a frame {points:g}pt too tall for its slide made to fit '
                    '(set slightly smaller, or its figure limited in height)', line=at)
         kinds = {w['kind'] for w in warnings}
@@ -6964,7 +6991,7 @@ class WriteupRunner(ResearchRunner):
                               'where': None, 'before': key, 'after': label})
             body = new
         overfull = [w for w in warnings if w['kind'] == 'overfull' and where(w)]
-        if overfull and not called and self._affordable():
+        if overfull and not self._slides() and not called and self._affordable():
             lines = body.split('\n')
             a, b = self._passage_span(lines, where(overfull[0]) - 1)
             passage = '\n'.join(lines[a:b + 1])
@@ -7056,9 +7083,14 @@ class WriteupRunner(ResearchRunner):
             self.state['block_refreshed'] = digest
             self.state['phase'] = 'assemble'
             return
+        # Assembly can normalize an edit back to a source we already checked.
+        repeated = self.state.pop('layout_proposal', None) and any(
+            c['id'] == digest for c in self.state.get('candidates', []))
         self._record_candidate(digest)
         if self.state.get('selected') is not None:
             self.state['phase'] = 'export'
+        elif self._slides() and not repeated and self._repair_slides(digest):
+            self.state['phase'] = 'assemble'
         elif self._should_revise(digest):
             self.state['phase'] = 'revise'
         elif (self.state.get('review_round', 0) < min(3, self._rounds()) and (self.state.get('compile') or {}).get('ok')
@@ -7111,6 +7143,8 @@ class WriteupRunner(ResearchRunner):
                                  'pages': result.get('pages') or {}, 'page_count': result.get('page_count'),
                                  'references': (result.get('references') or reference_diagnostics(result['log']))
                                  if result['ok'] else {}}
+        if self._slides() and result['pdf']:
+            self.state['compile']['pdf_sha256'] = hashlib.sha256(result['pdf']).hexdigest()
         if self.state.get('conversion_source') and 'unprintable' in result:
             self.state['unprintable'] = result['unprintable']
         self.state['log_warnings'] = texcheck.log_warnings(result['log'] or '', self.state.get('body_line', 1))
@@ -7384,9 +7418,9 @@ class WriteupRunner(ResearchRunner):
             fail('G8', 'the compile log warns: ' + '; '.join(w['message'][:120] for w in held[:3])
                  + ('; ...' if len(held) > 3 else ''))
         look = s.get('look') or {}
-        if look.get('pending'):
-            fail('G7', 'the layout changes could not be fully checked on the recompiled slides')
-        left = look.get('left') or []
+        if self._slides() and compile_state.get('ok') and not self._look_complete():
+            fail('G7', 'the visual layout review did not cover every page of the compiled slides')
+        left = look.get('left') if self._look_current() else []
         if left:
             fail('G7', f'{len(left)} slide{"s still show" if len(left) > 1 else " still shows"} a defect of layout, seen on '
                  'the rendered slides: ' + '; '.join(f'slide {d["slide"]} ({", ".join(d["defects"])})' for d in left[:6]))
@@ -7460,20 +7494,30 @@ class WriteupRunner(ResearchRunner):
         on slides, which are verified in their own way (_slides_verified)."""
         return self.state.get('review_offer') in ('pending', 'offered', 'declined') or self._slides()
 
+    def _look_current(self):
+        look, compiled = self.state.get('look') or {}, self.state.get('compile') or {}
+        return (compiled.get('ok') and compiled.get('pdf_sha256')
+                and look.get('pdf_sha256') == compiled['pdf_sha256'] and look.get('reading') == _digest(self.state['body']))
+
+    def _look_complete(self):
+        look = self.state.get('look') or {}
+        return (self._look_current() and look.get('seen') == look['reading'] and look.get('pages', 0) > 0
+                and look.get('checked') == look['pages'] == (self.state['compile'].get('page_count') or look['pages']))
+
     def _slides_verified(self):
         """What the verification of a presentation covered, for its messages. Slides are verified in their own way,
         without a question to the author: each frame is fitted to its slide from the compile log (_tidy), then the
-        compiled slides are looked at by the model and the frames with a defect of layout are rewritten (_look).
+        compiled slides are looked at by the model and the frames with a defect of layout are rewritten (_repair_slides).
         Neither reads the mathematics."""
         look = self.state.get('look') or {}
-        if 'checked' in look:
+        if 'checked' in look and self._look_current():
             checked, pages = look['checked'], look['pages']
             coverage = f'{checked} of {pages} pages checked' if pages else 'no pages verified'
-            status = 'complete' if look.get('seen') else 'incomplete'
+            status = 'complete' if self._look_complete() else 'incomplete'
             seen = (f'Visual layout review {status} ({coverage}). Frames rewritten: {len(look["fixed"])}. '
                     f'Defects reported on the checked pages: {len(look["left"])}.')
-        elif look.get('rounds'):  # older jobs saved no page counts
-            seen = 'A visual layout review ran. Its page coverage was not recorded.'
+        elif look.get('rounds'):
+            seen = 'A visual layout review ran. Coverage of the delivered slides is unconfirmed.'
         else:
             try:
                 able = self._can_look()
@@ -7481,6 +7525,12 @@ class WriteupRunner(ResearchRunner):
                 able = True
             seen = ('The compiled slides were not looked at' + ('' if able else ' (this needs poppler and a model that '
                     'reads images)') + ': only the compile log was checked for frames that run off their slide.')
+        title = re.search(r'\\begin\{frame\}.*?\\end\{frame\}', _uncommented(self.state.get('document', '')), re.S)
+        if title:
+            if re.search(r'\\logoplaceholder\b', title[0]):
+                seen += ' The title frame contains a logo placeholder.'
+            if re.search(r'(?:^|[\s{])\[[^]\n]+\]', title[0], re.M):
+                seen += ' Check the bracketed fields on the title frame before presenting.'
         return seen + ' Their mathematical content was not reviewed.'
 
     def _retired_fidelity(self):
@@ -8033,6 +8083,19 @@ class WriteupRunner(ResearchRunner):
                   'body': self.state['body'], 'model_definitions': self.state.get('model_definitions', ''),
                   'compile_ok': bool((self.state.get('compile') or {}).get('ok')), 'score': [blockers, majors, minors],
                   'hard': hard, 'readiness': self.state['readiness'], 'ledger': copy.deepcopy(self._ledger())}
+        if self._slides():
+            look = self.state.get('look') or {}
+            # Never trade away compilation, source validity or coverage to clear a visual finding.
+            record['layout'] = [int(not record['compile_ok']), hard,
+                                sum(g['gate'] not in ('G7', 'G8') for g in self.state['gates']),
+                                sum(w.get('count', 1) for w in self.state.get('log_warnings') or []
+                                    if w['kind'] in ('class', 'float')),
+                                int(not self._look_complete()),
+                                max(0, (look.get('pages') or 0) - (look.get('checked') or 0)),
+                                sum(len(item['defects']) for item in look.get('left') or [])]
+            from . import revisions
+            record['compiler_layout'] = revisions._slide_layout(self.state['document'], self._compile_log())
+            record['look'] = copy.deepcopy(look)
         candidates = self.state.setdefault('candidates', [])
         existing = next((i for i, c in enumerate(candidates) if c['id'] == digest), None)
         if existing is None:
@@ -8538,6 +8601,29 @@ class WriteupRunner(ResearchRunner):
                     {'environment': name, 'rule': issue.get('rule', ''), 'problem': issue.get('problem', '')[:300],
                      'before': ' '.join(a.split())[:400], 'after': ' '.join(b.split())[:400]})
 
+    def _best_slide_candidate(self):
+        """Only accept a layout edit on measurable improvement, with no category getting worse."""
+        from . import revisions
+        best = None
+        for i, candidate in enumerate(self.state['candidates']):
+            if 'layout' not in candidate:  # no comparable evidence on older jobs
+                continue
+            current = candidate['layout']
+            if best is not None:
+                prior = self.state['candidates'][best]
+                previous = prior['layout']
+                defects = lambda c: {(item['slide'], d) for item in c['look'].get('left') or [] for d in item['defects']}
+                if (any(a > b for a, b in zip(current, previous)) or defects(candidate) - defects(prior)
+                        or set(prior['look'].get('checked_pages', ())) - set(candidate['look'].get('checked_pages', ()))):
+                    continue
+                before, after = prior.get('compiler_layout'), candidate.get('compiler_layout')
+                if before and after and revisions._worse_layout(before, after):
+                    continue
+                if current == previous and not (before and after and revisions._worse_layout(after, before)):
+                    continue
+            best = i
+        return best
+
     def _select(self):
         """The best candidate: compiled first, then the fewest (blockers, majors, minors), the latest on a tie. Its
         text, title and definitions become the document's; it is assembled and checked again if it is not the
@@ -8550,6 +8636,8 @@ class WriteupRunner(ResearchRunner):
         # is the best, unless the source checker finds more wrong in it than in an earlier one.
         best = min(range(len(candidates)), key=lambda i: (not candidates[i]['compile_ok'],
                                                           candidates[i].get('hard', candidates[i]['score'][0]), -i))
+        if self._slides() and (layout := self._best_slide_candidate()) is not None:
+            best = layout
         chosen = candidates[best]
         self.state['selected'] = chosen['id']
         if best != len(candidates) - 1:
@@ -8557,9 +8645,14 @@ class WriteupRunner(ResearchRunner):
             if chosen.get('ledger') is not None:
                 self.state['ledger'] = copy.deepcopy(chosen['ledger'])
             later = candidates[-1]
-            self.state['dropped_version'] = (f'A later version (round {later["round"] + 1}) was dropped: '
-                                             + ('it did not compile.' if not later['compile_ok'] else
-                                                'the source checker found more in it.'))
+            if 'look' in chosen:
+                self.state['look'] = copy.deepcopy(chosen['look'])
+                self.state['layout_proposal'] = True
+                self.state['dropped_version'] = 'A layout edit was discarded because it did not improve the checked deck.'
+            else:
+                self.state['dropped_version'] = (f'A later version (round {later["round"] + 1}) was dropped: '
+                                                 + ('it did not compile.' if not later['compile_ok'] else
+                                                    'the source checker found more in it.'))
         if chosen['id'] == _digest(self.state['body']):
             self.state['phase'] = 'export'
             return
@@ -8835,29 +8928,14 @@ class WriteupRunner(ResearchRunner):
             a, b = max(0, a - 1), min(len(lines) - 1, b + 1)
         return a, b
 
-    @staticmethod
-    def _frame_key(frame):
-        """What identifies a frame across rewrites: its headline (a rewrite keeps it)."""
-        title = re.search(r'\\begin\{frame\}(?:<[^>\n]*>)?(?:\[[^\]]*\])?\s*\{((?:[^{}]|\{[^{}]*\})*)\}', frame)
-        return _digest(' '.join((title.group(1) if title else frame[:80]).split()))
-
-    def _rewritable(self, frame):
-        """A frame is rewritten by a repair at most twice in a job."""
-        return (self.state.get('frame_rewrites') or {}).get(self._frame_key(frame), 0) < 2
-
-    def _rewritten(self, frame):
-        counts = self.state.setdefault('frame_rewrites', {})
-        counts[self._frame_key(frame)] = counts.get(self._frame_key(frame), 0) + 1
-
     def _after_tidy(self):
         """The phase after the compile log is settled: slides are looked at before they are checked."""
-        look = self.state.get('look') or {}
-        return 'look' if self._slides() and look.get('rounds', 0) < LOOK_ROUNDS and self._can_look() else 'check'
+        return 'look' if self._slides() and self._can_look() else 'check'
 
     def _can_look(self):
         """Whether the compiled slides can be shown to the model: poppler to render them, a model that reads images."""
         from . import images, pdf_figures
-        if (self.state.get('outline') or {}).get('keep_latex') or not pdf_figures.available():
+        if not pdf_figures.available():
             return False
         return images.supported(getattr(images._transport(self.agent.client), 'profile', None), self.agent.model)
 
@@ -8871,147 +8949,194 @@ class WriteupRunner(ResearchRunner):
         finally:
             images.bind(self.agent, own)
 
+    def _slide_pdf(self):
+        compiled = self.state['compile']
+        pdf = delivery_folder(self.directory, self.state) / 'compiled.pdf'
+        try:
+            _regular(pdf)
+            data = pdf.read_bytes()
+        except (ValueError, OSError):
+            return None
+        if data and hashlib.sha256(data).hexdigest() == compiled.get('pdf_sha256'):
+            return data
+        return None
+
+    def _look_batch(self, group):
+        """Review one request of numbered contact sheets. Fit the actual image byte budget."""
+        from . import images
+        shown = [n for ids, _ in group for n in ids]
+        if (len(group) > images.MAX_IMAGES or any(len(png) > images.MAX_IMAGE_BYTES for _, png in group)
+                or sum(len(png) for _, png in group) > images.MAX_TOTAL_BYTES):
+            if len(group) == 1:
+                return {}, set(shown)
+            cut = len(group) // 2
+            left, a = self._look_batch(group[:cut])
+            right, b = self._look_batch(group[cut:])
+            return {**left, **right}, a | b
+        if not self._affordable():
+            return {}, set(shown)
+        try:
+            refs = [images.snapshot_bytes(self.agent.workspace.root, f'slides-{ids[0]:02d}-{ids[-1]:02d}.png', png)
+                    for ids, png in group]
+            instruction = (
+                f'Inspect every Beamer slide in these images. The large numbers above the slides are {shown}. '
+                'Report only visible layout defects affecting readability or placement: ' + '; '.join(LOOK_DEFECTS)
+                + '. For each affected slide give its number, one or more defects and a precise location in "where". '
+                'Check columns, tables, edges, footers and labels in drawings. Intentional whitespace and short '
+                'title or transition slides are fine. Omit clean slides. If all are clean return {"slides":[]}.')
+            result = self._seen(refs, 'look', instruction, cap=4096, format_schema=LOOK_SCHEMA, think=False,
+                                minimum_output=512, trailer='Answer with the JSON object only.')
+            if result['complete'] and isinstance(result['text'], str):
+                return layout_findings(loads_single(result['text']), shown)
+        except (ResearchBudget, ValueError, OSError):
+            pass
+        return {}, set(shown)
+
     def _look(self):
-        """Review the rendered deck in bounded batches. Recheck all pages after any frame rewrites."""
+        """Inspect the rendered PDF. Reuse an observation only for identical pixels at the same page number."""
         from . import images, pdf_figures
-        look = self.state.setdefault('look', {'rounds': 0, 'seen': None, 'fixed': [], 'left': []})
-        body, pdf = self.state['body'], self.directory / 'artifacts' / 'compiled.pdf'
-        digest = _digest(body)
-        if look['rounds'] >= LOOK_ROUNDS or look['seen'] == digest or not pdf.is_file() or not self._affordable():
-            self.state['phase'] = 'check'
+        s, data = self.state, self._slide_pdf()
+        if not data:
+            s.pop('look', None)
+            s['phase'] = 'check'
             return
-        data = pdf.read_bytes()
-        rows = body.split('\n')
-        opens = [i for i, row in enumerate(rows) if texcheck.BEGIN_FRAME.search(_uncommented(row))]
-        spans = [span for span in (texcheck.frame_span(body, i + 1) for i in opens) if span]
-        first = self.state.get('body_line', 1)
-        head = texcheck.frame_count(_uncommented('\n'.join(self.state['document'].split('\n')[:first - 1])))
-        numbers = pdf_figures.frame_numbers(data)
-        count = (self.state.get('compile') or {}).get('page_count') or len(numbers)
-        if look.get('reading') != digest or look.get('pages') != count:
-            look.update(reading=digest, pages=count, checked=0, seen=None, left=[], next_page=1)
-        if not count:
-            self.state['phase'] = 'check'
+        if self._look_complete():
+            s['phase'] = 'check'
             return
-        # A missing footer on an overlay deck is ambiguous. Review it, but never guess the frame to edit.
-        frame_of = {}
-        if count == head + len(spans):
-            frame_of = {page: page - head - 1 for page in range(1, count + 1)}
-        elif len(numbers) == count:
-            frame_of = {page: number - head - 1 for page, number in enumerate(numbers, 1) if number}
-        final = look['rounds'] + 1 >= LOOK_ROUNDS
-        self.emit('notice', 'Looking at the compiled slides' + (' once more' if final else ''))
-        # Two slides to an image keep small labels legible. Render only what fits in the next request.
+        count = s['compile'].get('page_count') or len(pdf_figures.frame_numbers(data))
+        look = s.setdefault('look', {})
+        look.setdefault('fixed', [])
+        look.update(reading=_digest(s['body']), pdf_sha256=s['compile']['pdf_sha256'], pages=count,
+                    checked=0, checked_pages=[], seen=None, left=[], pending=True)
+        cache = look.setdefault('reviewed', {})
+        self.emit('notice', 'Looking at the compiled slides')
         batch = 2 * images.MAX_IMAGES
-        found = look['left']
-        for start in range(look['next_page'], count + 1, batch):
-            if not self._affordable():
-                break
+        for start in range(1, count + 1, batch):
             end = min(start + batch - 1, count)
             try:
                 pages = pdf_figures.page_pixels(data, first=start, last=end, dpi=190)
-                if not pages:
-                    break
-                group = pdf_figures.contact_sheets(pages, per_sheet=2, columns=1, first=start)
-                if [n for ids, _ in group for n in ids] != list(range(start, end + 1)):
+                if len(pages) != end - start + 1:
                     continue
-                if (any(len(png) > images.MAX_IMAGE_BYTES for _, png in group)
-                        or sum(len(png) for _, png in group) > images.MAX_TOTAL_BYTES):
-                    continue
-                refs = [images.snapshot_bytes(self.agent.workspace.root, f'slides-{numbers_[0]:02d}-{numbers_[-1]:02d}.png', png)
-                        for numbers_, png in group]
-                instruction = (
-                    f'These images are contact sheets of a Beamer presentation: slides {start} to {end}, two to an '
-                    'image, the large number above a slide being its number. Look at every slide as the audience will '
-                    'see it and report the slides that have a defect of layout, among: '
-                    + '; '.join(LOOK_DEFECTS) + '. For each, `where` says what is affected and where on the slide, precisely '
-                    'enough to repair it ("the block Proposition 3.2, on the right, runs past the right edge"). Look '
-                    'closely where a formula or a block meets the neighbouring column or the edge of the slide, and '
-                    'inside each drawing: a label printed over a line, a curve or another label is "elements overlap". A picture '
-                    'is too small only when the whole picture is tiny on the slide (a thumbnail): small tick labels or '
-                    'legends inside a plot of normal size are not a defect. A slide is nearly empty when its content '
-                    'covers less than about half of it (a few lines or one formula alone, with the rest blank); a title slide is not. A slide without such a defect is not reported: '
-                    'no matters of taste, nothing on the mathematics or the wording.')
-                result = self._seen(refs, 'look', instruction, cap=4096, format_schema=LOOK_SCHEMA, think=False,
-                                    minimum_output=512, trailer='Answer with the JSON object only.')
-                if result['complete']:
-                    found.extend(layout_findings(json_loads(result['text']), range(start, end + 1)))
-                    look['checked'] += len(pages)
-                    look['next_page'] = end + 1
-            except ResearchBudget:
-                break
+                signatures = {n: f'{w}x{h}:' + hashlib.sha256(rgb).hexdigest()
+                              for n, (w, h, rgb) in enumerate(pages, start) if w * h * 3 == len(rgb)}
+                needed = [n for n, key in signatures.items() if cache.get(str(n), {}).get('image') != key]
+                # Retry only ambiguous pages, one slide to an image. Invalid siblings never erase valid findings.
+                for focused in (False, True):
+                    if not needed:
+                        break
+                    if not focused and len(needed) == len(pages):
+                        group = pdf_figures.contact_sheets(pages, per_sheet=2, columns=1, first=start)
+                    else:
+                        group = [sheet for n in needed for sheet in pdf_figures.contact_sheets(
+                            [pages[n - start]], per_sheet=1, columns=1, first=n)]
+                    if [n for ids, _ in group for n in ids] != needed:
+                        continue
+                    found, uncertain = self._look_batch(group)
+                    for n in needed:
+                        if n not in uncertain:
+                            cache[str(n)] = {'image': signatures[n], 'finding': found.get(n)}
+                    needed = [n for n in needed if n in uncertain]
+                for n, key in signatures.items():
+                    entry = cache.get(str(n), {})
+                    if entry.get('image') == key:
+                        look['checked_pages'].append(n)
+                        look['checked'] += 1
+                        if entry['finding']:
+                            look['left'].append(entry['finding'])
             except (ValueError, OSError):
                 continue
-        look['rounds'] += 1
-        look.pop('reading')
-        look.pop('next_page')
-        self.state['phase'] = 'check'
-        if look['checked'] == count:
-            look.update(seen=digest, pending=False)
-        if final or not found:
-            return
-        # One rewrite per frame, from the last so that the lines of the earlier ones stay valid.
+        look['rounds'] = look.get('rounds', 0) + 1
+        if count and look['checked'] == count:
+            look.update(seen=look['reading'], pending=False)
+        s['phase'] = 'check'
+
+    def _repair_slides(self, digest):
+        """Propose local edits to the best checked candidate. A later compile and inspection judge the result."""
+        from . import images, pdf_figures
+        s, look = self.state, self.state.get('look') or {}
+        if (s['outline'].get('keep_latex') or not s['compile'].get('ok') or not self._affordable()
+                or len(s['candidates']) > int(s['settings'].get('max_rounds') or 1)
+                or self._best_slide_candidate() != len(s['candidates']) - 1):
+            return False
+        first = s.get('body_line', 1)
+        issues = [(f['line'] - first, 'cut off at the bottom' if f['rule'] == 'tall-frame' else 'cut off at the right edge',
+                   f['message']) for f in s['checks'] if f.get('line') and f['rule'] in ('tall-frame', 'overfull')]
+        issues.extend((w['line'] - first, 'too small to read', w['message'])
+                      for w in beamer_shrink_warnings(self._compile_log()) if w['line'])
+        found = look.get('left') if self._look_current() else []
+        if not (issues or found) or not (data := self._slide_pdf()):
+            return False
+        body = s['body']
+        rows = body.split('\n')
+        spans = [texcheck.frame_span(body, i + 1) for i, row in enumerate(rows)
+                 if texcheck.BEGIN_FRAME.search(_uncommented(row))]
+        head = texcheck.frame_count(_uncommented('\n'.join(s['document'].split('\n')[:first - 1])))
+        count = s['compile'].get('page_count') or look.get('pages')
+        # A missing footer on an overlay deck is ambiguous. Never guess which frame to edit.
+        frame_of = {}
+        if count == head + len(spans):
+            frame_of = {page: page - head - 1 for page in range(head + 1, count + 1)}
+        elif numbers := pdf_figures.frame_numbers(data):
+            if len(numbers) == count:
+                frame_of = {p: n - head - 1 for p, n in enumerate(numbers, 1) if n and head < n <= head + len(spans)}
         by_frame = {}
         for item in found:
-            index = frame_of.get(item['slide'])
-            if index is not None and 0 <= index < len(spans):
-                by_frame.setdefault(index, []).append(item)
+            if item['slide'] in frame_of:
+                by_frame.setdefault(frame_of[item['slide']], []).append(item)
+        for line, defect, message in issues:
+            for index, (begin, end) in enumerate(spans):
+                if begin <= line <= end:
+                    slide = next((p for p, i in frame_of.items() if i == index), None)
+                    by_frame.setdefault(index, []).append({'slide': slide, 'defects': [defect], 'where': message})
+                    break
+        # Keep paid proposals across checkpoints. Do not mutate the source partway through a pass.
+        edits = s.setdefault('slide_edits', {})
         changes = []
         for index in sorted(by_frame, reverse=True):
-            if not self._affordable():
-                break
             items = by_frame[index]
             defects = list(dict.fromkeys(d for item in items for d in item['defects']))
             begin, end = spans[index]
             chunk = '\n'.join(rows[begin:end + 1])
-            if not self._rewritable(chunk):
-                continue
             slide = items[0]['slide']
-            try:
-                image = pdf_figures.page_image(data, slide)
-                ref = images.snapshot_bytes(self.agent.workspace.root, f'slide-{slide:02d}.png', image) if image else None
-                self._rewritten(chunk)
-                fixed = self._rewrite_frame(chunk, defects, '; '.join(item['where'] for item in items if item['where']), ref)
-            except (ResearchBudget, ValueError, OSError):
-                break
-            if fixed:
-                rows[begin:end + 1] = fixed.split('\n')
+            key = f'{digest}:{index}'
+            if key not in edits:
+                if not self._affordable():
+                    break
+                try:
+                    image = pdf_figures.page_image(data, slide) if slide and self._can_look() else None
+                    ref = images.snapshot_bytes(self.agent.workspace.root, f'slide-{slide:02d}.png', image) if image else None
+                    edits[key] = self._rewrite_frame(chunk, defects, '; '.join(item['where'] for item in items), ref)
+                except ResearchBudget:
+                    break
+                except (ValueError, OSError):
+                    continue
+            if edits[key]:
+                rows[begin:end + 1] = edits[key].split('\n')
                 changes.append({'slide': slide, 'defects': defects, 'where': items[0]['where']})
-        if not changes:
-            return
-        # The old observations describe a different PDF. The next check establishes coverage of the revision.
-        look['fixed'].extend(changes)
+        s.pop('slide_edits', None)
+        proposed = '\n'.join(rows)
+        if not changes or any(c['id'] == _digest(proposed) for c in s['candidates']):
+            return False
+        look = s.setdefault('look', {})
+        look.setdefault('fixed', []).extend(changes)
         look.update(checked=0, pages=0, seen=None, left=[], pending=True)
-        self.state['body'] = '\n'.join(rows)
-        self.state['phase'] = 'assemble'
+        s['body'] = proposed
+        s['layout_proposal'] = True
+        return True
 
     def _rewrite_frame(self, frame, defects, where, ref=None):
         """One call that repairs the layout of a frame seen on its slide (attached when `ref` is given): the frame
         rewritten, never more or fewer frames than given (a merge drops a step of the talk: the theorem, the
         conclusion); None when the answer is not usable."""
         advice = ' '.join(f'For "{d}": {LOOK_ADVICE[d]}.' for d in defects)
-        instruction = ('This frame of a Beamer presentation (16:9) has a defect of layout, seen on the compiled slide'
-                       + (', which is attached' if ref else '') + ': ' + ', '.join(defects) + (f' ({where})' if where else '')
-                       + '. Rewrite it so that the defect is gone and the frame still makes its point. ' + advice
-                       + ' Do not add, drop or merge a frame: the talk keeps its frames. Keep its headline, its closing line, the same use of \\key and \\alert, the labels and '
-                       'the figure files; change no formula or statement that you keep. Output the frame, or the frames, '
-                       'only: no commentary.\n\n' + self._notation() + '\n\nFRAME:\n' + frame)
-        return self._frame_call(instruction, frame, ref, starts=('\\begin{frame}', '%', '\\section'))
+        instruction = ('Fix only the layout of this Beamer frame' + (' (rendering attached)' if ref else '')
+                       + ': ' + ', '.join(defects) + (f' ({where})' if where else '') + '. ' + advice
+                       + ' Preserve the headline, every statement, number, formula, citation, label and figure. '
+                       'If there is no defect or no safe fix, return it unchanged. Output the frame only.\n\n'
+                       + self._notation() + '\n\nFRAME:\n' + frame)
+        return self._frame_call(instruction, frame, ref)
 
-    def _refit_frame(self, frame, points):
-        """One call that makes a frame fit its slide: the frame rewritten shorter, or None when the answer is not
-        usable (_frame_call). Raises ResearchBudget when no call fits."""
-        instruction = (f'This frame of a Beamer presentation is {points:g}pt too tall for its slide (a slide is about '
-                       '250pt high): its content runs off the bottom. Rewrite it so that it fits and still makes its '
-                       'point: say the same in fewer words, drop the least important line, make a drawing smaller; the '
-                       'picture stays beside the text it illustrates. Do not add a frame: the talk keeps its number of '
-                       'frames. Change no formula or '
-                       'statement that you keep, keep the headline, the labels and the figure files, and the same use '
-                       'of \\key and \\alert. Output the frame only: no commentary.\n\n' + self._notation()
-                       + '\n\nFRAME:\n' + frame)
-        return self._frame_call(instruction, frame)
-
-    def _frame_call(self, instruction, frame, ref=None, starts=('\\begin{frame}', '%')):
+    def _frame_call(self, instruction, frame, ref=None):
         """One repair call on a frame of a presentation, its slide attached when `ref` is given: the frame as
         rewritten, or None when the answer is not usable (unfinished, unchanged, not starting as a frame does, another
         number of frames, a lost label or a figure file the frame did not have). Raises ResearchBudget when no call
@@ -9025,11 +9150,12 @@ class WriteupRunner(ResearchRunner):
         finally:
             self._repairing = False
         fixed = re.sub(r'^\s*```[a-zA-Z]*[ \t]*\n|\n```\s*$', '', result['text'].strip())
-        labels = lambda text: {label.strip() for label in _LABEL.findall(_uncommented(text))}
-        frames = texcheck.frame_count(fixed)
-        if (not result['complete'] or frames != texcheck.frame_count(frame) or frames != len(texcheck.END_FRAME.findall(fixed))
-                or not fixed.lstrip().startswith(starts) or fixed.strip() == frame.strip()
-                or labels(frame) - labels(fixed) or set(_GRAPHIC.findall(fixed)) - set(_GRAPHIC.findall(frame))):
+        old, new = _uncommented(frame).strip(), _uncommented(fixed).strip()
+        single = lambda t: (t.startswith('\\begin{frame}') and t.endswith('\\end{frame}')
+                            and texcheck.frame_count(t) == len(texcheck.END_FRAME.findall(t)) == 1)
+        if (not result['complete'] or not single(old) or not single(new) or new == old
+                or self._repair_guard(old, new) or not same_mathematics(old, new)
+                or _frame_content(frame) != _frame_content(fixed)):
             return None
         return fixed
 

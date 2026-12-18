@@ -121,7 +121,12 @@ def plain_error(message):
 _LOG_REFERENCE = re.compile(r"(Reference|Citation) [`'‘]([^'’\n]+)['’] on page \S+ undefined(?: on input line (\d+))?")
 _LOG_LABEL = re.compile(r"Label [`'‘]([^'’\n]+)['’] multiply defined")
 _LOG_GLYPH = re.compile(r'Missing character: There is no (\S+)')
-_NUMBER = re.compile(r'(?<![\w.{_^\\])\d+(?:[.,]\d+)?(?![\w}])')
+_NUMBER = re.compile(r'(?<![\w.{_^\\])\d+(?:[.,]\d{3})*(?:[.,]\d+)?(?![\w}])')
+
+
+def _numbers(text):
+    """Compare whole printed numbers. TeX braces affect spacing, but a comma or point may be a decimal mark."""
+    return _NUMBER.findall(re.sub(r'(?<=\d)\{([,.])\}(?=\d)', r'\1', text))
 
 
 def literal_spans(text, *, diagrams=False):
@@ -326,12 +331,10 @@ def check(document, body_line, log='', material='', kind=None, points_total=None
     for glyph in dict.fromkeys(_LOG_GLYPH.findall(log)):
         add('MATH', 'missing-glyph', f'character {glyph} is missing from the font', glyph)
     page_head = False
-    for m in _OVERFULL.finditer(log):
-        width, number = float(m.group(1)), m.group(2) or m.group(3)
-        if width <= LAYOUT_POINTS or (number and int(number) < body_line) or (not number and page_head):
-            continue  # small, in the preamble or the controller's block, or the same page head on another page
-        page_head = page_head or not number
-        line = int(number) if number else None
+    for width, line in wide_lines(log, body_line):
+        if line is None and page_head:
+            continue  # the same page head on another page
+        page_head = page_head or line is None
         excerpt = lines[line - 1] if line and line <= len(lines) else 'the page head or foot (a long title?)'
         add('LAYOUT', 'overfull', f'a line runs {width:g}pt into the margin', excerpt, line=line)
     if kind == 'slides':
@@ -341,10 +344,10 @@ def check(document, body_line, log='', material='', kind=None, points_total=None
 
     # -- numbers the material does not contain
     if material.strip():
-        known, seen = set(_NUMBER.findall(material)), set()
+        known, seen = set(_numbers(material)), set()
         for m in _MATH.finditer(body):
             inner = re.sub(r'\\(?:label|ref|eqref|tag|hspace|vspace|kern)\*?\{[^{}]*\}', ' ', m.group(0))
-            for number in _NUMBER.findall(inner):
+            for number in _numbers(inner):
                 if number not in known and number not in seen and number not in ('0', '1', '2'):
                     seen.add(number)
                     add('FIDELITY', 'number', f'the number {number} is not in the material', inner, m.start())
@@ -375,6 +378,14 @@ _WARNING_KINDS = (
 _WARNING_ACTION = {'reference': 'fix', 'citation': 'fix', 'duplicate': 'fix', 'float': 'fix', 'overfull': 'fix',
                    'pdfstring': 'fix', 'class': 'hold'}
 _LOG_LINE = re.compile(r'on input line (\d+)|at lines (\d+)--\d+|detected at line (\d+)')
+
+
+def wide_lines(log, body_line=1):
+    """The log's overflows of more than LAYOUT_POINTS, in points, with the source line where known."""
+    for match in _OVERFULL.finditer(log):
+        width, number = float(match[1]), match[2] or match[3]
+        if width > LAYOUT_POINTS and (number is None or int(number) >= body_line):
+            yield width, int(number) if number else None
 
 
 def tall_frames(log, body_line=1):

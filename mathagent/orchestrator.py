@@ -534,7 +534,8 @@ SLIDES_DELIVERED = (
     'sentences of plain prose and '
     'nothing else: the reported readiness; what the verification covered (the layout of the compiled slides, not their '
     'mathematics); and in a few words each what is left to settle (TODOs, placeholders, slides that still show a '
-    'defect). Ask no question about a verification. Do not reproduce, rewrite or describe the slides, and write no '
+    'defect). Never infer absence of placeholders from a layout check. Ask no question about a verification. '
+    'Do not reproduce, rewrite or describe the slides, and write no '
     'LaTeX source, heading or list.\n')
 # Added to it when the user answered the design with the button: that message is not in their words.
 SLIDES_BUTTON = (' (their last message is the interface\'s button under the design, not their own words: take the language '
@@ -652,13 +653,19 @@ def _without_note_paths(messages, paths):
     return kept
 
 
+_DELEGATE_MODES = {'output_name': ('document', 'tikz'), 'proof_role': ('prove',)}
+
+
 def _delegate_schema(background=False):
     from .proof_routing import TASK_OPTIONS
     schema = copy.deepcopy(TASK_SCHEMA)
-    schema['properties'].update({k: TASK_OPTIONS[k] for k in ('proof_source', 'output_name')})
+    schema['properties']['output_name'] = {**TASK_OPTIONS['output_name'], 'description':
+        'Use only an exact output filename explicitly requested in the current user message.'}
     schema['properties']['proof_role'] = {'type': 'string', 'enum': ['reply', 'input'], 'description':
-        'For prove: reply when the proof or refutation answers the user, input when it is supporting work '
-        'for another output.'}
+        'Use reply for a proof or refutation answering the user, input for supporting work.'}
+    for key, modes in _DELEGATE_MODES.items():
+        spec = schema['properties'][key]
+        spec['description'] = 'Only for ' + ' or '.join(modes) + '. Omit otherwise. ' + spec['description']
     schema['properties']['proof_source'] = {**TASK_OPTIONS['proof_source'], 'description':
         'Required for a writing recovery. Use none for ordinary text, supplied for a proof already given. '
         'Never create original mathematics in a writer.'}
@@ -671,6 +678,49 @@ def _delegate_schema(background=False):
                        'name its exact entry ID in the proof objective.',
         'parameters': schema,
     }}
+
+
+_CALL_MARKS = ('<｜DSML｜', '<|DSML|')
+_CALL_OPEN = re.compile(r'(?m)^ {0,3}(<([｜|])DSML\2[ \t]*((?:function_|tool_)?calls)>)\s*'
+                        r'<\2DSML\2[ \t]*invoke[ \t]+name="[\w.-]+">')
+_CALL_CLOSE = re.compile(r'</([｜|])DSML\1[ \t]*invoke>\s*</\1DSML\1[ \t]*((?:function_|tool_)?calls)>')
+
+
+def _stream_boundary(text, start):
+    """Keep a possible control packet until the answer ends, even when the stream splits its opening mark."""
+    while (index := text.find('<', start)) >= 0:
+        if any(mark.startswith(text[index:index + len(mark)]) for mark in _CALL_MARKS):
+            return index
+        start = index + 1
+    return len(text)
+
+
+def _answer_text(text, query):
+    """A complete DSML tool packet appended to prose is never a native action. Preserve literal examples."""
+    if 'DSML' not in text:
+        return text
+    start = len(text)
+    for opening in reversed(list(_CALL_OPEN.finditer(text))):
+        closing = _CALL_CLOSE.search(text, opening.end(), start)
+        if (not closing or opening.groups()[1:] != closing.groups() or text[closing.end():start].strip()
+                or opening[1] in query):
+            break
+        start = opening.start(1)
+    if start == len(text):
+        return text
+    # The closing fence might be missing. Respect the Markdown block that owns the control marks.
+    try:
+        from markdown_it import MarkdownIt
+    except ImportError:
+        if '```' in text or '~~~' in text:
+            return text
+    else:
+        line = text.count('\n', 0, start)
+        blocks = {t.type for t in MarkdownIt('commonmark').disable('inline').parse(text)
+                  if t.map and t.map[0] <= line < t.map[1]}
+        if 'paragraph_open' not in blocks or 'blockquote_open' in blocks:
+            return text
+    return text[:start]
 
 
 def assistant_transport(subject):
@@ -1842,6 +1892,11 @@ class Orchestrator:
             parts.append(POLICY_SELF)
         if 'file_changes' in names:
             parts.append(self.agent.file_versions.context())
+        if self.state.get('writeup_targets'):
+            parts.append('Saved Write-ups in this conversation are available outside the folder. '
+                         'Use read_result with the run ID for their text. To edit one, give revise its exact '
+                         'target from this list, which creates a working copy with the assets: '
+                         + ', '.join(self.state['writeup_targets']))
         if 'memory' in names and getattr(getattr(self.agent, 'memory', None), 'writable', False):
             parts.append(memory.POLICY)
         office = getattr(self.agent, 'office', None)
@@ -1895,6 +1950,7 @@ class Orchestrator:
     def _stream_once(self, payload, output_char_limit=None):
         self.agent.last_stats = {}
         assistant = {'role': 'assistant', 'content': ''}
+        shown = 0
         calls, done, warning = [], False, None
         self.state['main_calls'] += 1
         retry = self._write_up_after_lookup(payload.get('tools')) if output_char_limit is None else None
@@ -1922,8 +1978,13 @@ class Orchestrator:
                                 and sum(len(assistant.get(k, '')) for k in ('content', 'thinking')) + len(value) > output_char_limit):
                             raise AgentError('Proof preparation exceeded its short text allowance')
                         assistant[key] = assistant.get(key, '') + value
-                        if kind != 'text' or not (hold or retry):
+                        if kind != 'text':
                             self.emit(kind, value)
+                        elif not (hold or retry):
+                            end = _stream_boundary(assistant[key], shown)
+                            if end > shown:
+                                self.emit(kind, assistant[key][shown:end])
+                                shown = end
                 calls.extend(copy.deepcopy(message.get('tool_calls') or []))
                 self.state['last_call']['partial'] = copy.deepcopy(assistant)
                 if event.get('done'):
@@ -1975,13 +2036,18 @@ class Orchestrator:
             if any(isinstance(c, dict) and isinstance(c.get('function'), dict)
                    and c['function'].get('name') == 'delegate' for c in calls):
                 assistant['content'] = ''
+            content = assistant['content']
+            assistant['content'] = _answer_text(content, self.state['query'])
             self.state['last_call']['partial'] = copy.deepcopy(assistant)
             if calls:
                 self.state['last_call']['partial']['tool_calls'] = copy.deepcopy(calls)
             self.state['last_call']['stats'] = copy.deepcopy(self.agent.last_stats)
-            if ((hold or retry) and done and warning is not None and assistant['content']
-                    and (not retry or calls or warning)):
-                self.emit('text', assistant['content'])
+            if content != assistant['content']:
+                self.state['last_call']['ignored_packet'] = True
+                self._warning('The model wrote a tool call as text. It was ignored.')
+            if (len(assistant['content']) > shown
+                    and (not (hold or retry) or done and warning is not None and (not retry or calls or warning))):
+                self.emit('text', assistant['content'][shown:])
             self.emit('discard' if self.state['last_call'].get('status') == 'repetition' else 'end', '')
         if calls:
             assistant['tool_calls'] = calls
@@ -2082,6 +2148,11 @@ class Orchestrator:
     def _validate_delegate(self, args, *, planned=False):
         from .proof_routing import TASK_OPTIONS
         keys = set(args) - {'format', 'target'}
+        if not planned:
+            incompatible = [f'{key} (only for {" or ".join(modes)})' for key, modes in _DELEGATE_MODES.items()
+                            if key in args and args.get('mode') not in modes]
+            if incompatible:
+                raise ValueError('Retry this delegation without ' + ' and '.join(incompatible) + '.')
         if args.get('mode') == 'prove' and args.get('proof_role') in ('reply', 'input'):
             keys.discard('proof_role')
         if planned:
@@ -2090,8 +2161,8 @@ class Orchestrator:
             keys.difference_update(('proof_source', 'output_name'))
             if 'output_name' in args:
                 from .documents import requested_name
-                if args['mode'] not in ('document', 'tikz') or not requested_name(self.state['query'], args['output_name']):
-                    raise ValueError('Use the exact output name from the current user request.')
+                if not requested_name(self.state['query'], args['output_name']):
+                    raise ValueError('Use the exact output filename from the current user request or omit output_name.')
         else:
             args.pop('proof_source', None)
             keys.discard('proof_source')
@@ -2216,6 +2287,10 @@ class Orchestrator:
                     or route.get('route') == 'other') and not route.get('file_needs_proof') and not route.get('later'):
                 if args.get('proof_source') in ('none', 'supplied'):
                     return
+                if route.get('policy_version', 0) >= 23:
+                    raise ValueError('A writing recovery requires proof_source. Use none for a change needing no '
+                                     'proof or supplied for a proof already provided. A new or saved proof '
+                                     'requires a planned writer with a bound proof input.')
             if route.get('policy_version', 0) >= 23 or route.get('fallback'):
                 raise ValueError('Use the writing task and inputs of the saved plan. Ask for clarification if missing.')
             # Compatibility for old delegations. Never infer proof permission from a worker's paraphrase.
@@ -2243,6 +2318,13 @@ class Orchestrator:
                        if t.get('mode') == 'revise' and t.get('target') == target), None)
         binding = stated or named_target(query, attached, workspace) or (self.state.get('write_prepare') or {}).get('target')
         proposed = target.strip()
+        if proposed in self.state.get('writeup_targets', {}):
+            if (binding and binding != proposed) or (attached and not stated):
+                raise UndesignatedFile('Confirm which document the user wants changed.')
+            if any(item['source'] == proposed and item['role'] != 'primary' for item in route.get('source_roles', ())):
+                raise ValueError('This document is excluded or supporting material.')
+            args['target'] = proposed
+            return proposed
         if binding in attached and proposed == Path(binding).name and proposed != binding:
             if isinstance(args.get('files'), list):
                 args['files'] = [binding if name == proposed else name for name in args['files']]
@@ -2828,6 +2910,12 @@ class Orchestrator:
                         or any(not isinstance(value, str) or not value for value in args.values())):
                     raise ValueError('read_result requires a nonempty job_id, or a run id such as r5')
                 ident = args.get('run') or args['job_id']
+                deliveries = self.state.get('writeup_targets', {})
+                for item in (self.state.get('proof_routing') or {}).get('source_roles', ()):
+                    target = item['source']
+                    if (item['role'] == 'excluded' and target in deliveries
+                            and ident in (deliveries[target], target.removeprefix('writeup://'))):
+                        raise ValueError('This document was excluded from the request.')
                 run = ident if re.fullmatch(r'r\d+', ident) else None
                 child = next((item for item in self.state['children']
                               if ident in {item['id'], item['job_id']} or (run and item.get('run') == run)), None)
@@ -4153,6 +4241,16 @@ class Orchestrator:
                     self.state['tool_call_retried'] = True
                     self.state['tool_call_recovery_pending'] = True
                     self._warning('The model returned invalid tool arguments; retrying once before executing any action.')
+                    self._save()
+                    continue
+                if (tools_enabled and not warning and not assistant.get('tool_calls')
+                        and self.state['last_call'].get('ignored_packet')
+                        and not self.state['tool_call_retried'] and self._call_room()
+                        and (self.state.get('proof_routing') or {}).get('assignment_recovery')):
+                    # The outstanding assignment needs a real call. Give one opportunity to submit it
+                    # through normal validation. Never execute the text as a command.
+                    self.state['tool_call_retried'] = True
+                    self.state['tool_call_recovery_pending'] = True
                     self._save()
                     continue
                 self.state['tool_call_recovery_pending'] = False

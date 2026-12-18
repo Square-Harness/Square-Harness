@@ -428,7 +428,10 @@ def run_worker(host, parent, budget, action, child, save):
     saved_effort = bool(parent.state.get('resumed_checkpoint') and not parent.state.get('high_effort'))
     image_refs = context.get('images', [])
     docs = [f for f in action.get('files', []) if mode == 'prove' and briefs.DOC_ID.fullmatch(f)]
-    selected_files = host.check_files([f for f in action.get('files', []) if f not in docs], image_refs=image_refs) + docs
+    target = action.get('target')
+    delivery = (parent.state.get('writeup_targets') or {}).get(target) if mode == 'revise' else None
+    selected_files = host.check_files([f for f in action.get('files', []) if f not in docs and not (delivery and f == target)],
+                                      image_refs=image_refs) + docs
     files = [name for name in selected_files if not images.is_image(name)]
     plan = parent.state.get('proof_routing') or {}
     workspace = parent.agent.workspace
@@ -445,8 +448,9 @@ def run_worker(host, parent, budget, action, child, save):
         file_roles = {name: roles[name] for name in files if name in roles}
         if file_roles:
             context = {**context, 'file_roles': file_roles}
-        primary_urls = [name for name, role in roles.items() if role == 'primary' and '://' in name]
-        nonprimary = [name for name, role in roles.items() if role != 'primary' and '://' in name]
+        urls = [name for name in roles if name.lower().startswith(('https://', 'http://'))]
+        primary_urls = [name for name in urls if roles[name] == 'primary']
+        nonprimary = [name for name in urls if roles[name] != 'primary']
         if len(primary_urls) == 1 or nonprimary:
             context = {**context, 'nonprimary_urls': nonprimary,
                        **({'primary_url': primary_urls[0]} if len(primary_urls) == 1 else {})}
@@ -462,6 +466,20 @@ def run_worker(host, parent, budget, action, child, save):
     for name in files:
         if name not in docs and (workspace.selected_files_only or workspace.excluded_files):
             workspace._readable(workspace.path(name, pdf=True))
+    if delivery:
+        # Only after checking all other inputs, open the exact document selected by this turn.
+        # The worker pins it below. Do not extend the parent's selection or modify the frozen action.
+        if roles.get(target, 'primary') != 'primary':
+            raise WorkerInputError('The requested document is excluded or supporting material.')
+        source_copy, path = host.editable_writeup(target, delivery, child.get('writeup_copy'))
+        if path in excluded_files or workspace.path(path) in workspace.excluded_files:
+            raise WorkerInputError('The working copy was excluded from this turn.')
+        with state_lock:
+            child['writeup_copy'] = source_copy
+            save()
+        selected_files.insert(0, path)
+        files.insert(0, path)
+        action = {**action, 'target': path, 'files': selected_files}
     # Pin the original question and exact available conversation alongside
     # the delegated objective; a rewritten task cannot erase a hypothesis.
     goal = ('You are one child worker of a mathematical assistant. Perform only the DELEGATED OBJECTIVE below. '
@@ -1527,7 +1545,7 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
                          f'{ENCODING_NAMES.get(encoding, encoding)}), so it cannot be changed here without damaging '
                          'them. Open it in an editor, save it as UTF-8, then ask again.')
     working = text.replace('\r\n', '\n')  # the worker edits \n lines; the saved file gets its own line breaks back
-    checker = revisions.Checker(path, fmt, encoding, cancel=host.cancel)
+    checker = revisions.Checker(path, fmt, encoding, cancel=host.cancel, image_refs=agent.image_refs)
     pdf_path, before_pdf, writable_pdf = path.with_suffix('.pdf'), None, True
     if fmt == 'tex' and (pdf_path.exists() or pdf_path.is_symlink()):
         writable_pdf = (not pdf_path.is_symlink() and pdf_path.is_file()
@@ -1536,8 +1554,9 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
             before_pdf = pdf_path.read_bytes()
     checks = checker.applies(working)
     beamer = fmt == 'tex' and revisions.frames(working) is not None
-    if beamer and checks:
-        checker(working)  # compiled once before the work: the pages of the frames come from this build
+    check = checker.check_slides if beamer else checker
+    # The first build locates the frames and establishes which layout problems the file already had.
+    initial = checker.check_slides(working, original=True) if beamer and checks else None
     # A file read in a legacy encoding is saved in the one its new text declares (revisions.saved_codec).
     codec = (revisions.codec_of(original, name)[0] if encoding in (None, 'utf-16') else
              lambda new: revisions.saved_codec(new, original, name)[0])
@@ -1545,11 +1564,17 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
     # leaves images in the conversation, beside those of the task.
     sees = (checks and checker.can_look(working)
             and images.supported(getattr(images._transport(agent.client), 'profile', None), agent.model))
-    looks = min(revisions.LOOKS, (images.MAX_IMAGES - len(agent.image_refs)) // revisions.LOOK_IMAGES) if sees else 0
-    draft = revisions.Draft(target, working, codec, check=checker if checks else None,
+    looks = checker.slots if sees else 0
+    if not beamer:
+        looks = min(revisions.LOOKS, looks // revisions.LOOK_IMAGES)
+    draft = revisions.Draft(target, working, codec, check=check if checks else None,
                             check_note=checker.note if checks else '', look=checker.look if looks else None, looks=looks,
                             slides=checker.slides if beamer else None,
                             guard=checker if fmt in revisions.PARSED_FORMATS else None)
+    if beamer and draft.look:
+        draft.preview = partial(checker.preview, working)
+        draft.check_note += (' After a passing check, review the rendered pages of changed frames shown within '
+                             'the image allowance. Check the final version even if earlier versions looked right.')
     draft.result_chars = agent.workspace.result_chars
     schemas, execute = agent.workspace.schemas, agent.workspace.execute
     agent.workspace.schemas = lambda: schemas() + draft.schemas()
@@ -1573,6 +1598,8 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
         rules = notes.instructions(target, lines, where, notes.excerpt(working, where) if where else '')
     else:
         table = revisions.frame_table(target, checker.slides(working)) if beamer else ''
+        if initial and initial[0] and initial[1]:
+            table += '\n' + initial[1]
         rules = revisions.instructions(target, lines, draft.check_note, look=bool(draft.look), slides=table)
     note = agent.run(goal + rules + revisions.changes_since(root, host.chat_id, target, working), emit, fresh=True,
                      recover_empty_tool_answer=True, replay_private=True)
@@ -1600,18 +1627,20 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
     if draft.text == working:
         if draft.changed:
             return incomplete('The changes were undone before the revision finished.')
-        return ({'status': 'complete', 'job_id': None, 'warnings': [], 'unchanged': True,
-                 'answer': f'No change was made to {target}. The worker said: {note.strip() or "(nothing)"}'},
+        warnings = [initial[1]] if initial and initial[1] else []
+        return ({'status': 'complete', 'job_id': None, 'warnings': warnings, 'unchanged': True,
+                 'answer': f'No change was made to {target}. The worker said: {note.strip() or "(nothing)"}'
+                           + ('\n\n' + warnings[0] if warnings else '')},
                 f'No change made to {target}.')
     warnings, ok = [], None
     if checks or checker.applies(draft.text):
-        ok, message = checker(draft.text)
+        ok, message = check(draft.text)
         if fmt in revisions.PARSED_FORMATS and ok is not True:
             return incomplete(f'The syntax check for {name} did not pass. {message}')
         if checks and fmt == 'tex' and not checker.applies(draft.text):
             ok, message = False, 'The revision removed the document class from a standalone LaTeX file.'
         if ok is False:
-            fixable = checker(working)[0] is True  # broken by these changes, not before them
+            fixable = (initial or checker(working))[0] is True  # broken by these changes, not before them
             if fixable:
                 for _ in range(revisions.CHECK_ROUNDS):
                     emit('notice', 'Fixing what the changes broke')
@@ -1623,7 +1652,7 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
                         return incomplete(reason)
                     if draft.text == working:
                         break
-                    ok, message = checker(draft.text)
+                    ok, message = check(draft.text)
                     if ok is True:
                         break
                 if draft.text != working and ok is not True:
@@ -1662,6 +1691,8 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
               'pdf': pdf_path.relative_to(agent.workspace.root).as_posix() if pdf is not None else None,
               'before_pdf_sha': revisions.sha256(before_pdf) if before_pdf is not None else None,
               'after_pdf_sha': revisions.sha256(pdf) if pdf is not None else None}
+    if beamer and ok is True and revisions.frames(draft.text) is not None:
+        record['slide_review'] = {'warnings': message, 'views': checker.slide_views() if pdf else ''}
     if host.cancel.is_set():
         raise KeyboardInterrupt
     revisions.save_version(root, host.chat_id, record, after=after, before=original,
@@ -1842,6 +1873,14 @@ def _finish_revision(host, agent, action, emit, child, state_lock, save, record,
         summary += '\n\n' + revisions.not_needed_text(record['not_needed'])
     if record.get('check'):
         summary += '\n\n' + record['check']
+    if review := record.get('slide_review'):
+        warning = review.get('warnings')
+        if record.get('merged_sha') and record['merged_sha'] != record['after_sha']:
+            warning = 'The slide layout was not reviewed after the concurrent edits were merged.'
+        elif record.get('pdf') and review.get('views'):
+            summary += '\n\n' + review['views']
+        if warning and warning not in warnings:
+            warnings.append(warning)
     revisions.update(host.root, host.chat_id, record['id'], summary=summary, warnings=warnings)
     host.files_changed(target)
     added, removed = record['added'], record['removed']

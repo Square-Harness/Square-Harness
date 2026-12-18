@@ -2375,9 +2375,11 @@ How it works:
    summary, the terminal and `POST /api/writeup` without `ask_review` run the
    review directly. Slides are not reviewed this way and the question is not
    asked. With Poppler and a model that reads images, the writer checks the
-   rendered slides in batches and can rewrite frames with layout defects. The
-   reply says how many PDF pages were checked, including overlays. Unverified
-   changes leave the deck a draft. The mathematics on slides is not reviewed.
+   rendered slides, retries uncertain pages and can repair individual frames.
+   After an edit it recompiles the deck and checks changed pages again.
+   The report counts the PDF pages checked, including overlays. If pages
+   remain unchecked or a layout problem remains, the deck stays a draft.
+   Check the mathematics yourself and fill in any missing title details.
    For a written document, a fresh check compares it with your material and request. It looks for a result,
    hypothesis or constant that changed, something left out, mathematics added
    where the text restates your notes, a generated exercise or solution that is
@@ -2455,11 +2457,16 @@ other at the same place (**View the PDF** and **View source** in the header, or
 no PDF. A PDF compiled before write-ups kept their SyncTeX data is shown at an
 estimated place, and says so; the same switch works on the write-up's own page.
 
-The write-up is kept with its job, not in your folder, until you do something
-that needs a file there: save an edit, compile, or reply to a passage. It is
-then copied into your folder (the project's folder in a project's
-conversation) under a name from its title, with your edit, its PDF is built
-there, and the viewer goes on with that file, a file like any other. A write-up
+The conversation keeps the original write-up. You can ask about it without
+creating a file or uploading it again. When you ask the Assistant to change
+it, Revise creates a working copy in its own directory in your folder
+(or the project's folder) with the source and its saved assets. Further edits
+use your current copy. If the folder compiler cannot use the saved bundle,
+the original download remains available. When several write-ups could
+match, identify the one you want by title.
+
+Saving an edit, compiling or replying to a passage in the viewer also creates
+a copy when needed. The viewer then uses that file and builds its PDF there. A write-up
 whose LaTeX needs other files (figures, a class or style file, a bibliography)
 is copied with them into a folder of its own. The viewer's header says whether
 the write-up is in your folder yet. The copy joins the conversation's files:
@@ -2724,6 +2731,11 @@ needs poppler on the machine (`pdftoppm`). In a Beamer presentation, a slide
 you name by its number ("slide 3") is page 3 of the PDF as you see it, also
 when a frame shown in steps takes several pages; when that page is not the
 third frame of the source, the reply says which frame was changed.
+Revise compares compiler warnings with the original presentation. If an edit
+introduces a new overflow or excessive shrinkage, or makes one worse, it tries
+to repair the edit before saving. The report lists any remaining warnings
+and which pages of the saved PDF the worker saw. A check of one revised page
+only covers that page.
 When it finishes, the file is saved in place and the reply explains the
 changes in plain words, from the actual difference between the two versions:
 what the document now says (what a new exercise asks and how it is solved, what

@@ -171,7 +171,7 @@ class Draft:
         self.changed = False
         self.codec = codec  # the codec the file is saved in, or a function of the working copy's text giving it
         self.check = check  # the working copy's text -> (ok, message), or None for a format without a check
-        self.check_note = check_note
+        self.check_note, self.preview = check_note, None
         # (the working copy's text, a line) -> (what the images are, [(name, PNG bytes)]), or None when the worker
         # cannot be shown a page: another format than LaTeX, no poppler, a model that does not read images.
         self.look, self.max_looks = (look if looks > 0 else None), looks
@@ -374,7 +374,14 @@ class Draft:
             raise ValueError('The checks of this run are used up; finish with what you have.')
         self.checks += 1
         ok, message = self.check(self.text)
-        return message if ok is None else 'The check passes.' + self._slides_now() if ok else 'The check fails:\n' + message
+        if ok is None:
+            return message
+        if not ok:
+            return 'The check fails:\n' + message
+        if self.preview and self.changed and (shown := self.preview(self.text)):
+            self._show(*shown)
+            message = (message or 'The check passes.') + ' See the changed slides in the next message.'
+        return (message or 'The check passes.') + self._slides_now()
 
     def look_document(self, line):
         if type(line) is not int or not 1 <= line <= self.text.count('\n') + 1:
@@ -383,13 +390,22 @@ class Draft:
             raise ValueError('The looks of this run are used up; finish with what you have.')
         self.looks += 1
         said, pictures = self.look(self.text, line)
+        if pictures:
+            self._show(said, pictures)
+            said += f' The next message shows {"it" if len(pictures) == 1 else "them"}.'
+        return said + self._slides_now()
+
+    def _show(self, said, pictures):
         # The agent hands the images to the model after this round's tool results.
-        self.shown = (said + ' Look closely where a label meets a line, a curve or another label, and where a part '
-                      'meets the edge of the page or of its neighbour: that is where a layout fails.', pictures)
-        return said + f' The next message shows {"it" if len(pictures) == 1 else "them"}.' + self._slides_now()
+        if self.shown:
+            caption, previous = self.shown
+            self.shown = (caption + '\n' + said, previous + pictures)
+        else:
+            self.shown = (said + ' Look closely where a label meets a line, a curve or another label, and where a part '
+                          'meets the edge of the page or of its neighbour: that is where a layout fails.', pictures)
 
     def take_shown(self):
-        """What look_document rendered since the last call, once: (what the images are, [(name, PNG bytes)]) or None."""
+        """What the tools rendered since the last call, once: (what the images are, [(name, PNG bytes)]) or None."""
         shown, self.shown = self.shown, None
         return shown
 
@@ -700,6 +716,59 @@ def slide_note(rows):
             'its title and its pages.')
 
 
+def _slide_layout(text, log):
+    """Keep location, magnitude and multiplicity. Two frames can trigger the same warning."""
+    from .writeup import beamer_shrink_warnings
+    rows = frames(text) or []
+    issues = []
+
+    def add(kind, amount, line):
+        frame = next((i for i, (a, b, _) in enumerate(rows, 1) if line and a <= line <= b), None)
+        issues.append((frame, kind, amount, line))
+
+    for width, line in texcheck.wide_lines(log):
+        add('wide', width, line)
+    for height, line in texcheck.tall_frames(log):
+        add('tall', height, line)
+    for warning in beamer_shrink_warnings(log):
+        add('shrink', warning['percent'], warning['line'])
+    return [title for _, _, title in rows], issues
+
+
+def _worse_layout(original, current):
+    """Compare within each frame so fixing one overflow cannot pay for breaking another. Match frames by
+    title sequence across insertions and deletions, by position within a renamed block of equal length."""
+    old, before = original
+    new, after = current
+    if not before or not after:
+        return after
+    match = {None: None}
+    for _, i, j, a, b in difflib.SequenceMatcher(None, old, new).get_opcodes():
+        if j - i == b - a:
+            match.update(zip(range(a + 1, b + 1), range(i + 1, j + 1)))
+    allowances = {}
+    for frame, kind, amount, line in before:
+        allowances.setdefault((frame, kind), []).append(amount)
+    for amounts in allowances.values():
+        amounts.sort()
+    worse = []
+    for issue in sorted(after, key=lambda row: row[2], reverse=True):
+        frame, kind, amount, line = issue
+        previous = allowances.get((match.get(frame, -1), kind))
+        if not previous or amount > previous.pop():
+            worse.append(issue)
+    return worse
+
+
+def _layout_message(issues):
+    lines = []
+    for frame, kind, amount, line in issues:
+        where = (f'frame {frame}, ' if frame else '') + (f'line {line}' if line else 'location unknown')
+        what = f'text shrunk by {amount:g}%, exceeding the requested fit' if kind == 'shrink' else f'{amount:g}pt too {kind}'
+        lines.append(f'{where}: {what}')
+    return '\n'.join(lines)
+
+
 def _compile_errors(result):
     lines = []
     for error in result['errors'][:6]:
@@ -719,10 +788,14 @@ class Checker:
     beside it, Python is compiled without execution and JSON is parsed. Its last successful TeX compile keeps the PDF and
     the citations and references that PDF leaves undefined."""
 
-    def __init__(self, path, fmt, encoding=None, cancel=None):
+    def __init__(self, path, fmt, encoding=None, cancel=None, image_refs=()):
+        from . import images
         self.path, self.fmt, self.encoding, self.cancel = Path(path), fmt, encoding, cancel
         self.pdf, self.synctex_result, self.unresolved = None, None, []
         self._assets, self._built = None, None
+        self._original_layout, self._views = None, {}
+        self.slots = images.MAX_IMAGES - len(image_refs)
+        self._room = images.MAX_TOTAL_BYTES - sum(ref['bytes'] for ref in image_refs)
 
     def applies(self, text):
         return self.fmt in PARSED_FORMATS or (self.fmt == 'tex' and '\\documentclass' in text)
@@ -794,6 +867,76 @@ class Checker:
         self.pdf = None
         return False, _compile_errors(result)
 
+    def check_slides(self, text, *, original=False):
+        """A successful compile can introduce a layout defect. Only those introduced by this revision fail it."""
+        ok, message = self(text)
+        if not ok or not texcheck.is_beamer(text):
+            return ok, message
+        layout = _slide_layout(text, self._built[1]['log'])
+        if original:
+            self._original_layout = layout
+        elif self._original_layout is not None and (worse := _worse_layout(self._original_layout, layout)):
+            return False, ('The PDF compiles with new or worse slide layout warnings. Reflow the affected frames '
+                           'without dropping content or forcing a smaller scale.\n' + _layout_message(worse))
+        return True, ('Slide layout warnings from LaTeX:\n' + _layout_message(layout[1]) if layout[1] else '')
+
+    def _reserve_image(self, image):
+        from . import images
+        if not image or self.slots <= 0 or len(image) > min(self._room, images.MAX_IMAGE_BYTES):
+            return False
+        self.slots -= 1
+        self._room -= len(image)
+        return True
+
+    def preview(self, before, text):
+        """Show the working copy's changed frames on a passing check. Count real images, including crops,
+        against the same attachment budget as the user's images and any explicit looks."""
+        from . import pdf_figures
+        if not self.pdf or not self.slots or before == text:
+            return None
+        def parts(source):
+            lines = source.split('\n')
+            body, outside, start = [], [], 0
+            for first, last, _ in frames(source) or ():
+                outside.extend(lines[start:first - 1])
+                body.append(lines[first - 1:last])
+                start = last
+            return body, outside + lines[start:]
+        old, preamble = parts(before)
+        new, current = parts(text)
+        rows = self.slides(text) or []
+        # A preamble or section change may alter every page. For local edits, compare by position
+        # so replacing a frame with a duplicate of another one still requests a preview.
+        if current == preamble and len(old) == len(new):
+            rows = [r for r in rows if r['frame'] and old[r['frame']-1] != new[r['frame']-1]]
+        shown, pictures = [], []
+        for page in sorted({p for row in rows for p in row['pages'] or ()}):
+            if not self.slots or self._room <= 0:
+                break
+            image = pdf_figures.page_image(self.pdf, page)
+            if not image or sha256(image) in self._views.get(page, ()):
+                continue
+            if self._reserve_image(image):
+                self._views.setdefault(page, set()).add(sha256(image))
+                shown.append(page)
+                pictures.append((f'slide-page-{page}.png', image))
+        if pictures:
+            return (f'Compiled pages {_span(shown)} of the changed frames. Check the layout against the request. '
+                    'Keep the changes as they are if they work.', pictures)
+
+    def slide_views(self):
+        """Only report pages shown in the same position, with identical pixels, in the final PDF."""
+        from . import pdf_figures
+        pages = self._built[1].get('page_count')
+        shown = []
+        for page, digests in sorted(self._views.items()):
+            if not pages or page <= pages:
+                image = pdf_figures.page_image(self.pdf, page)
+                if image and sha256(image) in digests:
+                    shown.append(page)
+        return (f'Rendered pages of the revised PDF shown to the worker: {_span(shown)}'
+                + (f' ({len(shown)} of {pages}).' if pages else '.'))
+
     def slides(self, text):
         """The frames of this version of a Beamer source (slides), with their pages when its last compile here is of
         this very text; None for any other file."""
@@ -837,17 +980,22 @@ class Checker:
         pages = result.get('page_count')
         said = f'Page {page}{f" of {pages}" if pages else ""} of your working copy as compiled, which holds line {line}.'
         picture = picture_at(text, line)
-        if picture:
+        if not picture and sha256(image) in self._views.get(page, ()):
+            return said + ' This exact page has already been shown.', []
+        if not self._reserve_image(image):
+            raise ValueError('No room for another rendered page in the current image allowance.')
+        if picture and self.slots:
             first, last, hidden = picture
             other = compile_latex(unicode_source(hidden, self.encoding), assets=self._assets, timeout=COMPILE_SECONDS,
                                   cancel=self.cancel)
             box = (pdf_figures.changed_box(result['pdf'], other['pdf'], page)
                    if other['ok'] and other.get('page_count') == pages else None)
             close = pdf_figures.page_image(result['pdf'], page, box=(box[0] - 6, box[1] - 6, box[2] + 6, box[3] + 6)) if box else None
-            if close and len(close) <= images.MAX_IMAGE_BYTES:
+            if self._reserve_image(close):
                 pictures.append((f'{stem}-lines-{first}-{last}.png', close))
                 said += (f' A second image shows the picture of line{f"s {first}-{last}" if last > first else f" {first}"}'
                          ' alone, enlarged.')
+        self._views.setdefault(page, set()).add(sha256(image))
         return said, pictures
 
 
