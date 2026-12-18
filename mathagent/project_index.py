@@ -221,7 +221,7 @@ def render(view):
 
 
 def _experiment_entries(base, remembered):
-    live = {p.name: record_file(p) for p in _children(base / 'experiments')
+    live = {p.name: p for p in _children(base / 'experiments')
             if EXPERIMENT_ID.fullmatch(p.name) and p.is_dir()}
     retained = {}
     index = base / 'index'
@@ -231,7 +231,8 @@ def _experiment_entries(base, remembered):
     result = []
     for job_id in sorted(live.keys() | retained.keys()):
         try:
-            path = retained.get(job_id) or live[job_id]
+            # The retained copy first; the run's own record is looked up here, so one unreadable run is one row.
+            path = retained.get(job_id) or record_file(live[job_id])
             row = remembered(('experiments', job_id), (path, _stamp(path)), lambda: _experiment(path, job_id))
             if job_id not in live:
                 row = {**row, 'qualifiers': [*row['qualifiers'], 'kept copy']}

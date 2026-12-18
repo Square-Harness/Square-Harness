@@ -127,7 +127,15 @@ class ExperimentStore:
                 self._retain(record)
             except (OSError, ValueError) as exc:
                 warnings.warn(f'Could not retain experiment {experiment_id}: {exc}', RuntimeWarning, stacklevel=2)
-            self._prune(keep=experiment_id)
+            # The run is saved from here on: a cleanup failure is reported, never turned into a failed save.
+            try:
+                self._prune(keep=experiment_id)
+            except (OSError, ValueError) as exc:
+                warnings.warn(f'Could not clean up older experiments: {exc}', RuntimeWarning, stacklevel=2)
+                reason = getattr(exc, 'strerror', None) or type(exc).__name__
+                # Shown with this run only, not written into its saved record.
+                record = dict(record, warnings=[*(record['warnings'] or []),
+                                                f'The run was saved, but older runs could not be cleaned up ({reason}).'])
         return record
 
     def load(self, experiment_id):

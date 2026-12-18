@@ -14,8 +14,9 @@
   was lost. `plt.savefig('name')` without an extension no longer returns the
   figure twice.
 - A figure saved under a file name the sandbox does not return (a space, an
-  accent, more than 64 characters, an unsupported type) comes back as
-  `figure-N.png`, even when the script closed it after saving.
+  accent, more than 64 characters, a folder not collected) comes back as
+  `figure-N` with its extension: a copy of the file as saved, even when the
+  script changed or closed the figure afterwards.
 - A malformed `--python-limits` file stops the start with a clear "Python
   sandbox limits" error instead of a traceback, and a lowered `lab.ceiling`
   also lowers the Python Lab defaults you did not set.

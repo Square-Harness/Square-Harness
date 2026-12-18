@@ -53,6 +53,10 @@ def _alarm(signum, frame):
     raise ExperimentTimeout()
 
 
+class TooLarge(ValueError):
+    """RESULT does not fit its byte allowance: returning it in smaller pieces is the remedy."""
+
+
 def structured_result(value, limit):
     """Return the full JSON value within the return-byte allowance. Stop traversal at the first excess."""
     body = bytearray()
@@ -60,10 +64,10 @@ def structured_result(value, limit):
 
     def write(text):
         if len(text) > limit - len(body):
-            raise ValueError('the structured result exceeds its byte allowance')
+            raise TooLarge('the structured result exceeds its byte allowance')
         raw = text.encode('utf-8')
         if len(raw) > limit - len(body):
-            raise ValueError('the structured result exceeds its byte allowance')
+            raise TooLarge('the structured result exceeds its byte allowance')
         body.extend(raw)
 
     def visit(item):
@@ -73,11 +77,20 @@ def structured_result(value, limit):
             active.add(id(item))
             mapping = isinstance(item, dict)
             write('{' if mapping else '[')
+            keys = set()
             for index, child in enumerate(item):
                 if index:
                     write(',')
                 if mapping:
-                    visit(str(child))
+                    key = str(child)
+                    if len(key) > limit - len(body):
+                        raise TooLarge('the structured string exceeds its byte allowance')
+                    key = readable(key)
+                    if key in keys:  # two keys written the same way: one value would be lost
+                        raise ValueError(f'two keys of a mapping are written the same way ({key[:80]!r}), '
+                                         'so the result cannot be returned faithfully')
+                    keys.add(key)
+                    visit(key)
                     write(':')
                     child = item[child]
                 visit(child)
@@ -87,7 +100,7 @@ def structured_result(value, limit):
             visit({'re': item.real, 'im': item.imag})
         elif type(item).__module__.startswith('numpy') and hasattr(item, 'tolist'):
             if getattr(item, 'size', 1) > limit - len(body):
-                raise ValueError('the array exceeds its byte allowance')
+                raise TooLarge('the array exceeds its byte allowance')
             visit(item.tolist())
         else:
             if isinstance(item, int) and abs(item) >= 2 ** 63:
@@ -97,9 +110,10 @@ def structured_result(value, limit):
             elif item is not None and not isinstance(item, (str, int, float, bool)):
                 item = str(item)
             if isinstance(item, str):
+                # Before readable(), which copies the string; write() checks the encoded size after.
+                if len(item) > limit - len(body):
+                    raise TooLarge('the structured string exceeds its byte allowance')
                 item = readable(item)
-            if isinstance(item, str) and len(item) > limit - len(body):
-                raise ValueError('the structured string exceeds its byte allowance')
             write(json.dumps(item, ensure_ascii=False, allow_nan=False))
 
     visit(value)
@@ -166,9 +180,11 @@ def describe(figure):
     return {'axes': axes}
 
 
-# Figures saved only under a file that is not returned (a refused name or type, a folder not collected): kept
-# so that they come back as figure-N.png even when the code closed them after saving.
-UNRETURNED = []
+# Copies of the files a figure was saved to under a name that is not returned (a space, an accent, a folder
+# not collected): the bytes as written, taken at the save, so the figure returned is the one saved even if the
+# code changes or closes it afterwards. Bounded by the figure count and artifact bytes when they are taken.
+RECOVERED = []  # {'path', 'ext', 'data', 'summary', 'stamp'}
+RECOVERY_WARNINGS = []
 
 
 def returned_name(path):
@@ -185,28 +201,78 @@ def returnable(path):
     return bool(name and NAME.match(name) and os.path.splitext(name)[1].lower() in KINDS)
 
 
-def track_saved_figures():
-    """Remember where each Matplotlib figure was saved, so a saved figure is not captured twice, and keep the
-    figures whose saved file cannot be returned."""
+def track_saved_figures(limits):
+    """Remember where each Matplotlib figure was saved, so a saved figure is not captured twice, and copy the
+    file of a figure saved only under a name that cannot be returned."""
     try:
         from matplotlib.figure import Figure
     except ImportError:
         return
     original = Figure.savefig
+    budget = int(limits.get('artifact_bytes', 0))
+    count = min(MAX_FIGURES, int(limits.get('max_artifacts', MAX_FIGURES)))
 
     def savefig(self, fname, *args, **kwargs):
-        if isinstance(fname, (str, os.PathLike)):
-            path = os.path.abspath(os.fspath(fname))
-            paths = self.__dict__.setdefault('_sqh_paths', [])
-            paths.append(path)
-            if kwargs.get('format') is None and not os.path.splitext(path)[1][1:]:
-                # Like Matplotlib, which then writes the file with its default format's extension.
-                import matplotlib
-                paths.append(path.rstrip('.') + '.' + str(matplotlib.rcParams['savefig.format']))
-            if not any(returnable(p) for p in paths) and not any(f is self for f in UNRETURNED):
-                UNRETURNED.append(self)
-        return original(self, fname, *args, **kwargs)
+        if not isinstance(fname, (str, os.PathLike)):
+            return original(self, fname, *args, **kwargs)
+        path = os.path.abspath(os.fspath(fname))
+        written = [path]
+        if kwargs.get('format') is None and not os.path.splitext(path)[1][1:]:
+            # Like Matplotlib, which then writes the file with its default format's extension.
+            import matplotlib
+            written.append(path.rstrip('.') + '.' + str(matplotlib.rcParams['savefig.format']))
+        self.__dict__.setdefault('_sqh_paths', []).extend(written)
+        value = original(self, fname, *args, **kwargs)
+        if not any(returnable(p) for p in written):
+            recover(self, written, budget, count)
+        return value
     Figure.savefig = savefig
+
+
+def recover(figure, written, budget, count):
+    """Copy the file just written for ``figure`` under a name that is not returned, within the budgets."""
+    path = next((p for p in written if os.path.isfile(p)), None)
+    ext = os.path.splitext(path or '')[1].lower()
+    label = os.path.basename(path or written[0])[:80]
+    if path is None or KINDS.get(ext) != 'figure':
+        RECOVERY_WARNINGS.append(f'{label} was not returned: its name or type cannot be returned, and only '
+                                 f'{", ".join(e for e, k in KINDS.items() if k == "figure")} figures are copied.')
+        return
+    # A later save to the same file replaces it, as on disk.
+    RECOVERED[:] = [r for r in RECOVERED if r['path'] != path]
+    used = sum(len(r['data']) for r in RECOVERED)
+    if len(RECOVERED) >= count or used >= budget:
+        RECOVERY_WARNINGS.append(f'{label} was not returned: the figure count or artifact budget is used up.')
+        return
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            data = stream.read(budget - used + 1)
+    except OSError as exc:
+        RECOVERY_WARNINGS.append(f'{label} was not returned: {exc}'[:300])
+        return
+    if len(data) > budget - used:
+        RECOVERY_WARNINGS.append(f'{label} was not returned: it exceeds the remaining artifact bytes.')
+        return
+    try:
+        summary = describe(figure)
+    except Exception:
+        summary = None
+    RECOVERED.append({'path': path, 'ext': ext, 'data': data, 'summary': summary,
+                      'stamp': (info.st_size, info.st_mtime_ns)})
+    figure._sqh_recovered = True
+
+
+def still_saved(item):
+    """'kept' when the copied file is still there as copied, 'deleted' when the code removed it, else 'changed'."""
+    try:
+        info = os.stat(item['path'], follow_symlinks=False)
+    except FileNotFoundError:
+        return 'deleted'
+    except OSError:
+        return 'changed'
+    return 'kept' if (info.st_size, info.st_mtime_ns) == item['stamp'] else 'changed'
 
 
 def _entries(folder):
@@ -252,7 +318,7 @@ def collect(limits, warnings, before_figures=None):
     def add(name, kind, data, summary=None):
         """True when the file is returned; False when it is skipped (duplicate name, budget)."""
         nonlocal total
-        if name in names:
+        if name.lower() in names:  # the host keeps one file per name up to letter case
             warnings.append(f'Skipped duplicate output name {name}')
             return False
         if total + len(data) > budget:
@@ -266,7 +332,7 @@ def collect(limits, warnings, before_figures=None):
             except (ValueError, RecursionError):
                 warnings.append(f'The full metadata for {name} exceeds the remaining artifact bytes; its file was kept.')
                 summary = None
-        names.add(name)
+        names.add(name.lower())
         artifacts.append({'name': name, 'kind': kind, 'b64': base64.b64encode(data).decode('ascii'),
                           'summary': summary})
         return True
@@ -284,9 +350,11 @@ def collect(limits, warnings, before_figures=None):
             warnings.append(f'File count limit reached. Omitted {len(files) - position} files starting with {name[:80]}')
             break
         if not NAME.match(name):
+            is_figure = KINDS.get(os.path.splitext(name)[1].lower()) == 'figure'
             warnings.append(f'Ignored {name[:80]}: a returned file name has at most {NAME_CHARACTERS} characters, '
                             'starts with a letter or digit and uses only letters, digits, . _ - (no spaces or '
-                            'accents). A figure saved under it is returned as figure-N.png instead.')
+                            'accents).' + (' A Matplotlib figure saved under it is returned as figure-N with its '
+                                           'extension instead.' if is_figure else ''))
             continue
         try:
             fd = os.open(entry.path, os.O_RDONLY | os.O_NOFOLLOW)
@@ -297,29 +365,47 @@ def collect(limits, warnings, before_figures=None):
             continue
         if add(name, KINDS[os.path.splitext(name)[1].lower()], data):
             saved_paths.add(os.path.abspath(entry.path))
+    def free(ext):
+        index = 1
+        while f'figure-{index}{ext}' in names:
+            index += 1
+        return f'figure-{index}{ext}'
+
+    warnings.extend(RECOVERY_WARNINGS)
+    # Figures saved under a name that is not returned: the bytes written at the save, taken then.
+    for item in RECOVERED:
+        # Like any output, a file the code deleted is not returned; one rewritten by other means is not vouched for.
+        state = still_saved(item)
+        if state == 'deleted':
+            continue
+        if state == 'changed':
+            warnings.append(f'{os.path.basename(item["path"])[:80]} was not returned: it changed after the figure '
+                            'was saved to it.')
+            continue
+        if len(artifacts) >= maximum:
+            warnings.append('File count limit reached: a figure saved under a refused name was not returned.')
+            break
+        add(free(item['ext']), 'figure', item['data'], item['summary'])
     plt = sys.modules.get('matplotlib.pyplot')
-    # The open figures, then those saved only under a file that was not returned, even if closed since.
+    # Open figures not already returned through a saved file or a copy above.
     figures = [plt.figure(n) for n in plt.get_fignums()] if plt is not None else []
-    figures += [f for f in UNRETURNED if not any(f is g for g in figures)]
-    # Figures already saved to a collected file are not captured again.
-    figures = [f for f in figures if not set(getattr(f, '_sqh_paths', ())) & saved_paths]
+    figures = [f for f in figures if not getattr(f, '_sqh_recovered', False)
+               and not set(getattr(f, '_sqh_paths', ())) & saved_paths]
     if figures:
         if before_figures is not None:
             before_figures(list(artifacts))
-        room = min(MAX_FIGURES, maximum - len(artifacts))
+        room = max(0, min(MAX_FIGURES - len(RECOVERED), maximum - len(artifacts)))
         if len(figures) > room:
             warnings.append(f'Only the first {room} of {len(figures)} figures were saved')
-        for index, figure in enumerate(figures[:room], 1):
-            number = getattr(figure, 'number', index)
+        for figure in figures[:room]:
+            number = getattr(figure, 'number', '?')
             try:
                 width, height = figure.get_size_inches()
                 area = max(float(width) * float(height), 1e-6)
                 dpi = max(10.0, min(100.0, math.sqrt(MAX_PIXELS / area)))
                 buffer = io.BytesIO()
                 figure.savefig(buffer, format='png', dpi=dpi)
-                while f'figure-{index}.png' in names:
-                    index += 1
-                add(f'figure-{index}.png', 'figure', buffer.getvalue(), describe(figure))
+                add(free('.png'), 'figure', buffer.getvalue(), describe(figure))
             except Exception as exc:  # A broken figure must not hide the experiment's result.
                 warnings.append(f'Figure {number} could not be saved: {type(exc).__name__}: {exc}'[:300])
     return artifacts
@@ -370,7 +456,7 @@ def run_experiment(request, code, timeout, seed, limits, streams, send=None):
             pass
     linecache.cache[SOURCE] = (len(code), None, code.splitlines(True), SOURCE)
     os.chdir(OUTPUT_DIR)  # plt.savefig('plot.png') lands where it is collected
-    track_saved_figures()
+    track_saved_figures(limits)
 
     status, error, warnings = 'ok', None, []
     started = time.perf_counter()
@@ -411,7 +497,10 @@ def run_experiment(request, code, timeout, seed, limits, streams, send=None):
                 limits = dict(limits, artifact_bytes=artifact_bytes - size)
         except (ValueError, RecursionError, OverflowError, TypeError) as exc:
             result['result'] = {'unavailable': True, 'reason': str(exc), 'byte_limit': capacity}
-            warnings.append('RESULT could not be returned in full. Return smaller pieces in separate runs.')
+            # Only a size overrun is cured by smaller pieces; any other cause (two keys written the same way,
+            # a cycle, a nesting too deep) is named, so that the code is changed rather than split.
+            warnings.append('RESULT could not be returned in full. Return smaller pieces in separate runs.'
+                            if isinstance(exc, TooLarge) else f'RESULT could not be returned: {exc}'[:300])
 
     def finish(value, artifacts, notes):
         value = dict(value, artifacts=artifacts)
