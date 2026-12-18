@@ -1420,7 +1420,35 @@ def new_id():
     return str(uuid.uuid4())
 
 
-def save_version(root, chat_id, record, *, after, before=None, before_pdf=None, after_pdf=None, draft=None):
+def save_build(root, chat_id, rev_id, side, build, *, merged_pdf=None):
+    """Keep the build alongside the version so undo and interrupted saves retain their exact source links."""
+    if build or merged_pdf is not None:
+        folder = _folder(root, chat_id, rev_id)
+    if merged_pdf is not None:
+        _atomic_write(folder / 'merged.pdf', merged_pdf)
+    if build:
+        meta, data = build
+        _atomic_write(folder / (side + '.synctex.gz'), data)
+        _atomic_write(folder / (side + '.build.json'), json.dumps(meta).encode('utf-8'))
+
+
+def restore_build(root, chat_id, record, path, side):
+    """A legacy before.pdf alone is not evidence that the source produced it."""
+    from .gui import texsync
+    try:
+        folder = _folder(root, chat_id, record['id'])
+        meta = json.loads(_read(folder / (side + '.build.json')))
+        if (not isinstance(meta, dict) or not isinstance(meta.get('tex'), str)
+                or meta.get('pdf_sha') != record.get(side + '_pdf_sha')
+                or record.get(side + '_sha') not in (meta.get('tex_sha'), meta.get('saved_sha'))):
+            return
+        texsync.restore(root, path, meta, texfiles.PinnedFile(folder / (side + '.synctex.gz')))
+    except (OSError, ValueError):
+        pass  # The files are durable. A missing or unreadable map does not authorize replacement.
+
+
+def save_version(root, chat_id, record, *, after, before=None, before_pdf=None, after_pdf=None, draft=None,
+                 before_build=None, after_build=None):
     """Keep one version of a file the conversation wrote: `record` (its metadata, with its id) and the file's bytes
     after the change, and before it for a revision (with any associated PDFs). When a syntax repair replaced
     a newly generated draft, keep the first draft alongside the final version for recovery."""
@@ -1429,6 +1457,8 @@ def save_version(root, chat_id, record, *, after, before=None, before_pdf=None, 
                        ('draft', draft)):
         if data is not None:
             _atomic_write(folder / name, data)
+    save_build(root, chat_id, record['id'], 'before', before_build)
+    save_build(root, chat_id, record['id'], 'after', after_build)
     _atomic_write(folder / 'meta.json', json.dumps(record, ensure_ascii=False, indent=1).encode('utf-8'))
     return record
 
@@ -1498,6 +1528,14 @@ def prune(root, chat_id, keep):
     if keep_versions():
         return
     current = load(root, chat_id, keep)
+    if current.get('kind') in ('create', 'revise') and current.get('format') == 'tex':
+        # Only the previous map is needed for undo. The active one now lives with the viewer.
+        folder = _folder(root, chat_id, keep)
+        for name in ('after.synctex.gz', 'after.build.json', 'merged.synctex.gz', 'merged.build.json', 'merged.pdf'):
+            try:
+                (folder / name).unlink(missing_ok=True)
+            except OSError:
+                pass  # The version is already published.
     for record in records(root, chat_id):
         if record['id'] != keep and record['path'] == current['path']:
             try:
@@ -1747,12 +1785,12 @@ def revert(root, chat_id, rev_id, *, force=False):
         pdf = _workspace_file(root, record['pdf'], pdf=True)
         now = sha256(pdf.read_bytes()) if pdf.is_file() else None
         ours = (record.get('after_pdf_sha'), record.get('partial_pdf_sha'), record.get('merged_pdf_sha'))
-        if now is not None and (now in ours or force):
+        if now is not None and now in ours:  # force concerns later edits to the source alone
             previous = blob(root, chat_id, rev_id, 'before.pdf')
-            if previous is not None:
+            if previous is not None or record.get('before_pdf_sha') is None:
                 replace_file(pdf, previous, now)
-            elif now in ours:
-                replace_file(pdf, None, now)
+    if record.get('before_pdf_sha'):
+        restore_build(root, chat_id, record, path, 'before')
     return update(root, chat_id, rev_id, reverted=_now())
 
 

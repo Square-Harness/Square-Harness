@@ -37,7 +37,7 @@ from ..api_profiles import MLX, DeepInfra, create_profile_client, resolve_api_pr
 from ..deepinfra import TITLE_OUTPUT_TOKENS, TITLE_SECONDS
 from ..openrouter import LEGACY_MODEL as LEGACY_OPENROUTER_MODEL, SUPPORTED_MODELS, OpenRouter
 from ..model_limits import (MODEL_OUTPUT_TOKENS, substantive_output, output_limit, is_ds4, UNLIMITED_SECONDS, workflow_budget,
-                            HOSTED_DS4, ProviderChanged, for_model)
+                            HOSTED_DS4, ProviderChanged, for_model, check_time_change)
 from ..ledger import LedgerError, ProofStore
 from ..literature import LiteratureTools, UNLIMITED_SOURCE
 from ..proof import TERMINAL as PROOF_TERMINAL, ProofRunner, budget_stop, unsettled_interrupts
@@ -695,8 +695,7 @@ class Hub:
         raise ValueError('This model is unavailable on the configured provider.')
 
     def model_args(self, model=None):
-        """The launch settings as they apply to the model of one task: per-call ceilings and cumulative
-        allowances follow that model's capacity (model_limits.for_model). DS4's are the launch settings."""
+        """Fit per-call ceilings to the task's model and keep explicit cumulative allowances."""
         model = self.selected_model(model)
         if getattr(self.args, 'api_profile', None) != 'openrouter':
             return self.args
@@ -2108,6 +2107,7 @@ class Hub:
         return min((n for n in limits if n is not None and not (resource == 'seconds' and n == UNLIMITED_SECONDS)), default=None)
 
     def _check_extension(self, kind, state, additions, conversation):
+        check_time_change(state['settings'], additions.get('seconds', 0))
         if kind == 'research':
             check_input_change(state, additions.get('input_tokens', 0), additions.get('remove_input_limit', False),
                                self.extension_limit(kind, 'input_tokens', conversation))
@@ -2124,7 +2124,7 @@ class Hub:
             if not additions.get(key):
                 continue
             current = state['settings'].get('max_' + key)
-            if current is None or (key == 'seconds' and current == UNLIMITED_SECONDS):
+            if current is None:
                 raise ValueError(f'This job has no cumulative limit on {name}.')
             ceiling = self.extension_limit(kind, key, conversation)
             if ceiling is not None and current + additions[key] > ceiling:
@@ -3165,11 +3165,8 @@ class Hub:
         document = state.get('document')
         outdated = bool(document and entry.get('source_sha')
                         and revisions.sha256(document.encode('utf-8')) != entry['source_sha'])
-        pdf = Path(entry['tex']).with_suffix('.pdf').as_posix()
-        try:
-            store.root_file(self.base, pdf)
-        except (LookupError, ValueError, OSError):
-            pdf = None
+        from . import texsync
+        pdf = texsync.pair_of(self.base, self.root, entry['tex'])
         return {'tex': entry['tex'], 'pdf': pdf, 'outdated': outdated}
 
     def _writeup_assets(self, job_id, *, required=False):
@@ -3243,6 +3240,7 @@ class Hub:
                         tex, fresh = copy, False  # the copy as it is: nothing new is copied
                     elif wanted and expected:
                         revisions.replace_file(copy, document, expected)  # only a copy the user left as it was
+                        texsync.source_saved(self.root, earlier['tex'], expected, revisions.sha256(document))
                         tex, replaced = copy, True
                 except (FileExistsError, LookupError, ValueError, OSError):
                     tex = None
@@ -3279,22 +3277,27 @@ class Hub:
                 fresh = True  # complete the interrupted copy with the same version id
         pdf = tex.with_suffix('.pdf')
         if not fresh and edit is None:
-            return {'tex': relative(tex), 'pdf': relative(pdf) if pdf.is_file() else None, 'compiled': False,
+            return {'tex': relative(tex), 'pdf': earlier['pdf'], 'compiled': False,
                     'replaced': False, 'kept': None}
         if edit is not None:
             # The user's edit, saved as the viewer saves one: over the text just copied, or the copy left as copied.
-            store.save_text(self.base, relative(tex), edit, revisions.sha256(tex.read_bytes()))
+            store.save_text(self.base, relative(tex), edit, revisions.sha256(tex.read_bytes()), root=self.root)
         self.bus.publish('files', path=relative(tex))
         built = texsync.compile_source(self.base, self.root, relative(tex))
+        published_pdf = built['ok']
         if (not built['ok'] and not replaced and not pdf.exists() and (state.get('outputs') or {}).get('pdf')
                 and not edit and not unverified_figures(state)):
-            create_new(pdf, store.research_pdf(self.root, job_id))
-        if pdf.is_file():
+            try:
+                revisions.replace_file(pdf, store.research_pdf(self.root, job_id), None)
+                published_pdf = True
+            except FileExistsError:
+                pass  # A different PDF took the name during the copy.
+        if published_pdf:
             self.bus.publish('files', path=relative(pdf))
         if chat_id and fresh:
             # The version kept is the write-up's own text and PDF, whatever the user's edit made of the file since.
             after_pdf = (store.research_pdf(self.root, job_id) if edit is not None and (state.get('outputs') or {}).get('pdf')
-                         else pdf.read_bytes() if pdf.is_file() and edit is None else None)
+                         else pdf.read_bytes() if published_pdf and edit is None else None)
             revisions.save_version(self.root, chat_id, {
                 'id': copies[job_id].get('version_id') or revisions.new_id(), 'kind': 'create', 'origin': 'writeup',
                 'job_id': job_id, 'chat_id': chat_id,
@@ -3305,7 +3308,7 @@ class Hub:
         if for_revision and not built['ok'] and (state.get('outputs') or {}).get('pdf'):
             raise WorkerInputError('The original Write-up compiled, but the folder could not reproduce its PDF. '
                                    'The source and original PDF were kept without applying any edits.')
-        return {'tex': relative(tex), 'pdf': relative(pdf) if pdf.is_file() else None, 'compiled': built['ok'],
+        return {'tex': relative(tex), 'pdf': relative(pdf) if published_pdf else None, 'compiled': built['ok'],
                 'replaced': replaced, 'kept': kept}
 
     def _chat_folder(self, chat_id):
@@ -3578,7 +3581,7 @@ class Hub:
                 limits = {'max_' + key: value for key, value in workflow_budget(self.model_args(task.model)).items()}
                 # Pin candidate entries. The Check objective decides whether to audit the list.
                 material = bibcheck.attached_material(Workspace(root, read_types=store.read_types(root)), files)
-                result = runner.start(question, effort='high', **limits, material=material,
+                result = runner.start(question, effort='high', **limits, material=material, source_files=files,
                                       max_requests=self.args.research_requests, max_chars=self.args.research_chars,
                     lookup='auto')
             except BaseException as exc:
@@ -5126,7 +5129,7 @@ class Hub:
                            'project': (project_snapshot or {}).get('id') if event['scope'] == 'project' else None}}
 
     def _assistant_limits(self, model, agent, *, investigate=False):
-        """Use an explicit parent ceiling when set. Approved investigation plans may narrow it."""
+        """Use explicit parent ceilings for ordinary turns and investigations alike."""
         configured = {key: getattr(self.model_args(model), argument, None) for key, argument in (
             ('max_tokens', 'assistant_tokens'), ('max_input_tokens', 'assistant_input_tokens'),
             ('max_seconds', 'assistant_seconds'))}

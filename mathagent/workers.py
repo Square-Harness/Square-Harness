@@ -25,7 +25,8 @@ from .litreview import ReviewRunner, review_outcome
 from .mode_calls import USER_MODES, routed_python_task
 from .prompts import MODES
 from .router import CODE_CHECKS
-from .model_limits import input_limit as model_input_limit, output_limit, is_ds4, ProviderChanged, UNLIMITED_SECONDS, workflow_budget
+from .model_limits import (input_limit as model_input_limit, output_limit, is_ds4, ProviderChanged,
+                           UNLIMITED_SECONDS, remaining_work_time, workflow_budget)
 from .numerics import SandboxUnavailable
 from .numerics.executor import PROTOCOL_BYTES
 from .orchestrator import (CUT_MARK, FINAL_PREDICT, POSTER, PROOF_OUTCOMES, TALK_DRAW, TALK_WRITE,
@@ -53,18 +54,19 @@ ANSWER_MODES = ('explore', 'web_research') + USER_MODES
 REVIEW_MODES = {'referee': 'review', 'detailed_review': 'review', 'typo_check': 'typos', 'quick_review': 'quick'}
 
 def worker_limits(mode, level_name, args):
-    """Concrete native reservations for a bounded investigation task."""
+    """Only configured totals constrain a new investigation task before sharing."""
     from .gui import effort
     level = effort.level(mode, level_name, args)
-    limits = effort.limits(mode, level_name, args)
-    if mode != 'prove':
-        limits.update(workflow_budget(args))
-    values = dict(tokens=level['tokens'], input_tokens=level['input'], seconds=level['minutes'] * 60,
-                  requests=level['requests'], tries=level['tries'])
-    for key in values:
-        if limits.get(key) is not None:
-            values[key] = min(values[key], limits[key])
-    return values
+    if mode == 'prove':
+        limits = dict(tokens=getattr(args, 'proof_tokens', None), input_tokens=None,
+                      seconds=getattr(args, 'proof_seconds', None))
+        if getattr(args, 'proof_min_solve_tokens', None):
+            limits['min_tokens'] = args.proof_min_solve_tokens + MIN_PROOF_REVIEW_TOKENS
+    else:
+        limits = workflow_budget(args)
+    if limits['seconds'] == UNLIMITED_SECONDS:
+        limits['seconds'] = None
+    return dict(limits, requests=level['requests'], tries=level['tries'])
 
 
 def _answer_path(root, chat_id, ident, *, create=False):
@@ -798,11 +800,11 @@ def run_worker(host, parent, budget, action, child, save):
     if mode in ('prove', 'literature') and child.get('job_id'):
         saved = (ProofStore.load(root, child['job_id']).state if mode == 'prove'
                  else _read_state(_job_directory(root, child['job_id']), child['job_id']))
-        worker_seconds = max(0, saved['settings']['max_seconds'] - saved['seconds_used'])
+        worker_seconds = max(0, remaining_work_time(saved['settings']['max_seconds'], saved['seconds_used']))
     if kind == 'explore' and agent.client.backend == 'openai' and getattr(agent.client, 'profile', 'default') == 'default':
         agent.client.thinking_budget_policy.setdefault('ordinary', 0.6)
     limits = child.get('investigation_limits') or {}
-    if limits:
+    if limits.get('seconds') is not None:
         seconds = min(worker_seconds, budget.remaining_seconds, limits['seconds'] - child['usage'].get('seconds', 0))
     elif budget.pool.state['max_seconds'] == UNLIMITED_SECONDS:
         seconds = worker_seconds
@@ -852,7 +854,7 @@ def run_worker(host, parent, budget, action, child, save):
     configured_input = getattr(host.args, 'research_input_tokens', None)
     if configured_input is not None:
         input_limit = configured_input if input_limit is None else min(input_limit, configured_input)
-    if limits:
+    if limits.get('input_tokens') is not None:
         input_limit = min(input_limit, limits['input_tokens']) if input_limit is not None else limits['input_tokens']
     worker_input = input_limit if kind in ANSWER_MODES else limits.get('input_tokens')
     agent.client = budget.fork(agent.client, allowance=allocation, usage=child['usage'],
@@ -994,8 +996,8 @@ def run_worker(host, parent, budget, action, child, save):
                 # No text was written: there is no proof file to point to, and read_result holds what was saved.
                 del result['artifact']
         elif mode == 'check':
-            # A quick verified lookup: its own small budgets (refcheck.EFFORTS), capped by
-            # this worker's share. Reference context preserves the hypotheses; public queries must omit private source text.
+            # Keep the exact assignment and only the local files authorized for this child.
+            # Reference context preserves the hypotheses. Public queries must omit private source text.
             runner = CheckRunner(agent, emit)
             if child.get('job_id'):
                 result = runner.resume(child['job_id'])
@@ -1004,8 +1006,8 @@ def run_worker(host, parent, budget, action, child, save):
                     raise AssistantBudget('No budget remains for a literature check.')
                 evidence = action.get('evidence') or 'auto'
                 result = runner.start(action['request'], effort=action['effort'], reference_context=child['context'],
-                    job_id=native, max_requests=level['requests'], max_chars=level['chars'],
-                    material=bibcheck.attached_material(agent.workspace, files) if evidence in ('auto', 'bibliography') else '',
+                    job_id=native, max_requests=level['requests'], max_chars=level['chars'], source_files=local_files,
+                    material=bibcheck.attached_material(agent.workspace, local_files) if evidence in ('auto', 'bibliography') else '',
                     lookup=evidence,
                     max_tokens=allocation,
                     max_input_tokens=input_limit,
@@ -1016,7 +1018,10 @@ def run_worker(host, parent, budget, action, child, save):
                        'partial': 'No exact place confirmed; see the levels.'}.get(status, status.replace('_', ' ').capitalize() + '.')
             if runner.state['check'].get('evidence') in ('statement', 'bibliography') and runner.state.get('stop_reason'):
                 outcome = runner.state['stop_reason']
-            if references.get('lookup') == 'standard':
+            if runner._direct():
+                references.pop('answer', None)  # The worker result already carries the complete answer.
+                outcome = runner.state.get('stop_reason') or 'Literature check finished.'
+            elif references.get('lookup') == 'standard':
                 outcome = ('Standard reference lookup finished; precise place unconfirmed.'
                            if references.get('references') else
                            'No bibliographic record confirmed; no verified recommendation.')
@@ -1090,8 +1095,12 @@ def run_worker(host, parent, budget, action, child, save):
                 if not WriteupRunner.reopen_for_repair(root, binding['job'], hint=context['query'],
                         request_id=request_id, package=binding['package'], expected_digest=binding['sha256']):
                     raise WorkerInputError('The saved build no longer matches the requested repair or missing package.')
+                if seconds != UNLIMITED_SECONDS:
+                    prior = _read_state(_job_directory(root, binding['job']), binding['job'])
+                    if prior['settings']['max_seconds'] != UNLIMITED_SECONDS:
+                        extra = seconds
                 with state_lock:
-                    child['job_id'], extra = binding['job'], max(0.1, seconds)
+                    child['job_id'] = binding['job']
                     save()
             if operation == 'compile':
                 result = runner.compile_saved(binding['job'], request_id, expected_digest=binding['sha256'])
@@ -1519,25 +1528,24 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
         warnings.append(error if valid is None else f'The saved {fmt} draft failed its syntax check: {error}')
     folder = Path(root) / host.document_folder()
     with _DOCUMENT_SAVE_LOCK:
-        path = documents.available_path(folder, requested or documents.file_name(text, fmt), pdf is not None)
+        path = documents.available_path(folder, requested or documents.file_name(text, fmt), with_pdf=fmt == 'tex')
         record = {'id': str(uuid.UUID(child['id'].removeprefix('child_'))), 'kind': 'creating', 'chat_id': host.chat_id,
                   'child_id': child['id'], 'path': path.relative_to(root).as_posix(), 'format': fmt,
                   'created': _now(), 'request': action['request'], 'after_sha': revisions.sha256(data),
                   'after_pdf_sha': revisions.sha256(pdf) if pdf is not None else None, 'warnings': warnings}
         if needs:
             record['needs'] = needs
-        revisions.save_version(root, host.chat_id, record, after=data, after_pdf=pdf, draft=original_draft)
+        build = None
+        if pdf is not None:
+            from .gui import texsync
+            build = texsync.build_record(path.relative_to(host.base).as_posix(), record['after_sha'],
+                                         record['after_pdf_sha'], compiled)
+        revisions.save_version(root, host.chat_id, record, after=data, after_pdf=pdf, draft=original_draft,
+                               after_build=build)
         with state_lock:
             child['creating_document'] = record['id']
             save()
-        result = _publish_document(root, host, child, record, state_lock, save)
-    if pdf is not None and result[0]['outputs'].get('pdf'):
-        from .gui import texsync
-        try:
-            texsync.remember(host.base, root, path, data, pdf, compiled)
-        except (ValueError, OSError):
-            pass  # The map is a cache. The saved source and PDF are already durable.
-    return result
+        return _publish_document(root, host, child, record, state_lock, save)
 
 
 def _verify_publication(root, outputs, record):
@@ -1584,6 +1592,8 @@ def _publish_document(root, host, child, record, state_lock, save):
                         or revisions.sha256(pdf.read_bytes()) != record['after_pdf_sha']):
                     warnings.append(f'The source was saved. Its PDF could not be published at {pdf.name}.')
                     outputs.pop('pdf')
+        if 'pdf' in outputs:
+            revisions.restore_build(root, host.chat_id, record, path, 'after')
         revisions.update(root, host.chat_id, record['id'], kind='create', warnings=warnings,
                          after_pdf_sha=record.get('after_pdf_sha') if 'pdf' in outputs else None)
         revisions.prune(root, host.chat_id, record['id'])  # an earlier version of a file at this path
@@ -1666,12 +1676,23 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
                          'them. Open it in an editor, save it as UTF-8, then ask again.')
     working = text.replace('\r\n', '\n')  # the worker edits \n lines; the saved file gets its own line breaks back
     checker = revisions.Checker(path, fmt, encoding, cancel=host.cancel, image_refs=agent.image_refs)
-    pdf_path, before_pdf, writable_pdf = path.with_suffix('.pdf'), None, True
+    before_sha = revisions.sha256(original)
+    before_build = after_build = None
+    pdf_path, before_pdf, before_pdf_sha = path.with_suffix('.pdf'), None, None
+    keep_pdf = ''
     if fmt == 'tex' and (pdf_path.exists() or pdf_path.is_symlink()):
-        writable_pdf = (not pdf_path.is_symlink() and pdf_path.is_file()
-                        and pdf_path.stat().st_size <= revisions.PDF_BYTES)
-        if writable_pdf:
+        if pdf_path.is_symlink() or not pdf_path.is_file() or pdf_path.stat().st_size > revisions.PDF_BYTES:
+            keep_pdf = f'{pdf_path.name} was left as it is: it is not a regular file or it is too large to keep.'
+        else:
+            from .gui import texsync
             before_pdf = pdf_path.read_bytes()
+            before_pdf_sha = revisions.sha256(before_pdf)
+            before_build = texsync.verified_build(root, path.relative_to(host.base).as_posix(),
+                                                  before_sha, before_pdf_sha)
+            if not before_build:
+                before_pdf = None
+                keep_pdf = (f'{pdf_path.name} may belong to another document. It was left unchanged. '
+                            'Use Compile in the source editor to make a copy or confirm replacement.')
     checks = checker.applies(working)
     beamer = fmt == 'tex' and revisions.frames(working) is not None
     check = checker.check_slides if beamer else checker
@@ -1788,9 +1809,9 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
     if len(after) > revisions.MAX_BYTES:
         raise ValueError(f'The revised {name} exceeds {revisions.MAX_BYTES // (1024 * 1024)} MiB in its saved encoding.')
     pdf = checker.pdf if fmt == 'tex' and ok is True else None
-    if pdf is not None and not writable_pdf:
+    if keep_pdf:
         pdf = None
-        warnings.append(f'{pdf_path.name} was left as it is: it is not a regular file or it is too large to keep.')
+        warnings.append(keep_pdf)
     if pdf is not None and before_pdf is not None:
         from .gui import texsync
         lost = texsync.newly_unresolved(host.base, root, path, before_pdf, checker.unresolved)
@@ -1799,31 +1820,36 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
             pdf = None
             warnings.append(f'{pdf_path.name} was not replaced: compiled here, the revised source leaves these citations '
                             f'or references undefined: {", ".join(lost[:5])}{", ..." if len(lost) > 5 else ""}. The '
-                            'existing PDF shows the file before this revision.')
+                            'existing PDF may be out of date.')
     added, removed = revisions.counts(working, draft.text)
     record = {'id': revisions.new_id(), 'kind': 'revising', 'diff_version': 2, 'chat_id': host.chat_id, 'child_id': child['id'],
               'turn_id': child.get('turn_id'), 'path': target, 'format': fmt, 'created': _now(), 'read': read_at,
-              'request': action['request'], 'before_sha': revisions.sha256(original), 'after_sha': revisions.sha256(after),
+              'request': action['request'], 'before_sha': before_sha, 'after_sha': revisions.sha256(after),
               'added': added, 'removed': removed, 'summary': None, 'reverted': None,
               'unfinished': '', 'not_needed': revisions.not_needed(note),
               'check': ({'py': 'Python syntax check passed.', 'json': 'JSON parsed successfully.',
                          'tex': 'LaTeX compilation passed.'}.get(fmt) if ok is True else None),
               'pdf': pdf_path.relative_to(agent.workspace.root).as_posix() if pdf is not None else None,
-              'before_pdf_sha': revisions.sha256(before_pdf) if before_pdf is not None else None,
+              'before_pdf_sha': before_pdf_sha,
               'after_pdf_sha': revisions.sha256(pdf) if pdf is not None else None}
     if beamer and ok is True and revisions.frames(draft.text) is not None:
         record['slide_review'] = {'warnings': message, 'views': checker.slide_views() if pdf else ''}
     if host.cancel.is_set():
         raise KeyboardInterrupt
+    if pdf is not None:
+        from .gui import texsync
+        after_build = texsync.build_record(path.relative_to(host.base).as_posix(), record['after_sha'],
+                                           record['after_pdf_sha'], checker.synctex_result)
     revisions.save_version(root, host.chat_id, record, after=after, before=original,
-                           before_pdf=before_pdf if pdf is not None else None, after_pdf=pdf)
+                           before_pdf=before_pdf if pdf is not None else None, after_pdf=pdf,
+                           before_build=before_build, after_build=after_build)
     with state_lock:
         # Kept before the file is written: an interruption from here on finishes this save, never edits again. The
         # note is the notes worker's account of its change, its reply.
         child['revision'] = {'id': record['id'], 'warnings': warnings, 'note': note.strip()}
         save()
     try:
-        record, merged = _save_revision(root, host, record, path, original, after, pdf, warnings, checker, ok)
+        record, _ = _save_revision(root, host, record, path, original, after, pdf, warnings, checker, ok)
     except ValueError:
         revisions.discard(root, host.chat_id, record['id'])  # never written: not a version of the file
         with state_lock:
@@ -1831,12 +1857,6 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
             save()
         raise
     revisions.prune(root, host.chat_id, record['id'])  # the conversation's earlier versions of the file
-    if record.get('pdf') and checker.synctex_result and not merged:
-        from .gui import texsync
-        try:
-            texsync.remember(host.base, root, path, after, pdf, checker.synctex_result)
-        except (OSError, ValueError):
-            pass  # The source and PDF are already saved; the viewer can estimate the position.
     slide = revisions.slide_note(revisions.changed_slides(working, draft.text, checker.slides(draft.text))) if beamer else ''
     return _finish_revision(host, agent, action, emit, child, state_lock, save, record, original, after, warnings, slide)
 
@@ -1863,27 +1883,42 @@ def _finish_notes(host, child, state_lock, save, record, warnings):
     return result, outcome
 
 
-def _publish_revision(root, chat_id, record, path, after, pdf, warnings, *, resume=False, source=None, expected=None):
+def _publish_revision(root, host, record, path, after, pdf, warnings, *, resume=False, source=None, expected=None):
     """Finish the durable source and PDF writes. Resume may find either write already on disk. `source` and
     `expected`: the merged file to write over the file now (_save_revision), instead of `after` over the version
     before. FileExistsError when the file is not the one expected."""
-    written = {record['after_sha'], record.get('merged_sha')} - {None}
-    if not resume or revisions.sha256(path.read_bytes()) not in written:
+    current = revisions.sha256(path.read_bytes()) if resume else None
+    merged = source is not None or (current is not None and current == record.get('merged_sha'))
+    side = 'merged' if merged else 'after'
+    if current != record[side + '_sha']:
         revisions.replace_file(path, after if source is None else source,
                                record['before_sha'] if expected is None else expected)
+    previous = (record.get('merged_from_sha') if merged else None) or record['before_sha']
     pdf_name = record.get('pdf')
+    if pdf_name or record.get('format') == 'tex':
+        from .gui import texsync
+        tex = path.relative_to(host.base).as_posix()
     if pdf_name:
         pdf_path = path.with_suffix('.pdf')
-        wanted = record.get('merged_pdf_sha') or record['after_pdf_sha']
+        wanted = record.get(side + '_pdf_sha') or record['after_pdf_sha']
         try:
             if not resume or not pdf_path.is_file() or revisions.sha256(pdf_path.read_bytes()) != wanted:
+                if resume and merged and wanted != record['after_pdf_sha']:
+                    pdf = revisions.blob(root, host.chat_id, record['id'], 'merged.pdf')
                 if pdf is None or revisions.sha256(pdf) != wanted:
                     raise ValueError('The compiled PDF was not kept before the interruption.')
+                # An interrupted save can predate the association check. Recheck even on resume or merge.
+                if record.get('before_pdf_sha') and not texsync.verified_build(
+                        root, tex, previous, record['before_pdf_sha']):
+                    raise ValueError('The existing PDF may belong to another document.')
                 revisions.replace_file(pdf_path, pdf, record['before_pdf_sha'])
+            revisions.restore_build(root, host.chat_id, record, path, side)
         except (OSError, ValueError) as exc:
             pdf_name = None
             warnings.append(f'{pdf_path.name} was left as it is: {exc}')
-    return revisions.update(root, chat_id, record['id'], kind='revise', published=True, published_at=_now(),
+    if not pdf_name and record.get('format') == 'tex':
+        texsync.source_saved(root, tex, previous, record[side + '_sha'])
+    return revisions.update(root, host.chat_id, record['id'], kind='revise', published=True, published_at=_now(),
                             pdf=pdf_name, warnings=warnings)
 
 
@@ -1899,7 +1934,7 @@ def _save_revision(root, host, record, path, original, after, pdf, warnings, che
     revision's own check passed): edits that break it are kept and reported, the PDF then shows the revision
     without them. Returns (record, merged). ValueError when nothing was saved."""
     try:
-        return _publish_revision(root, host.chat_id, record, path, after, pdf, warnings, resume=resume), False
+        return _publish_revision(root, host, record, path, after, pdf, warnings, resume=resume), False
     except FileExistsError:
         pass
     target, name = record['path'], path.name
@@ -1945,21 +1980,21 @@ def _save_revision(root, host, record, path, original, after, pdf, warnings, che
         if pdf is not None and merged_pdf is None:
             notes.append(f'{path.with_suffix(".pdf").name} shows the revision without those edits.')
         final_pdf = merged_pdf if merged_pdf is not None else pdf
+        if merged_pdf is not None:
+            from .gui import texsync
+            build = texsync.build_record(path.relative_to(host.base).as_posix(), revisions.sha256(data),
+                                         revisions.sha256(merged_pdf), checker.synctex_result)
+            revisions.save_build(root, host.chat_id, record['id'], 'merged', build, merged_pdf=merged_pdf)
         record = revisions.update(root, host.chat_id, record['id'], merged_sha=revisions.sha256(data),
+                                  merged_from_sha=revisions.sha256(current),
                                   merged_pdf_sha=revisions.sha256(final_pdf) if final_pdf is not None else None)
         combined = [*warnings, *notes]  # with what the PDF write adds
         try:
-            saved = _publish_revision(root, host.chat_id, record, path, after, final_pdf, combined,
+            saved = _publish_revision(root, host, record, path, after, final_pdf, combined,
                                       source=data, expected=revisions.sha256(current))
         except FileExistsError:
             continue
         warnings[:] = combined
-        if saved.get('pdf') and merged_pdf is not None and checker.synctex_result:
-            from .gui import texsync
-            try:
-                texsync.remember(host.base, root, path, data, merged_pdf, checker.synctex_result)
-            except (OSError, ValueError):
-                pass  # the viewer can estimate the position
         return saved, True
     raise ValueError(f'{target} kept changing while the revision was being saved, so it was not saved. Ask again to '
                      'revise the file as it is now.')

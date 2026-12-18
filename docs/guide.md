@@ -166,9 +166,9 @@ or queueing a message records the displayed level for the turn. Its workers use 
 they reason, including after you resume. Changing the picker sets a new
 default for later turns. Each Proof call can use up
 to three hours by default, configurable with `--proof-call-seconds`.
-New jobs have no default cumulative input, output or working-time ceiling.
-A limit you or the server operator choose, an approved investigation plan or
-the account spending allowance can still stop the job. With limited output,
+New jobs, including investigations, have no default cumulative input, output
+or working-time ceiling. You and the server operator can set limits. The
+account spending allowance also applies. With limited output,
 Proof gives both the solver and verifier a share.
 The verifier must receive the exact task and the entire candidate. If they cannot
 fit, Proof retains the candidate and reports that verification was unavailable.
@@ -852,7 +852,12 @@ refused with a short message and the buttons redraw to the current state.
   choose any file and explains why an unsupported upload is refused. When a
   name is taken, the new file gets a number. For example, another `Makefile`
   is saved as `Makefile-2`. A further copy can become `Makefile-3`. A name such
-  as `Makefile (1)` is not recognised as a build file. Empty files are refused, and so is a `.pdf`
+  as `Makefile (1)` is not recognised as a build file.
+  A standalone LaTeX source also needs a free name for its PDF. If
+  `talk.pdf` is already there, uploading `talk.tex` gives you `talk-2.tex`.
+  Attach a source and PDF together in one message to keep their names
+  together. They still need a verified build for source navigation.
+  Empty files are refused, and so is a `.pdf`
   that is not a PDF (a LaTeX file named `.pdf`) or is cut short. Dropped files
   stay private to the draft while you preview or remove them. They appear
   in the folder when the message is sent. A rejected send keeps the
@@ -922,9 +927,9 @@ refused with a short message and the buttons redraw to the current state.
   margin. Select a passage of a text file open beside a conversation and
   **Reply** appears under it: the passage goes to that conversation with your
   comment (see [Replying to a passage of a file](#replying-to-a-passage-of-a-file)).
-  A LaTeX source that starts a document (`\documentclass`) and the PDF of the
-  same name beside it switch with each other, at the same place, as in a LaTeX
-  editor: **View PDF** (beside **Save**) opens the PDF where the caret is (or,
+  After Square Harness builds a standalone LaTeX source (`\documentclass`),
+  you can switch between the source and its PDF at the same place.
+  **View the PDF** opens the PDF where the caret is (or,
   without a caret on screen, where you are reading), and **View source** in the
   PDF opens the source at the point you last clicked or jumped to (or a third of
   the way down the view once you scroll). ⌘+click (Ctrl+click) a line of the
@@ -940,14 +945,20 @@ refused with a short message and the buttons redraw to the current state.
   your edits and queues one build of the latest saved version. If the build fails,
   the viewer lists the errors: click one to go to its line (in an `\input` file,
   that file opens), and the line is marked in red in the margin. A PDF already
-  beside the source that was not compiled here is replaced only after you
-  confirm (the dialog offers to download it first). If that PDF changes before
-  you confirm, the new version is kept. Nothing is rebuilt when neither the source nor its inputs changed.
-  **View PDF** uses SyncTeX to match a source line to its page. For a PDF
-  previously built here, changing the saved source or a local input triggers
-  a new compile. An imported or externally replaced PDF opens as it stands,
-  at an estimated position. Choose **Recompile PDF** and confirm to replace
-  it with a new build. If compilation fails, the previous PDF stays available.
+  beside the source may belong to another document. If the editor cannot verify
+  the association, **Open existing PDF** lets you inspect that file separately.
+  **Compile a copy** creates a numbered source and PDF together on success.
+  To replace the existing PDF, choose **Compile**, then **Replace PDF**.
+  The dialog offers to download it first. If it changes before you confirm,
+  the newer PDF is kept.
+  **View the PDF** uses SyncTeX to match a source line to its page. It
+  rebuilds a verified PDF after you save edits in the app or change a local
+  input. If the build fails, you stay in the editor and the PDF is preserved.
+  Changing the source outside the app can require confirmation again.
+  **View the PDF** and **Download PDF** on a document in an earlier
+  message also check the latest saved version. If a different PDF took
+  its place, the buttons open the source so you can check it. If the file
+  changes while you open it, reopen it from the source.
   An unsaved source draft stays in the editor when you switch to the PDF and
   back. If another edit is saved in the meantime, you can copy your draft or
   reload the saved version.
@@ -1219,7 +1230,7 @@ app and the other way round: both use the same saved files.
 | Guided investigation | A research plan and an evidence-linked report | `@investigate` | `/investigate` |
 | Prove | A proof, its review and every attempt | `@prove`, New proof | `/prove` (default) |
 | Explore | Approaches and useful first steps with heuristics labelled | `@explore` | `/explore` |
-| Literature check | 1–2 references, each with its evidence level | `@literature_check` (or `@check`) | `/check` |
+| Literature check | A focused reference question or a bibliography audit | `@literature_check` (or `@check`) | `/check` |
 | Literature review | A survey of the requested question, with theorems in their settings, proof ideas and linked references | `@literature`, New literature review | `/literature` |
 | Proof check | Is this proof correct? Verdict and located issues | `@proof_check` (or `@quick_review`) | `/quick_review` |
 | Review | Two independent whole-manuscript readings combined into a pre-submission report | `@review`, `@referee`, New review | `/referee` |
@@ -1563,8 +1574,9 @@ Older messages show a neutral source label because they did not record how
 the file was selected.
 
 An investigation can combine Explore, Check, Literature, Proof and Quick review.
-All new tasks use High effort. Workers and the writer share the available
-output, input and working time. The plan can contain multiple Proof tasks, and
+All new tasks use High effort. If you limit the whole turn, the workers and
+the writer share that allowance. Follow-up tasks use what remains. A limit
+on Proof alone applies to each Proof task. The plan can contain multiple Proof tasks, and
 independent tasks can run together when the model server supports it.
 Proof waits for the preceding steps listed in its plan. When the plan calls
 for a special case, the controller selects a precise statement from the evidence
@@ -1817,72 +1829,46 @@ read and continued as ordinary mathematical chats.
 Use it for "a reference for the tubular neighbourhood theorem", or "is Theorem
 9.26 of Brezis about this?".
 
-How it works:
+One reader follows your question, searches bibliographic indexes and can
+open public papers or read the files you select. It chooses the searches and
+writes the answer. If you have a particular edition, theorem number or page
+in mind, include it in the question. An explicit arXiv PDF link requests
+that PDF. If an arXiv HTML page has no usable article text, the reader can
+try the corresponding PDF.
 
-1. The model recalls candidate books or papers and, for a book, the
-   chapter or section where it remembers the result. The answer gives that place
-   as memory ("By memory, I think it is in Chapter 3, Section 3.5"), never as
-   checked.
-2. The code checks that they exist in bibliographic indexes (zbMATH, Crossref,
-   arXiv), and the model picks the records that fit the question. It can
-   consult another page or search by topic if a requirement remains open.
-3. For a precise request (an exact or numbered theorem, page or edition, a
-   result's exact statement, or checking a given citation), the code opens
-   open-access papers that cite the work and reads how they cite it, and the
-   work itself when it is open (an arXiv paper). A statement read in the work is
-   quoted in the answer. Your own words decide whether a check is precise, even
-   when the Assistant words the request it passes on.
+A citation search can read papers linked to the work. A topic search
+returns a list for the reader to choose from. The reader can search a
+particular attachment and follow another lead if a link fails. When a
+search yields no new records, the reader can give a qualified answer and
+identify any unresolved claims.
 
-You can mix BibTeX with a numbered reference list. An identifier can point
-to a real paper even when the entry supplies too little information to
-compare titles or authors. The report distinguishes these cases.
+When the reader marks a direct quotation, the job compares the words with
+the lines it read in that copy, ignoring differences in whitespace. A matching
+excerpt shows its file or document handle and line range. If a quotation fails
+this check, the reader can correct it, consult another source or qualify the
+answer. Unresolved extracts are omitted with a warning. A match establishes
+the wording in that copy only. Check the interpretation, surrounding prose
+and any claim about another edition separately.
 
-A DOI or arXiv identifier in your question is looked up first, in Crossref or
-the DOI registry and in arXiv's own records (title, authors, journal reference,
-comments, latest version, withdrawal notice): one request shows whether it
-exists and which work it names. A work your question cites by authors and quoted
-title ("Theorem 1 of T. E. Harris, 'A lower bound for …'") is always one of the
-candidates checked. Links in the question are opened as given; a refusal (such
-as arXiv's rule against automated source downloads) is reported as it is.
+Open the saved Literature check to see the answer and its search and reading
+log. Findings distinguishes a bibliographic record from an excerpt in a
+paper or an attachment. A web excerpt can be saved separately when the
+reader could not verify the page as a paper. A record can establish the
+publication details.
+For a mathematical claim, compare the cited passage and hypotheses yourself.
+The log records what the reader consulted. It cannot certify the reader's
+interpretation. A result with no confirmed passage or bibliographic record
+carries an evidence warning.
 
-A pasted reference list or an attached `.bib` with `@literature_check` is checked entry by
-entry against the registries, without reading the papers: each entry is
-reported as matching a record, matching with differences (year, authors,
-title), naming a nonexistent identifier, or without a matching record. Entries
-the request budget does not reach are listed as not checked.
+To audit a bibliography, ask for an entry-by-entry check and paste the list
+or attach a `.bib` file. You can mix BibTeX and numbered entries. The
+audit compares each entry with registry records and reports differences or
+missing evidence. A valid identifier alone may leave the title or authors
+unconfirmed. The audit does not check the theorems inside those papers.
 
-For the latest papers by a named author, it searches arXiv's author field and
-orders matching records by their original submission date. Revisions are listed
-separately. The result lists the retrieved records and the query scope.
-References whose requested scope is only partially supported remain labelled
-as unconfirmed leads; rejecting a lead in a later check removes its recommendation.
-A broad reference request checks relevance from indexed descriptions. Exact
-theorems, pages and hypotheses require a precise check when you ask for them.
-When a worker collects further reading, the checker sees the caller's assignment
-as well as the search topic. It can return a checked excerpt from an indexed description to explain why a book or paper is useful. The selector uses the requested number of references.
-A precise check first seeks the original work. When it can verify the requested
-passage there, it can finish that candidate immediately. Missing evidence can
-trigger a search through citing papers. Different requested places and editions
-remain separate checks.
-
-Each reference gets an evidence level:
-
-- **read**: the statement was read in the work itself (a numbered or lettered
-  place such as "Theorem 9.26" or "Theorem A");
-- **cited**: another paper was read that cites the work at that place for that
-  result;
-- **located**: the work exists, but the exact place is unconfirmed;
-- **contradicted**: a passage that was read, in the work or citing it there,
-  attributes that place to another statement;
-- **not found**: no evidence;
-- **inconclusive**: no record was found while a source was failing, so the
-  absence proves nothing.
-
-The code lowers any level that the passages read do not support. A chapter,
-section or theorem number the model remembers stays labelled as memory. If sources
-are unreachable and cached records supply no evidence, the check reports an inconclusive result. A
-question about the sources of a literature review shown in the conversation
-uses that review's saved records and the full texts it cached.
+Resuming a paused check keeps its source snapshots and saved observations.
+Checks started under the earlier workflow retain their original verification
+steps and evidence levels.
 
 ### Literature review
 
@@ -1929,9 +1915,8 @@ The workspace can reuse a cached paper. A request for a specific arXiv
 revision must match that version.
 
 An operator can set a source-request or evidence allowance. With the defaults,
-source access continues until the workflow deadline, cancellation or another
-configured budget stops it. Local profiles normally allow 20 minutes. Hosted
-DS4 uses the workflow allowance described above. Saved reviews keep their
+source access continues until the review finishes, you cancel it or a
+configured limit stops it. Saved reviews keep their
 original search breadth and budget.
 The job report shows the time spent at each step, including waits between
 requests to arXiv.
@@ -1942,9 +1927,7 @@ A hosted response can repeat a passage while the connection stays active.
 Square Harness stops sustained repetition in the answer or reasoning,
 including repeated labels, symbols and uninterrupted whitespace. Proof
 retains the candidate and completed checks and retries the affected step.
-A second repetition leaves the job available to resume. For a precise
-citation check, the first call proposes bibliographic details. The reference
-worker then checks the publication and the cited result against source evidence.
+A second repetition leaves the job available to resume.
 
 A repeated sequence can span several pages. Square Harness compares the actual intervening passages, including their mathematical values. This lets a verifier continue working through different cases that use the same wording. A model that paraphrases an earlier argument can still escape detection.
 
@@ -2866,12 +2849,17 @@ These checks cannot establish whether the program works or the data is correct.
 A standalone LaTeX document is compiled with its local inputs. If the
 original compiled and the revision still fails after repair, the original is
 kept. If the original already failed, the revision can be saved with a warning.
-A successful LaTeX revision saves the compiled PDF beside its source. The
+A successful LaTeX revision saves the compiled PDF beside its source when
+that name is free or the existing PDF belongs to the source. Otherwise it
+saves the source alone and leaves the other PDF untouched. The
 build uses the bibliography, index and glossary files saved beside the source
 (`paper.bbl`…). If it would still leave citations or references undefined that
 your current PDF resolves, your PDF is kept and the reply says so; the same
-holds for **Recompile PDF**. If the PDF changes during the revision, the newer
-PDF is preserved and the reply reports this. Reverting a LaTeX block attempts to rebuild its PDF.
+holds for **Compile**. If the PDF changes during the revision, the newer
+PDF is preserved and the reply reports this. Reverting a LaTeX block
+attempts to rebuild its PDF. Reverting the whole revision restores the
+original source and its verified PDF link. A different PDF saved in the
+meantime stays in place.
 
 "Fix the typos in notes.md" corrects the file: the Typo check finds the typos
 and checks each correction first, then a revision applies the corrections it
@@ -3159,9 +3147,9 @@ your request
    in a fixed format, usually JSON, which the code validates. Independent calls
    can run in parallel.
 
-For example, Literature check combines model-generated candidates with
-bibliographic lookups and source passages. The controller stores the retrieved
-records and assigns evidence levels from those passages.
+For example, Literature check lets one reader decide which sources to
+consult. The controller records what the reader saw and checks the saved
+passage locations against the source text.
 
 The Assistant is one level up: a controller whose model may hand a precise
 objective to any of the skills above, within one shared budget.
@@ -3174,9 +3162,8 @@ Both skills operate within the limits of the sandbox.
 
 High is the workflow profile for all new jobs, whether you start one in the
 interface, in the terminal or through the Assistant. In Proof it allows five
-solver attempts by default. On a local model the general High time allowance
-is 30 minutes. Whole-manuscript Review and Typo check allow up to an hour by
-default. Each mode uses its own working method. You can set numeric limits for a
+solver attempts by default. Effort sets no working-time limit on local or
+hosted models. Each mode uses its own working method. You can set numeric limits for a
 particular job or launch. The model context still limits each request, and
 research tools respect any explicit request and source-character budgets.
 

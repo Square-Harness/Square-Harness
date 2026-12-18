@@ -21,8 +21,8 @@ LEGACY_EFFORTS = {
     'poincare': dict(tries=10, minutes=120, tokens=200_000, input=800_000, requests=160, chars=150_000),
 }
 LABELS = {'low': 'Low', 'medium': 'Medium', 'high': 'High', 'xhigh': 'Extra high', 'poincare': 'Poincaré'}
-# Estimates weight allocations when a finite parent budget must be shared, and
-# describe plans requiring approval. They never cap an ordinary delegation.
+# Estimates weight ordinary delegations sharing a finite parent budget.
+# They never set cumulative limits for new work.
 REVIEW_MODES = ('referee', 'detailed_review', 'typo_check')
 
 

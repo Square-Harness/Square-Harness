@@ -936,16 +936,17 @@ export type DocumentCitation = Pick<CitedDocument, 'id' | 'title'> & {
 export const REFRESH_CITATIONS = 'square-refresh-citations'
 export type ViewedFile = { path: string; name: string; kind: OfficeFormat | 'markdown' | 'text' | 'image' | 'unsupported' | 'too_large'
   size: number; updated_at: string; text?: string; encoding?: string; sha256?: string; editable?: boolean; note?: string; office?: OfficePreview
-  /** The file it switches with: the PDF of the same name beside a LaTeX source that starts a document, or that source. */
+  /** Source and PDF linked by a recorded build. A name match alone is offered separately. */
   pair?: string
+  existing_pdf?: string
   /** A LaTeX source that starts a document: it compiles to the PDF of the same name beside it, created if missing. */
   compilable?: boolean }
 export type CompileError = { file: string | null; line: number | null; message: string }
 /** `ok`: the PDF is now a build of the saved source; `needs_rebuild`: a PDF not compiled here awaits confirmation. */
-export type FileCompile = { pdf: string; ok: boolean; compiled: boolean; errors: CompileError[]; note: string; needs_rebuild: boolean; pdf_sha?: string }
+export type FileCompile = { pdf: string; tex?: string; ok: boolean; compiled: boolean; errors: CompileError[]; note: string; needs_rebuild: boolean; pdf_sha?: string }
 /** Where a line of a LaTeX source is in its PDF (SyncTeX: page, point and box in PDF points from the page's top left),
  * or an estimate (`fraction` of the document); `compiled` when the source was compiled first. */
-export type ForwardSync = { pdf: string; compiled: boolean; needs_rebuild?: boolean; pdf_sha?: string; note: string; page?: number; x?: number; y?: number
+export type ForwardSync = { pdf: string; pdf_sha?: string; ok: boolean; compiled: boolean; needs_rebuild: boolean; note: string; page?: number; x?: number; y?: number
   h?: number; v?: number; W?: number; H?: number; fraction?: number }
 export type InverseSync = { tex: string; line: number; approximate: boolean }
 export type WorkspaceFolder = { name: string; path: string; project: boolean; items: number }
@@ -1152,11 +1153,11 @@ export const api = {
   /** More of a Word or Excel deliverable than the preview kept with it: the rows (or paragraphs) after `offset`. */
   officeView: (url: string, page: OfficePage) => get<{ office: OfficePreview }>(
     url + '/view?' + new URLSearchParams(officeWindow(page))),
-  /** A LaTeX source's line in its PDF; the saved source is compiled first when needed, unless `unsaved`. */
   /** A replacement confirmation names the exact PDF shown when the viewer asked. */
-  compileFile: (path: string, pdf_sha?: string) => post<FileCompile>('/api/files/compile', { path, rebuild: !!pdf_sha, pdf_sha }),
-  syncForward: (path: string, line: number, unsaved: boolean, pdf_sha?: string) =>
-    post<ForwardSync>('/api/files/sync/forward', { path, line, unsaved, rebuild: !!pdf_sha, pdf_sha }),
+  compileFile: (path: string, pdf_sha?: string, copy = false) => post<FileCompile>('/api/files/compile', { path, rebuild: !!pdf_sha, pdf_sha, copy }),
+  /** Only an ok result identifies a PDF of the saved source. */
+  syncForward: (path: string, line: number, unsaved: boolean) =>
+    post<ForwardSync>('/api/files/sync/forward', { path, line, unsaved }),
   /** The copy of a write-up in the folder, while it is still there: its .tex, the PDF beside it, and whether the
    * write-up has a newer version than the copy. */
   writeupCopy: (job: string) => get<{ tex: string | null; pdf: string | null; outdated: boolean }>(`/api/research/${job}/to-folder`),
@@ -1345,8 +1346,9 @@ export const api = {
 /** Opens a PDF frame fitted to its width (refitting when resized), without the thumbnail column: Chrome reads view
  * and navpanes, Firefox zoom and pagemode; each ignores the others. */
 export const PDF_FIT = '#view=FitH&navpanes=0&pagemode=none&zoom=page-width'
-export const fileRawUrl = (path: string) => '/api/files/raw?path=' + encodeURIComponent(path)
+export const fileRawUrl = (path: string, sha256?: string) =>
+  '/api/files/raw?path=' + encodeURIComponent(path) + (sha256 ? '&sha256=' + encodeURIComponent(sha256) : '')
 /** A Word or Excel file of the folder as its printed pages (a PDF the server makes with LibreOffice). */
 export const filePagesUrl = (path: string) => '/api/files/pages?path=' + encodeURIComponent(path)
 /** The file as it is on disk, as a download. */
-export const fileDownloadUrl = (path: string) => fileRawUrl(path) + '&download=1'
+export const fileDownloadUrl = (path: string, sha256?: string) => fileRawUrl(path, sha256) + '&download=1'

@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-"""Literature check: a qualified standard reference or a precise citation check.
+"""Durable Literature Check jobs. New jobs use one read-only Explore agent or a registry audit.
+
+Pre-upgrade jobs resume with their original verifier, described below.
 
 A standard lookup recalls alternatives, verifies bibliographic records, discovers
 additional records by topic and assesses relevance from indexed descriptions. Online recommendations use
@@ -15,6 +17,7 @@ The controller, not the model, sets how far each reference was confirmed:
 a level is lowered when the passages actually read do not support it.
 """
 import json
+import threading
 import re
 import unicodedata
 from urllib.parse import unquote, urlsplit
@@ -348,6 +351,22 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
     def __init__(self, agent, emit=lambda kind, value: None, *, proof_source=None):
         super().__init__(agent, emit)
         self.proof_source = proof_source
+        self._mutex = threading.RLock()
+        self._budget_changed = threading.Condition(self._mutex)
+        self.concurrency = 1
+
+    def _save(self):
+        # Concurrent source replies and inference settlements share one journal.
+        with self._mutex:
+            super()._save()
+
+    def _cancel(self):
+        if self.agent.workspace.cancelled() or (self.literature and self.literature.cancelled()):
+            raise KeyboardInterrupt
+
+    def _direct(self):
+        check = self.state['check']
+        return check.get('engine') == 'explore-v1' and check.get('evidence') != 'bibliography'
 
     @property
     def emit(self):
@@ -362,9 +381,10 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
         self._emit = quiet
 
     def start(self, question, *, guesses=(), effort='high', lookup='precise', reference_context=None, asker=None, job_id=None,
-              material='', reading_request='', explore_request='', **overrides):
+              material='', reading_request='', explore_request='', source_files=None, **overrides):
         # An attached reference list (.bib or text) whose entries are each checked against the registries.
         self._bibliography_material = str(material or '')
+        self.state = self._task_library = None
         if lookup not in (*EVIDENCE, 'auto'):
             raise ValueError('Unknown reference evidence level.')
         self._evidence = lookup
@@ -385,7 +405,10 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
         # A delegated allocation may narrow its parent's source or inference allowance.
         budgets.update({k: v if budgets[k] is None else min(v, budgets[k])
                         for k, v in overrides.items() if k in budgets and v is not None})
-        return super().start(question, kind='check', reference_context=reference_context, job_id=job_id, **budgets)
+        if source_files is None:
+            source_files = self._given_files()
+        return super().start(question, kind='check', reference_context=reference_context, job_id=job_id,
+                             source_files=source_files, **budgets)
 
     def _call(self, role, instruction, *, cap, **kwargs):
         # Recall, verifying source passages and selecting applicable references all
@@ -393,8 +416,9 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
         cap = substantive_output(self.agent, cap)
         return super()._call(role, instruction, cap=cap, **kwargs)
 
-    def _pin(self, names, prefix):
-        return []  # a check never pins workspace files: queries stay public topic words
+    def _inferred_sources(self, goal):
+        # A filename in a question or a nested request never grants file access.
+        return []
 
     def _extra_state(self):
         return {**({'bibliography_material': self._bibliography_material} if getattr(self, '_bibliography_material', '') else {}),
@@ -402,7 +426,10 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
                 **({'explore_request': self._explore_request} if self._explore_request else {}),
                 'statement': '', 'keywords': [], 'candidates': list(self._guesses), 'current': 0,
                 'discovered': False, 'answer': '', 'standard_author': '',
-                'check': {'discover': self._lookup != 'standard',
+                'check': {'engine': 'explore-v1', 'thinking': self.agent.think,
+                          'excluded_url_keys': sorted(getattr(self.literature, 'excluded_url_keys', ())),
+                          'temperature': self.agent.temperature, 'top_p': self.agent.top_p,
+                          'discover': self._lookup != 'standard',
                           'lookup': self._lookup, 'evidence': self._evidence, 'asker': self._asker,
                           **({'proof_source': self.proof_source} if self.proof_source else {})}}
 
@@ -473,6 +500,10 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
             background = active_check.get()
             self.literature.urgent = (background is None or
                                       background[0].records[background[1]]['required_for_report'])
+        if phase == 'reference':
+            from .reference_job import investigate
+            investigate(self)
+            return
         if self._standard_step(phase):
             return
         if phase == 'recall':
@@ -505,7 +536,11 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
         if evidence in ('auto', 'bibliography') and check.get('asker') is None:
             query = (s.get('reference_context') or {}).get('query') or s['goal']
             entries = bibcheck.parse_entries(s.get('bibliography_material') or query)
-        if evidence == 'auto':
+        # Recheck a delegated list classification when the parser cannot supply an audit.
+        # Pre-upgrade jobs continue their original plan and verification loop.
+        direct = check.get('engine') == 'explore-v1'
+        unparsed = direct and evidence == 'bibliography' and not entries and bool(s.get('reference_context'))
+        if (evidence == 'auto' and (entries or not direct)) or unparsed:
             prompt = (f'{len(entries)} reference entries could be parsed from the supplied material. '
                       'Identify the evidence the user asks this Check to provide. Use standard for a suitable '
                       'reference or reading recommendation, precise for exact attribution, support or location, '
@@ -530,7 +565,12 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
             if not entries:
                 raise WorkerInputError('Supply a parseable reference list or a BibTeX file.', code='needs_source')
             s['bibliography_entries'] = entries
-        s['phase'] = 'bibliography' if evidence == 'bibliography' else 'recall'
+        if evidence == 'bibliography':
+            s['phase'] = 'bibliography'
+        elif direct:
+            s['phase'] = 'reference'
+        else:
+            s['phase'] = 'recall'
 
     def _human_words(self):
         """The text whose identifiers, links and cited work are checked: the request this check was given, else the
@@ -656,10 +696,18 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
         return True
 
     def _scope_literature(self, goal, reference, sources, *, restriction=None):
-        """A runner's view of the sources keeps, of the files a request limits it to, those it pinned
-        (source_tasks.scoped_literature). A check pins none, so that view lost every given file and nothing at all
-        could be read: the files the worker was limited to (workers: restrict) stay readable here."""
+        """Only legacy checks need the original assigned files in lieu of pinned snapshots."""
         super()._scope_literature(goal, reference, sources, restriction=restriction)
+        if not self.state:
+            return
+        if self.state.get('check', {}).get('engine'):
+            from copy import copy
+            from .source_tasks import exclude_url_keys
+            blocked = self.state['check'].get('excluded_url_keys')
+            if blocked and self._task_library is not None:
+                self._task_library = copy(self._task_library)
+                exclude_url_keys(self._task_library, blocked)
+            return
         parent, scoped = getattr(self.agent.workspace, 'literature', None), self._task_library
         given = {source for source in getattr(parent, 'assigned_sources', None) or ()
                  if isinstance(source, str) and source.startswith('workspace:')}
@@ -1585,6 +1633,11 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
         return ['**Identifiers and links given in the question** (looked up as given):', *lines, ''] if lines else []
 
     def _compose(self):
+        if self._direct():
+            return self.state.get('answer') or 'The check stopped before a written answer was available.'
+        if (self.state['check'].get('engine') == 'explore-v1' and
+                self.state.get('bibliography_check') is None and self.state.get('stop_reason')):
+            return self.state['stop_reason']
         head = self._identifier_lines()
         return '\n'.join(head) + ('\n' if head else '') + self._compose_body()
 
@@ -1649,6 +1702,9 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
 
     def result_for_agent(self):
         """Compact JSON for an agent that called check_reference."""
+        if self._direct():
+            from .reference_job import result_for_agent
+            return result_for_agent(self)
         if self.state.get('bibliography_check') is not None:
             entries = [{'entry': r['entry'], 'verdict': r['verdict'], 'differences': r['differences'], 'looked_up': r.get('asked', []),
                         'record': (r.get('record') or {}).get('identifier'), 'notes': r['notes']}
@@ -1718,6 +1774,11 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
         return text
 
     def _progress(self):
+        if self._direct():
+            return {'phase': self.state['phase'], 'completed': len(self.state['evidence']),
+                    'unit': 'observations', 'scope': self.state['goal'],
+                    'partial': self.state['status'] in ('partial', 'error', 'budget_exhausted'),
+                    'resumable': self.state['status'] in ('running', 'paused')}
         candidates = self.state.get('candidates', [])
         return {'phase': self.state['phase'], 'completed': sum(bool(c.get('verdict')) for c in candidates),
                 'total': len(candidates), 'unit': 'references', 'scope': self.state['goal'],
@@ -1725,6 +1786,12 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
                 'resumable': self.state['status'] in ('running', 'paused')}
 
     def _finish(self):
+        if self._direct():
+            supported = not self.state.get('qualification')
+            self.state['status'] = 'answered' if supported else 'partial'
+            self.state['stop_reason'] = ('Literature check finished.' if supported else
+                                         self.state['qualification'])
+            return
         self._finish_status()
         missing = [i['identifier'] for i in self.state.get('identifier_checks') or [] if i.get('found') is False]
         if missing:
@@ -1794,8 +1861,9 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
         out += ['## Answer', '', answer, '']
         if s.get('warnings'):
             out += ['## Controller notes', ''] + ['- ' + w for w in dict.fromkeys(s['warnings'])] + ['']
-        out += ['## Guesses and verdicts', '']
-        for i, c in enumerate(s['candidates']):
+        if not self._direct():
+            out += ['## Guesses and verdicts', '']
+        for i, c in enumerate([] if self._direct() else s['candidates']):
             if 'same_source_as' in c:
                 out.append(f'- G{i + 1} ({c["source"]}): same verified work and place as G{c["same_source_as"] + 1}.')
                 continue
@@ -1804,8 +1872,11 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
             out.append(f'- G{i + 1} ({c["source"]}): {describe(c)}, {c["locator"] or "no place"}; verifier said '
                        f'`{claimed or "nothing"}`, controller kept `{final or "unchecked"}`.')
         out += ['', '## Search and reading log', '']
+        for row in s.get('reference_rows', []):
+            out.append(f'- {row["summary"]} — {row["status"]}')
         for e in s['evidence']:
-            out.append(f'- {e["id"]} (guess {e.get("candidate", "?") if not isinstance(e.get("candidate"), int) else e["candidate"] + 1}): '
+            origin = '' if self._direct() else f' (guess {e["candidate"] + 1 if isinstance(e.get("candidate"), int) else e.get("candidate", "?")})'
+            out.append(f'- {e["id"]}{origin}: '
                        f'`{e["tool"]}` {json.dumps(e["arguments"], ensure_ascii=False)} — [saved result](artifacts/{e["artifact"]}).')
         if s.get('bibliography_check') is not None:
             for index, row in enumerate(s['bibliography_check'], 1):
@@ -1841,6 +1912,8 @@ def nested_checker(agent, emit=lambda kind, value: None, effort='high', *, share
             literature.cancelled = parent.cancelled
             literature.result_chars = parent.result_chars
             literature.outbound_guard = getattr(parent, 'outbound_guard', None)
+            literature.restriction = getattr(parent, 'restriction', None)
+            literature.excluded_url_keys = set(getattr(parent, 'excluded_url_keys', ()))
             literature.allowed_local_sources = getattr(parent, 'allowed_local_sources', None)
             if parent.assigned_sources is not None:
                 literature.assigned_sources = set(parent.assigned_sources)
@@ -1863,8 +1936,10 @@ def nested_checker(agent, emit=lambda kind, value: None, effort='high', *, share
             else:
                 client = transport
         workspace = Workspace(agent.workspace.root, literature=literature, read_types=())
-        inner = Agent(client, workspace, agent.model, agent.ctx, agent.predict, False, 'check',
-                      seed=agent.seed, temperature=agent.temperature)
+        workspace.result_chars = agent.workspace.result_chars
+        workspace.cancelled = literature.cancelled
+        inner = Agent(client, workspace, agent.model, agent.ctx, agent.predict, agent.think, 'check',
+                      seed=agent.seed, temperature=agent.temperature, top_p=agent.top_p)
         inner.document_output_cap = getattr(agent, 'document_output_cap', None)
 
         def relay(kind, value):
@@ -1877,6 +1952,9 @@ def nested_checker(agent, emit=lambda kind, value: None, effort='high', *, share
         seconds = getattr(agent.client, 'remaining_seconds', None)
         if isinstance(tokens, (int, float)) and tokens != float('inf'):
             limits['max_tokens'] = int(tokens)
+        inputs = getattr(agent.client, 'remaining_input_tokens', None)
+        if isinstance(inputs, (int, float)) and inputs != float('inf'):
+            limits['max_input_tokens'] = int(inputs)
         if isinstance(seconds, (int, float)) and seconds != float('inf'):
             limits['max_seconds'] = seconds
         if max_seconds is not None:
@@ -1887,6 +1965,7 @@ def nested_checker(agent, emit=lambda kind, value: None, effort='high', *, share
         try:
             parent_request = request if explore_request is None else explore_request
             runner.start(statement, guesses=guesses, effort=effort, lookup=lookup, asker='nested checker',
+                         source_files=(),
                          explore_request=parent_request if agent.mode == 'explore' and lookup == 'precise' else '',
                          reading_request=request if lookup == 'standard' else '', **limits)
         except (ValueError, OSError) as exc:
@@ -1897,6 +1976,9 @@ def nested_checker(agent, emit=lambda kind, value: None, effort='high', *, share
 
 def export_evidence(state):
     """Use the saved gated level; the model's statement paraphrase is not evidence."""
+    if 'reference_rows' in state:
+        from copy import deepcopy
+        return deepcopy(state['reference_rows'])
     statuses = {'read': 'source read', 'cited': 'cited by another paper', 'located': 'located, place unconfirmed',
                 'contradicted': 'locator rejected', 'not_found': 'not found', 'inconclusive': 'inconclusive'}
     rows = []

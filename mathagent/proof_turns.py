@@ -9,6 +9,7 @@ from .agent import AgentError
 from .backends import _arguments
 from .call_policy import CallContextError, MIN_PROOF_REVIEW_TOKENS
 from .ledger import LedgerError
+from .model_limits import remaining_work_time
 from .proof_policy import VERIFIER_SCHEMA
 from .tools import result_budget
 
@@ -271,7 +272,7 @@ class ProofTurns:
         except (OSError, ValueError, KeyError, TypeError):
             return lines
         for item in job.get('evidence', []):
-            arguments = item.get('arguments') or {}
+            arguments = item['arguments'] if isinstance(item.get('arguments'), dict) else {}
             if item.get('tool') not in ('search_papers', 'find_quotes', 'open_paper'):
                 continue
             try:
@@ -283,7 +284,8 @@ class ProofTurns:
             outcome = ('failed' if isinstance(found, dict) and found.get('error') else
                        f'{len(found["results"])} records' if isinstance(found, dict) and isinstance(found.get('results'), list)
                        else 'done')
-            label = item['tool'] + (' ' + arguments['provider'] if arguments.get('provider') else '')
+            provider = arguments.get('provider')
+            label = item['tool'] + (' ' + provider if isinstance(provider, str) and provider else '')
             lines.append(f'  in the check, {label}: {_short(str(target), 140)} → {outcome}')
         return lines
 
@@ -402,8 +404,6 @@ class ProofTurns:
     def resource_note(self, role, *, tools):
         client = self.runner.agent.client
         resources = {'shared output tokens': self.runner._remaining(),
-                     'active seconds': min(self.state['settings']['max_seconds'] - self.runner._elapsed(),
-                                           getattr(client, 'remaining_seconds', math.inf)),
                      'shared input tokens': getattr(client, 'remaining_input_tokens', math.inf)}
         available = ', '.join(f'{max(0, int(n))} {key}' for key, n in resources.items() if math.isfinite(n))
         if tools:
@@ -411,7 +411,7 @@ class ProofTurns:
         else:
             action = ('Use the evidence already gathered to give the finished proof, refutation or remaining gap.'
                       if role == 'solver' else 'Give the required review JSON from the evidence already gathered.')
-        return 'Remaining in this job: ' + available + '. ' + action
+        return ('Remaining in this job: ' + available + '. ' if available else '') + action
 
     def assistance_remaining(self, role):
         """Fit the support job beside the requested unfinished solve/review outputs under the shared allowance."""
@@ -453,7 +453,7 @@ class ProofTurns:
                 self._reply(entry, result, primary)
                 return
         remaining = self.assistance_remaining(entry['role'])
-        seconds = min(self.state['settings']['max_seconds'] - self.runner._elapsed(),
+        seconds = min(remaining_work_time(self.state['settings']['max_seconds'], self.runner._elapsed()),
                       getattr(self.runner.agent.client, 'remaining_seconds', math.inf))
         if remaining <= 0 or seconds <= 0:
             self._reply(entry, 'No remaining allowance for assistance. Use the available evidence or report the gap.')
@@ -582,7 +582,7 @@ class ProofTurns:
                         reply = json.dumps({'error': 'Interrupted before a result was recorded. Outcome unknown.'})
                 else:
                     # Do not let a series of reads or a sandbox run continue beyond the job's active time.
-                    remaining = min(self.state['settings']['max_seconds'] - self.runner._elapsed(),
+                    remaining = min(remaining_work_time(self.state['settings']['max_seconds'], self.runner._elapsed()),
                                     getattr(self.runner.agent.client, 'remaining_seconds', math.inf))
                     if remaining <= 0:
                         reply = json.dumps({'error': 'Proof time allowance exhausted before tool dispatch.'})

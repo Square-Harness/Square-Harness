@@ -45,7 +45,7 @@ from ..review import READINGS_PIPELINE, variant_for_state
 from ..review_position import manuscript_has_title
 from ..review_export import review_bibtex, review_markdown
 from ..tools import (ATTACHMENT_TEXT, FALLBACK, OFFICE_SUFFIXES, READ_GROUPS, SKIP, Workspace, decode_text, is_project_notebook,
-                     is_source_archive, numbered_name, numbered_names as upload_names, publish_new as publish_upload,
+                     is_source_archive, numbered_name, numbered_names, publish_new,
                      source_suffix, unlink_if_unchanged as unlink_upload)
 from ..style import (delete_profile, edit_profile, list_profiles, load_choice, macro_definitions, public_profile, read_template,
                      rename_profile, save_choice, scan, set_template)
@@ -3875,10 +3875,11 @@ def _agent_receipts(root, chat, lanes):
 
 def budget_view(budget, running=False):
     reserved = budget.get('reserved_tokens', 0) if running else 0
+    seconds = budget.get('max_seconds')
     return {'tokens': output_totals(budget.get('tokens', 0), budget.get('max_tokens'),
                                     reserved, budget.get('measured_tokens', 0)),
             'input_tokens': _budget(budget.get('input_tokens', 0), budget.get('max_input_tokens')),
-            'seconds': _budget(round(budget.get('seconds', 0), 1), budget.get('max_seconds', 900))}
+            'seconds': _budget(round(budget.get('seconds', 0), 1), None if seconds == UNLIMITED_SECONDS else seconds)}
 
 
 def assistant_view(chat, root=None):
@@ -4101,6 +4102,53 @@ def upload_name(name, data):
     return base
 
 
+def siblings(path, suffix):
+    """Names with this exact stem and extension in any case, retaining the spelling on disk."""
+    for name in os.listdir(path.parent):
+        if name[:-len(suffix)] == path.stem and name[-len(suffix):].lower() == suffix:
+            yield name
+
+
+def upload_names(workspace, base, data, *, reserved=None, published=(), exact=False):
+    """Keep the stem of a standalone source free for its PDF, in either upload order.
+    Same-named staged attachments can share it if eventually published together."""
+    from . import texsync
+    partner = None
+    if base.lower().endswith('.pdf'):
+        partner = '.tex'
+    elif base.lower().endswith('.tex') and texsync.starts_document(data):
+        partner = '.pdf'
+    for name in (base,) if exact else numbered_names(base):
+        path = workspace / name
+        if os.path.lexists(path) or reserved and path in reserved:
+            continue
+        if partner:
+            if reserved and any(other.parent == workspace and other.stem == path.stem
+                                and other.suffix.lower() == partner and original != Path(base).stem
+                                for other, original in reserved.items()):
+                continue
+            if any(workspace / other not in published and (partner == '.pdf' or texsync.target_pdf(workspace, other))
+                   for other in siblings(path, partner)):
+                continue
+        yield name
+
+
+_UPLOAD_PAIR_LOCK = threading.Lock()
+
+
+def publish_upload(workspace, base, data, *, exact=False, published=()):
+    """Recheck both names at admission, serialized with immediate imports and copies."""
+    if Path(base).suffix.lower() not in ('.tex', '.pdf'):
+        return publish_new(workspace, base, data, exact=exact)
+    with _UPLOAD_PAIR_LOCK:
+        for name in upload_names(Path(workspace), base, data, published=published, exact=exact):
+            try:
+                return publish_new(workspace, name, data, exact=True)
+            except FileExistsError:
+                continue
+        raise FileExistsError(base)
+
+
 def save_upload(workspace, name, data):
     """Save a dropped file in the workspace; never replaces an existing file."""
     return publish_upload(workspace, upload_name(name, data), data)[0]
@@ -4186,7 +4234,9 @@ def view_file(base, relative, *, sheet=None, offset=0, column_offset=0, publicat
 
 
 def _ordinary_view(path, kind, size, result):
-    """The digest guards a text save against intervening edits."""
+    """Pin text edits and PDF fetches to the content the viewer inspected."""
+    if kind == 'pdf' and size <= VIEW_RAW_BYTES:
+        return {**result, 'sha256': file_sha(path)}
     if kind not in ('text', 'markdown'):
         return result
     if size > VIEW_TEXT_BYTES:
@@ -4314,6 +4364,14 @@ def view_document(base, root, document_id, *, content=False, chat_id=None, start
     return result
 
 
+def file_sha(path):
+    digest = hashlib.sha256()
+    with path.open('rb') as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def raw_file(base, relative, download=False):
     """The bytes and content type of a PDF or an image, for the browser to display; with `download`, of any
     file the file explorer lists, to save as it is on disk."""
@@ -4331,7 +4389,7 @@ def raw_file(base, relative, download=False):
     return path.read_bytes(), 'application/pdf' if kind == 'pdf' else types.get(path.suffix.lower(), 'application/octet-stream'), path.name
 
 
-def save_text(base, relative, content, sha256):
+def save_text(base, relative, content, sha256, *, root=None):
     """Save the viewer's edit of a text file, in the encoding it was read in, if nobody changed it since
     (`sha256` is the digest the viewer read). The replacement is atomic and keeps the file's permissions."""
     path = root_file(base, relative)
@@ -4368,7 +4426,11 @@ def save_text(base, relative, content, sha256):
         replace_file(path, data, sha256)
     except FileExistsError:
         raise FileExistsError('The file changed since it was opened; reload it before saving') from None
-    return {'sha256': hashlib.sha256(data).hexdigest(), 'size': len(data)}
+    digest = hashlib.sha256(data).hexdigest()
+    if path.suffix.lower() == '.tex':
+        from . import texsync
+        texsync.source_saved(root or base, relative, sha256, digest)
+    return {'sha256': digest, 'size': len(data)}
 
 
 def delete_file(base, relative):
@@ -4728,6 +4790,8 @@ def conversation_references(root, chat, before=None):
             records = {record['n']: record for record in pool if isinstance(record, dict) and type(record.get('n')) is int} \
                 if isinstance(pool, list) else {}
             chosen = [records[n] for n in dict.fromkeys(n for n in numbers if type(n) is int) if n in records]
+        elif 'reference_records' in state:
+            chosen = state['reference_records']
         else:
             candidates = state.get('candidates') or []
             chosen = []

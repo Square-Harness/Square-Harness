@@ -943,7 +943,11 @@ class WebTools:
             valid = False
         if not valid:
             raise WebError('Cached page evidence changed; hash verification failed.', code='source_integrity_error')
-        if self.literature.assigned_sources is not None:
+        excluded = getattr(self.literature, 'excluded_url_keys', None)
+        if excluded:
+            # A later fetch of identical bytes may have a different final URL.
+            self.literature._check_source_urls(metadata.get('requested_url'), metadata.get('source_url'), metadata.get('final_url'))
+        if self.literature.assigned_sources is not None or excluded:
             self.literature.document_metadata(metadata['document_id'])
         return metadata, text
 

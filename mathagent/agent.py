@@ -15,6 +15,9 @@ from urllib.request import Request, build_opener, ProxyHandler, HTTPRedirectHand
 from .prompts import SYSTEM, MODES, PROJECT_SCOPE, with_notebook_evidence
 from .model_limits import DEFAULT_TEMPERATURE, input_limit, is_ds4
 
+# Minimum room for one model response, independent of any cumulative allowance.
+MIN_CALL_OUTPUT = 128
+
 
 class AgentError(Exception):
     pass
@@ -211,7 +214,7 @@ class Agent:
                     getattr(self, 'notes_context', '')) if value]
         return system, context, message
 
-    def source_fits(self, query, *, tools, minimum=128, history=()):
+    def source_fits(self, query, *, tools, minimum=MIN_CALL_OUTPUT, history=()):
         """Fit the actual fresh-turn request, including schemas, images and the current shared input allowance."""
         from .call_policy import allocate_call, CallContextError
         system, context, message = self._turn_messages(query, None)
@@ -313,6 +316,7 @@ class Agent:
         user_index = len(messages)
         messages.append(message)
         role = getattr(self.workspace, 'review_role', None)
+        compact_literature = bool(role or getattr(self.workspace, 'compact_literature', False))
         exchange = getattr(self.workspace, 'review_exchange', None) if role == 'author' else None
         discovery = getattr(self.workspace, 'discovery', None) if role else None
         handoff = getattr(self.workspace, 'review_draft', None) if role == 'researcher' else None
@@ -370,7 +374,7 @@ class Agent:
             # A shared budget (an Assistant worker) shrinks every round's output to what is left of it.
             left = getattr(self.client, 'remaining_tokens', None)
             predict = self.predict if not isinstance(left, (int, float)) else int(min(self.predict, left))
-            if predict < 128:
+            if predict < MIN_CALL_OUTPUT:
                 if repetition_retry:
                     raise AgentError('The repeating response was discarded. The remaining allowance cannot fund a fresh answer.')
                 self.last_stop_reason = ('Output limit reached while reasoning; no allowance remains for a final answer.'
@@ -453,7 +457,7 @@ class Agent:
                             emit('notice', 'Only retrieved excerpts of the indexed conversation fit with the findings.')
                             continue
                         if (self.mode in ('free', 'explore', 'document', 'revise', 'tikz', 'python_lab', 'sanity_check') and
-                                _fit_read_history(messages, projected, seen_messages, literature=bool(role))):
+                                _fit_read_history(messages, projected, seen_messages, literature=compact_literature)):
                             continue
                         if tools and round_no and inline_query is not None:
                             # A lookup may leave too little room for further tools. Collect pending checks first.
@@ -562,6 +566,11 @@ class Agent:
                         tool_message['tool_call_id'] = call['id']
                     messages.append(tool_message)
                     emit('result', result[:200])
+                feedback = getattr(self.workspace, 'tool_feedback', None)
+                if feedback:
+                    advice = feedback(messages[-len(calls):])
+                    if advice:
+                        messages.append({'role': 'user', 'content': advice})
                 # Images a tool of this round rendered for the model (Revise's look_document) follow the results.
                 shown = getattr(self.workspace, 'take_images', None)
                 shown = shown() if shown else None
@@ -616,6 +625,12 @@ class Agent:
                 emit('notice', self.last_stop_reason)
             elif self.last_stats.get('done_reason') == 'length':
                 self.last_stop_reason = 'Generation hit its output limit; the written answer is incomplete.'
+            elif (check_answer := getattr(self.workspace, 'check_answer', None)) is not None:
+                assistant['content'], feedback = check_answer(assistant['content'])
+                if feedback:
+                    emit('notice', 'Checking the draft against the cited passages.')
+                    messages.append({'role': 'user', 'content': feedback})
+                    continue
             # Recovery notes belong only to that one request; scratch thinking is never kept in history.
             for message in messages:
                 message.pop('thinking', None)

@@ -486,6 +486,9 @@ def bibtex_entries(body):
 def entry_identifiers(text, *, editions=False):
     """Complete, typed identifiers in notes or BibTeX. A passage check may require an exact arXiv edition."""
     # Separate Markdown's DOI label from its URL; the two are not one identifier.
+    # Strip paired Markdown wrappers, preserving punctuation inside the DOI itself.
+    text = re.sub(r'(?<!\w)(\*{1,3}|`+|_{1,2})((?:doi(?:\s*:\s*|\s+))?10\.\d{4,9}/[^\s]+?)\1(?=[\s.,;:!?)\]]|$)',
+                  r'\2', text, flags=re.I)
     text = re.sub(r'\[((?:doi:)?10\.\d{4,9}/[^\n]*?)\]\((?=https?://)', r'\1 (', text, flags=re.I)
     def decode_url(match):
         value = unquote(match.group(0))

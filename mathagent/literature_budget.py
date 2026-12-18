@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-"""Meter the two independent Agent loops against a single saved Literature job."""
+"""Meter agent calls against a single saved Literature Review or Literature Check job."""
 
 from contextlib import nullcontext
 import json
@@ -9,13 +9,14 @@ import math
 import os
 import time
 
-from .agent import AgentError
+from .agent import AgentError, MIN_CALL_OUTPUT
 from .assistant_budget import AssistantAdmissionRefused
 from .backends import TokenBudgetError, ToolCallError
 from .call_policy import context_input, count_input, wire_output_cap
 from .deepinfra import generation_deadline
 from .explore_tasks import active_check, fork_cancellable
 from .ledger import MAX_STREAM_BYTES
+from .model_limits import remaining_work_time
 from .research import ResearchBudget, remaining_limit, usable_completion
 
 
@@ -63,7 +64,7 @@ class LiteratureBudget:
 
     @property
     def remaining_seconds(self):
-        left = self.runner.state['settings']['max_seconds'] - self.runner._elapsed()
+        left = remaining_work_time(self.runner.state['settings']['max_seconds'], self.runner._elapsed())
         return max(0, min(left, getattr(self.client, 'remaining_seconds', math.inf)))
 
     def _check(self):
@@ -92,14 +93,14 @@ class LiteratureBudget:
                 if left <= 0:
                     raise AssistantAdmissionRefused('Time elapsed waiting for another literature call.')
                 runner._budget_changed.wait(timeout=min(.5, left))
-            if available < 128:
-                raise ResearchBudget('The review has insufficient output tokens for another call.', resource='tokens')
+            if available < MIN_CALL_OUTPUT:
+                raise ResearchBudget('The job has insufficient output tokens for another call.', resource='tokens')
             if inputs < count:
                 raise ResearchBudget(f'The next literature call needs {count:,} input tokens. '
                                      f'Only {inputs:,} remain in the cumulative input allowance.', resource='input_tokens')
             cap = int(min(wire, available, room, getattr(runner.agent, 'document_output_cap', None) or wire))
             if cap < 1:
-                raise AssistantAdmissionRefused('No context remains for the literature review answer.')
+                raise AssistantAdmissionRefused('No context remains for the answer.')
             options['num_predict'] = min(desired, cap)
             if wire > cap:
                 payload['_sh_output_limit'] = cap
@@ -149,7 +150,7 @@ class LiteratureBudget:
             with slot(deadline=deadline) if slot else nullcontext():
                 yield from self._stream(payload)
         except TimeoutError as exc:
-            raise ResearchBudget('The literature review ran out of time waiting for inference.', resource='seconds') from exc
+            raise ResearchBudget('The job ran out of time waiting for inference.', resource='seconds') from exc
 
     def _stream(self, payload):
         runner, client = self.runner, self.client
@@ -169,7 +170,7 @@ class LiteratureBudget:
                     row = (json.dumps(event, ensure_ascii=False) + '\n').encode()
                     size += len(row)
                     if size > MAX_STREAM_BYTES:
-                        raise ResearchBudget('The literature review model stream exceeded the journal limit.')
+                        raise ResearchBudget('The model stream exceeded the journal limit.')
                     output.write(row)
                     output.flush()
                     if time.monotonic() - last_sync >= .5 or event.get('done'):
@@ -178,7 +179,7 @@ class LiteratureBudget:
                     if event.get('done'):
                         with runner._mutex:
                             if call['status'] != 'running':
-                                raise AgentError('Duplicate completion event in literature review.')
+                                raise AgentError('Duplicate model completion event.')
                             self._settle(call, event)
                     else:
                         self._check()

@@ -35,8 +35,7 @@ export function dropDraft(path: string) { drafts.delete(path) }
 export const hasDraft = (path: string) => drafts.has(path)
 // What the switch between a LaTeX source and its PDF has to say about the file it opens (unsaved changes left out of
 // the PDF, a compile that failed, a place that is only estimated), shown once there.
-type Rebuild = { tex: string; line: number; pdfSha: string }
-type SwitchNote = { text: string; rebuild?: Rebuild }
+type SwitchNote = { text: string }
 const switchNotes = new Map<string, SwitchNote>()
 const MOD_KEY = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? '⌘' : 'Ctrl'
 // Where the reader was in some notes when Ask opened their conversation in a new viewer (beside it, or the notes in
@@ -153,7 +152,9 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
   // The block of rendered Markdown notes being edited in place (a double-click), its changes in the draft.
   const [cell, setCell] = useState<NotesCell | null>(null)
   const { status, snapshot: tasks } = useApp()
-  const file = snapshot ? null : original
+  // A kept tab can still hold an older PDF when switching from a verified build.
+  const changedPdf = target.pdfSha && original?.kind === 'pdf' && original.sha256 !== target.pdfSha
+  const file = snapshot || changedPdf ? null : original
   const path = original?.path || target.path
   const { kind, path: requestedPath } = target
   const docId = kind === 'document' ? requestedPath : target.citation?.id
@@ -172,8 +173,12 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
   const pdfHandle = useRef<PdfHandle | null>(null)
   const [switching, setSwitching] = useState('')
   const [note, setNote] = useState<SwitchNote | undefined>(() => switchNotes.get(target.path))
-  const [rebuilding, setRebuilding] = useState<Rebuild | null>(null)
-  useEffect(() => { switchNotes.delete(target.path) }, [target.path])
+  useEffect(() => {
+    if (inFront && switchNotes.has(target.path)) {
+      setNote(switchNotes.get(target.path))
+      switchNotes.delete(target.path)
+    }
+  }, [target.path, inFront])
   useEffect(() => { if (shown) setNote(shown.note ? { text: shown.note } : undefined) }, [shown])
   // A write-up kept with its job: whether its copy in the folder holds an earlier version, and the copy under way.
   const [outdated, setOutdated] = useState(false)
@@ -224,8 +229,12 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
         if (copy?.tex && !copy.outdated && !hasDraft()) {
           // The write-up is in the folder: its copy is the file to read, edit and quote. A tab behind another one
           // only closes: it does not change what the reader is looking at.
-          const pdf = writeup.part === 'pdf' ? copy.pdf : null
-          leaveForCopy(!isInFront() ? null : pdf ? { kind: 'file', path: pdf, place: target.place } : { kind: 'file', path: copy.tex, lines: target.lines })
+          const found = isInFront() && writeup.part === 'pdf' && copy.pdf
+            ? await api.syncForward(copy.tex, 1, drafts.has(copy.tex)).catch(() => null) : null
+          if (!active || copied.current || hasDraft()) return
+          leaveForCopy(!isInFront() ? null : found?.ok && found.pdf_sha && found.pdf === copy.pdf
+            ? { kind: 'file', path: found.pdf, pdfSha: found.pdf_sha, place: target.place }
+            : { kind: 'file', path: copy.tex, lines: target.lines })
           return
         }
         setOutdated(!!copy?.tex && copy.outdated)
@@ -284,7 +293,7 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
     setError(''); setLines(undefined)
     load().catch((reason: Error) => { if (active) setError(reason.message) })
     return () => { active = false }
-  }, [kind, requestedPath, docId, chat, cited?.start, cited?.end, target.lines?.start, target.lines?.end, panel, recheck, writeup?.job, writeup?.part, writeup?.updated])
+  }, [kind, requestedPath, docId, chat, cited?.start, cited?.end, target.lines?.start, target.lines?.end, target.pdfSha, panel, recheck, writeup?.job, writeup?.part, writeup?.updated])
 
   // A files event (a save, a worker's document, a compile) reads the open file's facts again: its PDF pair, its date,
   // and its text while nothing is unsaved. The place, the notices and the editing state stay as the reader has them.
@@ -294,7 +303,7 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
   const refreshFile = useEffectEvent((value: ViewedFile) => {
     if (!original || original.path !== value.path || saving) return
     if (value.sha256 !== original.sha256 && dirty && draft !== value.text) { setError('The file changed since it was opened.'); return }
-    const facts = (item: ViewedFile) => [item.kind, item.sha256, item.updated_at, item.size, item.pair, item.editable].join('\n')
+    const facts = (item: ViewedFile) => [item.kind, item.sha256, item.updated_at, item.size, item.pair, item.existing_pdf, item.editable].join('\n')
     if (facts(value) === facts(original)) return
     setFile(value)
     if (!dirty) { setDraft(value.text ?? ''); setCell(null) }  // a block open with nothing typed closes on new text
@@ -392,7 +401,7 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
 
   // Saves need not wait for a build. Only the latest requested build waits its turn,
   // and only its unchanged, still visible source may switch to the PDF.
-  const toPdfLatest = useRef<(line: number, rebuild?: Rebuild, autoOpen?: () => boolean) => Promise<void>>(async () => {})
+  const toPdfLatest = useRef<(line: number, tex?: string, autoOpen?: () => boolean) => Promise<void>>(async () => {})
   const latest = useRef(0)
   const building = useRef<Promise<void> | null>(null)
   const editor = useRef({ draft, inFront })
@@ -401,7 +410,7 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
   const [compiled, setCompiled] = useState<FileCompile | null>(null)
   const [replacing, setReplacing] = useState(false)
   useEffect(() => { setCompiled(null); setReplacing(false) }, [path])
-  const compile = useCallback(async (pdfSha?: string) => {
+  const compile = useCallback(async (pdfSha?: string, makeCopy = false) => {
     if (!file?.compilable) return
     if (writeup) {
       // Compiled where it can be edited: the copy in the folder is built as it is made, and its PDF opens at this line.
@@ -416,9 +425,9 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
           return
         }
         const found = await api.syncForward(copy.tex, line, false).catch(() => null)
-        if (!found) { openCopy(copy.tex); return }
+        if (!found?.ok || !found.pdf_sha) { openCopy(copy.tex); return }
         if (found.note) switchNotes.set(found.pdf, { text: found.note })
-        leaveForCopy({ kind: 'file', path: found.pdf, place: placeOf(found) })
+        leaveForCopy({ kind: 'file', path: found.pdf, pdfSha: found.pdf_sha, place: placeOf(found) })
       } finally {
         setCompiling(false)
       }
@@ -430,15 +439,20 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
     if (request !== latest.current || !view.current) return
     const current = () => request === latest.current && !!view.current && editor.current.inFront && editor.current.draft === draft
     const build = async () => {
-      setCompiling(true); setError('')
+      setCompiling(true); setError(''); setNote(undefined)
       try {
-        const result = await api.compileFile(path, pdfSha)
+        const result = await api.compileFile(path, pdfSha, makeCopy)
         if (request !== latest.current) return
         setCompiled(result.ok ? null : result)
         if (result.needs_rebuild && current()) setReplacing(true)
-        else if (result.ok && current()) await toPdfLatest.current(currentLine(), undefined, current)
+        else if (result.ok && current()) await toPdfLatest.current(currentLine(), result.tex, current)
       } catch (reason) {
-        if (request === latest.current) setError((reason as Error).message)
+        if (request === latest.current) {
+          if (reason instanceof ApiError && reason.status === 409) {
+            setNote({ text: reason.message })
+            setRecheck((value) => value + 1)
+          } else setError((reason as Error).message)
+        }
       } finally {
         building.current = null
         setCompiling(false)
@@ -515,7 +529,7 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
   }
   /** From the source to its PDF at `line`: the saved source is compiled first when needed, never with unsaved changes
    * (they stay as a draft for the switch back). Recheck automatic navigation after the lookup too. */
-  const toPdf = async (line: number, rebuild?: Rebuild, autoOpen?: () => boolean) => {
+  const toPdf = async (line: number, tex = path, autoOpen?: () => boolean) => {
     if (!(file?.pair || file?.compilable) || switching) return
     const location = window.location.href
     if (writeup) {
@@ -536,23 +550,19 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
       }
       return
     }
-    setSwitching(rebuild ? 'Compiling…' : 'Opening…'); setError('')
+    setSwitching('Opening…'); setError(''); setNote(undefined)
     try {
-      const tex = rebuild?.tex ?? path
-      const found = await api.syncForward(tex, line, dirty, rebuild?.pdfSha)
+      const found = await api.syncForward(tex, line, !autoOpen && dirty)
       if (window.location.href !== location || (autoOpen && !autoOpen())) return
-      const message = { text: found.note, rebuild: found.needs_rebuild && found.pdf_sha && !dirty
-        ? { tex, line, pdfSha: found.pdf_sha } : undefined }
-      if (rebuild) {
-        setNote(found.note ? message : undefined)
+      if (!found.ok || !found.pdf_sha) {
+        if (!found.needs_rebuild) setNote({ text: found.note })
         setRecheck((value) => value + 1)
-      } else if (found.note) switchNotes.set(found.pdf, message)
-      openViewer({ kind: 'file', path: found.pdf, place: placeOf(found) }, { keep: true })
+        return
+      }
+      if (found.note) switchNotes.set(found.pdf, { text: found.note })
+      openViewer({ kind: 'file', path: found.pdf, pdfSha: found.pdf_sha, place: placeOf(found) }, { keep: true })
     } catch (reason) {
-      if (rebuild && reason instanceof ApiError && reason.status === 409) {
-        setNote({ text: 'The PDF changed. Open it again from the source before recompiling.' })
-        setRecheck((value) => value + 1)
-      } else if (!autoOpen || autoOpen()) setError((reason as Error).message)
+      if (!autoOpen || autoOpen()) setError((reason as Error).message)
     } finally {
       setSwitching('')
     }
@@ -577,11 +587,10 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
       }
       return
     }
-    if (!point) { openViewer({ kind: 'file', path: file.pair }); return }
     const location = window.location.href
     setSwitching('Opening…'); setError('')
     try {
-      const found = await api.syncInverse(path, point.page, point.x, point.y, point.fraction)
+      const found = await api.syncInverse(path, point?.page ?? 1, point?.x ?? 0, point?.y ?? 0, point?.fraction ?? 0)
       if (window.location.href !== location) return
       if (found.approximate) switchNotes.set(found.tex, { text: 'This source line is an estimate. The current PDF has no matching SyncTeX map.' })
       openViewer({ kind: 'file', path: found.tex, lines: { start: found.line, end: found.line } }, { keep: true })
@@ -816,7 +825,8 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
   const kept = writeup && (file?.kind === 'pdf' ? 'Write-up · not in your folder'
     : outdated ? 'Write-up · newer than its copy in your folder; Save, Compile or Reply copies this version there'
     : 'Write-up · not in your folder yet: Save, Compile or Reply copies it there')
-  const download = !file ? undefined : !writeup ? fileDownloadUrl(path) : file.kind === 'pdf' ? writeup.pdfDownload || writeup.pdfUrl : writeup.texUrl
+  const download = !file ? undefined : !writeup ? fileDownloadUrl(path, file.kind === 'pdf' ? file.sha256 : undefined)
+    : file.kind === 'pdf' ? writeup.pdfDownload || writeup.pdfUrl : writeup.texUrl
   const meta = (snapshot ? 'Cited source' : '') + (folder ? folder + ' · ' : '')
     + (kept ? `${kept} · written ${ago(writeup.updated)}` : file ? `${bytes(file.size)} · modified ${ago(file.updated_at)}` : '')
     + (lineLabel ? ' · ' + lineLabel : '')
@@ -880,14 +890,18 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
         )}
         {!conflict && <ErrorNote>{error}</ErrorNote>}
         {compileNote}
+        {file?.existing_pdf && <p className="warning-note file-view-switch-note" role="status">
+          <strong>{file.existing_pdf.split('/').pop()}</strong> may belong to another document.{' '}
+          <button type="button" className="btn btn-small" onClick={() => openViewer({ kind: 'file', path: file.existing_pdf! }, { keep: true })}>Open existing PDF</button>{' '}
+          <button type="button" className="btn btn-small" onClick={() => void compile(undefined, true)} disabled={compiling || saving || dirty}
+            title={dirty ? 'Save your changes first' : 'Create a numbered source and PDF without replacing either file'}>Compile a copy</button>
+        </p>}
         {note && <p className="warning-note file-view-switch-note" role="status">{note.text}{' '}
-          {note.rebuild && <button type="button" className="btn btn-small" disabled={!!switching}
-            onClick={() => setRebuilding(note.rebuild!)}>Recompile PDF</button>}{' '}
           <button type="button" className="link-btn" onClick={() => setNote(undefined)}>Dismiss</button></p>}
         {conflict && <p className="warning-note" role="alert">This file changed on disk after you opened it, so your changes were not saved. <button type="button" className="link-btn" onClick={reload}>Reload it</button> (this discards them), or copy your text before reloading.</p>}
-        {!file && !snapshot && !error && <Loading />}
+        {changedPdf ? <ErrorNote>The PDF changed. Open it again from the source.</ErrorNote> : !file && !snapshot && !error && <Loading />}
         {snapshot && <CodeView name={snapshot.title} text={snapshot.text} syntax={snapshot.syntax} lines={lines} />}
-        {file?.kind === 'pdf' && <PdfView {...(writeup ? { url: writeup.pdfUrl } : { path })} name={file.name} version={file.updated_at} place={target.place}
+        {file?.kind === 'pdf' && <PdfView {...(writeup ? { url: writeup.pdfUrl } : { path, sha256: file.sha256 })} name={file.name} version={file.updated_at} place={target.place}
           handle={file.pair ? pdfHandle : undefined} onSource={file.pair ? (point) => void toSource(point) : undefined} />}
         {file?.kind === 'image' && <div className="file-view-image"><img src={fileRawUrl(path)} alt={file.name} /></div>}
         {(file?.kind === 'docx' || file?.kind === 'xlsx') && <OfficeFilePreview format={file.kind} name={file.name}
@@ -924,18 +938,12 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
       </Modal>}
       {placing && <FilePlacementDialog choice={placing.choice} onChoose={(value) => placing.resolve(value)} onCancel={() => placing.resolve(null)} />}
       {replacing && file && compiled && <Modal title="Replace this PDF?" icon={<FileIcon />} tone="caution" onClose={() => setReplacing(false)}>
-        <p><strong>{pdfName}</strong> was not compiled here. It is replaced with a PDF compiled from the saved source. If the compilation fails, it stays.</p>
-        <p><a href={fileDownloadUrl(compiled.pdf)} download={pdfName}>Download it first</a> if you want to keep this version.</p>
+        <p><strong>{pdfName}</strong> may belong to another document. Compile a copy to save the source and PDF under a new name, or replace this PDF if the build succeeds.</p>
+        <p><a href={fileDownloadUrl(compiled.pdf, compiled.pdf_sha)} download={pdfName}>Download it first</a> if you want to keep this version.</p>
         <div className="modal-actions">
           <button type="button" className="btn" onClick={() => setReplacing(false)}>Cancel</button>
-          <button type="button" className="btn btn-primary" onClick={() => { setReplacing(false); void compile(compiled.pdf_sha) }}>Replace PDF</button>
-        </div>
-      </Modal>}
-      {rebuilding && file && <Modal title="Recompile this PDF?" icon={<FileIcon />} tone="caution" onClose={() => setRebuilding(null)}>
-        <p><strong>{file.name}</strong> is replaced with a PDF compiled from the saved source{parked ? `; the unsaved changes in ${parked} are not compiled` : ''}. If the compilation fails, this PDF stays.</p>
-        <div className="modal-actions">
-          <button type="button" className="btn" onClick={() => setRebuilding(null)}>Cancel</button>
-          <button type="button" className="btn btn-primary" onClick={() => { setRebuilding(null); void toPdf(rebuilding.line, rebuilding) }}>Recompile PDF</button>
+          <button type="button" className="btn btn-delete" onClick={() => { setReplacing(false); void compile(compiled.pdf_sha) }}>Replace PDF</button>
+          <button type="button" className="btn btn-primary" onClick={() => { setReplacing(false); void compile(undefined, true) }}>Compile a copy</button>
         </div>
       </Modal>}
     </>

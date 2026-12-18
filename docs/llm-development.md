@@ -114,7 +114,9 @@ effort level, historical benchmark or model capacity into a cumulative limit
 for a new job. Input and output use `None` when unrestricted. The numeric
 deadline field uses `UNLIMITED_SECONDS` for compatibility with saved jobs.
 Keep per-call context and transport guards, operator limits, spending checks,
-sandbox safeguards and user-approved investigation ceilings in force.
+sandbox safeguards and the numeric ceilings of saved investigations in force.
+Keep the no-limit marker intact when a nested worker inherits time. Omit
+working-time counts from Proof prompts and hide unbounded limits in usage views.
 Exercise admission with repeated prompts, simultaneous readers, explicit
 limits, historical workloads, and the actual production entry point.
 
@@ -179,12 +181,30 @@ summary. A build follow-up uses the saved job's pinned sources. Package
 removal requires a matching missing-package diagnostic and a direct import
 in the generated preamble.
 
-Precise Check seeks direct source passages before spending requests tracing citations.
-Merge compatible bibliographic leads before verification and preserve distinct
-locators, editions and explicit revisions. A source that cannot substantiate the
-requested claim still needs the usual fallback and evidence-level assessment.
-The shared worker and interactive entries use the same check. A reading-list
-request can finish with qualified catalogue records.
+Literature Check uses one read-only Explore agent (`reference_job.py`).
+Set its mode instruction to the job's pinned Check skill before fitting
+resume evidence. Only unrestricted online jobs receive search feedback.
+An empty, failed or repeated discovery batch can prompt the reader to give
+a qualified answer. A batch of failed opens instead reminds the reader
+to check relevant sources supplied by the user. Keep every tool available
+and leave the decision to continue with the reader. Changes to publication
+details, passages or links can change the conclusion.
+Crossref records retain volume, issue and page when supplied. A reader can
+scope `search_text` to a single allowed path, including on continuation.
+
+If a delegated bibliography request has no parseable entries,
+recheck the scope with the model. A confirmed list still needs parseable input.
+Keep full, hash-checked browser excerpts from ordinary HTML separate from
+paper passages. They can support the answer without becoming primary sources
+for Proof. Literature Review continues to require the article body.
+In `find_quotes`, auto and chain scan indexed citing papers. Preserve the
+chain cursor and any retrieval error. An explicit topic search returns
+metadata for selection, with a separate search cursor. Never infer a topic
+from the author's name or treat a bibliography entry as a passage.
+Keep the job identity, original request, selected model settings, source scope
+and user-approved limits. Keep registry list reconciliation separate. Preserve
+distinct editions. An observed passage proves access to those lines only.
+Proof must verify the hashes and reopen the passage independently.
 
 For an Explore citation call, `lookup` selects the evidence level and
 `required_for_report` says whether delivery depends on its result. An optional
@@ -194,16 +214,10 @@ optional check. Keep these decisions independent when changing the tool loop.
 For precise checks, reuse an earlier citation search only when the records
 establish the same work and the evidence fits the current obligation. The
 original passages and the limits of their verification travel with the result.
-During recall for a precise nested Explore check, the original user request
-helps decide whether the answer depends on pursuing an indirect citation.
-An incidental attribution may finish with primary evidence only. An explicit
-request for verification, a claim essential to the answer, or uncertainty about
-its role keeps the usual citation search. When the worker supplies a DOI, the
-checker first tries the original. It can assess the need for further sources
-in its verdict, or just before tracing citations if the original did not open.
-A source identifier or URL shared by the user's request and the nested check
-keeps citation tracing available. Preserve explicit bylines when suggested
-authors disagree. A catalogue record establishes only bibliographic identity.
+Give a nested reader the original request, requested evidence and caller's
+leads. It decides when to pursue a citation chain. Preserve explicit bylines
+when suggested authors disagree. A catalogue record establishes only
+bibliographic identity.
 
 Pass the runtime review concurrency into Literature when Proof starts it,
 including direct, resumed, and delegated jobs. Keep a parent-owned or finite
@@ -977,8 +991,30 @@ interface and verify the version in the wheel, CLI, status API and start page.
   content redirect to arXiv origins and retain robots rules. The export host's
   API exemption applies only to `/api/query`, never its source endpoints. Site
   denial should suggest a local source upload, not bypasses or mirror retries.
-- **Reference retrieval.** Keep all eligible fetched records within the existing
-  request and character budgets; early results must not hide later providers.
+- **Reference retrieval.** The current Check engine is `explore-v1`. Its
+  `reference` phase runs a single Explore turn over the pinned attachments
+  and permitted public tools. Do not install a recursive checker. The model
+  receives the caller's requested evidence and writes the answer. Tool outputs
+  from completed calls supply the search log. Drop pending background receipts
+  on resume. Reopen readings that no longer fit the model context.
+  `reference_rows` contains cited records and verified observations.
+  The Check workspace alone installs an answer callback. For
+  `[[quote SOURCE:Lx-Ly]]verbatim text[[/quote]]` use the pinned attachment
+  path or the tool's document or page ID. Require continuous text with
+  whole tokens on complete observed lines in one extraction. Browser-only
+  passages stay separate from paper evidence. Store accepted spans with
+  their source hash in `reference_quotes`. A discrepancy returns to the
+  same turn with its tools. With unchanged evidence, withhold unresolved
+  quotes and mark the answer partial. No extra inference on a match.
+  Unmarked prose, mathematical scope and other editions remain unverified.
+  `reference_records` supplies matched bibliographic identities to Write-Up.
+  Model prose is never proof evidence. Keep explicit source exclusions through
+  resume and on cache hits. An arXiv PDF request keeps its format. A missing
+  HTML article body can fall back to the same edition's PDF.
+  For an automatic lookup, only a parseable list needs a scope decision.
+  An explicit bibliography audit goes directly to `bibcheck`.
+  Unmarked Check jobs resume with their saved plan and original verifier.
+  The following selection and recall rules describe that legacy workflow.
   The selector receives registry identities and decides byline variants, type
   and scope. Preserve different identifiers and editions. Retain the identity
   of any archived record that is found again when resuming older searches.
@@ -1018,18 +1054,12 @@ interface and verify the version in the wheel, CLI, status API and start page.
   and zbMATH links are upgraded to HTTPS (`upgrade_url`); no other host is.
   `lookup_identifier` reads one DOI (Crossref, else the doi.org handle API, whose
   404 means the DOI does not exist) or arXiv ID (the export API, with comment,
-  journal reference and latest version). A check looks up the identifiers of the
-  user's words before recall, opens other links in them as given, and seeds the
-  work a quoted citation names as a candidate. A reference list or attached
-  `.bib` takes `bibcheck` (registry metadata only, no model call, entries the
-  budget does not reach are listed as not checked). A delegated Check receives
-  the files explicitly selected for that child. Its report records the actual
-  registry or identifier lookups for each bibliography entry. A check reuses the saved
-  records and cached full texts of a literature review in the workspace whose
-  bibliography holds an identifier of the conversation (`_review_works`); a
-  conversation's own text never creates a record. Offline, a work with nothing
-  cached is `inconclusive`, and no model round or open-paper search is spent on
-  it. A DOI page that never names the work's registered title is refused, not
+  journal reference and latest version). The legacy verifier opens identifiers
+  before recall and can reuse a previous review through `_review_works`.
+  Never treat text from a conversation as a registry record. A delegated Check
+  receives only files selected for that child. The audit report records actual
+  lookups for each bibliography entry. A DOI page that never names the work's
+  registered title is refused, not
   cached (`_landing_check`). A read that stopped at its character cap keeps its
   complete lines as read provenance (`lines_complete`); a clipped line or a
   shortened passage does not.
@@ -1470,7 +1500,7 @@ interface and verify the version in the wheel, CLI, status API and start page.
     folder or the conversation's project folder. `documents.requested_name`
     extracts an explicit output basename from the user's request. Otherwise
     the document title supplies the name. `documents.available_path` checks
-    both the source and optional PDF before choosing a stem. If either is
+    both names for TeX even when the build failed. If either is
     occupied, both use the same numbered stem. `tools.numbered_name` keeps
     numbered build files such as `Makefile-2` recognizable. Code workers
     return raw source. `revisions.Checker` compiles Python without running
@@ -1628,7 +1658,14 @@ interface and verify the version in the wheel, CLI, status API and start page.
     the file is then `changed`, Revert all asks first, and the main agent
     sees it among the user's changes. Putting back the last differing block
     reverts the revision. Full-file undo requires a second confirmation
-    (`force`, after HTTP 409) before discarding later source edits.
+    (`force`, after HTTP 409) before discarding later source edits. It can
+    restore or remove only a PDF written by that revision. The revision
+    keeps the previous verified build record and its compressed SyncTeX
+    map for undo. A legacy `before.pdf` alone proves no association.
+    Document and Revise checkpoint the new map before either file is
+    published. A concurrent merge also checkpoints its own output. Resume
+    and normal publication restore the map only for matching digests
+    before marking publication complete. `prune` drops the temporary copies.
   - the notes worker of a notes conversation (`notes.py`, mode `notes`, run by
     `workers._revise_document` and finished by `workers._finish_notes`) replaces
     one file in place without an approval, because the user asked from that file:
@@ -1644,17 +1681,28 @@ interface and verify the version in the wheel, CLI, status API and start page.
     refuses them, `Hub.route` refuses them as explicit @modes, and `write_file`
     and `create_office` are not offered; `notes` is never a delegate mode
     elsewhere (not in `router.JOB_MODES`);
-  - `gui/texsync.py` pairs a standalone LaTeX source with its sibling PDF.
-    Source/PDF navigation uses a SyncTeX map when the PDF, saved source and
-    recorded local compilation inputs match their recorded digests. A saved
-    input change can trigger a rebuild of a recognized PDF. The default
-    forward lookup preserves an unrecognized or externally replaced PDF and
-    returns an approximate position. The viewer offers **Recompile PDF** and
-    passes `rebuild: true` only after confirmation. Both replacement paths
-    check the `pdf_sha` returned with `needs_rebuild` against the PDF on disk
-    before compiling. A stale confirmation is refused. Unsaved source drafts
-    stay in the editor. A failed build keeps the existing PDF. Source and
-    input digests are rechecked before replacing a PDF after a build.
+  - `gui/texsync.py` treats a same-name sibling as a candidate. `pair_of`
+    checks the build record against both paths and digests before enabling
+    navigation. `tex_sha` identifies the compiled source. `source_saved`
+    advances an optional `saved_sha` across known edits without waiting on
+    LaTeX. This allows a rebuild after saving while a different source at
+    the same path requires confirmation. Revise checks the association
+    before saving a version and again before replacing a PDF, including
+    interrupted saves and merges. It can still publish the source alone.
+    Only `forward` results with `ok` open the PDF automatically. The source,
+    PDF and local inputs must match the build, or a fresh build must succeed.
+    Unsaved edits stay in the editor. On a failed build the editor shows
+    the error and the existing PDF stays on disk.
+    An unverified sibling is offered separately as `existing_pdf`.
+    Reverse navigation requires one verified source, preserving the
+    spelling of its extension. Result cards use the exact source path
+    for both viewing and downloading. The viewer carries the verified
+    `pdf_sha` across navigation and sends it as `sha256` to `files/raw`.
+    The server hashes the response bytes and returns 409 on a mismatch.
+    **Compile a copy** publishes the numbered source, PDF and any used
+    job-name inputs exclusively after a successful build. Explicit replacement
+    checks the confirmed `pdf_sha` before compiling. Publication rechecks
+    the source, inputs and destination digest.
     On Linux `texfiles.scratch` checks mount devices to keep compiler logs off
     tmpfs and ramfs. Without mount information it respects the default temporary
     directory. Keep recorder and log reads incremental. `texfiles.PinnedFile`
@@ -1945,7 +1993,10 @@ workspace and its permanent image cache. The open composer renews the private
 uploads while editing. The server releases abandoned uploads after 24 hours of
 inactivity or when it restarts. Publish exactly the submitted uploads
 at successful turn or queue admission, using the original destination and
-the usual collision-safe names. Forms and the workspace browser support
+the usual collision-safe names. `store.upload_names` accounts for a standalone
+TeX file's companion PDF in either order. Matching attachments in the same
+submission may share a stem. Recheck at publication and roll back a late
+collision. Forms and the workspace browser support
 immediate imports. In `Hub.post_message`, keep the upload and image transactions open through
 the write of both the message and its inbox event. Job start messages carry their working inputs
 in `files` and an empty `attached_files`. A public export skips synthetic starts and derives file
@@ -2592,7 +2643,12 @@ Check or Literature task. An ordinary recap of saved results can use the
 project and conversation readers without launching a document job.
 The hub constructs `Investigation` for that turn. Its frame persists an exact
 target and validates a finite acyclic plan before starting its workers. Fresh tasks use
-High effort. Task count follows explicit action/child limits and the funds available
+High effort. A new plan inherits the Assistant's explicit limits. Save null
+for each unrestricted resource in the plan, worker allowances and writing budget.
+Apply explicit worker limits independently and share finite parent balances
+among the controller, workers and writer. Follow-ups draw on the same balances.
+Reserve only the writer's unspent share since its charges already count toward the total.
+Task count follows explicit action/child limits and the funds available
 for each worker. A separate fixed count of Proof slots is unnecessary. The GUI renders
 the plan as it runs. On open tasks, the frame can name follow-up modes.
 Use settled results to decide whether another task is needed. Validate new
@@ -2724,10 +2780,10 @@ and scoped index even when the index contains no results.
 An investigation has one background writer. It reads the native results of
 settled tasks through the scoped research index and saves a revised Markdown
 answer with the IDs of the steps it actually read. Revisions share the inference
-pool. Fresh plans assign a reusable cumulative writing budget alongside the workers,
-then fit each revision to the real available context, output and time. The writer
+pool. Reserve a share for writing only where the turn has an explicit limit.
+Fit each revision to the real available context, output and time. The writer
 receives full native findings whenever they fit and marks omissions in longer ones.
-Older approved plans retain the exact stored numeric ceiling and digest. Coalesce simultaneous completions,
+Older plans retain the exact stored numeric ceiling and digest. Coalesce simultaneous completions,
 keep the last complete draft across interruptions, and append the final answer
 once to the originating chat. A draft that finishes while another task
 completes, or while a pause is requested, is saved with the steps it read, and
@@ -2866,12 +2922,11 @@ An Explore worker's `check_reference` is a nested check (`refcheck.nested_checke
 The calling model can request `lookup=standard` to confirm a source's
 bibliographic identity and relevance, or `lookup=precise` for the evidence
 behind a particular statement, attribution or locator. Omitting the field
-retains the existing precise lookup. The verifier reports the available
-evidence for each result. Supporting research belongs in the assignment
-whose answer uses it. Independent deliverables can have separate workers.
-It gets a quarter of the worker's remaining time and at most
-`refcheck.EFFORTS[effort]['seconds']` for the worker's own effort: on DS4 the
-check's own allowance is hours.
+retains the existing precise lookup. Return the assessment separately from
+the source handles. Preserve the calling model and sampling settings and
+share its remaining source, inference and time allowances. Keep background
+cancellation local to the child. Supporting research belongs in the
+assignment whose answer uses it.
 
 A conversational worker (Explore, Python Lab, Sanity check) that writes nothing
 after its tool results gets one answer-only call
@@ -4743,7 +4798,7 @@ loopback-only test switch exists for the scripted HTTP/SSE integration test;
 the real launcher removes it.
 
 `model_limits.py` separates context capacity, per-role output allowances and
-cumulative effort budgets. API status supplies the DS4 effort table to the
+cumulative operator limits. API status supplies the DS4 effort table to the
 frontend, so standalone forms and Assistant workers use the same values.
 Explicit launch/form limits take precedence; existing local-model defaults
 are preserved. Keep hardware/sandbox security limits separate from model

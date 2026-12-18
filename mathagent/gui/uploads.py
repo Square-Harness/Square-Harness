@@ -72,11 +72,9 @@ class PendingUploads:
         with self._lock:
             if self._closed:
                 raise ValueError('The interface is shutting down.')
-            reserved = {item.path for item in self._items.values() if item.root == root}
-            for candidate in store.upload_names(base):
-                path = (Path(folder) / candidate).as_posix()
-                if path not in reserved and not os.path.lexists(root / path):
-                    break
+            reserved = {root / item.path: Path(item.original_name).stem for item in self._items.values() if item.root == root}
+            chosen = next(store.upload_names(root / folder, base, data, reserved=reserved))
+            path = (Path(folder) / chosen).as_posix()
             if image:
                 image['name'] = path
             stream = tempfile.TemporaryFile()
@@ -139,7 +137,7 @@ class PendingUploads:
                 if item.project:
                     projects.read_project(root, item.project)
             def conflict(path):
-                return ValueError(f'{path} was created since you attached the file. Remove the attachment and reattach it to choose an available name.')
+                return ValueError(f'The name {path} is no longer available. Remove the attachment and reattach it to choose an available name.')
             for item in items:
                 if os.path.lexists(root / item.path):
                     raise conflict(item.path)
@@ -149,7 +147,8 @@ class PendingUploads:
                 for item in items:
                     path = Path(item.path)
                     try:
-                        _, identity = store.publish_upload(root / path.parent, path.name, item.read(), exact=True)
+                        _, identity = store.publish_upload(root / path.parent, path.name, item.read(), exact=True,
+                                                           published=published)
                     except FileExistsError:
                         raise conflict(item.path) from None
                     published[root / path] = identity

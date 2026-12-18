@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+- Literature Check now uses one reader to investigate a reference and write
+  the answer, including what it could not verify. Topic searches now
+  return leads without downloading every paper. The saved job lists
+  the sources consulted and distinguishes web excerpts from papers.
+  The reader can search a single attachment. Crossref results preserve
+  volume, issue and page details when available. Formatting a DOI label
+  in bold no longer detaches a cited record from the answer.
+  The reader can now check quoted wording against the exact lines it read.
+  An unmatched extract goes back to the reader for correction. The answer
+  flags any unresolved quotation and retains the other findings.
+  Bibliography audits still compare entries with registry records.
+  Existing jobs retain their original workflow on resume.
+- Explicit arXiv PDF links open the requested version. When the HTML page
+  lacks article text, the reader can try the corresponding PDF. Excluded
+  sources remain blocked on cache hits.
+- Investigate now respects the same explicit limits as ordinary workers.
+  New tasks, follow-ups and draft reports no longer inherit cumulative
+  limits from effort estimates. Saved plans retain their original allowances.
+- Proof prompts omit working time. Usage views show elapsed time without
+  a countdown when the job has no deadline.
+- The LaTeX viewer and Revise now check which source produced a PDF before
+  opening or replacing it. An unrelated PDF can be inspected separately,
+  and **Compile a copy** saves a new numbered pair. Uploads and new LaTeX
+  documents avoid names already taken by a PDF even when compilation fails.
+  Undo and interrupted saves retain verified links, including for mixed-case
+  source extensions. The viewer and result cards check the PDF version again
+  when reading or downloading it.
 - **A poster goes the way slides go.** The step that plans the work decides that a request asks for a poster, as it
   does for slides, with the whole request and its files in view. A request that already lists the blocks of the
   poster is written at once from that plan; other work asked for in the same message (a proof, a picture) is done

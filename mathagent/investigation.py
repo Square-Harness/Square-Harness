@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-"""Bounded, resumable mathematical investigations.
+"""Resumable mathematical investigations.
 
-Framing pins the primary target, source scope, initial tasks and total budget.
+Framing pins the primary target, source scope, initial tasks and configured limits.
 An open-ended plan can authorize follow-ups from new evidence within those
 limits. The report uses persisted observations, including on explicit stop.
 """
@@ -24,6 +24,7 @@ from .call_policy import CallContextError, allocate_call, wire_output_cap
 from .deepinfra import generation_attempts
 from .ledger import MAX_FILE_BYTES, _atomic_write, _directory, _read
 from .investigation_writing import ProgressiveAnswer, exact_review, fit_excerpts, writer_output_limit
+from .model_limits import UNLIMITED_SECONDS
 from .orchestrator import Orchestrator, WorkerInterrupted
 from .prompts import with_notebook_evidence
 from .refcheck import EVIDENCE
@@ -239,53 +240,61 @@ def _planned_decisions(tasks):
     return sum(bool(t.get('optional') or t.get('claim') == 'variant' and not t.get('fixed_case')) for t in tasks)
 
 
-def _ceiling(tasks, limits, budget, control=None):
-    control = control or dict(tokens=CONTROL_OUTPUT, input_tokens=CONTROL_INPUT, seconds=60)
-    remaining_decisions = _planned_decisions(tasks)
-    return {
-        'tokens': budget['tokens'] + sum(v['tokens'] for v in limits.values()) + remaining_decisions * control['tokens'],
-        'input_tokens': budget['input_tokens'] + sum(v['input_tokens'] for v in limits.values()) + remaining_decisions * control['input_tokens'],
-        'seconds': math.ceil(budget['seconds'] + sum(v['seconds'] for v in limits.values()) + control['seconds'] * (remaining_decisions + 1)),
-    }
-
-
-def _fit_plan(tasks, allowances, budget, agent, control_call=None):
-    """Freeze feasible worker shares and one reusable writing pool for a fresh plan."""
-    decisions = _planned_decisions(tasks)
-    call = control_call or dict(tokens=CONTROL_OUTPUT, input_tokens=CONTROL_INPUT, seconds=60)
-    control = {key: amount * (decisions + 1 if key == 'seconds' else decisions) for key, amount in call.items()}
-    requested = {'tokens': writer_output_limit(agent) * (len(tasks) + 1),
-                 'input_tokens': agent.ctx * (len(tasks) + 1),
-                 'seconds': max(item['seconds'] for item in allowances.values())}
-    room = {}
-    for key, overhead in control.items():
-        limit = budget.get('adaptive_limits', {}).get('max_' + key, budget.get('max_' + key))
-        wanted = sum(item[key] for item in allowances.values())
-        room[key] = wanted + requested[key] if limit is None else math.floor(limit - budget[key] - overhead)
-    return _fund_workers(allowances, room, requested)
-
-
 WORKER_FLOORS = {'tokens': 1024, 'input_tokens': 2048, 'seconds': 1}
+
+
+def _plan_limits(budget):
+    """Keep unrestricted dimensions open through planning, dispatch and follow-ups."""
+    limits = {k: budget.get('adaptive_limits', {}).get('max_' + k, budget.get('max_' + k))
+              for k in WORKER_FLOORS}
+    if limits['seconds'] == UNLIMITED_SECONDS:
+        limits['seconds'] = None
+    return limits
+
+
+def _fit_plan(tasks, allowances, budget, agent):
+    """Freeze feasible worker shares and one reusable writing pool for a fresh plan."""
+    caps = _plan_limits(budget)
+    # Reserve room for optional decisions only against a configured total.
+    control = {}
+    for key, desired in {'tokens': CONTROL_OUTPUT, 'input_tokens': CONTROL_INPUT, 'seconds': 60}.items():
+        limit = caps[key]
+        control[key] = desired if limit is None else min(desired, max(0, int(limit - budget[key])) // (4 * len(tasks)))
+    decisions = _planned_decisions(tasks)
+    overhead = {key: amount * (decisions + 1 if key == 'seconds' else decisions) for key, amount in control.items()}
+    requested = {'tokens': writer_output_limit(agent) * (len(tasks) + 1),
+                 'input_tokens': agent.ctx * (len(tasks) + 1)}
+    room = {key: None if limit is None else math.floor(limit - budget[key] - overhead[key])
+            for key, limit in caps.items()}
+    return caps, control, _fund_workers(allowances, room, requested)
 
 
 def _fund_workers(allowances, remaining, requested=None):
     """Fit fresh tasks to available funds. Follow-ups already have a reserved writer."""
     writer = {}
     for key, room in remaining.items():
-        wanted = sum(item[key] for item in allowances.values())
+        if room is None:
+            writer[key] = None
+            continue
         # Every worker needs a usable call. Give the writer an equal share of the tree
         # up to its useful output/context, keeping that share across all revisions.
-        floor = WORKER_FLOORS[key]
-        floors = {ident: min(item[key], floor) for ident, item in allowances.items()}
-        if room < sum(floors.values()):
+        floors = {}
+        for ident, item in allowances.items():
+            floor = max(WORKER_FLOORS[key], item.get('min_' + key, 0))
+            floors[ident] = floor if item[key] is None else min(item[key], floor)
+        minimum = sum(floors.values())
+        if room < minimum:
             raise AssistantBudget(f'The remaining {key} cannot fund the planned workers and their decisions.')
-        writer[key] = min((requested or {}).get(key, 0), room // (len(allowances) + 1), room - sum(floors.values()))
-        available = room - writer[key]
-        if wanted > available:
-            extra = available - sum(floors.values())
-            excess = wanted - sum(floors.values())
-            for ident, item in allowances.items():
-                item[key] = floors[ident] + int(extra * (item[key] - floors[ident]) // excess)
+        writer[key] = 0 if requested is None else min(requested.get(key, room), room // (len(allowances) + 1), room - minimum)
+        # Reserve each minimum (including an explicit solver floor and its review)
+        # before sharing the surplus. Redistribute unused shares of capped tasks.
+        extra = room - minimum - writer[key]
+        headroom = {ident: math.inf if item[key] is None else item[key] - floors[ident]
+                    for ident, item in allowances.items()}
+        for index, ident in enumerate(sorted(headroom, key=headroom.get)):
+            share = min(headroom[ident], extra // (len(allowances) - index))
+            allowances[ident][key] = floors[ident] + share
+            extra -= share
     return writer
 
 
@@ -665,8 +674,7 @@ class Investigation(Orchestrator):
 
     def _frame_status(self):
         budget = self.agent.client.snapshot()
-        ceiling = {k: budget.get('adaptive_limits', {}).get('max_' + k, budget.get('max_' + k))
-                   for k in ('tokens', 'input_tokens', 'seconds')}
+        ceiling = _plan_limits(budget)
         remaining = {k: None if ceiling[k] is None else max(0, int(ceiling[k] - budget[k])) for k in ceiling}
         configured = self._task_limit()
         task_limit = f' Maximum {configured} tasks under the explicit launch settings.' if configured is not None else ''
@@ -703,18 +711,8 @@ class Investigation(Orchestrator):
                     raise ValueError('Give each special-case Proof a distinct fallback proposition.')
                 candidates.add(candidate)
         allowances = {t['id']: _worker_limits(t, self.args) for t in tasks}
-        budget = self.agent.client.snapshot()
-        # Decisions compete with real worker calls. Reserve a modest share of the
-        # remaining tree per optional decision, independent of the task count.
-        control = {}
-        for key, desired in {'tokens': CONTROL_OUTPUT, 'input_tokens': CONTROL_INPUT, 'seconds': 60}.items():
-            limit = budget.get('adaptive_limits', {}).get('max_' + key, budget.get('max_' + key))
-            control[key] = desired if limit is None else min(desired, max(0, int(limit - budget[key])) // (4 * len(tasks)))
-        writing_budget = _fit_plan(tasks, allowances, budget, self.agent, control)
-        caps = _ceiling(tasks, allowances, budget, control)
-        for key, amount in writing_budget.items():
-            caps[key] += amount
-        revisions = len(tasks) + 1 if writing_budget['tokens'] >= 128 else 0
+        caps, control, writing_budget = _fit_plan(tasks, allowances, self.agent.client.snapshot(), self.agent)
+        revisions = len(tasks) + 1 if writing_budget['tokens'] is None or writing_budget['tokens'] >= 128 else 0
         self.agent.client.adopt(**caps, commit=False)
         statement = plan['statement'].strip()
         record = {**self.inv, 'plan': {**plan, 'statement': statement, 'tasks': tasks},
@@ -1101,11 +1099,20 @@ class Investigation(Orchestrator):
         self._save()
 
     def _follow_up_room(self):
-        # The total ceiling never changes. Keep the writer's pool intact,
-        # including any concurrent revision whose charges are not settled.
-        spent = self.agent.client.snapshot()
-        return {key: math.floor(amount - spent[key] - self.inv['writing_budget'][key])
-                for key, amount in self.inv['ceiling'].items()}
+        # A writer's reservations and settled charges are already in the shared
+        # counters. Hold back only the unspent part of each finite writing share.
+        client = self.agent.client
+        with client.pool.lock:
+            spent = client.snapshot()
+            usage = self.inv.get('writing_usage', {})
+            room = {}
+            for key, amount in self.inv['ceiling'].items():
+                if amount is None:
+                    room[key] = None
+                else:
+                    reserve = max(0, self.inv['writing_budget'][key] - usage.get(key, 0))
+                    room[key] = math.floor(amount - spent[key] - reserve)
+            return room
 
     def _append_follow_up(self, decision, fresh, limit):
         if not isinstance(decision, dict) or set(decision) != {'tasks'} or not isinstance(decision['tasks'], list):
@@ -1154,9 +1161,9 @@ class Investigation(Orchestrator):
         fresh = {k for k in completed if k not in used and slots[k].get('entry_line')
                  and slots[k].get('finding_sha256') not in seen}
         room = self._follow_up_room()
-        funds = {key: room[key] - floor for key, floor in WORKER_FLOORS.items()}
-        if (not fresh or limit is not None and limit <= 0 or funds['tokens'] < 128
-                or funds['input_tokens'] <= 0 or funds['seconds'] <= 0):
+        funds = {key: None if room[key] is None else room[key] - floor for key, floor in WORKER_FLOORS.items()}
+        if (not fresh or limit is not None and limit <= 0
+                or any(value is not None and value < (128 if key == 'tokens' else 1) for key, value in funds.items())):
             return False
         receipt = next((d for d in inv['decisions'] if d.get('follow_up') == sorted(fresh)
                         and d['status'] == 'reserved'), None)

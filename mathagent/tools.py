@@ -565,7 +565,7 @@ class Workspace:
             remaining -= len(prefix) + len(text) + 1
         return result + '\n'.join(selected), end
 
-    def search_text(self, pattern, offset=0, start_line=1):
+    def search_text(self, pattern, offset=0, start_line=1, path=None):
         if not isinstance(pattern, str) or not pattern:
             raise ValueError('Provide nonempty literal search text (not regex)')
         if type(offset) is not int or offset < 0:
@@ -579,16 +579,27 @@ class Workspace:
         pdfs = [] if self.literature is None else [q for q in self.pinned if q.suffix.lower() == '.pdf']
         if self.literature is not None and '.pdf' in self.readable:
             pdfs += [q for q in self.files({'.pdf'}) if q not in pdfs]
-        line_pins = {path for path in self.pinned if path.suffix.lower() not in OFFICE_SUFFIXES}
+        line_pins = {p for p in self.pinned if p.suffix.lower() not in OFFICE_SUFFIXES}
         paths = sorted(set(self.files(self.readable - {'.pdf'})) | line_pins | set(pdfs))
+        scope = ''
+        if path is not None:
+            # Narrow the usual search set, including the saved reader's aliases and exclusions.
+            target = self.path(path, pdf=True)
+            self._readable(target)
+            if target not in paths:
+                raise ValueError('Choose a searchable file from list_files')
+            paths = [target]
+            scope = 'the same path, '
         for index, p in enumerate(paths[offset:], offset):
             if self.cancelled():
                 raise KeyboardInterrupt()
             if time.monotonic() >= deadline:
-                return ('\n'.join(hits) or '(no matches in files scanned so far)') + f'\n[Search time limit; continue search_text with offset={index}, start_line={start_line if index == offset else 1}]'
+                return ('\n'.join(hits) or '(no matches in files scanned so far)') + f'\n[Search time limit; continue search_text with {scope}offset={index}, start_line={start_line if index == offset else 1}]'
             try:
                 lines, page_starts, _ = self._document_lines(p, deadline=deadline, needle=needle)
             except (OSError, ValueError, UnicodeError):  # LiteratureError is a ValueError
+                if path is not None:
+                    raise ValueError('The selected file could not be searched. Try read_file for details.') from None
                 continue
             for i in range(start_line - 1 if index == offset else 0, len(lines)):
                 line = lines[i]
@@ -596,12 +607,12 @@ class Workspace:
                     raise KeyboardInterrupt
                 if time.monotonic() >= deadline:
                     return ('\n'.join(hits) or '(no matches in files scanned so far)') + (
-                        f'\n[Search time limit; continue search_text with offset={index}, start_line={i+1}]')
+                        f'\n[Search time limit; continue search_text with {scope}offset={index}, start_line={i+1}]')
                 if needle not in line.casefold():
                     continue
                 prefix = f'{p.relative_to(self.root)}:{i+1}: ' + pdf_page_label(page_starts, i+1, first=True)
                 if hits and len(prefix) + len(line) + 1 > room:
-                    return '\n'.join(hits) + f'\n[Continue search_text with offset={index}, start_line={i+1}]'
+                    return '\n'.join(hits) + f'\n[Continue search_text with {scope}offset={index}, start_line={i+1}]'
                 if len(prefix) + len(line) + 1 > room:
                     # An isolated very long line is still addressable with read_file at this line and column.
                     match = re.search(re.escape(pattern), line, re.I)
@@ -742,8 +753,8 @@ resource.setrlimit(resource.RLIMIT_CPU, (20, 20))
             schema('list_files', f'List nonhidden files the user allows you to read ({kinds}). Continue with offset when paginated.', {'offset': integer, 'limit': integer}),
             schema('search_text', 'Case-insensitive literal search in allowed files'
                    + (', including the extracted text of attached or readable PDFs' if self.literature is not None else ' (not PDFs)')
-                   + '; continue with the returned file offset and starting line.',
-                   {'pattern': string, 'offset': integer, 'start_line': integer}, ['pattern']),
+                   + '. Set path to search a single file. Keep the same scope when continuing with offset and start_line.',
+                   {'pattern': string, 'path': string, 'offset': integer, 'start_line': integer}, ['pattern']),
         ]
         if self.readable or self.pinned:
             result.append(schema('read_file', 'Read numbered lines of an allowed or explicitly pinned file'
