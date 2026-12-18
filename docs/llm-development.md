@@ -1409,27 +1409,8 @@ The source of truth for the machine-readable version is
     The switch uses the job's own SyncTeX map both ways
     (`texsync.job_inverse`, `texsync.job_forward`, sharing `_job_map`; an
     estimate without a map) and `resultPlaces.ts` carries the place to the
-    other result's tab. A conversation's write-up is saved in the folder as
-    soon as its job delivers it: `Hub.save_writeup` calls
-    `writeup_to_folder` with `update`, from the three places where such a job
-    returns (`workers.run_worker` through the host's `save_writeup`, which
-    also adds the saved names to the result the Assistant reads;
-    `start_writeup` for a card's job, which is given its `chat_id`;
-    `resume_research` for a job resumed from its page, after the review for
-    instance, whose conversation `job_run` finds). Kept with its job only, a
-    delivered poster or deck had no file for Revise, and a request to change
-    it started a whole new write-up. `save_writeup` does nothing for a job
-    that writes into the folder itself (`deliver='folder'`: the form, the
-    terminal) or whose document is not a delivered one as it stands
-    (`phase` is not `done`, or its export has not run): a job paused or
-    stopped while it makes a new version holds an unfinished text, and the
-    copy of the version it delivered stays. A copy that cannot be made is
-    reported (`{'error'}`: to the Assistant in the worker's result, in the
-    job's log otherwise, `_saved_notice`), never raised into a job that
-    succeeded. For a
-    write-up delivered before this (no copy yet), the viewer still makes the
-    copy when the reader saves an edit, compiles or quotes a passage:
-    `toFolder` calls
+    other result's tab. Nothing is in the folder until the reader saves an
+    edit, compiles or quotes a passage: `toFolder` then calls
     `Hub.writeup_to_folder` (`POST /api/research/<job>/to-folder`, with the
     edit as `text`) and the viewer goes on with the copy (`leaveForCopy`,
     which closes the write-up's own tabs first). Once a copy exists the
@@ -1437,19 +1418,13 @@ The source of truth for the machine-readable version is
     made with `writeup.create_new` (never replaces a name); a write-up whose
     bundle holds other files (`Hub._writeup_assets`: figures, class and style
     files, a bibliography) goes with them into a new folder of its name, so
-    that it compiles there. Of the figures the job cut out of a PDF (its
-    state's `pdf_figures` and rendered pages), only those the LaTeX includes
-    are copied; every other file of the bundle is. The edit is saved over the copy with
+    that it compiles there. The edit is saved over the copy with
     `store.save_text`, after the copy: the version kept for the conversation
     (`kind: 'create'`, `origin: 'writeup'`) is the write-up's own text, so
     `Versions.listing`, `file_changes` and Revise see the edit as the user's
     change. The PDF is built there through `texsync.compile_source` (so the
-    viewer owns it). When that build fails, the job's own PDF stands beside
-    the source: created beside a new copy, and put in place of the PDF of the
-    earlier version beside a replaced one (only the PDF recorded as put
-    there, `pdf_sha`; never one the user put in its place).
-    `.mathagent/writeup-copies.json` records one copy per job
-    (`source_sha`, `copy_sha`, `pdf_sha`; an older entry is a bare path). `outdated` is
+    viewer owns it). `.mathagent/writeup-copies.json` records one copy per job
+    (`source_sha`, `copy_sha`; an older entry is a bare path). `outdated` is
     the job's document differing from `source_sha`; `update` then replaces the
     copy with `revisions.replace_file` when it still has `copy_sha`, and
     writes a new file otherwise. `GET` on the same path tells the card and the

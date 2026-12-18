@@ -1079,14 +1079,6 @@ def run_worker(host, parent, budget, action, child, save):
             answer = result['report']
             if mode in ('writeup', 'summarize') and runner.state:
                 outcome = answer = result.get('compile_answer') or runner.ready_message()
-                # The delivered document is saved in the folder (the host's save_writeup), and the Assistant is told
-                # under which names: it is then a file of the conversation, which a later request revises.
-                saved = host.save_writeup(result['id'])
-                if saved and saved.get('error'):
-                    answer += f"\nThe document could not be saved in the folder ({saved['error']}); its files are on the card."
-                elif saved:
-                    answer += '\nSaved in the folder as ' + ' and '.join(
-                        f'`{saved[key]}`' for key in ('tex', 'pdf') if saved[key]) + '.'
             elif mode == 'literature':
                 # The review itself is the answer the user sees verbatim; the card gets one short line.
                 outcome = review_outcome(runner.state) or outcome

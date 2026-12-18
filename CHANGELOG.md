@@ -2,15 +2,6 @@
 
 ## Unreleased
 
-- **A write-up made in a conversation is saved in your folder when it is delivered.** Its `.tex` and its PDF are
-  written there at once (the project's folder in a project), under a name from its title, for every kind: articles,
-  notes, slides, posters, summaries. They were kept with the card until you edited, compiled or quoted the `.tex` in
-  the viewer, so a request to change a poster or a deck you had only read ("shorten the title", "remove the last
-  block") had no file to change and started a whole new document. Such a request is now a revision of the saved
-  file, and the reply names that file. A document that needs files of its own is saved with them in a folder of its
-  own, with only the pictures it shows (a write-up made from a PDF kept every figure cut out of it). A newer version
-  of the same write-up (its review ran afterwards, a repair) replaces the saved file when you left it unchanged, and
-  goes beside it otherwise.
 - **A poster goes the way slides go.** The step that plans the work decides that a request asks for a poster, as it
   does for slides, with the whole request and its files in view. A request that already lists the blocks of the
   poster is written at once from that plan; other work asked for in the same message (a proof, a picture) is done

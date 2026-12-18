@@ -16,8 +16,7 @@ export const writeupFiles = (outputs?: TranscriptItem['outputs'] | null) =>
 /** A write-up's, summary's or review's actions on its card. A write-up or a summary has three, each shown when it has
  * something to open: View the PDF (its compiled PDF), .tex (its main LaTeX file) and Download all (.zip) (its sources
  * archive), the first two in the file viewer, where the .tex is edited, compiled and quoted like a file of the folder
- * (a conversation's write-up is saved in the folder when it is delivered, Hub.save_writeup; one delivered before
- * that is copied there at the first of these: FileView's WriteupSource). A review keeps its own downloads
+ * (it is copied into the folder at the first of these: FileView's WriteupSource). A review keeps its own downloads
  * after View. `lead`: the first action is the card's filled button; while the work runs it is not (Open in notebook
  * is). */
 export function JobDownloads({ job, outputs, partial = false, view, lead = true }: {
@@ -47,11 +46,11 @@ export function JobDownloads({ job, outputs, partial = false, view, lead = true 
   </>
 }
 
-/** A conversation's write-up is copied into the folder when it is delivered, and each new version of it after that
- * (Hub.save_writeup); View the PDF and .tex open that copy. A write-up delivered before that is copied when the user
- * edits its LaTeX in the viewer, compiles it or replies to a passage of it (FileView's WriteupSource). When such a
- * write-up has a newer version than its copy, Copy the new version puts it in the folder: in place of a copy left
- * unchanged, in a new file beside an edited one. */
+/** A write-up's files are kept with its job until the user edits its LaTeX in the viewer, compiles it or replies to a
+ * passage of it: it is then copied into the folder (FileView's WriteupSource), and View the PDF and .tex open that
+ * copy. When the write-up has a newer version than the copy (its review or its resumed writing finished after the
+ * copy), Copy the new version puts it in the folder: in place of a copy left unchanged, in a new file beside an
+ * edited one. */
 function NewerVersion({ job }: { job: string }) {
   const chat = citationChat(useRoute())
   const files = useTick('files')

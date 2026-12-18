@@ -138,10 +138,6 @@ class _ChatWorkerHost:
         project_id = store.load_chat(self.root, self.chat_id).get('project_id')
         return projects.read_project(self.root, project_id)['folder'] if project_id else ''
 
-    def save_writeup(self, job_id):
-        """Save in the folder the write-up that a worker of this conversation delivered (Hub.save_writeup)."""
-        return self.hub.save_writeup(job_id, self.chat_id)
-
     def drawings(self, children):
         """The drawings that tikz runs of this conversation made beside a write-up (Hub.drawings)."""
         return self.hub.drawings(self.chat_id, children, self.cancel)
@@ -2916,10 +2912,7 @@ class Hub:
 
     def start_writeup(self, goal, *, source_files=(), template_files=(), template=None, save_template=None,
                       notes='', output='', conversation='', variant=None, scoped=False, deliver='folder', experiment_ids=(),
-                      reference_records=(), ask_review=False, queue=False, on_update=None, model=None, chat_id=None,
-                      **limits):
-        # chat_id: the conversation whose card started this write-up; its document is saved in the folder when the
-        # job delivers it (save_writeup).
+                      reference_records=(), ask_review=False, queue=False, on_update=None, model=None, **limits):
         budgets = self._research_budgets(**limits, model=model)
         if budgets['max_requests'] is None:
             budgets['max_requests'] = 12
@@ -2948,15 +2941,12 @@ class Hub:
                     raise ValueError('Select one Markdown file and automatic or no style for local conversion.')
                 self._ensure_model(agent)
             runner.emit = self._job_emit(task, runner, 'research')
-            result = runner.start(goal, source_files=list(selected if convert else source_files), template_files=list(template_files),
-                                  writeup_operation='convert_markdown' if convert else None,
-                                  template_texts=texts, notes=notes, output=output, conversation=conversation,
-                                  experiment_ids=experiment_ids, reference_records=reference_records,
-                                  variant=variant, scoped=scoped, deliver=deliver, style_choice=style_choice,
-                                  ask_review=ask_review, **budgets)
-            if chat_id:
-                self._saved_notice(runner, self.save_writeup(result['id'], chat_id))
-            return result
+            return runner.start(goal, source_files=list(selected if convert else source_files), template_files=list(template_files),
+                                writeup_operation='convert_markdown' if convert else None,
+                                template_texts=texts, notes=notes, output=output, conversation=conversation,
+                                experiment_ids=experiment_ids, reference_records=reference_records,
+                                variant=variant, scoped=scoped, deliver=deliver, style_choice=style_choice,
+                                ask_review=ask_review, **budgets)
         label = LABELS['summarize' if variant == 'summary' else 'writeup']
         return self._started(self._begin('research', None, label, goal, work, queue=queue, on_update=on_update, model=model))
 
@@ -3001,91 +2991,13 @@ class Hub:
             runner.cancel = task.cancel
             runner.sandbox = self.sandbox
             runner.emit = self._job_emit(task, runner, 'research')
-            result = runner.resume(job_id, additional_seconds=additional_seconds, additional_tokens=additional_tokens)
-            if owner is not None:
-                # A new version (after its review, for instance) takes the copy's place.
-                self._saved_notice(runner, self.save_writeup(job_id, owner[0]))
-            return result
+            return runner.resume(job_id, additional_seconds=additional_seconds, additional_tokens=additional_tokens)
         label = (LABELS['summarize'] if state.get('variant') == 'summary' else
                  VARIANT_LABELS.get(store._variant(state)) or LABELS.get(state['kind'], LABELS['writeup']))
         task = self._begin('research', job_id, label, state['goal'], work, queue=queue, on_update=on_update,
                            model=self._saved_job_model(state))
         task.ready.set()
         return task
-
-    def writeup_needs(self, job_id, action):
-        """The author's answer, on its page, to a write-up waiting for material: write it anyway, or stop it."""
-        WriteupRunner.decide_needs(self.root, job_id, action)
-        return self._resume_research_job(job_id) if action == 'waive' else None
-
-    def _writeup_copies(self):
-        """The copy of each write-up made with Edit in folder: {job id: {'tex' (path relative to the interface root),
-        'source_sha' (the job's document when copied), 'copy_sha' (the text written), 'pdf_sha' (the PDF put beside
-        it for that version, built here or the job's own; None when there is none)}}. An older entry is a path."""
-        try:
-            copies = json.loads((self.root / '.mathagent' / 'writeup-copies.json').read_text(encoding='utf-8'))
-        except (OSError, ValueError):
-            return {}
-        if not isinstance(copies, dict):
-            return {}
-        return {job: entry if isinstance(entry, dict) else {'tex': entry} for job, entry in copies.items()
-                if isinstance(entry, (dict, str))}
-
-    def _save_writeup_copies(self, copies):
-        record = self.root / '.mathagent' / 'writeup-copies.json'
-        temporary = record.with_name(record.name + '.tmp')
-        temporary.write_text(json.dumps(copies, ensure_ascii=False, indent=1), encoding='utf-8')
-        os.replace(temporary, record)
-
-    def writeup_copy(self, job_id):
-        """The copy of this write-up in the folder, while it is still there (edited or not): {'tex', 'pdf' (the PDF
-        beside it, or None), 'outdated' (the job's document changed since it was copied: a review or a resumed
-        write-up finished after the copy)}, or None."""
-        state = store.research_state(self.root, job_id)
-        entry = self._writeup_copies().get(job_id) or {}
-        if not isinstance(entry.get('tex'), str):
-            return None
-        try:
-            store.root_file(self.base, entry['tex'])
-        except (LookupError, ValueError, OSError):
-            return None
-        document = state.get('document')
-        outdated = bool(document and entry.get('source_sha')
-                        and revisions.sha256(document.encode('utf-8')) != entry['source_sha'])
-        pdf = Path(entry['tex']).with_suffix('.pdf').as_posix()
-        try:
-            store.root_file(self.base, pdf)
-        except (LookupError, ValueError, OSError):
-            pdf = None
-        return {'tex': entry['tex'], 'pdf': pdf, 'outdated': outdated}
-
-    def _writeup_assets(self, job_id):
-        """The files a write-up's LaTeX needs beside it to compile (figures, class and style files, a bibliography),
-        from the source bundle its job keeps: {name relative to the document: bytes}; {} when it needs none. The
-        figures that the job cut out of a PDF (its state's 'pdf_figures', and the pages it rendered) are kept only
-        when the LaTeX includes them: there are some thirty for one paper, of which a poster or a talk shows a few.
-        Every other file is the user's or the template's, and is kept."""
-        import io
-        import zipfile
-        from ..writeup import _GRAPHIC, _uncommented
-        try:
-            state = store.research_state(self.root, job_id)
-            _name, data = store.research_source(self.root, job_id)
-            with zipfile.ZipFile(io.BytesIO(data)) as bundle:
-                names = [info.filename for info in bundle.infolist() if not info.is_dir()]
-                files = {name: bundle.read(name) for name in names
-                         if name != 'document.pdf' and not Path(name).is_absolute()
-                         and not any(part in ('', '.', '..') or part.startswith('.') for part in Path(name).parts)}
-            cut = {figure['name'] for figure in state.get('pdf_figures') or ()} | {
-                name for source in (state.get('pdf_page_sources') or {}).values() for name in source.get('rendered') or ()}
-            # A cut figure has a flat name of the job's own: it is included by that name, with or without its suffix,
-            # whatever folder the LaTeX writes before it.
-            included = {Path(figure.strip()).name for name, text in files.items() if name.lower().endswith('.tex')
-                        for figure in _GRAPHIC.findall(_uncommented(text.decode('utf-8', 'replace')))}
-            return {name: text for name, text in files.items() if name not in ('document.tex', 'document-body.tex')
-                    and (name not in cut or name in included or Path(name).stem in included)}
-        except (store.NotFound, LedgerError, OSError, ValueError, zipfile.BadZipFile):
-            return {}
 
     def drawings(self, chat_id, children, cancel):
         """The drawings that tikz runs made beside a write-up (Orchestrator._plan_drawings), by the id of the child that
@@ -3132,39 +3044,70 @@ class Hub:
                 received[child] = {'error': (record.get('result') or {}).get('outcome') or f'Its run {record["state"]}.'}
         return received
 
-    def save_writeup(self, job_id, chat_id):
-        """A conversation's write-up is saved in the folder as soon as it is delivered, and again at each new version
-        of it (after its review, a repair, a compilation): writeup_to_folder with `update`, which replaces the copy
-        the user left unchanged and writes beside one they changed. The document is then a file the conversation
-        wrote, so a request to change it is a revision of that file; kept with its job only, it had no file to
-        revise, and such a request started a whole new write-up. `chat_id`: the conversation whose runs own the job.
-        Nothing is saved for a job that writes into the folder itself (the form, the terminal) or whose document is
-        not a delivered one as it stands: a job paused or stopped while it makes a new version (its review, a repair)
-        holds an unfinished text, and the copy of the version it delivered stays. Returns {'tex', 'pdf' (or None)}
-        relative to the open folder, {'error'} when the files could not be written (the folder, a conversation
-        deleted since), or None."""
+    def writeup_needs(self, job_id, action):
+        """The author's answer, on its page, to a write-up waiting for material: write it anyway, or stop it."""
+        WriteupRunner.decide_needs(self.root, job_id, action)
+        return self._resume_research_job(job_id) if action == 'waive' else None
+
+    def _writeup_copies(self):
+        """The copy of each write-up made with Edit in folder: {job id: {'tex' (path relative to the interface root),
+        'source_sha' (the job's document when copied), 'copy_sha' (the text written)}}. An older entry is a path."""
+        try:
+            copies = json.loads((self.root / '.mathagent' / 'writeup-copies.json').read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(copies, dict):
+            return {}
+        return {job: entry if isinstance(entry, dict) else {'tex': entry} for job, entry in copies.items()
+                if isinstance(entry, (dict, str))}
+
+    def _save_writeup_copies(self, copies):
+        record = self.root / '.mathagent' / 'writeup-copies.json'
+        temporary = record.with_name(record.name + '.tmp')
+        temporary.write_text(json.dumps(copies, ensure_ascii=False, indent=1), encoding='utf-8')
+        os.replace(temporary, record)
+
+    def writeup_copy(self, job_id):
+        """The copy of this write-up in the folder, while it is still there (edited or not): {'tex', 'pdf' (the PDF
+        beside it, or None), 'outdated' (the job's document changed since it was copied: a review or a resumed
+        write-up finished after the copy)}, or None."""
         state = store.research_state(self.root, job_id)
-        if (state.get('kind') != 'writeup' or state.get('deliver') != 'download' or not state.get('document')
-                or state.get('phase') != 'done' or not (state.get('outputs') or {}).get('download')):
+        entry = self._writeup_copies().get(job_id) or {}
+        if not isinstance(entry.get('tex'), str):
             return None
         try:
-            saved = self.writeup_to_folder(job_id, chat_id, update=True)
-        except (OSError, ValueError, LookupError) as exc:
-            return {'error': str(exc) or type(exc).__name__}
-        local = lambda name: (self.base / name).relative_to(self.root).as_posix() if name else None
-        return {'tex': local(saved['tex']), 'pdf': local(saved['pdf'])}
+            store.root_file(self.base, entry['tex'])
+        except (LookupError, ValueError, OSError):
+            return None
+        document = state.get('document')
+        outdated = bool(document and entry.get('source_sha')
+                        and revisions.sha256(document.encode('utf-8')) != entry['source_sha'])
+        pdf = Path(entry['tex']).with_suffix('.pdf').as_posix()
+        try:
+            store.root_file(self.base, pdf)
+        except (LookupError, ValueError, OSError):
+            pdf = None
+        return {'tex': entry['tex'], 'pdf': pdf, 'outdated': outdated}
 
-    @staticmethod
-    def _saved_notice(runner, saved):
-        """A write-up that save_writeup could not save in the folder says so in its job's log: the worker of a turn
-        tells the Assistant, a job started from a card or resumed from its page has only its log."""
-        if saved and saved.get('error'):
-            runner.emit('notice', f"The document could not be saved in the folder ({saved['error']}); its files are on the card.")
+    def _writeup_assets(self, job_id):
+        """The files a write-up's LaTeX needs beside it to compile (figures, class and style files, a bibliography),
+        from the source bundle its job keeps: {name relative to the document: bytes}; {} when it needs none."""
+        import io
+        import zipfile
+        try:
+            _name, data = store.research_source(self.root, job_id)
+            with zipfile.ZipFile(io.BytesIO(data)) as bundle:
+                names = [info.filename for info in bundle.infolist() if not info.is_dir()]
+                return {name: bundle.read(name) for name in names
+                        if name not in ('document.tex', 'document-body.tex', 'document.pdf')
+                        and not Path(name).is_absolute()
+                        and not any(part in ('', '.', '..') or part.startswith('.') for part in Path(name).parts)}
+        except (store.NotFound, LedgerError, OSError, ValueError, zipfile.BadZipFile):
+            return {}
 
     def writeup_to_folder(self, job_id, chat_id=None, update=False, text=None):
-        """Copy a write-up kept with its job into the folder, under a name from its title, where the file viewer
-        edits and compiles it (save_writeup does it for a conversation's write-up as soon as it is delivered; the
-        viewer, for one delivered before that, at the first edit, compilation or reply to a passage): the folder of the
+        """Copy a write-up kept with its job (a conversation's write-up is not written into the folder) into the
+        folder, under a name from its title, where the file viewer edits and compiles it: the folder of the
         conversation's project, otherwise the open folder. A write-up whose LaTeX needs other files to compile
         (_writeup_assets) goes with them into a new folder of that name, so that it compiles there and its files meet
         no other document's. The copy made earlier for this job, while it is still there (edited or not), is opened
@@ -3192,7 +3135,7 @@ class Hub:
         edit = text if text is not None and text != state['document'] else None
         stem = _slug(state.get('title'))[:60].rstrip('-') or 'writeup'
         relative = lambda path: path.relative_to(self.base).as_posix()
-        replaced, kept, fresh, earlier_pdf = False, None, True, None
+        replaced, kept, fresh = False, None, True
         with self._copies_lock:
             copies = self._writeup_copies()
             earlier = self.writeup_copy(job_id)
@@ -3200,7 +3143,6 @@ class Hub:
             if earlier is not None:
                 wanted = update and earlier['outdated']
                 expected = copies[job_id].get('copy_sha')
-                earlier_pdf = copies[job_id].get('pdf_sha')
                 try:
                     copy = store.root_file(self.base, earlier['tex'])
                     if not wanted and (edit is None or revisions.sha256(copy.read_bytes()) == expected):
@@ -3234,39 +3176,19 @@ class Hub:
             # The user's edit, saved as the viewer saves one: over the text just copied, or the copy left as copied.
             store.save_text(self.base, relative(tex), edit, revisions.sha256(tex.read_bytes()))
         self.bus.publish('files', path=relative(tex))
-        try:
-            built = texsync.compile_source(self.base, self.root, relative(tex))
-        except ValueError:
-            built = {'ok': False}  # a source the viewer does not compile (its size): the copy stands, with the job's PDF
-        ours = built['ok']  # the PDF beside the source is this version's: built here, or the job's own
-        if not built['ok'] and (state.get('outputs') or {}).get('pdf'):
-            if not replaced and not pdf.exists():
-                create_new(pdf, store.research_pdf(self.root, job_id))
-                ours = True
-            elif replaced and earlier_pdf:
-                # The PDF put here for the earlier version (never one the user put in its place) gives way to the
-                # job's PDF of this one: left there, it would show the earlier text beside the new source.
-                try:
-                    revisions.replace_file(pdf, store.research_pdf(self.root, job_id), earlier_pdf)
-                    ours = True
-                except (FileExistsError, ValueError, OSError):
-                    ours = False
-        if fresh:
-            with self._copies_lock:
-                copies = self._writeup_copies()
-                if (copies.get(job_id) or {}).get('tex') == relative(tex):
-                    copies[job_id]['pdf_sha'] = revisions.sha256(pdf.read_bytes()) if ours and pdf.is_file() else None
-                    self._save_writeup_copies(copies)
+        built = texsync.compile_source(self.base, self.root, relative(tex))
+        if not built['ok'] and not replaced and not pdf.exists() and (state.get('outputs') or {}).get('pdf'):
+            create_new(pdf, store.research_pdf(self.root, job_id))
         if pdf.is_file():
             self.bus.publish('files', path=relative(pdf))
         if chat_id and fresh:
             # The version kept is the write-up's own text and PDF, whatever the user's edit made of the file since.
             after_pdf = (store.research_pdf(self.root, job_id) if edit is not None and (state.get('outputs') or {}).get('pdf')
-                         else pdf.read_bytes() if ours and pdf.is_file() and edit is None else None)
+                         else pdf.read_bytes() if pdf.is_file() and edit is None else None)
             revisions.save_version(self.root, chat_id, {
                 'id': str(uuid.uuid4()), 'kind': 'create', 'origin': 'writeup', 'job_id': job_id, 'chat_id': chat_id,
                 'path': tex.relative_to(self.root).as_posix(), 'format': 'tex', 'created': store._now(),
-                'request': 'Saved in the folder from a write-up of the conversation.',
+                'request': 'Copied into the folder from a write-up of the conversation.',
                 'after_sha': revisions.sha256(document), 'after_pdf_sha': revisions.sha256(after_pdf) if after_pdf else None,
                 'warnings': []}, after=document, after_pdf=after_pdf)
         return {'tex': relative(tex), 'pdf': relative(pdf) if pdf.is_file() else None, 'compiled': built['ok'],
@@ -5615,7 +5537,7 @@ class Hub:
                                       conversation=store.conversation_record(root, chat, before=before),
                                       experiment_ids=store.conversation_experiments(chat, before=before),
                                       variant='summary' if mode == 'summarize' else None, scoped=True, deliver='download',
-                                      queue=True, on_update=on_update, model=model, chat_id=chat_id,
+                                      queue=True, on_update=on_update, model=model,
                                       **{k: v for k, v in limits.items() if k in ('tokens', 'input_tokens', 'seconds')})
         return self.chat(chat_id, request, files=files, mode=mode, echo_user=False, on_update=on_update, model=model, queue=True)
 

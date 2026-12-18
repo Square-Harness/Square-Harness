@@ -2352,25 +2352,21 @@ other at the same place (**View the PDF** and **View source** in the header, or
 no PDF. A PDF compiled before write-ups kept their SyncTeX data is shown at an
 estimated place, and says so; the same switch works on the write-up's own page.
 
-The write-up is saved in your folder as soon as it is delivered (the project's
-folder in a project's conversation), whatever its kind: an article, notes,
-slides, a poster, a summary. Its `.tex` and its PDF get a name from its title,
-and the Assistant's reply gives that name. A write-up
-whose LaTeX needs other files (the figures it shows, a class or style file, a
-bibliography) is saved with them in a folder of its own, so that it compiles
-there. The saved file is one of the conversation's files: "the poster",
-"my changes" or "the tex" then mean it, a request to change it ("make the title
-shorter", "remove the last block") is a revision of that file, with **View
-changes**, instead of a whole new document, and the Assistant sees what you
-changed compared with the write-up as it was written. **View the PDF**
-and **.tex** open the saved file, as you left it; if you delete it, they show the
-write-up kept with the job again. When the write-up gets a newer version (its
-review ran after the delivery, a repair, a compilation), the new version
-replaces the saved file if you left it unchanged, and otherwise is written to
-a new file beside it, so your changes are never overwritten. A write-up
-delivered by an earlier version of Square Harness is still copied at your
-first edit, compilation or reply to a passage, and its card then offers **Copy
-the new version**. **Download all
+The write-up is kept with its job, not in your folder, until you do something
+that needs a file there: save an edit, compile, or reply to a passage. It is
+then copied into your folder (the project's folder in a project's
+conversation) under a name from its title, with your edit, its PDF is built
+there, and the viewer goes on with that file, a file like any other. A write-up
+whose LaTeX needs other files (figures, a class or style file, a bibliography)
+is copied with them into a folder of its own. The viewer's header says whether
+the write-up is in your folder yet. The copy joins the conversation's files:
+"my changes" or "the tex" then mean it, and the Assistant sees what you changed
+compared with the write-up as it was written. From then on **View the PDF**
+and **.tex** open the copy, as you left it; if you delete it, they show the
+write-up kept with the job again. If the write-up gets a newer version after
+the copy (its review or its writing finished later), the card shows **Copy the
+new version**: it replaces the copy if you left it unchanged, and otherwise
+writes a new file beside it, so your changes are never overwritten. **Download all
 (.zip)** gives the LaTeX and the exact code, figures and template files it
 needs, and the body alone as `document-body.tex`; extract it into a folder to
 compile it yourself. The notebook's **Contents** also lists, under Files
@@ -2379,8 +2375,7 @@ title, block, bibliography commands or the review's comments, to paste into
 your paper or `\input`; definitions it uses that your preamble may lack are
 listed at its top, as comments, and a draft says there how many `% TODO`
 comments it still holds.
-The copy kept with the job is deleted with the conversation; the files saved
-in your folder stay. From the New write-up
+The saved copy is deleted with the conversation. From the New write-up
 form or the terminal, the `.tex`, the PDF and the body alone (`-body.tex`) are
 written in your folder, and an existing file is never replaced. A sources ZIP,
 which also holds the body as `document-body.tex`, is saved alongside them. Code
