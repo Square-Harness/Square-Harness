@@ -4,7 +4,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type RefObject } from 'react'
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
-import { apiFetch, fileRawUrl, PDF_FIT } from '../api'
+import { apiFetch, ApiError, fileRawUrl, PDF_FIT } from '../api'
 import type { PdfPlace } from '../router'
 import { ErrorNote, Loading } from './common'
 import { ChevronIcon, OutlineIcon } from './Icons'
@@ -44,20 +44,20 @@ function pdfjs() {
  * the reader scrolls; then the point a third of the way down the panel. If pdf.js cannot open the file, the
  * browser's own viewer shows it instead.
  */
-export function PdfView({ path, url, name, version, place, onSource, handle, onFailure }: {
+export function PdfView({ path, sha256, url, name, version, place, onSource, handle, onFailure }: {
   /** A workspace file, or `url`: a PDF the harness serves (a job's result, an uploaded or converted file). */
-  path?: string; url?: string; name: string; version: string; place?: PdfPlace
+  path?: string; sha256?: string; url?: string; name: string; version: string; place?: PdfPlace
   onSource?: (point: PdfPoint) => void; handle?: RefObject<PdfHandle | null>
   /** Converted documents have a structured preview instead of retrying the same conversion in an iframe. */
   onFailure?: (message: string) => void
 }) {
-  const source = url ?? fileRawUrl(path || '')
+  const source = url ?? fileRawUrl(path || '', sha256)
   const scroller = useRef<HTMLDivElement>(null)
   const [doc, setDoc] = useState<Loaded | null>(null)
   const [outlineOpen, setOutlineOpen] = useState(false)
   const outlineButton = useRef<HTMLButtonElement>(null)
   const outlineId = useId()
-  const [failed, setFailed] = useState('')
+  const [failed, setFailed] = useState<Error | null>(null)
   const [zoom, setZoom] = useState<number | 'fit'>('fit')
   const [width, setWidth] = useState(0)
   const [flash, setFlash] = useState<{ page: number; box: [number, number, number, number]; key: number } | null>(null)
@@ -74,13 +74,13 @@ export function PdfView({ path, url, name, version, place, onSource, handle, onF
     const box = scroller.current
     if (box && box.scrollHeight > box.clientHeight) resume.current = box.scrollTop / (box.scrollHeight - box.clientHeight)
     focus.current = null
-    setDoc(null); setFailed(''); setFlash(null)
+    setDoc(null); setFailed(null); setFlash(null)
     ;(async () => {
       const lib = await pdfjs()
       const response = await apiFetch(source, { signal: controller.signal })
       if (!response.ok) {
         const detail = await response.json().catch(() => null)
-        throw new Error(detail?.error || `The PDF could not be read (${response.status})`)
+        throw new ApiError(response.status, detail?.error || `The PDF could not be read (${response.status})`)
       }
       const bytes = new Uint8Array(await response.arrayBuffer())
       if (controller.signal.aborted) return
@@ -94,7 +94,9 @@ export function PdfView({ path, url, name, version, place, onSource, handle, onF
       const outline = await pdf.getOutline().catch(() => null)
       if (!controller.signal.aborted) setDoc({ pdf, lib, sizes, outline: outline?.length ? outline : null })
     })().catch((reason: Error) => {
-      if (!controller.signal.aborted) (onFailure ?? setFailed)(reason.message || 'pdf.js could not open this PDF')
+      if (controller.signal.aborted) return
+      if (onFailure) onFailure(reason.message || 'pdf.js could not open this PDF')
+      else setFailed(reason)
     })
     return () => { controller.abort(); void task?.destroy() }
   }, [source, version, onFailure])
@@ -293,8 +295,9 @@ export function PdfView({ path, url, name, version, place, onSource, handle, onF
     onSource({ page, x: (event.clientX - rect.left) / scale, y, fraction: (tops[page - 1] + y * scale) / Math.max(1, box.scrollHeight) })
   }
 
+  if (failed instanceof ApiError && failed.status === 409) return <ErrorNote>{failed.message}</ErrorNote>
   if (failed) return <>
-    <ErrorNote>{`pdf.js could not show this PDF (${failed}): the browser's viewer shows it instead, without the switch to the source at the same place.`}</ErrorNote>
+    <ErrorNote>{`pdf.js could not show this PDF (${failed.message}): the browser's viewer shows it instead, without the switch to the source at the same place.`}</ErrorNote>
     <iframe className="file-view-frame" title={name} src={source + PDF_FIT} />
   </>
   const outline = doc?.outline

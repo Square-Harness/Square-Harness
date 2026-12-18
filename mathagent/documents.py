@@ -167,13 +167,15 @@ def requested_name(query, candidate=None):
     return None
 
 
-def available_path(folder, name, with_pdf):
+def available_path(folder, name, with_pdf, *, extra_suffixes=()):
     """Choose one available stem for all the outputs of a document."""
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     for number in range(1, 1000):
         candidate = folder / (name if number == 1 else numbered_name(name, number))
-        paths = (candidate, candidate.with_suffix('.pdf')) if with_pdf else (candidate,)
+        paths = [candidate]
+        if with_pdf:
+            paths.extend(candidate.with_suffix(ext) for ext in ('.pdf', *extra_suffixes))
         if all(not p.exists() and not p.is_symlink() for p in paths):
             return candidate
     raise ValueError('Too many documents with this name in the folder')

@@ -852,7 +852,12 @@ refused with a short message and the buttons redraw to the current state.
   choose any file and explains why an unsupported upload is refused. When a
   name is taken, the new file gets a number. For example, another `Makefile`
   is saved as `Makefile-2`. A further copy can become `Makefile-3`. A name such
-  as `Makefile (1)` is not recognised as a build file. Empty files are refused, and so is a `.pdf`
+  as `Makefile (1)` is not recognised as a build file.
+  A standalone LaTeX source also needs a free name for its PDF. If
+  `talk.pdf` is already there, uploading `talk.tex` gives you `talk-2.tex`.
+  Attach a source and PDF together in one message to keep their names
+  together. They still need a verified build for source navigation.
+  Empty files are refused, and so is a `.pdf`
   that is not a PDF (a LaTeX file named `.pdf`) or is cut short. Dropped files
   stay private to the draft while you preview or remove them. They appear
   in the folder when the message is sent. A rejected send keeps the
@@ -922,9 +927,9 @@ refused with a short message and the buttons redraw to the current state.
   margin. Select a passage of a text file open beside a conversation and
   **Reply** appears under it: the passage goes to that conversation with your
   comment (see [Replying to a passage of a file](#replying-to-a-passage-of-a-file)).
-  A LaTeX source that starts a document (`\documentclass`) and the PDF of the
-  same name beside it switch with each other, at the same place, as in a LaTeX
-  editor: **View PDF** (beside **Save**) opens the PDF where the caret is (or,
+  After Square Harness builds a standalone LaTeX source (`\documentclass`),
+  you can switch between the source and its PDF at the same place.
+  **View the PDF** opens the PDF where the caret is (or,
   without a caret on screen, where you are reading), and **View source** in the
   PDF opens the source at the point you last clicked or jumped to (or a third of
   the way down the view once you scroll). ⌘+click (Ctrl+click) a line of the
@@ -940,14 +945,20 @@ refused with a short message and the buttons redraw to the current state.
   your edits and queues one build of the latest saved version. If the build fails,
   the viewer lists the errors: click one to go to its line (in an `\input` file,
   that file opens), and the line is marked in red in the margin. A PDF already
-  beside the source that was not compiled here is replaced only after you
-  confirm (the dialog offers to download it first). If that PDF changes before
-  you confirm, the new version is kept. Nothing is rebuilt when neither the source nor its inputs changed.
-  **View PDF** uses SyncTeX to match a source line to its page. For a PDF
-  previously built here, changing the saved source or a local input triggers
-  a new compile. An imported or externally replaced PDF opens as it stands,
-  at an estimated position. Choose **Recompile PDF** and confirm to replace
-  it with a new build. If compilation fails, the previous PDF stays available.
+  beside the source may belong to another document. If the editor cannot verify
+  the association, **Open existing PDF** lets you inspect that file separately.
+  **Compile a copy** creates a numbered source and PDF together on success.
+  To replace the existing PDF, choose **Compile**, then **Replace PDF**.
+  The dialog offers to download it first. If it changes before you confirm,
+  the newer PDF is kept.
+  **View the PDF** uses SyncTeX to match a source line to its page. It
+  rebuilds a verified PDF after you save edits in the app or change a local
+  input. If the build fails, you stay in the editor and the PDF is preserved.
+  Changing the source outside the app can require confirmation again.
+  **View the PDF** and **Download PDF** on a document in an earlier
+  message also check the latest saved version. If a different PDF took
+  its place, the buttons open the source so you can check it. If the file
+  changes while you open it, reopen it from the source.
   An unsaved source draft stays in the editor when you switch to the PDF and
   back. If another edit is saved in the meantime, you can copy your draft or
   reload the saved version.
@@ -2847,12 +2858,17 @@ These checks cannot establish whether the program works or the data is correct.
 A standalone LaTeX document is compiled with its local inputs. If the
 original compiled and the revision still fails after repair, the original is
 kept. If the original already failed, the revision can be saved with a warning.
-A successful LaTeX revision saves the compiled PDF beside its source. The
+A successful LaTeX revision saves the compiled PDF beside its source when
+that name is free or the existing PDF belongs to the source. Otherwise it
+saves the source alone and leaves the other PDF untouched. The
 build uses the bibliography, index and glossary files saved beside the source
 (`paper.bbl`…). If it would still leave citations or references undefined that
 your current PDF resolves, your PDF is kept and the reply says so; the same
-holds for **Recompile PDF**. If the PDF changes during the revision, the newer
-PDF is preserved and the reply reports this. Reverting a LaTeX block attempts to rebuild its PDF.
+holds for **Compile**. If the PDF changes during the revision, the newer
+PDF is preserved and the reply reports this. Reverting a LaTeX block
+attempts to rebuild its PDF. Reverting the whole revision restores the
+original source and its verified PDF link. A different PDF saved in the
+meantime stays in place.
 
 "Fix the typos in notes.md" corrects the file: the Typo check finds the typos
 and checks each correction first, then a revision applies the corrections it

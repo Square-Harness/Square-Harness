@@ -1337,8 +1337,13 @@ def files_view(h, body):
     result = store.view_file(hub.base, path, sheet=(h.query.get('sheet') or [None])[0],
                              offset=_offset(h), column_offset=_offset(h, 'column_offset'),
                              publication=hub.uploads.publication)
-    pair = texsync.pair_of(hub.base, path) if result.get('kind') in ('text', 'pdf') else None
+    pair = (texsync.pair_of(hub.base, hub.root, path, digest=result.get('sha256'))
+            if result.get('kind') in ('text', 'pdf') else None)
     compilable = result.get('kind') == 'text' and texsync.target_pdf(hub.base, path) is not None
+    if compilable and not pair:
+        existing = texsync.sibling(hub.base, path)
+        if existing:
+            result['existing_pdf'] = existing
     result = {**result, **({'pair': pair} if pair else {}), **({'compilable': True} if compilable else {})}
     return result
 
@@ -1362,7 +1367,7 @@ def files_compile(h, body):
     built here is replaced only with `rebuild`."""
     hub = h.server.hub
     result = texsync.compile_source(hub.base, hub.root, body.get('path'), rebuild=body.get('rebuild') is True,
-                                    confirmed_sha=body.get('pdf_sha'))
+                                    confirmed_sha=body.get('pdf_sha'), copy=body.get('copy') is True)
     if result['compiled']:
         hub.bus.publish('files', path=result['pdf'])
     return result
@@ -1415,6 +1420,9 @@ def files_raw(h, body):
     hub = h.server.hub
     with hub.uploads.publication:
         data, content_type, name = store.raw_file(hub.base, (h.query.get('path') or [''])[0], download)
+    # Check the bytes being sent, even if the file changed after the viewer verified its build.
+    if 'sha256' in h.query and h.query['sha256'] != [revisions.sha256(data)]:
+        raise FileExistsError('The file changed. Open it again to check the new version.')
     safe = re.sub(r'[^A-Za-z0-9._ -]', '_', name)[:120] or 'file'
     disposition = f"{'attachment' if download else 'inline'}; filename=\"{safe}\"; filename*=UTF-8''{quote(name)}"
     h.send_bytes(200, data, content_type, [('Content-Disposition', disposition), ('Cache-Control', 'no-store')],
@@ -1426,7 +1434,7 @@ def files_raw(h, body):
 def files_save(h, body):
     """Save the viewer's edit of a text file; refused if the file changed since the viewer read it."""
     path = body.get('path')
-    result = store.save_text(h.server.hub.base, path, body.get('content'), body.get('sha256'))
+    result = store.save_text(h.server.hub.base, path, body.get('content'), body.get('sha256'), root=h.server.hub.root)
     h.server.hub.bus.publish('files', path=path)
     return result
 

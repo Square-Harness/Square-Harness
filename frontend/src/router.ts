@@ -40,7 +40,7 @@ export type DocumentPassage = { id: string; lines: LineRange }
 /** A place in a PDF: a SyncTeX box (page, then PDF points from the page's top left: the point's height and the box
  * [left, top, width, height]), or an estimate as a fraction of the whole document. */
 export type PdfPlace = { page: number; y: number; box?: [number, number, number, number] } | { fraction: number }
-export type ViewerTarget = { kind: 'file' | 'document'; path: string; lines?: LineRange; citation?: DocumentPassage; place?: PdfPlace }
+export type ViewerTarget = { kind: 'file' | 'document'; path: string; lines?: LineRange; citation?: DocumentPassage; place?: PdfPlace; pdfSha?: string }
 /** `project`: a project's page, the start page of a new conversation in that project (#/free?project=<id>). */
 export type Route = { mode: Mode | 'about' | 'file'; id: string | null; tab: string | null; from: string | null; panel?: WorkSelection; viewer?: ViewerTarget; result?: string; project?: string }
 
@@ -94,6 +94,8 @@ function readViewer(params: URLSearchParams, fileKey: string): ViewerTarget | un
   if (range) target.lines = range
   const place = target.kind === 'file' ? readPlace(params.get('at')) : undefined
   if (place) target.place = place
+  const digest = params.get('pdfSha')
+  if (target.kind === 'file' && digest && /^[a-f0-9]{64}$/.test(digest)) target.pdfSha = digest
   if (target.kind === 'file' && target.lines) {
     const [id, range] = (params.get('cite') || '').split(':')
     const lines = readLines(range)
@@ -107,6 +109,7 @@ function setViewer(params: URLSearchParams, target: ViewerTarget, fileKey: strin
   if (target.lines) params.set('lines', lineParam(target.lines))
   if (target.kind === 'file' && target.citation) params.set('cite', target.citation.id + ':' + lineParam(target.citation.lines))
   if (target.kind === 'file' && target.place) params.set('at', placeParam(target.place))
+  if (target.kind === 'file' && target.pdfSha) params.set('pdfSha', target.pdfSha)
 }
 
 export function citationTarget(passage: DocumentPassage, source?: LineRange & { path: string }): ViewerTarget {

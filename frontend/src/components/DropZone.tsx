@@ -66,7 +66,7 @@ export function DropZone() {
             saved.push(result)
             const original = target?.project_id ? `projects/${target.project_id}/${file.name}` : file.name
             const verb = target?.staged ? 'Attached' : 'Added'
-            toast((result.path === original ? `${verb} ${displayPath(result.path)}` : `${verb} ${file.name} as ${displayPath(result.path)} (a file with that name exists)`)
+            toast((result.path === original ? `${verb} ${displayPath(result.path)}` : `${verb} ${file.name} as ${displayPath(result.path)}`)
               + (result.note ? `. ${result.note}` : ''))
           } catch (reason) {
             toast(`${file.name}: ${(reason as Error).message}`, true)

@@ -7,6 +7,13 @@
   limits from effort estimates. Saved plans retain their original allowances.
 - Proof prompts omit working time. Usage views show elapsed time without
   a countdown when the job has no deadline.
+- The LaTeX viewer and Revise now check which source produced a PDF before
+  opening or replacing it. An unrelated PDF can be inspected separately,
+  and **Compile a copy** saves a new numbered pair. Uploads and new LaTeX
+  documents avoid names already taken by a PDF even when compilation fails.
+  Undo and interrupted saves retain verified links, including for mixed-case
+  source extensions. The viewer and result cards check the PDF version again
+  when reading or downloading it.
 
 ## 1.3.1 — 2026-12-18
 

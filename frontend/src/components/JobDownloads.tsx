@@ -2,9 +2,10 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 import { useEffect, useState, type ReactNode } from 'react'
-import { api, fileDownloadUrl, type TranscriptItem } from '../api'
-import { citationChat, openFile, openResult, useRoute } from '../router'
+import { api, apiFetch, fileDownloadUrl, type TranscriptItem } from '../api'
+import { citationChat, openFile, openResult, openViewer, useRoute } from '../router'
 import { useApp, useTick } from '../store'
+import { hasDraft } from '../views/FileView'
 import { DownloadIcon } from './Icons'
 
 type Outputs = NonNullable<TranscriptItem['outputs']>
@@ -95,19 +96,47 @@ export const hasDocument = (outputs?: TranscriptItem['outputs'] | null) =>
  * `lead` (a revision's View changes) comes first and is then the main action. */
 export function DocumentActions({ outputs, lead }: { outputs: NonNullable<TranscriptItem['outputs']>; lead?: ReactNode }) {
   const { status } = useApp()
+  const [pdfError, setPdfError] = useState('')
   if (!outputs.document) return null
   const prefix = status?.workspace_path ? status.workspace_path + '/' : ''
   const file = prefix + outputs.document
   const pdf = typeof outputs.pdf === 'string' ? prefix + outputs.pdf : null
+  // A past card records a path. A different PDF may have taken its place.
+  const usePdf = async (path: string, download: boolean) => {
+    const location = window.location.href
+    setPdfError('')
+    const found = await api.syncForward(file, 1, hasDraft(file)).catch(() => null)
+    if (location !== window.location.href) return
+    if (!found?.ok || found.pdf !== path || !found.pdf_sha) {
+      if (found && !found.needs_rebuild) setPdfError(found.note)
+      openFile(file)
+      return
+    }
+    if (!download) { openViewer({ kind: 'file', path, pdfSha: found.pdf_sha }); return }
+    try {
+      const response = await apiFetch(fileDownloadUrl(path, found.pdf_sha))
+      if (!response.ok) throw new Error((await response.json().catch(() => null))?.error || 'The PDF could not be downloaded.')
+      const blob = await response.blob()
+      if (location !== window.location.href) return
+      const link = document.createElement('a')
+      link.href = URL.createObjectURL(blob)
+      link.download = path.split('/').pop() || 'document.pdf'
+      link.click()
+      window.setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+    } catch (reason) {
+      setPdfError((reason as Error).message)
+    }
+  }
   const name = outputs.document.split('/').pop()
   const suffix = name?.includes('.') ? '.' + name.split('.').pop() : 'file'
   return <>
     {lead}
     <button type="button" className={'btn btn-small' + (lead ? '' : ' btn-primary')} onClick={() => openFile(file)} title={'Open ' + name}>{lead ? 'View file' : 'View'}</button>
-    {pdf && <button type="button" className="btn btn-small" onClick={() => openFile(pdf)}>View the PDF</button>}
+    {pdf && <button type="button" className="btn btn-small" onClick={() => void usePdf(pdf, false)}>View the PDF</button>}
     <a className="btn btn-small btn-quiet document-download" href={fileDownloadUrl(file)} download={name} title={'Download ' + name}
       aria-label={'Download ' + name}><DownloadIcon size={14} /> {suffix}</a>
-    {pdf && <a className="btn btn-small btn-quiet document-download" href={fileDownloadUrl(pdf)} download title="Download the PDF"
-      ><DownloadIcon size={14} /> Download PDF</a>}
+    {pdf && <button type="button" className="btn btn-small btn-quiet document-download" onClick={() => void usePdf(pdf, true)}
+      title="Download the PDF"><DownloadIcon size={14} /> Download PDF</button>}
+    {pdfError && <span className="small" style={{ color: 'var(--red)' }} role="alert">{pdfError}</span>}
   </>
 }

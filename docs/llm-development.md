@@ -1472,7 +1472,7 @@ interface and verify the version in the wheel, CLI, status API and start page.
     folder or the conversation's project folder. `documents.requested_name`
     extracts an explicit output basename from the user's request. Otherwise
     the document title supplies the name. `documents.available_path` checks
-    both the source and optional PDF before choosing a stem. If either is
+    both names for TeX even when the build failed. If either is
     occupied, both use the same numbered stem. `tools.numbered_name` keeps
     numbered build files such as `Makefile-2` recognizable. Code workers
     return raw source. `revisions.Checker` compiles Python without running
@@ -1630,7 +1630,14 @@ interface and verify the version in the wheel, CLI, status API and start page.
     the file is then `changed`, Revert all asks first, and the main agent
     sees it among the user's changes. Putting back the last differing block
     reverts the revision. Full-file undo requires a second confirmation
-    (`force`, after HTTP 409) before discarding later source edits.
+    (`force`, after HTTP 409) before discarding later source edits. It can
+    restore or remove only a PDF written by that revision. The revision
+    keeps the previous verified build record and its compressed SyncTeX
+    map for undo. A legacy `before.pdf` alone proves no association.
+    Document and Revise checkpoint the new map before either file is
+    published. A concurrent merge also checkpoints its own output. Resume
+    and normal publication restore the map only for matching digests
+    before marking publication complete. `prune` drops the temporary copies.
   - the notes worker of a notes conversation (`notes.py`, mode `notes`, run by
     `workers._revise_document` and finished by `workers._finish_notes`) replaces
     one file in place without an approval, because the user asked from that file:
@@ -1646,17 +1653,28 @@ interface and verify the version in the wheel, CLI, status API and start page.
     refuses them, `Hub.route` refuses them as explicit @modes, and `write_file`
     and `create_office` are not offered; `notes` is never a delegate mode
     elsewhere (not in `router.JOB_MODES`);
-  - `gui/texsync.py` pairs a standalone LaTeX source with its sibling PDF.
-    Source/PDF navigation uses a SyncTeX map when the PDF, saved source and
-    recorded local compilation inputs match their recorded digests. A saved
-    input change can trigger a rebuild of a recognized PDF. The default
-    forward lookup preserves an unrecognized or externally replaced PDF and
-    returns an approximate position. The viewer offers **Recompile PDF** and
-    passes `rebuild: true` only after confirmation. Both replacement paths
-    check the `pdf_sha` returned with `needs_rebuild` against the PDF on disk
-    before compiling. A stale confirmation is refused. Unsaved source drafts
-    stay in the editor. A failed build keeps the existing PDF. Source and
-    input digests are rechecked before replacing a PDF after a build.
+  - `gui/texsync.py` treats a same-name sibling as a candidate. `pair_of`
+    checks the build record against both paths and digests before enabling
+    navigation. `tex_sha` identifies the compiled source. `source_saved`
+    advances an optional `saved_sha` across known edits without waiting on
+    LaTeX. This allows a rebuild after saving while a different source at
+    the same path requires confirmation. Revise checks the association
+    before saving a version and again before replacing a PDF, including
+    interrupted saves and merges. It can still publish the source alone.
+    Only `forward` results with `ok` open the PDF automatically. The source,
+    PDF and local inputs must match the build, or a fresh build must succeed.
+    Unsaved edits stay in the editor. On a failed build the editor shows
+    the error and the existing PDF stays on disk.
+    An unverified sibling is offered separately as `existing_pdf`.
+    Reverse navigation requires one verified source, preserving the
+    spelling of its extension. Result cards use the exact source path
+    for both viewing and downloading. The viewer carries the verified
+    `pdf_sha` across navigation and sends it as `sha256` to `files/raw`.
+    The server hashes the response bytes and returns 409 on a mismatch.
+    **Compile a copy** publishes the numbered source, PDF and any used
+    job-name inputs exclusively after a successful build. Explicit replacement
+    checks the confirmed `pdf_sha` before compiling. Publication rechecks
+    the source, inputs and destination digest.
     On Linux `texfiles.scratch` checks mount devices to keep compiler logs off
     tmpfs and ramfs. Without mount information it respects the default temporary
     directory. Keep recorder and log reads incremental. `texfiles.PinnedFile`
@@ -1947,7 +1965,10 @@ workspace and its permanent image cache. The open composer renews the private
 uploads while editing. The server releases abandoned uploads after 24 hours of
 inactivity or when it restarts. Publish exactly the submitted uploads
 at successful turn or queue admission, using the original destination and
-the usual collision-safe names. Forms and the workspace browser support
+the usual collision-safe names. `store.upload_names` accounts for a standalone
+TeX file's companion PDF in either order. Matching attachments in the same
+submission may share a stem. Recheck at publication and roll back a late
+collision. Forms and the workspace browser support
 immediate imports. In `Hub.post_message`, keep the upload and image transactions open through
 the write of both the message and its inbox event. Job start messages carry their working inputs
 in `files` and an empty `attached_files`. A public export skips synthetic starts and derives file
