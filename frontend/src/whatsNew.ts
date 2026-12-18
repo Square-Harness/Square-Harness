@@ -9,6 +9,11 @@ export type NewsAction = 'personalization' | 'new-project'
 export type NewsItem = { title: string; text: string; action?: { label: string; opens: NewsAction } }
 
 export const WHATS_NEW: Record<string, NewsItem[]> = {
+  '1.3.2': [
+    { title: 'Literature Check', text: 'Verify a quotation or check pasted references and attached bibliographies together. See the evidence for each finding.' },
+    { title: 'Research posters', text: 'Attach a paper and ask for a poster. Review the plan before Write-Up creates the PDF.' },
+    { title: 'LaTeX previews', text: 'The viewer checks which source produced a PDF. Choose Compile a copy to keep the original.' },
+  ],
   '1.3.1': [
     { title: 'Long reviews', text: 'Reading more sources no longer triggers a hidden token limit.' },
     { title: 'Resume saved work', text: 'If a research job reaches an input limit, open the job to adjust it and continue.' },
