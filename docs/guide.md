@@ -906,7 +906,9 @@ refused with a short message and the buttons redraw to the current state.
   editor as **View file**. When the source passage cannot be matched, the
   citation opens the edition the worker read, at that edition’s lines.
   The file viewer shows a PDF in the browser's PDF viewer, fitted to the
-  viewer's width (the PDF of a LaTeX source: see below), Markdown rendered with its mathematics, an image as is, and
+  viewer's width (the PDF of a LaTeX source: see below), Markdown rendered with its mathematics, a Jupyter notebook as its cells (Markdown typeset, code coloured, and the
+  outputs saved by its last run in Jupyter: text, formulas and pictures; HTML and interactive outputs are only
+  named; **Edit** opens its text), an image as is, and
   other text files as text, coloured as in VS Code for TeX, BibTeX, Python,
   Julia, Rust, JavaScript, C, C++ (a `.h` header as C++), FreeFEM, shell, JSON (Jupyter notebooks too), TOML and YAML. Archives and
   other files are marked as not supported. The viewer can open and save text

@@ -10,6 +10,7 @@ import { QUOTE_SEND, ReplySelection, type QuoteSend } from '../components/ReplyQ
 import { FilePlacementDialog } from '../components/FileProject'
 import { CopyButton, ErrorNote, Loading, Modal, modalOpen } from '../components/common'
 import { CloseIcon, DownloadIcon, FileIcon, TrashIcon } from '../components/Icons'
+import { NotebookDocument } from '../components/Notebook'
 import { NotesDocument, updateAsked, useAsked, type AskedQuestion, type NotesCell } from '../components/Notes'
 import { OfficeFilePreview } from '../components/OfficeFiles'
 import { PanelGrip, usePanelWidth, usePublishedWidth, useWide } from '../components/PanelResize'
@@ -44,6 +45,8 @@ const MOD_KEY = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navig
 const notesPlaces = new Map<string, { line: number; top: number; at: number }>()
 // A project's notebook is the project's, edited from the project: it has no notes conversation.
 const PROJECT_NOTEBOOK = /(^|\/)projects\/[0-9a-f-]{36}\/project(-deleted)?\.md$/i
+/** A Jupyter notebook: a text file the viewer draws as cells (components/Notebook.tsx) until Edit opens its JSON. */
+const isJupyter = (file: ViewedFile | null | undefined) => file?.kind === 'text' && file.name.toLowerCase().endsWith('.ipynb')
 
 /**
  * A write-up's (or a summary's) LaTeX or PDF kept with its job: a conversation's write-up is not written into the
@@ -198,7 +201,7 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
     const text = current?.text ?? value.text ?? ''
     setFile(value); setDraft(text)
     // Rendered notes always show the saved file (Ask points at its lines): a kept draft opens in the editor.
-    if ((target.lines || text !== value.text) && value.kind === 'markdown') setEditing(true)
+    if ((target.lines || text !== value.text) && (value.kind === 'markdown' || isJupyter(value))) setEditing(true)
     if (!panel) document.title = value.name + ' · Square Harness'
     if (docId && target.lines && text !== value.text) {
       const { start, end } = target.lines
@@ -687,7 +690,8 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
   // rendered, they keep their block-by-block Ask, which goes to their own conversation.
   const quoteChat = useRouteValue(assistantChat)
   const { quotes: chatQuotes, editing: chatEditing, setQuotes, setEditing: setQuoteEditing } = useDraftQuotes(quoteChat ?? null)
-  const quotable = quoteChat != null && !snapshot && (file?.kind === 'text' || file?.kind === 'markdown' && editing)
+  const jupyter = isJupyter(file)
+  const quotable = quoteChat != null && !snapshot && (file?.kind === 'text' && (!jupyter || editing) || file?.kind === 'markdown' && editing)
   const fileQuotes = useMemo(() => chatQuotes.filter((quote): quote is FileQuote => isFileQuote(quote) && quote.file === path), [chatQuotes, path])
   const editingHere = quotable && chatEditing && fileQuotes.includes(chatEditing as FileQuote) ? chatEditing : null
   const quoteSource = useMemo(() => fileSource(path), [path])
@@ -848,6 +852,9 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
         onClick={() => { if (cell) setCaret({ line: cell.caret ?? cell.start }); setCell(null); setEditing(true) }}
         title="Edit the whole source (double-click a block to edit it alone)">Edit</button>
     </>)
+  // A notebook: Edit opens its JSON in the editor, View draws its cells again (unsaved changes drawn too).
+  const notebookMode = jupyter && <button type="button" className="btn btn-quiet btn-small file-view-mode" onClick={() => setEditing(!editing)}
+    title={editing ? 'Show the notebook as cells' : 'Edit the notebook\'s text (its JSON)'}>{editing ? 'View' : 'Edit'}</button>
   const saveButton = file?.editable && file.kind !== 'markdown' && <button type="button" className="btn btn-primary btn-small"
     disabled={!dirty || saving} onClick={() => void save()} title={saveTitle}>Save</button>
   const actions = <>
@@ -862,6 +869,7 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
       title="Delete this file from its folder"><TrashIcon size={14} /> Delete</button>}
     {file?.editable && <span className="muted small file-view-state" role="status">{state}</span>}
     {markdownMode}
+    {notebookMode}
     {saveButton}
   </>
   return (
@@ -874,6 +882,7 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
           {compileButton}
           {switchButton}
           {markdownMode}
+          {notebookMode}
           {saveButton}
           {deletable && <button type="button" className="icon-btn" aria-label={'Delete ' + name} title="Delete this file from its folder"
             onClick={() => { setDeleteError(''); setDeleting('ask') }}><TrashIcon size={17} /></button>}
@@ -919,8 +928,9 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
               onCellText={editCell} onCellClose={leaveCell}
               onAsk={notesPath ? ask : undefined} asked={asked}
               onDismiss={(id) => updateAsked(path, (list) => list.filter((item) => item.id !== id))} />)}
-        {file?.kind === 'text' && <CodeEditor name={file.name} value={draft} onChange={setDraft} lines={lines} errorLines={errorLines}
-          onSyncClick={file.pair ? (line) => void toPdf(line) : undefined} overlay={quoteMargin} margin={!!quoteMargin} />}
+        {file?.kind === 'text' && (jupyter && !editing ? <NotebookDocument text={draft} />
+          : <CodeEditor name={file.name} value={draft} onChange={setDraft} lines={lines} errorLines={errorLines}
+          onSyncClick={file.pair ? (line) => void toPdf(line) : undefined} overlay={quoteMargin} margin={!!quoteMargin} />)}
         {quoting}
         {file?.kind === 'too_large' && <p className="muted file-view-note">{file.note || 'This file is too large to open here.'}</p>}
         {file?.kind === 'unsupported' && <p className="muted file-view-note">{file.note || 'This kind of file cannot be shown here.'}</p>}

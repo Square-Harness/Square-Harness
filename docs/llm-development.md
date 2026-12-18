@@ -1527,6 +1527,11 @@ interface and verify the version in the wheel, CLI, status API and start page.
     delete mode, on the user's **Delete N files**) removes each file the explorer
     lists (`store.delete_file`: `store.root_file` checks, a `_listable` type, not in a
     skipped folder, never a project's notebook, a folder or a symlink);
+  - a Jupyter notebook (a text file named `.ipynb`) is drawn read-only by
+    `components/Notebook.tsx` until **Edit** opens its JSON: of its saved outputs only
+    text, Markdown, LaTeX and PNG, JPEG, GIF or SVG pictures are shown, the pictures as
+    `data:` images (an `<img>` runs no script); HTML, JavaScript and widget outputs
+    never enter the page;
   - `document` and `revise` are Assistant workers. Their workspace tools
     read the user's files. Only the controller publishes files. The planner
     obtains any required proof, calculation, reference or typo check through

@@ -4,7 +4,9 @@
 
 - Jupyter notebooks (`.ipynb`) can be attached, read, searched and revised. The
   model sees a notebook as its JSON text, outputs included; a revision must
-  still parse as JSON before it is saved. Notebooks are never run.
+  still parse as JSON before it is saved. Notebooks are never run. The file
+  viewer draws a notebook as its cells, with its mathematics typeset, its code
+  coloured and the outputs saved by its last run; **Edit** opens its text.
 - **Rebuild the sandbox image** after updating (`python -m mathagent.numerics
   build`): the sandbox runner changed. Until then Python Lab reports that the
   image is out of date, and automatic numerical checks are skipped.
