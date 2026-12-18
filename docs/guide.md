@@ -2153,19 +2153,20 @@ they are written), or a research poster for a
 poster session (one large page, A0 portrait unless you ask for another size:
 it keeps the title of the paper, one main block states the main result and
 five to eight blocks give the problem, the setting, the other results, the
-method and what follows; the page is fitted, filled and looked at by the
-controller, see below; a poster goes the way slides go: for a poster about
-a paper you attach or name, the Assistant has it read first and shows you the
-plan of the poster: press **Yes, write the poster**, or answer in your
-own words; a request that already lists the blocks is written at once, other
-work of the same message is done first, and work asked for on the finished
-poster starts once it is written; each drawing of the plan is made by its
-own TikZ worker, with
-its own card and file, at the same time as the slides or the poster, which
-show it where the plan puts it). It
-is exposition, not research: every statement, hypothesis and constant of the
-material is kept as it is, and nothing reviews the mathematics, so write up
-results you have checked. What the request asks for beyond the material (an
+method and what follows). For a paper you attach or name, the Assistant
+reads it and shows you a plan. Press **Yes, write the poster** or answer in
+your own words. You can also ask to change the plan or start a different
+presentation. If you give the full block-by-block design, writing can start
+directly. A proof you require must succeed before the presentation can proceed.
+
+Each new drawing in an approved plan gets its own TikZ worker, card and
+file. An existing drawing made for that plan can be reused. A missing
+drawing keeps the presentation in draft, even if its placeholder disappears.
+When several presentations need planning, the Assistant asks which to plan first.
+
+Write-up preserves the statements, hypotheses and constants in your
+material. It does not review the mathematics, so write up results you
+have checked. What the request asks for beyond the material (an
 introduction, exercises, solutions, exam questions) is written in sections of
 its own, and any new mathematics in them is marked as generated: a document
 that contains some is a draft until it has been checked.
@@ -2426,12 +2427,11 @@ How it works:
    The report counts the PDF pages checked, including overlays. If pages
    remain unchecked or a layout problem remains, the deck stays a draft.
    Check the mathematics yourself and fill in any missing title details.
-   A poster's mathematics is not reviewed either: its page is fitted from what
-   LaTeX measures (the blocks are dealt into balanced columns, the type is set
-   between 28 and 34 pt at A0 so that the columns are full and nothing runs
-   off the page, and the blocks are rewritten from the measures of the page
-   when they hold too much or leave a column partly empty), then looked at in
-   the same way.
+   For a poster, Write-up measures the blocks, balances the columns and
+   checks the rendered page. A poster stays in draft if it spans several
+   pages, cannot be measured or checked, or still has a layout defect.
+   Asking to keep the supplied LaTeX prevents layout rewrites while retaining
+   these checks. You still need to check the mathematics.
    For a written document, a fresh check compares it with your material and request. It looks for a result,
    hypothesis or constant that changed, something left out, mathematics added
    where the text restates your notes, a generated exercise or solution that is

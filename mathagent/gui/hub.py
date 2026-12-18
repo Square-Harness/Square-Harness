@@ -3066,18 +3066,19 @@ class Hub:
         return task
 
     def drawings(self, chat_id, children, cancel):
-        """The drawings that tikz runs made beside a write-up (Orchestrator._plan_drawings), by the id of the child that
-        drew each: {child: {'text': the drawing's file}}, or {child: {'error': why it was not made}} for a run that
+        """The drawings of a write-up (Orchestrator._plan_drawings), by the id of the child that drew each: its text
+        or, for a standalone figure requested by filename, its PDF, or {child: {'error': why it was not made}} for a run that
         ended without its file, for a drawing that does not compile (its PDF was never made: pasted, it would stop the
         presentation from compiling) and for a child that has no run. Waits while any of them is open (queued, running
         or paused), on its run's end, until the worker that asks (`cancel`, its stop signal) is paused or stopped
         (KeyboardInterrupt)."""
+        filenames = children if isinstance(children, dict) else {}
         children = set(children)
         while True:
             chat = store.load_chat(self.root, chat_id)
             found = {}
             for record in sorted(store.run_records(chat).values(), key=lambda r: store._rid_number(r.get('id'))):
-                if (record.get('origin') or {}).get('child') in children:
+                if record.get('skill') == 'tikz' and (record.get('origin') or {}).get('child') in children:
                     found[record['origin']['child']] = record  # the latest run of each child
             waiting = [r for r in found.values() if r.get('state') not in runs.FINAL]
             if not waiting:
@@ -3093,19 +3094,35 @@ class Hub:
         received = {}
         for child in children:
             record = found.get(child)
-            value = (record or {}).get('value') or {}
             if record is None:
                 received[child] = {'error': 'The drawing was not started.'}
-            elif record.get('state') == 'finished' and value.get('document'):
-                version = str(uuid.UUID(child.removeprefix('child_')))
-                data = revisions.blob(self.root, chat_id, version, 'after')
-                if data is None:
-                    received[child] = {'error': 'The saved drawing could not be read.'}
-                elif revisions.blob(self.root, chat_id, version, 'after.pdf') is None:
-                    received[child] = {'error': (record.get('result') or {}).get('outcome')
-                                       or 'The drawing does not compile.'}
-                else:
-                    received[child] = {'text': data.decode('utf-8')}
+            elif record.get('state') == 'finished':
+                # The chain consumes the run value on completion. Its creation revision stays with the
+                # conversation, including when the author continues a budget-stopped write-up from its page.
+                try:
+                    version = str(uuid.UUID(child.removeprefix('child_')))
+                    saved = revisions.load(self.root, chat_id, version)
+                    if (saved.get('kind') != 'create' or saved.get('child_id') != child or saved.get('chat_id') != chat_id
+                            or not isinstance(saved.get('path'), str) or Path(saved['path']).suffix.lower() != '.tex'):
+                        raise ValueError('Wrong creation record')
+                    data = revisions.blob(self.root, chat_id, version, 'after')
+                    if not data or revisions.sha256(data) != saved.get('after_sha'):
+                        raise ValueError('Incomplete drawing')
+                    if not saved.get('after_pdf_sha'):
+                        received[child] = {'error': (record.get('result') or {}).get('outcome')
+                                           or 'The drawing does not compile.'}
+                        continue
+                    pdf = revisions.blob(self.root, chat_id, version, 'after.pdf')
+                    if not pdf or revisions.sha256(pdf) != saved['after_pdf_sha']:
+                        raise ValueError('Incomplete PDF')
+                    if filename := filenames.get(child):
+                        if filename != str(Path(saved['path']).with_suffix('.pdf')):
+                            raise ValueError('Different drawing')
+                        received[child] = {'pdf': pdf}
+                    else:
+                        received[child] = {'text': data.decode('utf-8')}
+                except (ValueError, OSError):
+                    received[child] = {'error': 'The saved drawing could not be verified.'}
             else:
                 received[child] = {'error': (record.get('result') or {}).get('outcome') or f'Its run {record["state"]}.'}
         return received

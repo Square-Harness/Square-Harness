@@ -1335,7 +1335,9 @@ class Orchestrator:
         if filename not in (self.state.get('workspace_paths') or []):
             return False
         decision = self.state.get('proof_routing') or {}
-        if any(filename in (task.get('files') or []) for task in [*decision.get('tasks', []), *decision.get('later', [])]):
+        planned = [*decision.get('tasks', []), *decision.get('later', []),
+                   *((decision.get('talk') or {}).get('tasks') or ())]
+        if any(filename in (task.get('files') or []) for task in planned):
             return True
         return any(message.get('role') == 'tool' and message.get('tool_name') in ('read_file', 'search_text')
                    and filename in (message.get('content') or '') for message in self.state['messages'])
@@ -1358,7 +1360,7 @@ class Orchestrator:
 
     def _from_user(self, filename):
         """A file the user attached to this turn or named in their own messages."""
-        if filename in self.state['files'] or filename in (self._slides_design() or {}).get('files', ()):
+        if filename in self.state['files'] or filename in (self._slides_design() or {}).get('original_files', ()):
             return True
         from .source_tasks import named_attachments
         known = [*self.state.get('workspace_paths', ()), *self.state['files'], filename]
@@ -2207,6 +2209,20 @@ class Orchestrator:
                 warning = 'The model requested tools without providing an action; this response is unfinished.'
             else:
                 warning = ''
+                # Structured presentation marks contain controller-owned plan and child references. A model
+                # can choose an action from TALK_CHOICES, but cannot supply the internal record itself.
+                for call in calls:
+                    fn = call.get('function') if isinstance(call, dict) else None
+                    if not isinstance(fn, dict) or fn.get('name') != 'delegate':
+                        continue
+                    args = fn.get('arguments')
+                    if isinstance(args, str):
+                        try:
+                            args = loads(args)
+                        except ValueError:
+                            raise ToolCallError('Invalid delegation arguments', calls, stats) from None
+                    if isinstance(args, dict) and isinstance(args.get('talk'), dict):
+                        raise ToolCallError('Choose a presentation action by name only', calls, stats)
         except ToolCallError as exc:
             self.agent.last_stats = copy.deepcopy(exc.stats)
             self.state['last_call']['status'] = 'invalid_tool_call'
@@ -2480,7 +2496,7 @@ class Orchestrator:
                                          'turn with search_text or read_file: ' + filename)
         if sandbox_files:
             args['files'] = [f for f in files if f not in sandbox_files]
-        if wait := self._slides_wait(args):
+        if wait := self._slides_wait(args, planned=planned):
             raise ValueError(wait)
         if target is not None:
             args['files'] = list(dict.fromkeys([target, *args['files']]))  # the worker reads the file it changes
@@ -2623,7 +2639,10 @@ class Orchestrator:
                     templates = ([f for f in named if f in files] if isinstance(named, list)
                                  else self._beamer_templates(files, talk_kind(args)))
                     plan = talk.get('plan') if isinstance(talk, dict) else None
+                    # The current plan may propose more source files. Only the recorded sources count toward
+                    # user designation for a proof or a revision (_from_user).
                     found = {'call': call.get('id'), 'request': request, 'documents': documents, 'files': files,
+                             'original_files': files,
                              'templates': templates, 'fresh': True, 'kind': talk_kind(args),
                              'plan': plan if isinstance(plan, dict) else None}
         return found if found and found['call'] in answered else None
@@ -2653,7 +2672,7 @@ class Orchestrator:
         """The delegate that writes the slides of a designed talk, or a planned poster, from the files of its
         request."""
         return {'mode': 'writeup', 'request': request, 'files': list(design['files']), 'effort': effort,
-                'reason': reason, 'talk': cls._talk_mark(TALK_WRITE, design['kind']),
+                'reason': reason, 'talk': cls._talk_mark(TALK_WRITE, design['kind'], design_call=design['call']),
                 **({'templates': list(design['templates'])} if design.get('templates') else {})}
 
     def _beamer_templates(self, files, kind=SLIDES):
@@ -2685,8 +2704,7 @@ class Orchestrator:
         the user's own words (their first request, then this message) and the files of that request; another design
         gets the brief, the same words and the same documents. The main model only decides which of the two the
         message asks for, with the argument `talk` (TALK_CHOICES): it reworded the request, or named the wrong files,
-        too often. Without that argument, a write-up is the slides when it names the presented documents, or names no
-        file while the message answers the design directly; one that names other files only is another document. A
+        too often. A file in common with the design is no authority to adopt it for a different document. A
         skill the user selected (@writeup) keeps their words and starts without a design: when the message asks for
         slides about documents attached to it, that write-up is still marked as the slides of a talk."""
         choice = TALK_CHOICES.get(args.pop('talk')) if isinstance(args.get('talk'), str) else None
@@ -2695,35 +2713,45 @@ class Orchestrator:
             args['talk'] = self._talk_mark(TALK_WRITE, self._slides_asked())
             if templates := self._beamer_templates(args.get('files') or (), self._slides_asked()):
                 args.setdefault('templates', templates)
-        design = self._slides_design()
-        if not design or self._slides_designed_now() is not None or self.state.get('required_mode') or talk_step(args):
+        if (talk_step(args) == TALK_DESIGN and (self.state.get('proof_routing') or {}).get('talk')
+                and not self._slides_free()):
+            raise ValueError('The presentation is waiting for its required inputs.')
+        if not choice or self.state.get('required_mode') or talk_step(args):
             return
-        named = [f for f in args['files'] if isinstance(f, str)]
-        words = design['request'] + TALK_WORDS[design['kind']]['answer'] + self.state['query']
+        design = self._slides_design()
+        if not design or self._slides_designed_now() is not None:
+            raise ValueError('This request has no matching presentation plan awaiting an answer.')
+        if (self.state.get('proof_routing') or {}).get('talk') and not self._slides_free():
+            raise ValueError('The presentation is waiting for its required inputs.')
+        words = design['request'] + TALK_WORDS[design['kind']]['answer'] + self._slides_request()
         if args.get('mode') == 'explore' and choice == TALK_DESIGN:
             args.update(self._design_action(words, design['documents'],
                                             [f for f in design['files'] if f not in design['documents']], args['effort'],
                                             design['kind'], design['templates'], self._talk_plan(design)),
                         reason=args['reason'])
-        elif args.get('mode') == 'writeup' and (
-                choice == TALK_WRITE or set(named) & set(design['files']) or (design['fresh'] and not named)):
+        elif args.get('mode') == 'writeup' and choice == TALK_WRITE:
             args.pop('templates', None)  # the files and their roles are those of the designed talk
             args.update(self._write_action(design, words, args['effort'], args['reason']))
+        else:
+            raise ValueError('Use writeup to accept a plan or explore to redesign it.')
 
-    def _slides_wait(self, args):
+    def _slides_wait(self, args, *, planned=False):
         """Why a write-up cannot start now, or '': the design of a talk made in this turn is shown to the user
         first, and slides about an attached document that no design covers are written after its reading (which the
         controller starts). An explicit @writeup starts at once, and so do the slides of a request that gives the
         design of its talk, which its plan starts (the controller marked them)."""
-        if args.get('mode') != 'writeup':
-            return ''
-        if talk_step(args) == TALK_WRITE and self._slides_design_given():
+        if args.get('mode') != 'writeup' or planned and not talk_step(args):
+            # A different writer with its own assignment keeps its own inputs and prerequisites.
             return ''
         designed = self._slides_designed_now()
         if designed is not None:
             return TALK_WORDS[talk_kind(designed['action'])]['shown_first']
+        if (self.state.get('proof_routing') or {}).get('talk') and not self._slides_free():
+            return 'The presentation is waiting for its required inputs.'
+        if talk_step(args) == TALK_WRITE and self._slides_design_given():
+            return ''
         documents, design = self._slides_documents(), self._slides_design()
-        if documents and not (design and set(documents) <= set(design['files'])):
+        if documents and not design:
             return TALK_WORDS[self._slides_asked()]['read_first']
         return ''
 
@@ -2735,6 +2763,9 @@ class Orchestrator:
             answer = (designed.get('result') or {}).get('answer')
             return (TALK_WORDS[talk_kind(designed['action'])]['designed']
                     if designed['status'] == 'complete' and isinstance(answer, str) and answer.strip() else '')
+        if (self.state.get('proof_routing') or {}).get('talk') and not self._slides_free():
+            return ('\nThe presentation has unmet prerequisites. Report the outstanding or failed inputs from '
+                    'the results. Do not design or write the presentation or offer it for approval.\n')
         design = self._slides_design()
         if (not design or not any(tool['function']['name'] == 'delegate' for tool in tools)
                 or any(c['action']['mode'] == 'writeup' for c in self.state['children'])):
@@ -2748,13 +2779,13 @@ class Orchestrator:
         (SLIDES_BRIEF): the main model is not asked to arrange it, because it skipped the reading, or asked it to
         write slides, too often. The Assistant then shows the design and asks. The second is the write-up, in a later
         turn: at once when the user answers with the button under the design (the turn's `button`), through the
-        Assistant when they answer in words (_slides_answer). The first step starts when the turn lets it
-        (_slides_free). Nothing is started while a design of these documents awaits its answer. Returns whether a
-        step was prepared: the caller then runs the pending calls."""
+        routing decision or Assistant when they answer in words (_slides_answer). A plan waits for its inputs
+        (_slides_free). Returns whether a step was prepared: the caller then runs the pending calls."""
         state = self.state
         if not allow_tools or state.get('pending_calls') or not self._action_room():
             return False
         design = self._slides_design()
+        route = state.get('proof_routing') or {}
         if design and design['fresh'] and state.get('button') == TALK_WORDS[design['kind']]['button']:
             if state['children']:
                 return False
@@ -2762,13 +2793,21 @@ class Orchestrator:
             call_id = state['id'] + '_slides_writeup'
             action = self._write_action(design, design['request'] + words['accepted'], self._chosen_effort('writeup'),
                                         words['yes'])
+        elif design and route.get('talk') and route.get('design_response') in TALK_CHOICES:
+            if not self._slides_free() or any(talk_step(c['action']) == TALK_WRITE for c in state['children']):
+                return False
+            response = route['design_response']
+            mode = 'writeup' if response == 'write' else 'explore'
+            call_id = state['id'] + '_slides_' + mode
+            action = {'mode': mode, 'talk': response, 'request': state['query'], 'files': design['files'],
+                      'effort': self._chosen_effort(mode), 'reason': route.get('reason') or 'The user answered the plan.'}
         else:
             documents = self._slides_documents()
-            if not documents or not self._slides_free() or (design and set(documents) <= set(design['files'])):
+            if not documents or not self._slides_free() or design:
                 return False
             call_id = state['id'] + '_slides_explore'
             others, templates = self._slides_others(documents)
-            action = self._design_action(state['query'], documents, others, self._chosen_effort('explore'),
+            action = self._design_action(self._slides_request(), documents, others, self._chosen_effort('explore'),
                                          self._slides_asked(), templates, self._talk_plan())
         if any(call.get('id') == call_id for message in state['messages'] for call in message.get('tool_calls', [])):
             return False
@@ -2776,6 +2815,10 @@ class Orchestrator:
         self._prepare_calls({'role': 'assistant', 'content': '', 'tool_calls': [
             {'id': call_id, 'type': 'function', 'function': {'name': 'delegate', 'arguments': action}}]})
         return True
+
+    def _slides_request(self):
+        """The user's request, with any inputs bound to a routed presentation by ModeOrchestrator."""
+        return self.state['query']
 
     def _attached_documents(self):
         """The documents attached to this turn that a talk could present: its PDF and .tex files, except a .tex file
@@ -2909,7 +2952,8 @@ class Orchestrator:
                 # call that was refused).
                 started = {p['call']['id']: p.get('child_id') for p in self.state['pending_calls']}
                 child['action']['talk'] = {**child['action']['talk'],
-                                           'drawings': [{**d, 'child': started.get(d['call'])} for d in drawings]}
+                                           'drawings': [d if d.get('reuse') else {**d, 'child': started.get(d['call'])}
+                                                        for d in drawings]}
         elif talk_step(args) == TALK_DRAW:
             # A drawing beside that write-up: the same words, and its batch wakes the chain once (gui.conversation).
             child['context']['query'] = args['talk']['request']
@@ -3377,11 +3421,14 @@ class Orchestrator:
             except (ValueError, TypeError, OSError):
                 continue  # refused when the batch runs, with its reason
             design = self._slides_design()
-            if talk_step(probe) != TALK_WRITE or not design or not design.get('answer'):
+            if (talk_step(probe) != TALK_WRITE or not isinstance(probe.get('talk'), dict) or not design or not design.get('answer')
+                    or probe['talk'].get('design_call') != design['call'] or talk_kind(probe) != design['kind']):
                 continue
+            if 'drawings' in probe['talk']:
+                continue  # a resumed write-up after a hand-back carries its original drawing bindings
             kind, words = talk_kind(probe), probe['request']
-            drawings = state.setdefault('drawings', {})[pending['call']['id']] = self._list_drawings(
-                design['answer'], kind, words)
+            drawings = state.setdefault('drawings', {})[pending['call']['id']] = self._list_drawings(design, kind, words)
+            new = [d for d in drawings if not d.get('reuse')]
             calls = [{'id': f'{pending["call"]["id"]}_drawing_{number}', 'type': 'function', 'function': {
                 'name': 'delegate', 'arguments': {
                     'mode': 'tikz', 'request': '\n\n'.join(part for part in (drawing['draw'], drawing['context'],
@@ -3389,8 +3436,8 @@ class Orchestrator:
                     'files': list(design['documents']), 'effort': self._chosen_effort('tikz'),
                     'reason': TALK_WORDS[kind]['drawing'],
                     'talk': self._talk_mark(TALK_DRAW, kind, id=drawing['id'], request=words)}}}
-                     for number, drawing in enumerate(drawings, 1)]
-            for drawing, call in zip(drawings, calls):
+                     for number, drawing in enumerate(new, 1)]
+            for drawing, call in zip(new, calls):
                 drawing['call'] = call['id']
             at = state['pending_calls'].index(pending)
             state['pending_calls'][at:at] = [{'call': copy.deepcopy(call), 'status': 'pending', 'child_id': None,
@@ -3404,37 +3451,103 @@ class Orchestrator:
             self._save()
             return  # one write-up of a talk in a batch
 
+    def _saved_drawings(self, design):
+        """Only completed TikZ delegations from the design turn or its answer can supply a drawing.
+        The model selects a reference. The hub checks the child and opens its creation revision."""
+        calls, figures = {}, {}
+        designing = False
+        for message in self.state['history']:
+            if message.get('role') == 'user':
+                if designing:
+                    break
+                calls.clear()
+                figures.clear()
+            for call in message.get('tool_calls') or ():
+                fn = call.get('function') if isinstance(call, dict) else None
+                if not isinstance(fn, dict) or fn.get('name') != 'delegate':
+                    continue
+                if call.get('id') == design['call']:
+                    designing = True
+                action = fn.get('arguments')
+                if isinstance(action, dict) and action.get('mode') == 'tikz' and call.get('id'):
+                    calls[call['id']] = action
+            action = calls.get(message.get('for_call') or message.get('tool_call_id'))
+            if message.get('role') == 'tool' and action:
+                try:
+                    receipt = loads(message.get('content') or '')
+                except (TypeError, ValueError):
+                    continue
+                if isinstance(receipt, dict) and receipt.get('mode') == 'tikz' and receipt.get('child_id'):
+                    figures[receipt['child_id']] = (action, receipt.get('result'))
+        if not designing:
+            figures.clear()
+        for child in self.state['children']:
+            if child['action']['mode'] == 'tikz':
+                figures[child['id']] = (child['action'], child.get('result'))
+        workspace = self.agent.workspace
+        route = self.state.get('proof_routing') or {}
+        excluded = {item['source'] for item in route.get('source_roles') or () if item['role'] == 'excluded'}
+        saved = {}
+        for child, (action, result) in figures.items():
+            if (talk_step(action) == TALK_DRAW or not set(action.get('files') or ()) <= set(design['files'])
+                    or not isinstance(result, dict) or result.get('status') != 'complete'):
+                continue
+            pdf = (result.get('outputs') or {}).get('pdf')
+            if not isinstance(pdf, str) or not pdf or pdf in excluded:
+                continue
+            relative = Path(pdf)
+            if (relative.is_absolute() or any(p.startswith('.') for p in relative.parts)
+                    or workspace.root / relative in workspace.excluded_files):
+                continue
+            saved[f'saved{len(saved) + 1}'] = {'child': child, 'filename': pdf, 'request': action.get('request')}
+        return saved
+
     def _list_drawings(self, design, kind, words):
         """The drawings that an accepted design specifies, as [{'id', 'where', 'draw'}] (DRAWINGS_LISTED); [] with
         a warning when the model gives no usable answer: the writer then draws the pictures itself. `words`: the
         request of the write-up, which ends with the user's answer to the design; an answer that changes the
         pictures changes the list, as it changes what the writer places."""
         self.emit('progress', 'Reading the drawings of the design…')
-        user = (('THE PLAN OF THE POSTER:\n' if kind == POSTER else 'THE DESIGN OF THE TALK:\n') + design
+        user = (('THE PLAN OF THE POSTER:\n' if kind == POSTER else 'THE DESIGN OF THE TALK:\n') + design['answer']
                 + '\n\nTHE REQUEST OF THE USER, WITH THEIR ANSWER:\n' + words)
+        saved = self._saved_drawings(design)
+        schema = DRAWINGS_LISTED_SCHEMA
+        instruction = DRAWINGS_LISTED
+        if saved:
+            schema = copy.deepcopy(schema)
+            schema['properties']['pictures']['items']['properties']['source']['enum'].extend(saved)
+            instruction += ('\nFor a picture that uses a listed saved drawing unchanged, set source to its saved '
+                            'identifier. Only include pictures needed in the accepted design.')
+            user += '\n\nSAVED DRAWINGS:\n' + json.dumps(
+                {key: [item['filename'], item['request']] for key, item in saved.items()}, ensure_ascii=False)
         try:
             # The list restates a part of what it is given, in JSON: never longer than that, written as a JSON string.
             # (Only the input is counted; a counter reads a whole request, whose shape includes an output cap.)
             output = count_input(self.agent.client, {'model': self.agent.model, 'think': False, 'options': {'num_predict': 1},
                                                      'messages': [{'role': 'user', 'content': json.dumps(user, ensure_ascii=False)}]})[0]
-            value = bounded_json(self.agent.client, self.agent.model, self.agent.ctx, DRAWINGS_LISTED, user,
-                                 DRAWINGS_LISTED_SCHEMA, output, temperature=self.agent.temperature)
+            value = bounded_json(self.agent.client, self.agent.model, self.agent.ctx, instruction, user,
+                                 schema, output, temperature=self.agent.temperature)
             listed = value.get('pictures')
             if not isinstance(listed, list) or not all(
-                    isinstance(item, dict) and item.get('source') in ('material', 'drawing')
+                    isinstance(item, dict) and item.get('source') in ('material', 'drawing', *saved)
                     and all(isinstance(item.get(key), str) and item[key].strip() for key in ('where', 'draw'))
                     and isinstance(item.get('context'), str) for item in listed):
                 raise ValueError('The list of pictures did not have the requested shape.')
-            # The writer places the figures of the material itself; only the drawings get workers.
-            listed = [item for item in listed if item['source'] == 'drawing']
+            listed = [item for item in listed if item['source'] != 'material']
         except (AgentError, CallContextError, ValueError, TypeError, OSError) as exc:
             self._warning('The drawings of the design could not be listed for their own workers '
                           f'({str(exc)[:160] or type(exc).__name__}): the writer draws them itself.')
             return []
         finally:
             self.emit('progress', '')
-        return [{'id': f'd{number}', 'where': item['where'].strip(), 'draw': item['draw'].strip(),
-                 'context': item['context'].strip()} for number, item in enumerate(listed, 1)]
+        drawings = []
+        for number, item in enumerate(listed, 1):
+            drawing = {'id': f'd{number}', 'where': item['where'].strip(), 'draw': item['draw'].strip(),
+                       'context': item['context'].strip()}
+            if previous := saved.get(item['source']):
+                drawing.update(reuse=True, child=previous['child'], filename=previous['filename'])
+            drawings.append(drawing)
+        return drawings
 
     def _complete_pending(self, allow_tools=True):
         self._plan_pending()
@@ -3664,6 +3777,8 @@ class Orchestrator:
         value = result.get('result') or {}
         pending['status'] = 'complete'
         pending['progress'] = self._made_progress(pending, result)
+        if result.get('mode') == 'tikz' and talk_step(pending['call']['function']['arguments']) == TALK_DRAW:
+            return  # The writer accounts for this drawing, including a failed or missing one.
         error = value.get('error') if isinstance(value, dict) else None
         if (isinstance(error, dict) and error.get('retryable') is False
                 and error.get('scope') == 'execution'):
@@ -3716,7 +3831,8 @@ class Orchestrator:
             # critique of it and no second version; its ready message is the reply.
             self.state['force_final'] = True
         if (result.get('mode') in ('document', 'tikz') and isinstance(value, dict) and value.get('document')
-                and not (self.state.get('proof_routing') or {}).get('later')):
+                and not (self.state.get('proof_routing') or {}).get('later')
+                and not (self.state.get('proof_routing') or {}).get('talk')):
             # A saved document holds the detailed answer: the reply is a short recap of it, written now,
             # with no further work and no second version.
             self.state['force_final'] = True
@@ -3871,7 +3987,7 @@ class Orchestrator:
         reply verbatim: a second pass could re-list them or add recalled works.
         """
         decision = self.state.get('proof_routing') or {}
-        children = self.state['children']
+        children = [c for c in self.state['children'] if talk_step(c['action']) != TALK_DRAW]
         if children:
             last = children[-1]
             value = last.get('result') or {}
@@ -4194,7 +4310,7 @@ class Orchestrator:
                 if update.get('kind') == 'run_end':
                     saved = update.get('checkpoint')
                     if isinstance(saved, dict):
-                        kept = {key: child[key] for key in ('id', 'action', 'batch_id', 'turn_id', 'call_id', 'proof_role')
+                        kept = {key: child[key] for key in ('id', 'action', 'batch_id', 'turn_id', 'call_id', 'proof_role', 'companion')
                                 if key in child}
                         child.clear()
                         child.update(copy.deepcopy(saved), **kept)

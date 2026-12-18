@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
+
 """A research poster: one large page that the write-up lays out itself.
 
 The writer writes a head (title, authors, logos), one main block (the result) and the other blocks in reading order.
@@ -105,9 +108,10 @@ _SETUP = re.compile(r'^[ \t]*\\postersetup\s*\{([^{}]*)\}[ \t]*\n?', re.M)
 _LAYOUT = re.compile(r'^[ \t]*(?:\\postercolumns\s*\{\d+\}|\\postercolumn|\\posterend|\\makeposterhead)[ \t]*(?:%[^\n]*)?\n?', re.M)
 _BLOCK = re.compile(r'\\begin\{posterblock\}.*?\\end\{posterblock\}', re.S)
 _MAIN = re.compile(r'\\begin\{postermain\}.*?\\end\{postermain\}[ \t]*\n?', re.S)
-_LENGTH = re.compile(r'^\s*([\d.]+)\s*(mm|cm|in)\s*$')
+_LENGTH = re.compile(r'^\s*(\d+(?:\.\d*)?|\.\d+)\s*(mm|cm|in)\s*$')
 _PAGES = re.compile(r'Output written on [^\n]*?\((\d+) pages?')
-_MEASURE = re.compile(r'^POSTER-(HEAD|MAIN|BLOCK|COLUMN)(?: (\d+))?: (?:used )?([\d.]+)pt(?: of (-?[\d.]+)pt)?', re.M)
+_MEASURE = re.compile(r'^POSTER-(HEAD|MAIN|BLOCK|COLUMN)(?: (\d+))?: (?:used )?(\d+(?:\.\d+)?)pt'
+                      r'(?: of (-?\d+(?:\.\d+)?)pt)?', re.M)
 
 
 def setup(body):
@@ -131,7 +135,7 @@ def setup(body):
         width, height = height, width
     margin = _margin(width, height)
     columns = given.get('columns', '')
-    columns = int(columns) if columns.isdigit() and 2 <= int(columns) <= 5 else min(5, max(2, round((width - 2 * margin) / 260)))
+    columns = int(columns) if columns in ('2', '3', '4', '5') else min(5, max(2, round((width - 2 * margin) / 260)))
     return {'paper': paper, 'width': width, 'height': height, 'columns': columns, 'landscape': landscape}
 
 
@@ -286,13 +290,14 @@ PREAMBLE = r"""\documentclass{article}
   \ifvoid\poster@footbox\else\advance\poster@avail-\dimexpr\ht\poster@footbox+\dp\poster@footbox+\postersep\relax\fi
   \poster@opencol}
 \newcommand{\postercolumn}{\poster@closecol\poster@opencol}
+%% End with zero depth. Otherwise the foot's last line can add depth beyond \textheight and force a blank first page.
 \newcommand{\posterend}{\poster@closecol
   \noindent\vbox to\textheight{\offinterlineskip
     \box\poster@headbox\vskip\postersep
     \ifvoid\poster@mainbox\else\box\poster@mainbox\vskip\postersep\fi
     \hbox to\textwidth{\unhbox\poster@rowbox\hss}%%
     \vss
-    \ifvoid\poster@footbox\else\box\poster@footbox\fi}\par}
+    \ifvoid\poster@footbox\else\box\poster@footbox\fi\kern0pt}\par}
 %% A figure does not float on a poster: it stays where it is written, with its caption under it.
 \renewenvironment{figure}[1][]{\par\vskip.6em\begin{minipage}{\linewidth}\centering\def\@captype{figure}\small}{\end{minipage}\par\vskip.6em}
 \renewenvironment{table}[1][]{\par\vskip.6em\begin{minipage}{\linewidth}\centering\def\@captype{table}\small}{\end{minipage}\par\vskip.6em}
@@ -432,7 +437,7 @@ def measures(log):
     """What LaTeX measured on the compiled poster, in points: {'head', 'page', 'main', 'blocks': [...], 'columns':
     [(used, available)], 'pages'}; None when the log has no poster in it."""
     pages = _PAGES.findall(log or '')
-    found = {'head': 0.0, 'page': 0.0, 'main': 0.0, 'blocks': [], 'columns': [], 'pages': int(pages[-1]) if pages else 1}
+    found = {'head': 0.0, 'page': 0.0, 'main': 0.0, 'blocks': [], 'columns': [], 'pages': int(pages[-1]) if pages else None}
     for kind, number, value, of in _MEASURE.findall(log or ''):
         if kind == 'HEAD':
             found.update(head=float(value), page=float(of or 0), main=0.0, blocks=[], columns=[])  # the last pass counts
@@ -649,23 +654,16 @@ BALANCE = ('This research poster is compiled, and its blocks do not fill its pag
            'lines, and:\n%(measures)s\n%(verdict)s\n'
            'A poster is printed full, and nothing runs off its page: write its blocks again so that, dealt in their '
            'order, they fill every column to about %(aim)d lines (%(low)d at least, never more than %(room)d; two '
-           'lines of space stand between two blocks of a column). How is yours to decide: shorten a block (the '
-           'same in fewer words, the least important statement dropped), complete one, move a statement or a picture '
-           'into the block before or after, split a long block in two, merge two short ones, or drop a block that '
-           'the poster can do without. The order of a poster holds (what the work is about, the results and how '
+           'lines of space stand between two blocks of a column). Shorten or expand the prose, move a statement or '
+           'a picture into the block before or after, split a long block or merge two short ones. '
+           'The order of a poster holds (what the work is about, the results and how '
            'they are obtained, what follows, the references last), every main result of the paper stays, and the '
            'main block is not yours to change here.\n'
-           'A poster is looked at before it is read. To take room away, cut text before pictures: a visitor reads '
-           'few words. To fill room, a picture first: a drawing already there made larger '
-           '(\\posterdrawing[0.95]{...}), a figure of the material that the poster does not show yet, or a drawing '
-           'of what a statement says (the DRAWINGS paragraph of the poster holds: TikZ inside \\posterdrawing, each thing '
-           'labelled once, no label over a line); a statement only for what a picture cannot give and the material '
-           'says (the hypothesis that a statement shortened, the special case or the example of the paper, a '
-           'consequence it draws; the material follows the poster when a column is to be completed). Nothing that '
-           'the material does not say, no sentence that repeats another, no general remark made to fill.\n'
+           'Keep every formula, statement, drawing and figure file unchanged. Move or resize pictures to fit '
+           '(\\posterdrawing[0.95]{...}). Use only the supplied material for any extra explanation. '
+           'Avoid repetition and filler.\n'
            'Keep the form of the text (short statements set apart by blank lines, with their lead-ins, at most one '
-           'displayed formula in a block, a heading of at most nine words that says the point), and write every '
-           'formula, statement and figure file that you keep exactly as it is.\n'
+           'displayed formula in a block, a heading of at most nine words that says the point).\n'
            'Output every block of the poster, in order, each from \\begin{posterblock}{heading} to '
            '\\end{posterblock}, and nothing else: not the head, not the main block, no commentary.')
 LOOK_SYSTEM = ('You look at a research poster as a visitor of a poster session will see it and report defects of layout. '
@@ -677,12 +675,11 @@ LOOK_DEFECTS = ('elements overlap', 'too small to read', 'figure too small', 'to
                 'empty area inside the block')
 LOOK_ADVICE = {
     'elements overlap': 'give each of two things side by side a minipage of its own (their widths summing to at most '
-                        '0.96\\linewidth); in a drawing, move each label to free space beside what it names and remove a '
-                        'label that repeats another',
-    'too small to read': 'set the text concerned at the normal size, removing what the block can do without',
+                        '0.96\\linewidth)',
+    'too small to read': 'set the text concerned at the normal size',
     'figure too small': 'give the picture the width of its block (\\posterdrawing[0.95]{...} around a drawing, '
                         'width=\\linewidth for an image)',
-    'too crowded': 'keep what makes the point of the block and cut the rest',
+    'too crowded': 'adjust the spacing and line breaks to separate the elements',
     'figure or caption misplaced': 'put each picture directly above its one-line caption',
     'empty area inside the block': 'fill the block to its edges: make the picture as tall as the text beside it (a '
                                    'larger share in \\posterdrawing[...], a wider minipage for it), set a display on '
@@ -703,8 +700,8 @@ LOOK = ('These images show one research poster as compiled: first the whole page
         'mathematics or the wording.')
 REWRITE = ('This block of a research poster has a defect of layout, seen on the compiled page%(attached)s: %(defects)s'
            '%(where)s. Rewrite it so that the defect is gone and the block still makes its point. %(advice)s Keep its '
-           'heading, its figure files and the same use of \\key and \\alert; change no formula or statement that you '
-           'keep, and add no claim. Output the block only, from its \\begin to its \\end: no commentary.')
+           'heading, wording, every formula, statement, drawing and figure file, and the same use of \\key and \\alert. '
+           'Change only layout. Output the block only, from its \\begin to its \\end: no commentary.')
 
 
 def headings(body):
@@ -716,3 +713,24 @@ def headings(body):
         plain = re.sub(r'\\[A-Za-z]+\*?|[{}$^_~\\]', ' ', heading)
         found.append((' '.join(plain.split()), match.start(), match.end(), match.group(1)))
     return found
+
+
+def findings(reply, named):
+    """Collect one visual report per block. An ambiguous report cannot certify the page."""
+    items = reply.get('blocks') if isinstance(reply, dict) else None
+    if not isinstance(items, list):
+        return None
+    reported = {}
+    for item in items:
+        number = item.get('block') if isinstance(item, dict) else None
+        if type(number) is not int or not 1 <= number <= len(named):
+            return None
+        defects, where = item.get('defects'), item.get('where')
+        if (not isinstance(defects, list) or not defects or any(d not in LOOK_DEFECTS for d in defects)
+                or not isinstance(where, str) or not where.strip()):
+            return None
+        index = number - 1
+        entry = reported.setdefault(index, {'block': named[index][0], 'index': index, 'defects': [], 'where': ''})
+        entry['defects'] = list(dict.fromkeys(entry['defects'] + defects))
+        entry['where'] = ' '.join((entry['where'] + ' ' + where).split())
+    return [reported[index] for index in sorted(reported)]

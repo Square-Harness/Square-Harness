@@ -28,6 +28,11 @@
   itself in the same call as the text. A drawing that could not be made, or that does not compile, shows as a
   framed box with its name. The slides and the poster load the TikZ libraries their drawings may use (a library
   loaded inside one frame was lost to the next frame).
+- Slide and poster approvals keep the selected plan, its files and required
+  proofs together. A completed drawing can be reused after a budget stop.
+  The final document stays in draft if a planned drawing is missing.
+  Poster checks now verify the final one-page PDF and its measurements even
+  when the source is frozen. Layout repairs protect the supplied mathematics.
 
 ## 1.3.1 — 2026-12-18
 

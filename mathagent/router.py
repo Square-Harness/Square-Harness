@@ -136,8 +136,9 @@ Python Lab produces its own computation artifacts, including plots. Assign those
   LaTeX. Its format is the one the user states, otherwise the one the content calls for, otherwise md. A subject
   stated broadly is still a subject: the writer chooses how to cover it.
 - tikz draws one figure (a diagram, a geometric picture, a commutative diagram, the graph of a function as a
-  paper would show it, a picture or sketch to redraw) as a standalone TikZ file. An inline data chart
-  is presentation. Use python_lab for computation or simulation.
+  paper would show it, a picture or sketch to redraw) as a standalone TikZ file. A drawing for slides or a
+  poster belongs to that writeup. Assign a separate tikz task only for a separately requested file.
+  An inline data chart is presentation. Use python_lab for computation or simulation.
 - revise changes one existing file (add to it, complete, correct, reorganise or translate it or a part of it).
 Choose among them from what the user wants to obtain, never from the wording of the request: a text in LaTeX
 that is not mathematics is a document, and so is a mathematical text the user wants in a format other than LaTeX.
@@ -358,8 +359,8 @@ ROUTER_POLICY = """You route a mathematician's message to the workflows of a loc
   form (a note, an article, lecture notes, an exercise sheet, slides or a Beamer talk, a poster) is a writeup, never a
   document.
 - tikz: draw one figure (a diagram, a geometric picture, a commutative diagram, the graph of a function as it
-  would appear in a paper) as a standalone TikZ file, from a description, a picture to redraw, or both. A figure
-  the user asks to have drawn is a tikz task, never a document. A plot of data or of a simulation the user wants
+  would appear in a paper) as a standalone TikZ file, from a description, a picture to redraw, or both. Keep
+  illustrations within a slide or poster writeup unless requested separately. A plot of data or of a simulation the user wants
   computed and run (in Python, numerically) is not a figure to draw: it is a computation.
 An ordinary mathematical discussion is answered with explore. A request for a
 reference or citation to a known result is a check, not a literature review. A given proof to verify is

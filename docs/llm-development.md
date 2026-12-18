@@ -3744,9 +3744,9 @@ it and their own verification after it. Whether a turn asks for slides is
 decided by the routing step with the rest of the plan: its write-up task
 carries `"slides": true` (`ModeOrchestrator._slides_asked` reads it from
 `proof_routing`; before the plan exists the answer is no and is not kept).
-The same step says whether the turn asks for a research poster
-(`"poster": true`, policy 38): `_slides_asked` returns the kind of the
-planned task (`SLIDES`, `POSTER` or `''`, `ModeOrchestrator._task_kind`), and
+The same step recognizes a research poster (`"poster": true`).
+`_slides_asked` returns the kind of the planned task
+(`SLIDES`, `POSTER` or `''`, `ModeOrchestrator._task_kind`), and
 everything said below of slides holds for a poster, with the differences
 listed under the poster kind.
 The routing step reads the whole request, the conversation and the files.
@@ -3766,8 +3766,10 @@ plan that holds other tasks runs as routing wrote it: `_plan_talk` takes the
 slides out of the plan and keeps them as `decision['talk']`, with the tasks
 the plan put before them, and that reading starts when those tasks have ended
 (`ModeOrchestrator._slides_free`, called again at the end of
-`_complete_pending` and after a wake-up's results, `_take_wake`), whatever
-their result. A task the plan put after the slides (a typo check of them)
+`_complete_pending` and after a wake-up's results, `_take_wake`). The
+writer's ordinary `_ready_inputs` check applies before design or approval.
+Required results must succeed and the accepted proof travels with the request.
+A task the plan put after the slides (a typo check of them)
 leaves the plan with them, as `decision['talk']['then']`, and starts once the
 slides are written. The design call records those tasks in its mark
 (`talk['plan']`, from `_talk_plan`: the ids the plan gave the slides, the
@@ -3789,8 +3791,8 @@ answer out. No slide is written in the turn of a design
 show the design and ask). The controller marks the delegate calls of a talk
 with the argument `talk`: `{'step': 'design', 'request': the user's words so
 far, 'files': the files the reading did not read}` on the reading,
-`{'step': 'write'}` on the write-up of its slides. Those other files are the
-ones a worker can read (`_worker_reads`): a Word or Excel file attached to the
+`{'step': 'write', 'design_call': ...}` when writing an approved design.
+The other files must be readable by the worker (`_worker_reads`). A Word or Excel file attached to the
 turn is left to the Assistant, since `_validate_delegate` refuses it to every
 worker. `talk_step` reads that
 mark, and nothing recognises a talk by the text of a request, so the brief can
@@ -3799,15 +3801,15 @@ and closing lines the brief had then, `_OLD_BRIEF_OPENING` and
 `_OLD_BRIEF_CLOSING`: leave those two alone). The design awaits the user's
 answer for as long as no write-up follows it: `_slides_design` finds it in
 the saved history (the marked reading, with an answer, and no later
-write-up), and `SLIDES_AWAITED` tells the Assistant how to carry the answer
-out. The Assistant only chooses between a write-up and another design, with
-the same argument (`talk`: `write` or `redesign`, offered by `_tools` only
-while a design awaits); `_slides_answer` completes the delegate itself: the
-request is the user's own words (the first request, then `SLIDES_ANSWER` and
-each answer), the files are those of the first request, and `_child` gives
-the write-up that request in place of the turn's message. Without the
-argument, a write-up counts as the slides only when it names the presented
-documents, or names no file while the message answers the design directly.
+write-up). With a pending design, routing policy 41 asks for
+`design_response`. Only `write` or `redesign` for the same kind can carry
+the plan forward. Routing sees the pending follow-ups and replaces them
+with its current plan, including an empty list. The button uses the saved
+plan. A new task has its own files even when its source is shared with the
+old one. The explicit `talk` choices remain available for
+delegation. The controller owns structured marks and binds the plan's call ID.
+Concurrent plans requiring approval need separate answers. The controller
+asks which to plan first. Fully specified presentations use separate tasks.
 The button under the design says which button it is as data: the route's
 `button` (`orchestrator.TURN_BUTTONS`, here `write_slides`) travels with the
 message to the turn's state, and `_slides_steps` then starts the write-up itself,
@@ -3890,8 +3892,13 @@ the count again. A column filled to `SPREAD_LOW`
 at least is spread to the foot of the page. A rewrite of blocks, here or in
 the look, that breaks a poster that compiled is undone: the compile step puts
 back the text that compiled (`poster['compiled']`) and spends no repair call.
-The `look` phase
-shows the model the page and its four quarters (`_look_poster`); an area left
+The final PDF must have one page. Even when `keep_latex` forbids edits,
+the controller records measurements and checks column overflow. A layout
+repair must preserve mathematical expressions, statements, labels, citations
+and drawings. The visual pass uses the verified PDF digest and the final
+body. A malformed report or missing measurements cannot certify a fit.
+The `look` phase shows the model the page and its four quarters
+(`_look_poster`). An area left
 white inside a block (a small picture in a wide place) is one of its defects.
 The blocks with a defect are rewritten after one look only
 (`look['repaired']`): a later look changes nothing and records what is left.
@@ -3945,7 +3952,11 @@ is, as the document's object, and the property the picture must show, before
 its shapes and labels (a path described only as "reflecting at the wall" was
 drawn as a billiard path, not a Brownian one). A figure of the material, and a plot of measured or simulated data,
 has `source` "material": the writer places it, since a worker that reads the
-document as text would invent it. For each "drawing" the hook puts a
+document as text would invent it. A completed standalone TikZ drawing from
+the plan or its approval can also be chosen by its saved ID. The hub checks
+the chat, TikZ run, child and both creation digests. The writer pins that
+PDF as an asset, retaining the standalone preamble's effect without granting
+access to workspace files by name. For each new "drawing" the hook puts a
 delegate with mode `tikz` before the write-up in the same batch
 and the same assistant message. Their mark is `{'step': 'draw', 'id': 'd1',
 'request': the user's words}` (`TALK_DRAW`); `_child` gives each drawing the
@@ -3968,10 +3979,14 @@ conversation: the drawings' runs, found by their child, until each has ended;
 pause or stop interrupts the wait), then
 pastes the body of each drawing's saved file (`tikz.picture`, from its
 revision record) in place of its `\drawing{id}`, once, in the state's body.
-A drawing that was not made, or that does not compile (its revision record
-has no PDF), keeps `\drawing{id}`, which `MISSING_DRAWING` draws as a framed
-box with its id, and fails gate G4; a drawing made and not
-placed is reported (`_drawing_notes`). Both presentations load
+The creation revision survives consumption of the worker result. The writer
+checks current and saved exclusions again for reused PDFs. A failed
+drawing leaves a framed box at its marker. Gate G4 compares the planned
+drawings with the final body and the IDs that `\sqhdrawing` logged when TeX
+shipped the pages. A drawing outside a frame can compile without appearing
+on any slide. Other documents
+keep their own macros. Drawing workers never close the parent turn or
+replace its receipt. Both presentations load
 `tikz.DRAWING_PACKAGES` in their preamble and their drawings load nothing: a
 frame is a group, and a library loaded inside one frame is lost to the next.
 In a frame, a `tikzcd` needs `ampersand replacement=\&` and a drawing cannot

@@ -39,7 +39,7 @@ from .source_tasks import exclude_urls, explore_sources, named_explore_sources, 
 from .tools import CODE, ENCODING_NAMES, source_suffix
 from .worker_errors import WorkerInputError
 from .web_research import data_sources, run_public_web, turn_date
-from .writeup import WriteupRunner
+from .writeup import WriteupRunner, template_preamble
 
 # Characters of output shown for each sandbox run that did not finish (timeout, error, memory).
 FAILED_RUN_OUTPUT = 1000
@@ -1118,8 +1118,8 @@ def run_worker(host, parent, budget, action, child, save):
                     if poster:
                         # The page of a poster is the controller's: a complete document cannot give it its preamble.
                         # It stays material, and a command its preamble defines is taken from it there.
-                        declared = {f for f in declared if not (f.lower().endswith('.tex') and '\\begin{document}'
-                                                                in agent.workspace.text(agent.workspace.path(f)))}
+                        declared = {f for f in declared if not f.lower().endswith('.tex')
+                                    or template_preamble(agent.workspace.text(agent.workspace.path(f))) is None}
                     templates = [f for f in files if Path(f).suffix.lower() in ('.sty', '.cls', '.bib') or f in declared]
                     kwargs['append_requested'] = append
                     if mode == 'writeup':
@@ -1596,9 +1596,8 @@ def _publish_document(root, host, child, record, state_lock, save):
     saved = outputs['document'] + (' and ' + outputs['pdf'] if 'pdf' in outputs else '')
     outcome = 'Saved ' + saved + '.' + (' ' + warnings[-1] if warnings else '')
     if talk_step(child.get('action')) == TALK_DRAW:
-        placed = (f'and the write-up started with it pastes it into the {talk_kind(child["action"])}'
-                  if 'pdf' in outputs else
-                  'and it does not compile, so the write-up started with it puts a framed placeholder in its place')
+        placed = (f'available for the {talk_kind(child["action"])}. The write-up reports any missing placements'
+                  if 'pdf' in outputs else 'without a usable PDF. The write-up will report the missing drawing')
         answer = (f'The drawing {child["action"]["talk"]["id"]} is saved as {saved} ({lines} lines of TikZ), {placed}. '
                   'The user sees it on its card. ' + ' '.join(warnings) + ' The reply is about the write-up: do not '
                   'describe this drawing. What it contains:\n' + tikz.outline(text))
