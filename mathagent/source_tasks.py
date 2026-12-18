@@ -416,6 +416,8 @@ class _ExploreDocument:
     def __init__(self, workspace, name, *, evidence=None):
         self.name, self.error = name, ''
         self.pages = ()
+        # Presentation only. Keep the saved digest and paging cursors relative to the assembled text.
+        self.line_map = getattr(workspace, 'line_maps', {}).get(name)
         try:
             if evidence is None:
                 self.text, self.pages = _source_text(workspace, name)
@@ -441,6 +443,9 @@ class _ExploreDocument:
         line, column = self.locator(start)
         body = StringIO()
         body.write(f'\nSOURCE {self.name} ({self.identity["lines"]} extracted lines)\n')
+        if self.line_map:
+            from .arxiv_source import member_line
+            previous_member = None
         for i in range(line, len(self.starts) + 1):
             left = start if i == line else self.starts[i-1]
             if left > stop or (left == stop and stop < len(self.text)):
@@ -450,6 +455,12 @@ class _ExploreDocument:
             position = f'{i}:{column}' if i == line and column > 1 else str(i)
             if i != line:
                 body.write('\n')
+            if self.line_map and (origin := member_line(self.line_map, i)):
+                member, original = origin
+                if member != previous_member:
+                    body.write(f'FILE {member}\n')
+                    previous_member = member
+                position = f'{original} [L{position}]'
             body.write(f'{label}{position}: ')
             body.write(self.text[left:right])
         return body.getvalue()

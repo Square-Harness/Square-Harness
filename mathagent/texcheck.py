@@ -57,6 +57,10 @@ _IN_MATH_TEXT = re.compile(r'\\(?:text(?:normal|rm|sf|tt|up|it|sl|sc|md|bf)?|mat
                            r'|(?=\{\s*\\(?:rm|sf|tt|it|sl|sc|bf|cal)\b)')
 _INLINE_TIKZ = re.compile(r'\\tikz\s*(?:\[[^\]]*\]\s*)?(?=[\\{])')
 _DELIMITER = re.compile(r'\\.|[{};]')
+_DEFINITION = re.compile(r'(?<!\\)\\(?:(?:newcommand|renewcommand|providecommand|DeclareRobustCommand)\*?\s*'
+                         r'(?:\{\s*(\\[A-Za-z@]+)\s*\}|(\\[A-Za-z@]+))\s*'
+                         r'(?:\[[^\]]*\]\s*(?:\[(?P<default>[^\]]*)\]\s*)?)?'
+                         r'|[egx]?def\s*(?P<plain>\\[A-Za-z@]+)(?P<params>[^{}]*))(?=\{)')
 
 _OPERATORS = 'sin|cos|tan|cot|sinh|cosh|tanh|log|ln|exp|max|min|sup|inf|lim|liminf|limsup|det|dim|ker|arg|deg|gcd|Pr'
 _SHORTHAND = (r'wlog|w\.l\.o\.g\.?|s\.t\.|cts|pf|ptwise|w/o|w/|wrt|cv|cvg|seq|fct|fcts|thm|lem|prop|bdry|nbhd|RHS|LHS|IBP|C-S')
@@ -153,29 +157,46 @@ def _blank(match):
     return re.sub(r'[^\n]', ' ', match.group(0))
 
 
-def _blank_arguments(text, commands):
-    """Mask balanced arguments without moving later diagnostics. An unbraced \\tikz path ends at a top-level semicolon."""
+def argument_end(text, start):
+    """End of a braced argument or of an unbraced TikZ path. Return None at EOF and start at a stray brace."""
+    closing = '}' if text.startswith('{', start) else ';'
+    depth = 0
+    for token in _DELIMITER.finditer(text, start):
+        if token.group() == '{':
+            depth += 1
+        elif token.group() == '}':
+            depth -= 1
+        if depth < 0:
+            return start
+        if depth == 0 and token.group() == closing:
+            return token.end()
+    return None
+
+
+def _blank_arguments(text, commands, *, definitions=None):
+    """Mask balanced arguments without moving later diagnostics."""
     parts, start = [], 0
     for command in commands.finditer(text):
         if command.start() < start:
             continue
-        closing = '}' if text.startswith('{', command.end()) else ';'
-        depth = 0
-        for token in _DELIMITER.finditer(text, command.end()):
-            if token.group() == '{':
-                depth += 1
-            elif token.group() == '}':
-                depth -= 1
-            if depth < 0:
-                break
-            if depth == 0 and token.group() == closing:
-                parts.append(text[start:command.start()])
-                parts.append(re.sub(r'[^\n]', ' ', text[command.start():token.end()]))
-                start = token.end()
-                break
-        else:
+        end = argument_end(text, command.end())
+        if end is None:
             break  # Leave an unclosed argument visible to the checker.
+        if end == command.end():
+            continue
+        if definitions is not None:
+            name = command[1] or command[2] or command['plain']
+            body = command.end() + 1
+            definitions.append((name, text[body:end - 1], command['default'], command['params'], body))
+        parts.append(text[start:command.start()])
+        parts.append(re.sub(r'[^\n]', ' ', text[command.start():end]))
+        start = end
     return ''.join(parts) + text[start:]
+
+
+def mask_definitions(text, definitions=None):
+    """Hide balanced replacement texts before scanning for commands. Never execute a declaration."""
+    return _blank_arguments(text, _DEFINITION, definitions=definitions)
 
 
 def finding(category, rule, message, excerpt='', line=None):

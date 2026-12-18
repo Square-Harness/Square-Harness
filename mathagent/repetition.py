@@ -3,6 +3,7 @@
 
 """Recognize sustained repetition in one generated text channel."""
 
+import json
 import re
 import zlib
 from collections import Counter
@@ -38,6 +39,36 @@ _TEMPLATE_DISTINCT = 0.08
 _TEMPLATE_PHRASE = 20
 # A JSON grammar allows unbounded whitespace between tokens; no healthy answer or reasoning has this long a run.
 _WHITESPACE_RUN = 2048
+
+
+_SHORT_CYCLE = re.compile(r'(.{3,40}?)\1{12,}', re.S)
+
+
+def generated_cycle(text, source='', *, ignore_marks=False):
+    """Check a finished answer for short loops absent from the model's input.
+
+    A source quotation may occur verbatim or inside a JSON string. Compare
+    the entire run, so a short example cannot excuse runaway generation.
+    """
+    escaped = ascii_escaped = None
+    for match in _SHORT_CYCLE.finditer(text):
+        if ignore_marks and not re.search(r'[A-Za-z0-9\\]', match[1]):
+            continue
+        run = match[0]
+        if run in source:
+            continue
+        if '\\' in run:
+            if escaped is None:
+                escaped = json.dumps(source, ensure_ascii=False)
+            if run in escaped:
+                continue
+            if '\\u' in run:
+                if ascii_escaped is None:
+                    ascii_escaped = json.dumps(source)
+                if run in ascii_escaped:
+                    continue
+        return True
+    return False
 
 
 def _is_tabular(text: str) -> bool:

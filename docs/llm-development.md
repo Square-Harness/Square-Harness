@@ -2895,7 +2895,8 @@ move to `legacy_confirms`, the phase becomes `audit`). `@detailed_review` and
 out of the schemas; `workers.REVIEW_MODES` maps it to the review).
 
 Phases: `plan` (map, reading parts, plan of all proofs), `audit`, `write`. The map
-reads the paper's own packages and `.aux` (`ReviewBase._packages`: theorem numbers),
+reads the paper's packages and explicitly attached matching `.aux` file
+(`ReviewBase._packages` supplies theorem numbers),
 attaches section-long proofs (`manuscript._section_proofs`; the nested results are
 `nested` spans) and does not count `\input` figure files as missing source.
 `audit` is one continuous pool (`_pool`): after every finished call it asks
@@ -3169,18 +3170,45 @@ References block placed before the appendices, so "Proof of Theorem 4.4" in an a
 attaches to Theorem 4.4. Lettered headings must come in order (A, B, …), so a wrapped
 sentence starting "G. The …" is not a section. `LiteratureTools.page_starts` keeps the
 first line of each PDF page (from the form feeds that `splitlines()` drops); pinned PDF
-sources carry it as `pages`. Quick review (`ReviewBase._pick_unit`) never picks one proof for a
-request about the whole document (`ALL_UNITS_REQUEST`, `WHOLE_DOCUMENT_REQUEST`, or a `pick`
-answer naming none) when the source has several: it fails `one_result_only`, listing the
-proofs and suggesting a whole-paper Review. A finished quick review records `coverage` (the
+sources carry it as `pages`.
+
+Identify results by occurrence. Keep the section, statement, proof ranges
+and the origin of each number. Only a printed number or corresponding TeX
+auxiliary entry can identify a result by number. An inferred counter is a
+hint. When the structure is uncertain, give the proof locator the request
+and source. Reconcile the selected proof with the statement, label,
+section and printed identifier before building the check packet. Keep
+the locator's split for a prose proof and distinguish alternative proofs.
+When closing marks are missing, trace every connected subproof and show
+the boundary checker the full passage, including any continuation found
+by the locator. Require disjoint or nested spans inside that passage.
+A failed search for a particular result
+returns `target_not_found`. A whole-document request with multiple proofs
+returns `one_result_only` and lists the choices. When a single review needs
+new input, return its clarification directly so the Assistant cannot guess
+a different proof during synthesis. A finished quick review records `coverage` (the
 proof checked, the proofs not checked); the worker result carries its summary and the
 Assistant's synthesis gets a `CONTROLLER COVERAGE` note, so one checked proof is never
 reported as a verdict on the document. Review asks which manuscript
-(`ambiguous_source`) when several are pinned and none is named; an assembled archive counts
-once. Referee reports quote manuscript lines addressed to a reviewer or an AI
+(`ambiguous_source`) when several are pinned and none is named.
+Treat an attached auxiliary file only as numbering evidence. It must
+match the manuscript's directory and stem. Select a TeX root before
+inlining its inputs. Preserve assembled offsets for
+tool calls and saved quotations. Use the line map for the member names and
+original lines shown to the reader and in reports. Referee reports quote manuscript lines addressed to a reviewer or an AI
 (`review.reviewer_instructions`, conservative patterns, plus remarks of the checks) in a
 note to the editor; the text is data and is never followed. A named result without an attached
 proof gets its proof lines from `locate` when the request asks about the proof.
+
+Use the active TeX at the original offsets for structural and mechanical
+checks. Mask declarations before scanning for document boundaries or
+inputs. Track reachable definitions for reference checks and mark
+unresolved inputs through macros as incomplete. Split reading ranges
+around bibliography blocks and respect the
+gaps when forming language and notation tasks. Keep quoted prose within
+formula boundaries. Judge a reading remark by its structured decision and
+located evidence. When checking an answer for repetition, compare the full
+repeated span with the call input, including JSON escaping.
 
 Proof Check uses its own `review_policy.check_prompt` and `check_schema` for line-based
 issues and a verdict. A pass marked uncertain prevents a clean aggregate even when

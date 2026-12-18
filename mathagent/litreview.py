@@ -35,6 +35,7 @@ from .deepinfra import (DeepInfraGenerationError, DeepInfraRateLimit, DeepInfraS
                         refusal_notices, rejected_before_inference)
 from .assistant_budget import AssistantBudget
 from .reporting import usage_footer
+from .repetition import generated_cycle
 from .research import (ResearchRunner, ResearchBudget, _job_directory, _read_state, _reference_prompt,
                        remaining_limit, usable_completion)
 from .worker_errors import WorkerInputError
@@ -54,7 +55,6 @@ CHECK_UNITS, VERIFY_UNITS = 10, 8
 WRITE_EVIDENCE, CHECK_EVIDENCE = 24000, 40000
 # A hosted stream that the provider accepted but that stays silent this long is submitted again.
 START_SECONDS, RESUBMISSIONS = 25, 2
-LOOP = re.compile(r'(.{3,40}?)\1{12,}', re.S)
 # Fractions of the working time at which a phase stops admitting new work.
 SHARES = {'search': .16, 'screen': .35, 'expand': .31, 'read': .60, 'outline': .67, 'write': .84, 'check': .99}
 SELECTION_PHASES = ('search', 'screen', 'expand', 'rank')
@@ -308,11 +308,6 @@ def _list(value):
 def _items(value):
     """The objects of a model list; anything else in it is ignored."""
     return [x for x in _list(value) if isinstance(x, dict)]
-
-
-def _looping(text):
-    """A decoding loop: a short piece with a letter or digit repeated a dozen times (not a table rule)."""
-    return any(re.search(r'[A-Za-z0-9\\]', m.group(1)) for m in LOOP.finditer(text))
 
 
 def _citation(content):
@@ -1068,7 +1063,7 @@ class ReviewRunner(ResearchRunner):
                 self._budget_changed.notify_all()
             if stream is not None and hasattr(stream, 'close'):
                 stream.close()
-        if _looping(text):
+        if generated_cycle(text, prompt, ignore_marks=True):
             self._warn(f'A {role} answer fell into a repetition loop and was discarded.')
             return {'text': '', 'complete': False, 'value': None, 'stopped': 'loop'}
         spent_on_reasoning = not text.strip() and payload['think'] and stats.get('done_reason') == 'length'
@@ -4414,7 +4409,7 @@ class ReviewRunner(ResearchRunner):
                 if '@' in text:
                     continue
                 body = text.strip()
-                if (not body or '\n' in body or _has_stray_tex(body) or _looping(body)
+                if (not body or '\n' in body or _has_stray_tex(body) or generated_cycle(body, prompt, ignore_marks=True)
                         or _without_foreign_references(body) != body or re.search(r'#|</?\w+>|https?://', body)):
                     continue
                 candidates.append({'source': n, 'section': data['section'], 'text': body, 'condition': cond, 'conclusion': concl})

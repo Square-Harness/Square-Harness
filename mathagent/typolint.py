@@ -28,8 +28,12 @@ import shutil
 import subprocess
 import unicodedata
 
+from . import manuscript, texcheck
+
 DISPLAY_ENVS = ('equation', 'align', 'gather', 'multline', 'eqnarray', 'flalign', 'alignat', 'displaymath')
-OPAQUE_ENVS = ('tikzpicture', 'verbatim', 'lstlisting', 'minted', 'thebibliography', 'filecontents', 'comment')
+OPAQUE_ENVS = ('tikzpicture', 'thebibliography', 'filecontents')
+LABEL = r'(?<!\\)\\label\s*(?:\[[^\]\n]*\]\s*)?\{([^{}]*)\}'
+OTHER_SOURCES = re.compile(r'\\(?:input|include|subfile|(?:sub)?(?:import|inputfrom|includefrom)|externaldocument)\b')
 REF_COMMANDS = r'(?:eq|c|C|auto|page|name|v|V)?ref|[cC]refrange|label|cite[a-zA-Z]*\*?|nocite|input|include|' \
                r'includegraphics|bibliography|bibliographystyle|usepackage|url|hypertarget|begin|end|texttt|verb|path|' \
                r'newcommand|renewcommand|providecommand|DeclareMathOperator|color|textcolor|vspace|hspace'
@@ -178,14 +182,16 @@ class _Source:
     strings have the length of the original, so an offset in one is an offset in the other."""
 
     def __init__(self, lines, tex=True):
-        text = '\n'.join(lines)
+        text = '\n'.join(manuscript._active_tex(lines, keep_definitions=True) if tex else lines)
         self.tex = tex
         self.starts = [0]
         for line in lines:
             self.starts.append(self.starts[-1] + len(line) + 1)
         if tex:
-            # A comment starts at a % not escaped by a backslash; "\\%" is a line break, then a comment.
-            text = re.sub(r'(?<!\\)((?:\\\\)*)%[^\n]*', lambda m: m.group(1) + ' ' * (len(m.group()) - len(m.group(1))), text)
+            # Declarations can describe labels and references without executing them.
+            self.definitions = []
+            text = texcheck.mask_definitions(text, self.definitions)
+            self.original = '\n'.join(lines) if self.definitions else text
         self.raw = text
         prose = list(text)
         self.displays = []
@@ -200,12 +206,11 @@ class _Source:
                         prose[i] = mark
 
         if tex:
-            begin = text.find('\\begin{document}')
-            if begin > 0:
-                blank(0, begin, ARG, ARG, ARG)
-            end = text.find('\\end{document}')
-            if end > 0:
-                blank(end, len(text), ARG, ARG, ARG)
+            # Language and theorem declarations still need the active preamble.
+            begin = max(0, text.find(r'\begin{document}'))
+            self.preamble = text[:begin]
+            blank(0, begin, ARG, ARG, ARG)
+            self.body = ''.join(prose) if begin else text
             for env in OPAQUE_ENVS:
                 for m in re.finditer(r'\\begin\{%s\*?\}.*?\\end\{%s\*?\}' % (env, env), text, re.S):
                     blank(m.start(), m.end(), ARG, ARG, ARG)
@@ -245,6 +250,14 @@ class _Source:
 
     def line(self, offset):
         return bisect.bisect_right(self.starts, offset)
+
+    def context_start(self, start, end):
+        """A prose quote may start just after a formula, never halfway through one."""
+        if self.prose[start] in (FILL, CLOSE):
+            close = self.prose.find(CLOSE, start, end)
+            if start <= close < end - 1:
+                return close + 1
+        return start
 
     def finding(self, a, b, kind, importance, comment, suggestion, rule):
         # A rule's replacement is for the full match, including words on the next line.
@@ -296,7 +309,8 @@ LOWER = 'a-zß-öø-ÿœ'
 def _spacing(src):
     for m in re.finditer(r'(?<=[\w\u27e7}])[ \t]+([,;.])(?=\s)', src.prose):
         if '&' not in src.raw[src.starts[src.line(m.start()) - 1]:m.start()]:
-            yield src.finding(max(m.start() - 20, src.starts[src.line(m.start()) - 1]), m.end(), 'typo', 'typo',
+            start = max(m.start() - 20, src.starts[src.line(m.start()) - 1])
+            yield src.finding(src.context_start(start, m.end()), m.end(), 'typo', 'typo',
                               f'Space before "{m.group(1)}".', '', 'space-before-punctuation')
     for m in re.finditer(r'(?<=[a-z0-9,\u27e7}])\s*\((See|Cf\.?)\b', src.prose):
         yield src.finding(m.start(1) - 1, m.end(), 'typo', 'typo', f'"{m.group(1)}" is capitalised in the middle of a sentence.',
@@ -311,8 +325,8 @@ def _spacing(src):
                           m.group(3).capitalize(), 'lowercase-sentence-start')
 
 
-_PEEL = re.compile(r'(?:\s+|\\label\{[^}]*\}|\\(?:nonumber|notag|qedhere)\b|\\end\{[a-zA-Z*]+\}|\\right\s*[.)\]|]|\\right\\[a-zA-Z}|]+'
-                   r'|\\\]|\$\$|\\,|\\;|\\quad|\\qquad|\\!|~|\\\\(?:\[[^\]]*\])?)$')
+_PEEL = re.compile(r'(?:\s+|' + LABEL + r'|\\(?:nonumber|notag|qedhere)\b|\\end\{[a-zA-Z*]+\}|\\right\s*[.)\]|]|\\right\\[a-zA-Z}|]+'
+                   r'|\\\]|\$\$|\\,|\\;|\\quad|\\qquad|\\!|~|\\\\(?:\[[^\]]*\])?)')
 _THEOREM_END = r'\\end\{|\\begin\{(?!%s|itemize|enumerate|cases|aligned)|\\(?:sub)*section|\\paragraph|\\item\b|\\qed' % '|'.join(DISPLAY_ENVS)
 
 
@@ -321,11 +335,15 @@ def _display_ends(src):
     out = []
     for a, b in src.displays:
         body = src.raw[a:b]
-        while True:
-            peeled = _PEEL.sub('', body)
-            if peeled == body:
-                break
-            body = peeled
+        # Find the trailing run in one forward scan. A suffix search for
+        # whitespace before a closing command retries from every space.
+        start = end = 0
+        for match in _PEEL.finditer(body):
+            if match.start() != end:
+                start = match.start()
+            end = match.end()
+        if end == len(body):
+            body = body[:start]
         after = src.prose[b:b + 400]
         m = re.match(r'(\s*)(?:\\(?:noindent|indent|par|medskip|smallskip|bigskip)\b\s*)*', after)
         rest = after[m.end():]
@@ -346,7 +364,11 @@ def _displays(src):
     punctuated = sum(1 for *_, body, _, _ in ends if body.endswith(('.', ',', ';', ':')))
     habit = len(ends) >= 8 and punctuated >= 0.6 * len(ends)  # the authors punctuate their displays
     for a, b, body, tail, nxt in ends:
-        at = max(a, tail - 40)
+        # Quote the payload ending, not a lone opening delimiter.
+        opening = body.find('}') + 1 if body.startswith(r'\begin') else 2
+        at = max(a + opening, tail - 40, src.raw.rfind('\n', a, tail) + 1)
+        if at >= tail:
+            continue
         if re.search(r'\\cdot$', body):
             yield src.finding(tail - 5, tail, 'typo', 'typo', 'The display ends with \\cdot, printed as a centred dot: '
                               'a period or a comma was meant.', '.' if nxt in ('capital', 'end') else ',', 'display-cdot')
@@ -364,19 +386,25 @@ def _displays(src):
 
 def _paragraph_ends(src):
     """A paragraph of prose that stops without a period, before a blank line or the start of a proof."""
-    for m in re.finditer(r'([^\n]*(?:[^\W_]|[\u2022\u27e7])\}?)[ \t]*\n(?=[ \t]*\n\s*(\S[^\n]*)|[ \t]*\\begin\{proof\})', src.prose):
+    for m in re.finditer(r'^([^\n]*(?:[^\W_]|[\u2022\u27e7])\}?)[ \t]*\n(?=[ \t]*\n\s*(\S[^\n]*)|[ \t]*\\begin\{proof\})', src.prose, re.M):
         line, nxt = m.group(1), m.group(2) or '\\begin{proof}'
         stripped = line.strip()
         if (stripped.startswith(('\\', ARG, OPEN, '&')) or len(re.findall(r'[^\W\d_]{2,}', line)) < 6
                 or re.match(r'\\begin\{(?:%s)|\\\[|\$\$|[%s]|\\item|%s|%s' % ('|'.join(DISPLAY_ENVS), LOWER, OPEN, ARG), nxt)
                 or line.count('{') != line.count('}') or re.search(r'\\(?:caption|title|author|section|subsection|item)\b', line)):
             continue
-        yield src.finding(m.end(1) - min(len(stripped), 60), m.end(1), 'typo', 'typo',
+        # A long terminal formula can occupy the entire quote window. Anchor in the preceding prose.
+        end = line.rfind(OPEN) if line.endswith(CLOSE) and OPEN not in line[-60:] else len(line)
+        if end <= 0:
+            continue
+        stop = m.start(1) + end
+        start = max(stop - 60, m.start(1) + len(line) - len(line.lstrip()))
+        yield src.finding(src.context_start(start, stop), stop, 'typo', 'typo',
                           'The paragraph ends without a period.', 'Add a period.', 'paragraph-no-period')
 
 
 def _cref_articles(src, kinds):
-    for m in re.finditer(r'\b([Tt]he|[Aa]n?)\s+\\[cC]ref\{([^},]*)\}', src.raw):
+    for m in re.finditer(r'\b([Tt]he|[Aa]n?)\s+\\[cC]ref\{([^},]*)\}', src.body):
         if src.prose[m.start()] in (ARG, FILL, OPEN):
             continue
         label = m.group(2).strip()
@@ -396,7 +424,7 @@ def label_kinds(text, extra=''):
     for m in re.finditer(r'\\newtheorem\*?\{(\w+)\}(?:\[\w+\])?\{([^}]*)\}', extra + '\n' + text):
         names[m.group(1)] = m.group(2).strip()
     kinds, stack, last_heading = {}, [], None
-    token = re.compile(r'\\begin\{(\w+)\*?\}|\\end\{(\w+)\*?\}|\\((?:sub)*section|chapter|appendix)\b|\\label\{([^}]*)\}')
+    token = re.compile(r'\\begin\{(\w+)\*?\}|\\end\{(\w+)\*?\}|\\((?:sub)*section|chapter|appendix)\b|' + LABEL)
     appendix = False
     for m in token.finditer(text):
         if m.group(1):
@@ -422,34 +450,149 @@ def label_kinds(text, extra=''):
     return kinds
 
 
-def _labels(src, kinds, complete):
+_ARGUMENT = re.compile(r'\s*(\\[A-Za-z@]+|\\.|[^\s}\\])')
+_OPTION = re.compile(r'\s*\[([^\]]*)\]')
+_REFERENCE = re.compile(r'(?<!\\)\\((?:eq|c|C|auto|page)?ref)\*?\s*\{([^{}\\#]*)\}')
+
+
+def _label_arguments(text, start, count, default, params):
+    """Read simple positional arguments only. Leave computed or delimited parameters unresolved."""
+    args = {}
+    if params and not re.fullmatch(r'\s*(?:#[1-9])*', params):
+        return args
+    if default is not None:
+        option = _OPTION.match(text, start)
+        args['#1'] = option[1] if option else default
+        if option:
+            start = option.end()
+    while len(args) < count:
+        group = _ARGUMENT.match(text, start)
+        if not group:
+            break
+        if group[1] == '{':
+            start = texcheck.argument_end(text, group.start(1))
+            if start is None:
+                break
+            value = text[group.end():start - 1]
+        else:
+            value, start = group[1], group.end()
+        args[f'#{len(args) + 1}'] = value
+    return args
+
+
+def _label_value(key, args, longest):
+    """Literal key or known prefix. Stop before repeated parameters could outgrow every reference."""
+    value = ''
+    for i, part in enumerate(key):
+        chunk = args.get(part, part)
+        if not value:
+            chunk = chunk.lstrip()
+        if i == len(key) - 1:
+            chunk = chunk.rstrip()
+        unknown = re.search(r'[\\#{}]', chunk)
+        if unknown:
+            return value + chunk[:unknown.start()], True
+        if len(value) + len(chunk) > longest:
+            return None, False
+        value += chunk
+    return value, False
+
+
+def _macro_calls(src, declarations):
+    """Follow calls, forwarding whole arguments only. No replacement text is expanded."""
+    if not any(r'\label' in body or _REFERENCE.search(body) or OTHER_SOURCES.search(body)
+               for _, body, *_ in src.definitions):
+        return
+    macros = {}
+    for index, (name, body, default, params, offset) in enumerate(src.definitions):
+        active = '\n'.join(manuscript._active_tex(body.split('\n')))
+        count = max((int(n) for n in re.findall(r'#([1-9])', active)), default=0)
+        macros.setdefault(name, []).append((index, active, offset, count, default, params))
+    pending, visited = [(src.raw, {}), (declarations, {})], set()
+    while pending:
+        text, parent = pending.pop()
+        for call in re.finditer(r'(?<!\\)\\[A-Za-z@]+', text):
+            for index, body, offset, count, default, params in macros.get(call[0], ()):
+                args = _label_arguments(text, call.end(), count, default, params)
+                # Only tokens in the source can be forwarded. Repeated calls and cycles terminate.
+                args = {key: parent.get(value, value) for key, value in args.items()}
+                state = index, tuple(args.values())
+                if state in visited:
+                    continue
+                visited.add(state)
+                pending.append((body, args))
+                yield body, offset, args
+
+
+def _missing_labels(calls, missing):
+    """Discard references that an invoked definition might supply."""
+    longest = max(map(len, missing))
+    for body, uses in calls.items():
+        for label in re.findall(LABEL, body):
+            key = tuple(filter(None, re.split(r'(#[1-9])', label.strip())))
+            for args in uses:
+                value, partial = _label_value(key, args, longest)
+                if partial:
+                    missing = {label for label in missing if not label.startswith(value)}
+                else:
+                    missing.discard(value)
+                if not missing:
+                    return missing
+    return missing
+
+
+def _labels(src, kinds, complete, declarations):
     seen = {}
-    for m in re.finditer(r'\\label\{([^}]*)\}', src.raw):
+    for m in re.finditer(LABEL, src.body):
         label = m.group(1).strip()
+        if not label or re.search(r'[\\#]', label):
+            continue
         if label in seen:
-            yield src.finding(m.start(), m.end(), 'cross_reference', 'error',
-                              f'The label "{label}" is defined twice (first on line {seen[label]}): references to it are ambiguous.',
-                              'Rename one of the two labels.', 'duplicate-label')
+            finding = src.finding(m.start(), m.end(), 'cross_reference', 'error',
+                                  f'The label "{label}" is defined twice (first on line {seen[label]}): references to it are ambiguous.',
+                                  'Rename one of the two labels.', 'duplicate-label')
+            finding['first_line'] = seen[label]
+            yield finding
         else:
             seen[label] = src.line(m.start())
-    referenced = {label.strip() for m in re.finditer(r'\\(?:eq|c|C|auto|page)?ref\*?\{([^}]*)\}', src.raw) for label in m.group(1).split(',')}
+    passages, calls = {0: src.body}, {}
+    for body, offset, args in _macro_calls(src, declarations):
+        if offset is not None:
+            passages[offset] = body  # Report a literal reference once at the original definition.
+        if OTHER_SOURCES.search(body):
+            complete = False
+        if r'\label' in body:
+            calls.setdefault(body, []).append(args)
+    referenced, unresolved = set(), []
+    for offset, text in passages.items():
+        for m in _REFERENCE.finditer(text):
+            for key in m[2].split(',') if m[1] in ('cref', 'Cref') else [m[2]]:
+                label = key.strip()
+                if not label:
+                    continue
+                referenced.add(label)
+                if complete and label not in seen:
+                    unresolved.append((label, offset + m.start(), offset + m.end()))
+    if unresolved:
+        missing = _missing_labels(calls, referenced - seen.keys())
+        for label, start, end in unresolved:
+            if label in missing:
+                finding = src.finding(start, end, 'cross_reference', 'error',
+                                      f'No matching \\label was found for "{label}" in the checked source.', '', 'undefined-reference')
+                finding['quote'] = src.original[start:end]
+                yield finding
     for x, y in src.displays:  # a label on a display without a number: its reference prints another number, or "??"
         body = src.raw[x:y]
         head = re.match(r'\\begin\{(\w+)(\*?)\}', body)
         if (head is None or head.group(2) or head.group(1) == 'displaymath') and '\\tag' not in body:
-            for m in re.finditer(r'\\label\{([^}]*)\}', body):
+            for m in re.finditer(LABEL, body):
                 if m.group(1).strip() in referenced:
                     yield src.finding(x + m.start(), x + m.end(), 'cross_reference', 'error',
                                       f'The label "{m.group(1).strip()}" is on a display without a number, and it is referenced: '
                                       'the reference does not print this display\'s number.',
                                       'Number the display (for instance equation instead of equation*), or give it a \\tag.',
                                       'label-unnumbered')
-    for m in re.finditer(r'\\(?:eq|c|C|auto|page)?ref\{([^}]*)\}', src.raw):
-        for label in m.group(1).split(','):
-            if complete and label.strip() and label.strip() not in seen:
-                yield src.finding(m.start(), m.end(), 'cross_reference', 'error',
-                                  f'The reference to "{label.strip()}" has no \\label: it prints as "??".', '', 'undefined-reference')
-    for m in re.finditer(r'\b(%s)s?[~ ]+\\ref\{([^},]*)\}' % '|'.join(REF_WORDS), src.raw):
+    for m in re.finditer(r'\b(%s)s?[~ ]+\\ref\{([^},]*)\}' % '|'.join(REF_WORDS), src.body):
         word, kind = m.group(1), kinds.get(m.group(2).strip())
         if kind and kind in REF_WORDS and kind != word and {kind, word} != {'Section', 'Appendix'}:
             yield src.finding(m.start(), m.end(), 'cross_reference', 'error',
@@ -466,14 +609,13 @@ def _places(src, offsets):
     places = {'lines': lines}
     if len(locations) > 1:
         places.update(times=len(locations), locations=locations)
-    return places, ', '.join(map(str, lines))
+    return places
 
 
 def _pattern(src, offsets, minority, majority, comment, kind='typo'):
-    places, shown = _places(src, offsets)
     finding = src.finding(offsets[0], offsets[0] + len(minority), kind, 'suggestion',
-                          comment + f' "{minority}" on line(s) {shown}.', majority, 'variant')
-    finding.update(places, replacement=True)
+                          comment + f' "{minority}".', majority, 'variant')
+    finding.update(_places(src, offsets), replacement=True)
     return finding
 
 
@@ -508,11 +650,10 @@ def _variants(src):
         font = styled[key][0][1]
         few = key[0] if offsets is plain[key] else f'\\math{font}{{{key[0]}}}'
         many = f'\\math{font}{{{key[0]}}}' if offsets is plain[key] else key[0]
-        places, shown = _places(src, offsets)
         finding = src.finding(offsets[0], offsets[0] + len(few) + 1, 'notation', 'suggestion',
-                              f'Two notations for the same object: {few}({key[1]}…) on line(s) {shown} and {many}({key[1]}…) elsewhere.',
+                              f'Two notations for the same object: {few}({key[1]}…) and {many}({key[1]}…).',
                               f'Use {many} throughout.', 'variant')
-        finding.update(places)
+        finding.update(_places(src, offsets))
         yield finding
 
 
@@ -543,13 +684,12 @@ def _english_variants(src, keep):
         few, many, name = (british, american, 'British') if sum(map(len, british.values())) <= sum(map(len, american.values())) \
             else (american, british, 'American')
         offsets = sorted(o for places in few.values() for o in places)
-        places, shown = _places(src, offsets)
         first = next(word for word, at in few.items() if at[0] == offsets[0])
         finding = src.finding(offsets[0], offsets[0] + len(first), 'typo', 'suggestion',
-                              f'The paper mixes British and American spellings: {name} forms ({", ".join(sorted(few))}) '
-                              f'on line(s) {shown}; the other spelling is used {sum(map(len, many.values()))} times.',
+                              f'The paper mixes British and American spellings. These are {name} forms ({", ".join(sorted(few))}). '
+                              f'The other spelling is used {sum(map(len, many.values()))} times.',
                               'Use one spelling throughout.', 'variant')
-        finding.update(places)
+        finding.update(_places(src, offsets))
         yield finding
     # A capitalised name with and without its final s ("Walk on Sphere", "Walk on Spheres").
     names = {}
@@ -918,10 +1058,15 @@ def lint(lines, *, tex=True, preamble='', complete=True, line_languages=None, gr
         findings += in_language('en', list(_phrases(src)) + list(_articles(src)) + list(_doubled(src)) + list(_spacing(src))
                                 + (list(_english_variants(src, keep)) if tex else []))
     if tex:
-        kinds = label_kinds(src.raw, preamble)
-        complete = complete and not re.search(r'\\(?:input|include|subfile)\b', src.prose)
+        declarations = '\n'.join(manuscript._active_tex(preamble.splitlines(), keep_definitions=True))
+        packages = []
+        declarations = texcheck.mask_definitions(declarations, packages)
+        # Package offsets aren't manuscript locations.
+        src.definitions.extend((*definition[:-1], None) for definition in packages)
+        kinds = label_kinds(src.body, declarations + '\n' + src.preamble)
+        complete = complete and not (OTHER_SOURCES.search(src.raw) or OTHER_SOURCES.search(declarations))
         findings += list(_displays(src)) + list(_paragraph_ends(src)) + in_language('en', list(_cref_articles(src, kinds)))
-        findings += list(_labels(src, kinds, complete)) + list(_variants(src))
+        findings += list(_labels(src, kinds, complete, declarations)) + list(_variants(src))
     seen, out, groups = set(), [], {}
     for finding in sorted(findings, key=lambda f: (f['start_line'], f['rule'])):
         if finding['rule'] in WORD_RULES or (finding['rule'] == 'variant' and finding['kind'] == 'typo'):

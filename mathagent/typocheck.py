@@ -33,7 +33,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import languagetool, revisions, typolint
+from . import languagetool, manuscript, revisions, typolint
 from .typolint import WORD_RULES
 
 # -- the language lane ---------------------------------------------------------------------------------------
@@ -50,6 +50,7 @@ ROW_MATCH = 0.7  # how alike a returned row and its passage must be to be read a
 VERDICT_BATCH, VERDICT_CAP = 8, 1500
 VERDICT_TRIES = 2  # calls that may be made about one proposal before it is left for a resume
 MASKS = set(typolint.OPEN + typolint.FILL + typolint.CLOSE + typolint.ARG)
+CONTEXT_BOUNDARY = MASKS | set('\\{}')
 
 # What every reading looks for, in any language: each line is a kind of error, said without reference to a language.
 # EXAMPLES of one language are added only to the prompt of a unit with lines in that language: no language is shown
@@ -220,11 +221,11 @@ SHEET_STATEMENT_LINES, SHEET_DISPLAY_LINES, SHEET_CHARS, CITED_LINES = 6, 10, 60
 
 
 def manuscript_frame(lines):
-    """(first line of the body, last line before the bibliography), 1-based."""
-    begin = next((n for n, l in enumerate(lines, 1) if '\\begin{document}' in l), 0) + 1
-    end = next((n - 1 for n, l in enumerate(lines, 1) if n > begin and re.search(
-        r'\\begin\{thebibliography\}|\\bibliography\{|\\printbibliography|\\end\{document\}', l)), len(lines))
-    return begin, end
+    """Bounds of the body, 1-based. The reading plan already excludes bibliography passages."""
+    for n, line in enumerate(lines, 1):
+        if r'\begin{document}' in line:
+            return (n if line.partition(r'\begin{document}')[2].strip() else n + 1), len(lines)
+    return 1, len(lines)
 
 
 def macro_definitions(lines):
@@ -406,12 +407,39 @@ def tokens(text):
     return re.findall(r'\s+|\\[a-zA-Z]+|\w+|[^\w\s]', text)
 
 
-def engine_edit(line, n, col, length, new):
+def _edit_context(text, mask, start, stop, left, right):
+    """Keep neighbouring words only up to the nearest formula, command or hidden text."""
+    lo, hi = start, stop
+    for token in reversed(left):
+        if not CONTEXT_BOUNDARY.isdisjoint(mask[lo - len(token):lo]):
+            break
+        lo -= len(token)
+    for token in right:
+        if not CONTEXT_BOUNDARY.isdisjoint(mask[hi:hi + len(token)]):
+            break
+        hi += len(token)
+    return text[lo:start], text[stop:hi]
+
+
+def engine_edit(line, n, col, length, new, mask=None):
     """An edit of a grammar program on line n (its text `line`), in the shape passage_edits gives."""
     before, old, after = line[:col], line[col:col + length], line[col + length:]
-    left, right = ''.join(tokens(before)[-6:]), ''.join(tokens(after)[:6])
+    if mask is None:
+        mask = typolint._Source([line]).prose
+    left, right = _edit_context(line, mask, col, col + length, tokens(before)[-6:], tokens(after)[:6])
     return {'start_line': n, 'end_line': n, 'quote': (left + old + right).strip(), 'suggestion': (left + new + right).strip(),
             'old': old, 'new': new, 'column': col + 1, 'end_column': col + length + 1}
+
+
+def _common_edges(x, y):
+    """Length of the common prefix and endpoints of the changed middle, before the common suffix."""
+    start, end_x, end_y = 0, len(x), len(y)
+    while start < min(end_x, end_y) and x[start] == y[start]:
+        start += 1
+    while min(end_x, end_y) > start and x[end_x - 1] == y[end_y - 1]:
+        end_x -= 1
+        end_y -= 1
+    return start, end_x, end_y
 
 
 def passage_edits(lines, masked, a, b, new, keep=()):
@@ -419,22 +447,30 @@ def passage_edits(lines, masked, a, b, new, keep=()):
     passage of lines a..b into `new`, each placed on its source line and column. A span may not edit math, labels,
     comments or LaTeX commands. `masked`: the lines with those masked (typolint._Source.prose)."""
     old, pieces = passage(lines, a, b)
+    if old == new:
+        return []
     mask = passage(masked, a, b)[0] if a == b else ' '.join(
         masked[n - 1][indent:indent + len(lines[n - 1].strip())] for _, n, indent in pieces)
     x, y = tokens(old), tokens(new)
-    offsets, at = [], 0
+    # Diff only the changed tokens. Repeated spaces make matching an entire long paragraph quadratic.
+    prefix, end_x, end_y = _common_edges(x, y)
+    offsets = [0]
     for t in x:
-        offsets.append(at)
-        at += len(t)
-    changes = [(i1, i2, j1, j2) for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, x, y, autojunk=False).get_opcodes()
-               if tag != 'equal' and (''.join(x[i1:i2]).strip() or ''.join(y[j1:j2]).strip())]
+        offsets.append(offsets[-1] + len(t))
+    diff = difflib.SequenceMatcher(None, x[prefix:end_x], y[prefix:end_y], autojunk=False)
     out = []
-    for i1, i2, j1, j2 in changes:
-        was, now = ''.join(x[i1:i2]), ''.join(y[j1:j2])
-        start = offsets[i1] if i1 < len(x) else len(old)
-        stop = offsets[i2 - 1] + len(x[i2 - 1]) if i2 > i1 else start
+    for tag, i1, i2, j1, j2 in diff.get_opcodes():
+        if tag == 'equal':
+            continue
+        i1, i2 = prefix + i1, prefix + i2
+        start, stop = offsets[i1], offsets[i2]
+        was, now = old[start:stop], ''.join(y[prefix + j1:prefix + j2])
+        if not (was.strip() or now.strip()):
+            continue
         span = mask[start:stop]
-        if MASKS & set(span) or (start == stop and MASKS & set(mask[max(0, start - 1):start + 1])):
+        if not MASKS.isdisjoint(span) or (start == stop and (
+                start and mask[start - 1] in (typolint.OPEN, typolint.FILL, typolint.ARG)
+                or start < len(mask) and mask[start] in (typolint.CLOSE, typolint.FILL, typolint.ARG))):
             continue  # inside a formula or a label
         if was.strip() and not span.strip():
             continue  # a LaTeX comment, blanked in the masks
@@ -455,7 +491,7 @@ def passage_edits(lines, masked, a, b, new, keep=()):
             lo += 1
         while hi > i2 and offsets[hi - 1] + len(x[hi - 1]) > after:
             hi -= 1
-        left, right = ''.join(x[lo:i1]), ''.join(x[i2:hi])
+        left, right = _edit_context(old, mask, start, stop, x[lo:i1], x[i2:hi])
         out.append({'start_line': line, 'end_line': end_line, 'quote': (left + was + right).strip(),
                     'suggestion': (left + now + right).strip(), 'old': was, 'new': now,
                     'column': column + 1, 'end_column': end_column + 1})
@@ -489,16 +525,17 @@ def squash(text):
     return re.sub(r'[\s{}]+|\\left|\\right|\\,|\\!|\\;', '', text)
 
 
-def near(lines, n, quote, reach=8):
+def near(lines, n, quote, reach=8, *, bounds=None):
     """The line within `reach` of n that holds the quote, ignoring spaces, braces and sizing commands; a long quote
     may match by its first or last 20 characters (a model rarely copies a whole formula exactly)."""
     q = squash(quote)
     if not q or not isinstance(n, int):
         return None
+    first, last = bounds or (1, len(lines))
     for d in sorted(range(-reach, reach + 1), key=abs):
         m = n + d
-        if 1 <= m <= len(lines):
-            window = squash(' '.join(lines[m - 1:m + 2]))
+        if first <= m <= last:
+            window = squash(' '.join(lines[m - 1:min(m + 2, last)]))
             if q in window or (len(q) > 20 and (q[:20] in window or q[-20:] in window)):
                 return m
     return None
@@ -723,11 +760,31 @@ class TypoLanes:
 
     # -- lane A: rules
 
+    def _reading_spans(self):
+        """Join adjacent parts without crossing a bibliography or other omitted lines."""
+        spans = []
+        for a, b in self._reads():
+            if spans and a == spans[-1][1] + 1:
+                spans[-1] = (spans[-1][0], b)
+            else:
+                spans.append((a, b))
+        return spans
+
     def _proofreading_lines(self):
-        """Use the reading plan's end for the rules and dictionaries too. Retain the preamble
-        so references and line positions still refer to the original source."""
-        parts = self._reads()
-        return self._lines(self._lane_source()[0])[:parts[-1][1]] if parts else []
+        """Retain the TeX preamble and original character offsets for the rules and dictionaries."""
+        spans = self._reading_spans()
+        if not spans:
+            return []
+        lines = self._lines(self._lane_source()[0])[:spans[-1][1]]
+        first = 1
+        if self._tex():
+            # Inspect the opening line too. Keep the original text for masking across paragraph boundaries.
+            first = manuscript_frame(manuscript._active_tex(lines[:spans[0][0]]))[0]
+        for a, b in spans:
+            for n in range(first, a):
+                lines[n - 1] = ' ' * len(lines[n - 1])
+            first = b + 1
+        return lines
 
     def _rules(self):
         lanes = self._lanes_state()
@@ -737,23 +794,31 @@ class TypoLanes:
                 if c.get('lane') == 'rule' and c.get('rule') not in MECHANICAL:
                     c['lane'] = 'proposal'
                     c.pop('checked', None)
-            return
-        _, path = self._lane_source()
+            if lanes.get('active_references'):
+                return
+            # Refresh only mechanical claims in an older partial job, preserving judged proposals.
+            self.state['presentation'][:] = [c for c in self.state['presentation'] if c.get('lane') != 'rule']
+        sid, path = self._lane_source()
         tex = self._tex()
         if tex or path.endswith(('.md', '.markdown')):
             preamble = '\n'.join(p.get('content') or '' for p in self.state.get('packages') or [])
             keep, _ = self._keep()
             # One finding per place: each is checked in its own sentence, and the report groups the repeated ones.
             for finding in typolint.lint(self._proofreading_lines(), tex=tex, preamble=preamble, line_languages=self._line_languages(),
-                                         group=False, keep=keep):
+                                         group=False, keep=keep, complete=not self.state.get('source_incomplete')):
                 if finding['rule'] in MECHANICAL:
                     comment = {**finding, 'lane': 'rule', 'checked': True}
+                    if finding.get('first_line') and self._source(sid).get('line_map'):
+                        first = finding['first_line']
+                        comment['comment'] = f'This label was already defined at {self._where(sid, first, first)}.'
+                elif lanes['rules']:
+                    continue
                 else:
                     # Grammar, usage and spelling depend on the passage. Keep these out
                     # of the published list until the contextual checker accepts them.
                     comment = {**finding, 'lane': 'proposal'}
                 self.state['presentation'].append({**comment, 'located': 'yes'})
-        lanes['rules'] = True
+        lanes['rules'] = lanes['active_references'] = True
         self._typo_counts()
         self._save()
 
@@ -767,15 +832,18 @@ class TypoLanes:
 
     def _lane_units(self):
         if getattr(self, '_units_cache', None) is None:
-            reads = self._reads()
             lines = self._lines(self._lane_source()[0])
-            self._units_cache = [units(self._paragraphs(), lines, size, reads[0][0], reads[-1][1]) for size in LANGUAGE_UNIT_SIZES]
+            self._units_cache = [[unit for a, b in self._reading_spans()
+                                  for unit in units(self._paragraphs(a), lines, size, a, b)] for size in LANGUAGE_UNIT_SIZES]
         return self._units_cache
 
-    def _paragraphs(self):
+    def _paragraphs(self, line):
+        """Paragraphs and surrounding context must stay in the same contiguous reading span."""
         if getattr(self, '_paragraphs_cache', None) is None:
-            self._paragraphs_cache = typolint.paragraphs(self._proofreading_lines(), self._tex())
-        return self._paragraphs_cache
+            paragraphs = typolint.paragraphs(self._proofreading_lines(), self._tex())
+            self._paragraphs_cache = {(a, b): [(max(a, x), min(b, y)) for x, y in paragraphs if x <= b and y >= a]
+                                      for a, b in self._reading_spans()}
+        return next((rows for (a, b), rows in self._paragraphs_cache.items() if a <= line <= b), [])
 
     def _language_keys(self):
         return [(f'W{sample}:{a}', a, b) for sample, found in enumerate(self._lane_units()) for a, b in found]
@@ -787,7 +855,7 @@ class TypoLanes:
         lanes, reads = self._lanes_state(), self._reads()
         jobs = [(0, f'L{a}', self._formula_job(a, b)) for a, b in reads if not self._reading_usable(f'L{a}')]
         if not lanes['notation']:
-            jobs.append((0, 'N', self._notation_job(reads[0][0], reads[-1][1])))
+            jobs.append((0, 'N', self._notation_job()))
         keys = self._language_keys()
         for key, a, b in keys:
             if not (lanes['units'].get(key) or {}).get('answered'):
@@ -960,7 +1028,8 @@ class TypoLanes:
                 or typolint.changes_kept(src.raw, offset, offset + length, m['replacements'][0], keep)):
             return
         n = src.line(offset)
-        edit = engine_edit(lines[n - 1], n, offset - src.starts[n - 1], length, m['replacements'][0])
+        edit = engine_edit(lines[n - 1], n, offset - src.starts[n - 1], length, m['replacements'][0],
+                           src.prose[src.starts[n - 1]:src.starts[n] - 1])
         edits.append({**edit, 'engine': _clip(m['message'], 200)})
 
     # -- the word check
@@ -1041,10 +1110,10 @@ class TypoLanes:
         src_starts = self._line_starts()
         o, word, fix = c['places'][0], c['word'], c['fix']
         n = bisect.bisect_right(src_starts, o)
-        edit = engine_edit(lines[n - 1], n, o - src_starts[n - 1], len(word), fix)
+        edit = engine_edit(lines[n - 1], n, o - src_starts[n - 1], len(word), fix, self._masked()[n - 1])
         times = c.get('count') or len(c['places'])
         many = times > 1  # also twice on one line: the row is then the word and its correction, at every place
-        where = f' ({times} times, line{"s" if len(c["lines"]) > 1 else ""} {", ".join(map(str, c["lines"]))})' if many else ''
+        where = f' ({times} times)' if many else ''  # the Place column lists every original location
         item = {'start_line': n, 'end_line': n, 'quote': word if many else edit['quote'], 'kind': 'typo', 'located': 'yes', 'lane': 'words',
                 'checked': True, 'word': word.lower(), 'spelling': word, 'fix': fix}
         if c['verdict'] == 'ask':
@@ -1139,7 +1208,7 @@ class TypoLanes:
             keep, notes = self._keep()
             name = typolint.LANGUAGE_NAMES.get(language)
             self.emit('notice', f'Proofreading the {name} of lines {a}-{b}' if name else f'Proofreading lines {a}-{b}')
-            paragraphs, cap = self._paragraphs(), self._analysis_cap(LANGUAGE_CAP)
+            paragraphs, cap = self._paragraphs(a), self._analysis_cap(LANGUAGE_CAP)
             # The first reading reasons before it answers, when the conversation allows reasoning (PROOFREAD_EFFORT
             # has the measure). The second reading stays quick: it costs little and finds some slips the first passes.
             # An answer that cannot be used (a loop, no JSON) is asked for once more, without reasoning.
@@ -1162,7 +1231,10 @@ class TypoLanes:
                 for (x, y), row in zip(shown[firsts.index(n):], rows):
                     new = re.sub(r'^\s*%d\|\s?' % x, '', row)
                     old = passage(lines, x, y)[0]
-                    if difflib.SequenceMatcher(None, old.strip(), new.strip(), autojunk=False).ratio() < ROW_MATCH:
+                    left, right = old.strip(), new.strip()
+                    prefix, end, _ = _common_edges(left, right)
+                    if (2 * (prefix + len(left) - end) < ROW_MATCH * (len(left) + len(right))
+                            and difflib.SequenceMatcher(None, left, right, autojunk=False).ratio() < ROW_MATCH):
                         break  # not this passage corrected: the rows no longer follow the passages
                     found.extend(passage_edits(lines, masked, x, y, new if old.endswith(' ') else new.rstrip(), keep))
             with self._mutex:
@@ -1175,7 +1247,11 @@ class TypoLanes:
     def _masked(self):
         if getattr(self, '_masked_cache', None) is None:
             sid = self._lane_source()[0]
-            self._masked_cache = typolint._Source(self._lines(sid), self._tex()).prose.split('\n')
+            lines = self._lines(sid)
+            prose = typolint._Source(lines, self._tex()).prose
+            # Whitespace hides inactive text from the rules. Edits must stop at that boundary.
+            self._masked_cache = ''.join(typolint.ARG if ch == ' ' and original != ' ' else ch
+                                         for ch, original in zip(prose, '\n'.join(lines))).split('\n')
         return self._masked_cache
 
     def _aggregate(self):
@@ -1211,7 +1287,7 @@ class TypoLanes:
             for i in batch:
                 e = self.state['typo_lanes']['edits'][i]
                 n = e['start_line']
-                context = '\n'.join(f'{x}| {passage(lines, x, y)[0]}' for x, y in passages(self._paragraphs(), lines, n, e['end_line'], 2))
+                context = '\n'.join(f'{x}| {passage(lines, x, y)[0]}' for x, y in passages(self._paragraphs(n), lines, n, e['end_line'], 2))
                 location = f'line {n}' + (f', column {e["column"]}' if 'column' in e else '')
                 rows.append(f'PROPOSAL {i} ({location})\n{context}\noriginal: "{e["quote"]}"\nproposed: "{e["suggestion"]}"'
                             + (f'\ngrammar program: {e["engine"]}' if e.get('engine') else ''))
@@ -1269,27 +1345,29 @@ class TypoLanes:
                       and isinstance(value.get('summary'), str) and bool(value['summary'].strip()))
             with self._mutex:
                 if usable:
-                    self._add_remarks(value['remarks'], a, b, 'formula')
+                    self._add_remarks(value['remarks'], 'formula')
                 self.state['reading'][key] = {'start_line': a, 'end_line': b, 'summary': value['summary'] if usable else '',
                                               'usable': usable, 'complete': result['complete'], 'dropped': 0}
                 self._save()
         return run
 
-    def _notation_job(self, a, b):
+    def _notation_job(self):
         def run():
             self.emit('notice', 'Checking the notation across the paper')
-            result = self._ask('read', self._block() + '\n\n' + self._request_line() + NOTATION, cap=self._call_cap(False, FIND_CAP),
+            focus = ', '.join(f'{a}-{b}' for a, b in self._reading_spans())
+            prompt = self._block() + '\n\n' + self._request_line() + f'Report only on lines {focus}.\n' + NOTATION
+            result = self._ask('read', prompt, cap=self._call_cap(False, FIND_CAP),
                                schema=NOTATION_SCHEMA, key='N', reference=False)
             value = result['value'] if isinstance(result['value'], dict) else {}
             usable = bool(result['complete']) and isinstance(value.get('remarks'), list)
             with self._mutex:
                 if usable:
-                    self._add_remarks(value['remarks'], a, b, 'notation')
+                    self._add_remarks(value['remarks'], 'notation')
                 self._lanes_state()['notation'] = usable
                 self._save()
         return run
 
-    def _add_remarks(self, items, a, b, source):
+    def _add_remarks(self, items, source):
         """Remarks located with a loose match; one not found in the paper, or whose correction changes nothing, is
         dropped. A remark on a line of another part is kept: a reader that compares a formula with a later line
         sometimes reports the later one (8 of 119 remarks of a live run). The same correction on the same line (±1)
@@ -1297,8 +1375,13 @@ class TypoLanes:
         wording."""
         lanes = self._lanes_state()
         lines = self._lines(self._lane_source()[0])
-        reads = self._reads()
-        first, last = reads[0][0], reads[-1][1]
+        spans = self._reading_spans()
+
+        def locate(line, quote):
+            for bounds in spans:
+                if bounds[0] <= line <= bounds[1]:
+                    return near(lines, line, quote, bounds=bounds)
+
         for item in items:
             if not isinstance(item, dict):
                 continue
@@ -1306,11 +1389,11 @@ class TypoLanes:
             # Loose matching locates the passage. Even a single brace can change the formula.
             if quote == correction:
                 continue
-            n = near(lines, _int(item.get('line')), quote)
-            if n is None or not first <= n <= last:
+            n = locate(_int(item.get('line')), quote)
+            if n is None:
                 lanes['unlocated'] += 1
                 continue
-            evidence = near(lines, _int(item.get('evidence_line')), str(item.get('evidence_quote') or '')) if _int(item.get('evidence_line')) else None
+            evidence = locate(_int(item.get('evidence_line')), str(item.get('evidence_quote') or ''))
             same = next((m for m in lanes['math'] if abs(m['start_line'] - n) <= 1
                          and m['quote'] == quote and m['suggestion'] == correction), None)
             if same:
@@ -1329,7 +1412,9 @@ class TypoLanes:
 
     def _sheet(self):
         if getattr(self, '_sheet_cache', None) is None:
-            lines = self._lines(self._lane_source()[0])
+            lines = self._proofreading_lines()
+            if self._tex():
+                lines = manuscript._active_tex(lines, keep_definitions=True)
             packages = '\n'.join(p['content'] for p in self.state.get('packages') or [] if p.get('content'))
             spans, labels = environment_spans(lines)
             self._sheet_cache = (notation_sheet(lines, packages[:SHEET_CHARS // 2]), labels)
@@ -1342,19 +1427,20 @@ class TypoLanes:
         lines = self._lines(sid)
         sheet, labels = self._sheet()
         cited = cited_spans(lines, a, b, labels)
+        first, last = next(span for span in self._reading_spans() if span[0] <= a <= span[1])
         out = ['NOTATION SHEET OF THE MANUSCRIPT:\n' + sheet]
         if cited:
             out.append('STATEMENTS AND DISPLAYS CITED BY LINES %d-%d:\n' % (a, b)
                        + '\n'.join(self._numbered(sid, x, y, mark=False) for x, y in merge_spans(cited)))
         out.append(f'LINES {a}-{b} OF THE MANUSCRIPT, WITH {PART_CONTEXT} LINES AROUND THEM:\n'
-                   + self._numbered(sid, max(1, a - PART_CONTEXT), min(len(lines), b + PART_CONTEXT), mark=False))
+                   + self._numbered(sid, max(first, a - PART_CONTEXT), min(last, b + PART_CONTEXT), mark=False))
         return '\n\n'.join(out)
 
     def _excerpt(self, remarks):
         """What a quick look at neighbouring remarks reads: the macro definitions, the lines around the remarks
         (TRIAGE_REACH), around each evidence line (EVIDENCE_REACH), and where the macros they use first appear."""
         sid = self._lane_source()[0]
-        lines = self._lines(sid)
+        lines = self._proofreading_lines()
         total = len(lines)
         spans = [[max(1, min(r['start_line'] for r in remarks) - TRIAGE_REACH),
                   min(total, max(r['end_line'] for r in remarks) + TRIAGE_REACH)]]
@@ -1367,8 +1453,10 @@ class TypoLanes:
         packages = '\n\n'.join(p['content'] for p in self.state.get('packages') or [] if p.get('content'))
         macros = (definitions + ('\n' + packages if packages else ''))[:self.agent.workspace.result_chars]
         text = ('MACRO DEFINITIONS OF THE MANUSCRIPT:\n' + macros + '\n\n') if macros.strip() else ''
+        selected = [(max(a, first), min(b, last)) for a, b in merge_spans(spans)
+                    for first, last in self._reading_spans() if a <= last and first <= b]
         return text + '\n\n'.join(f'LINES {x}-{y} OF THE MANUSCRIPT:\n' + self._numbered(sid, x, y, mark=False)
-                                     for x, y in merge_spans(spans))
+                                    for x, y in selected)
 
     @staticmethod
     def _row(k, r):

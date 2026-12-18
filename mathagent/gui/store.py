@@ -42,7 +42,7 @@ from ..research import PINNED_SOURCE_BYTES, _job_directory, _read_state as _read
 from ..review import READINGS_PIPELINE, variant_for_state
 from ..review_position import manuscript_has_title
 from ..review_export import review_bibtex, review_markdown
-from ..tools import (FALLBACK, OFFICE_SUFFIXES, READ_GROUPS, SKIP, TEXT, Workspace, decode_text, is_project_notebook,
+from ..tools import (ATTACHMENT_TEXT, FALLBACK, OFFICE_SUFFIXES, READ_GROUPS, SKIP, Workspace, decode_text, is_project_notebook,
                      is_source_archive, numbered_name, numbered_names as upload_names, publish_new as publish_upload,
                      source_suffix, unlink_if_unchanged as unlink_upload)
 from ..style import (delete_profile, edit_profile, list_profiles, load_choice, macro_definitions, public_profile, read_template,
@@ -111,7 +111,7 @@ OFFICE_MIME = {
     '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
 }
 BINARY_UPLOADS = OFFICE_SUFFIXES | {'.pdf', '.png', '.jpg', '.jpeg', '.webp'}
-UPLOAD_SUFFIXES = TEXT | BINARY_UPLOADS  # what the model reads (archives apart)
+UPLOAD_SUFFIXES = ATTACHMENT_TEXT | BINARY_UPLOADS  # what the model reads (archives apart)
 UPLOAD_BYTES = 20 * 1024 * 1024
 _chat_lock = threading.RLock()
 # Two bounds on a conversation's file, with two jobs.
@@ -865,7 +865,7 @@ def research_artifact(root, job_id, name, stream_from=None):
 def _listable(path):
     """A file the model can be given: text (code included), Office, PDF or an image."""
     suffix = source_suffix(path)
-    return suffix in TEXT or suffix in OFFICE_SUFFIXES or suffix == '.pdf' or images.is_image(path)
+    return suffix in ATTACHMENT_TEXT or suffix in OFFICE_SUFFIXES or suffix == '.pdf' or images.is_image(path)
 
 
 def _file_record(path, root, info):
@@ -3955,7 +3955,7 @@ def view_kind(path):
         return 'image'
     if Path(path).suffix.lower() in MARKDOWN:
         return 'markdown'
-    if suffix in TEXT and not is_source_archive(path):
+    if suffix in ATTACHMENT_TEXT and not is_source_archive(path):
         return 'text'
     return 'unsupported'
 

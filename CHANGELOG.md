@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Proof Check distinguishes repeated statement numbers and checks nested
+  arguments in context. It reports when a requested proof cannot be located.
+  Attach the matching TeX `.aux` file to supply printed statement numbers.
+- Reviews can select a document inside a TeX archive and show its original
+  file locations. Typo Check reads appendices after the bibliography, handles
+  long plot lines faster and avoids cutting through adjacent formulas.
 - Office Pages uses an optional isolated local converter and discards its
   temporary PDF. Install the new Docker image to enable Pages. Word text
   and Excel tables remain available without it.

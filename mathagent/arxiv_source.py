@@ -8,6 +8,7 @@ are decoded; no pathname is created and no TeX include or command is run.
 `assemble_tex` builds a manuscript by text substitution among already decoded
 members (an include names a member, resolved lexically, never a disk path).
 """
+from bisect import bisect_right
 import hashlib
 import io
 import json
@@ -19,6 +20,8 @@ import time
 import unicodedata
 import zlib
 
+from .manuscript import _active_tex, _strip_comment
+from .texcheck import mask_definitions
 from .tools import decode_text, unicode_source
 
 MAX_ARCHIVE_BYTES = 10_000_000
@@ -321,31 +324,24 @@ MAX_INCLUDE_DEPTH = 12
 MAX_INCLUSIONS = 512
 
 
-def _uncommented(line):
-    match = re.search(r'(?<!\\)%', line)
-    return line[:match.start()] if match else line
-
-
 def main_document(members):
     """The member that compiles the paper: a TeX file with \\documentclass and \\begin{document}, not a
     `subfiles`/`standalone` child; ties go to the file no other member includes, then to a usual name.
     Returns (path, other candidates) or (None, [])."""
-    candidates = []
+    candidates, included = [], set()
     for path, text in members.items():
         if PurePosixPath(path).suffix.lower() not in TEX_SUFFIXES:
             continue
-        clean = '\n'.join(_uncommented(line) for line in text.split('\n'))
+        clean = '\n'.join(_active_tex(text.split('\n')))
+        for inclusion in _INCLUDE.finditer(clean):
+            name = (inclusion.group(3) or inclusion.group(2) or inclusion.group(4) or '').strip()
+            included.add(PurePosixPath(name).stem)
         match = _DOCUMENTCLASS.search(clean)
         if not match or '\\begin{document}' not in clean or match.group(2).strip() in ('subfiles', 'standalone'):
             continue
         candidates.append(path)
     if not candidates:
         return None, []
-    included = set()
-    for text in members.values():
-        for match in _INCLUDE.finditer('\n'.join(_uncommented(line) for line in text.split('\n'))):
-            name = (match.group(3) or match.group(2) or match.group(4) or '').strip()
-            included.add(PurePosixPath(name).stem)
     usual = ('main', 'ms', 'paper', 'article', 'manuscript')
     candidates.sort(key=lambda p: (PurePosixPath(p).stem in included, PurePosixPath(p).stem.lower() not in usual,
                                    p.count('/'), -len(members[p])))
@@ -398,19 +394,19 @@ def assemble_tex(members, main, *, deadline=None, cancelled=lambda: False):
     def expand(member, stack, base):
         _check(deadline, cancelled)
         lines = members[member].split('\n')
+        active = _active_tex(lines)
         start, end = 0, len(lines)
         if stack:  # a subfile (or a stray complete document): only its body is part of the paper
-            begin = next((i for i, line in enumerate(lines) if '\\begin{document}' in _uncommented(line)), None)
+            begin = next((i for i, line in enumerate(active) if '\\begin{document}' in line), None)
             if begin is not None:
                 start = begin + 1
-                end = next((i for i in range(start, len(lines)) if '\\end{document}' in _uncommented(lines[i])), len(lines))
+                end = next((i for i in range(start, len(lines)) if '\\end{document}' in active[i]), len(lines))
         directory = str(PurePosixPath(member).parent)
         directory = '' if directory == '.' else directory
         for index in range(start, end):
-            line(lines[index], member, index + 1, stack + [member], base, directory)
+            line(lines[index], active[index], member, index + 1, stack + [member], base, directory)
 
-    def line(text, member, number, stack, base, directory):
-        clean = _uncommented(text)
+    def line(text, clean, member, number, stack, base, directory):
         match = _INCLUDE.search(clean)
         if not match:
             emit(text, member, number)
@@ -444,11 +440,28 @@ def assemble_tex(members, main, *, deadline=None, cancelled=lambda: False):
         if target not in used:
             used.append(target)
         expand(target, stack, target_base if two else base)
-        if _uncommented(after).strip():
-            line(after, member, number, stack, base, directory)
+        if _strip_comment(after).strip():
+            line(after, clean[end:], member, number, stack, base, directory)
 
     base = str(PurePosixPath(main).parent)
     expand(main, [], '' if base == '.' else base)
+    # A macro may be defined in one member and used in another. Its inputs
+    # cannot be resolved by static inlining. Never treat its declaration as a call.
+    definitions = []
+    active = mask_definitions('\n'.join(_active_tex(out, keep_definitions=True)), definitions)
+    loaders = {name for name, body, *_ in definitions if _INCLUDE.search(body)}
+    if loaders:
+        # A wrapper may call the loader. Follow reachable declarations once
+        # even if they are recursive, without substituting argument text.
+        bodies = {}
+        for name, body, *_ in definitions:
+            bodies.setdefault(name, []).append(body)
+        pending = [active]
+        while pending:
+            for name in re.findall(r'(?<!\\)\\[A-Za-z@]+', pending.pop()):
+                pending.extend(bodies.pop(name, ()))
+        for name in sorted(loaders.difference(bodies)):
+            missing.append(f'{name} may include files through a macro that was not expanded')
     runs = []
     for index, (member, number) in enumerate(origin, 1):
         last = runs[-1] if runs else None
@@ -473,14 +486,14 @@ def assemble_source_manuscript(metadata, lines, *, deadline, cancelled):
     if not main:
         # Some authors use plain TeX rather than LaTeX. Its top-level document ends with \bye.
         plain = [path for path, text in members.items() if PurePosixPath(path).suffix.lower() in TEX_SUFFIXES
-                 and re.search(r'\\bye\b', '\n'.join(_uncommented(line) for line in text.splitlines()))]
+                 and re.search(r'\\bye\b', '\n'.join(_active_tex(text.splitlines())))]
         if len(plain) != 1:
             raise SourceArchiveError('No unique main TeX document in the source bundle')
         main = plain[0]
     assembled = assemble_tex(members, main, deadline=deadline, cancelled=cancelled)
     if assembled['missing'] or set(other).difference(assembled['members']):
         raise SourceArchiveError('The source bundle does not identify one complete paper')
-    body = '\n'.join(_uncommented(line) for line in assembled['text'].splitlines())
+    body = '\n'.join(_active_tex(assembled['text'].splitlines()))
     if r'\begin{document}' in body:
         body, end, _ = body.partition(r'\begin{document}')[2].partition(r'\end{document}')
         if not end:
@@ -521,7 +534,9 @@ def unique_tex_root(candidates, sources):
 
 def member_line(line_map, line):
     """(member, line) of an assembled line, or None outside the map."""
-    for start, member, member_start, count in line_map:
-        if start <= line < start + count:
+    index = bisect_right(line_map, line, key=lambda span: span[0]) - 1
+    if index >= 0:
+        start, member, member_start, count = line_map[index]
+        if line < start + count:
             return member, member_start + line - start
     return None

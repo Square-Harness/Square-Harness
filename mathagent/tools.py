@@ -30,9 +30,10 @@ CODE = {'.jl', '.rs', '.c', '.h', '.cpp', '.cc', '.cxx', '.hpp', '.hh', '.hxx', 
 # `Makefile` (`numbered_names`); another copy's name (`Makefile (1)`, `Makefile-v2`) is not guessed.
 NAMED_FILES = {'makefile': '.mk', 'gnumakefile': '.mk', 'dockerfile': '.dockerfile', 'containerfile': '.dockerfile'}
 _COPY_NUMBER = re.compile(r'-\d+$')
-# Logs are readable when explicitly attached. Build directories often contain
-# large generated logs, so leave them out of the ordinary workspace read groups.
+# Build logs are readable as explicit attachments, outside the ordinary workspace read groups.
 TEXT = {'.tex', '.bib', '.sty', '.cls', '.md', '.txt', '.log', '.py', '.json', '.yaml', '.yml', '.toml', '.csv'} | CODE
+# Compiled labels are evidence for a manuscript, never an output or revision format.
+ATTACHMENT_TEXT = TEXT | {'.aux'}
 OFFICE_SUFFIXES = {'.docx', '.xlsx'}
 # File groups a workspace discovers and reads. An unrestricted workspace allows every group.
 # Explicit attachments stay readable even when their group is disabled.
@@ -414,7 +415,7 @@ class Workspace:
         if is_project_notebook(requested) or is_project_notebook(p):
             raise ValueError('Project notebooks are supplied through the chat’s project or an explicit request to inspect one.')
         suffix = source_suffix(p)
-        if suffix not in TEXT and not (pdf and suffix == '.pdf') and not (office and suffix in OFFICE_SUFFIXES):
+        if suffix not in ATTACHMENT_TEXT and not (pdf and suffix == '.pdf') and not (office and suffix in OFFICE_SUFFIXES):
             if suffix in OFFICE_SUFFIXES:
                 raise ValueError('Word and Excel files are read by the Assistant in an ordinary message, '
                                  'without a selected worker. Other tasks read text, LaTeX, Markdown, code and PDF sources.')
@@ -441,6 +442,8 @@ class Workspace:
             raise ValueError(f'{p.suffix or p.name} files cannot be read in this task; ask the user to attach the file')
 
     def text(self, p, *, deadline=None):
+        if p.suffix.lower() == '.aux':
+            self._readable(p)
         name = p.relative_to(self.root).as_posix() if p.is_relative_to(self.root) else p.name
         archive = is_source_archive(p)
         if archive:
@@ -614,12 +617,16 @@ class Workspace:
     def write_file(self, path, content):
         return self._write_file(path, content, max_bytes=MAX_BYTES)
 
+    def _writable_text(self, path):
+        p = self.path(path)
+        if is_source_archive(p) or source_suffix(p) not in TEXT:
+            raise ValueError('This source is read-only. Request a separate text file instead.')
+        return p
+
     def _write_file(self, path, content, *, max_bytes, expected=None):
         if not isinstance(content, str) or len(content.encode()) > max_bytes:
             raise ValueError(f'Content must be text, at most {max_bytes} bytes')
-        p = self.path(path)
-        if is_source_archive(p):
-            raise ValueError('Source archives are read-only; request a separate text file instead')
+        p = self._writable_text(path)
         original = p.stat() if p.exists() else None
         old = self.text(p) if original is not None else ''
         if expected is not None and old != expected:
@@ -671,9 +678,7 @@ class Workspace:
         """A unique exact replacement with write_file's approval and race checks."""
         if not isinstance(old_text, str) or not old_text or not isinstance(new_text, str):
             raise ValueError('Provide a nonempty old_text and a text replacement')
-        p = self.path(path)
-        if is_source_archive(p):
-            raise ValueError('Source archives are read-only; request a separate text file instead')
+        p = self._writable_text(path)
         self._readable(p)
         old = self.text(p)
         if old.count(old_text) != 1:

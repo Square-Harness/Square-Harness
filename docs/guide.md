@@ -1958,6 +1958,11 @@ of a line. Keep-alives and empty tool fragments do not extend those limits.
 The review kinds work on a proof you paste, or on a manuscript you attach
 (TeX gives the best results: formulas extracted from a PDF can be garbled).
 
+If a TeX archive contains several papers, name the document to read, for
+example `supplement.tex`. The reader follows its inputs within the archive.
+The report gives the original filenames and line numbers and a map for
+references to the assembled text.
+
 - **Proof Check** (`@proof_check`): is this proof correct? It checks one result. Asked about a
   whole document with several proofs ("is this note correct?"), it checks nothing,
   lists the proofs and asks which one, or suggests a whole-paper Review; when it checks
@@ -1967,6 +1972,15 @@ The review kinds work on a proof you paste, or on a manuscript you attach
   through different lenses: line by line, adversarially, the results it uses.
   When an attached proof is written in prose, the checker can locate its
   statement and argument by line before running the same verification passes.
+  If a number occurs in several sections, include the section or quote the
+  statement. For TeX, a label is especially useful. The number estimated
+  from the source can differ from the printed number. To supply the numbers
+  for labelled statements, attach the current auxiliary file alongside the
+  TeX file, for example `paper.aux` with `paper.tex`. The auxiliary file
+  supplies numbering only. If the checker cannot identify the proof or
+  tell where a nested argument ends, it asks you to quote the statement
+  and proof together. If a statement has several proofs, specify which
+  one to check.
   A new Proof Check uses the High profile. Its verifier passes examine distinct
   aspects of the proof, and a fresh call rechecks each alleged error. Two
   different objections on the same line are checked separately. Quotations
@@ -2005,7 +2019,8 @@ The review kinds work on a proof you paste, or on a manuscript you attach
 
 - **Typo check** (`@typo`): the typos and presentation problems of a
   manuscript, and nothing else, in the language it is written in. No proof is
-  checked and there is no recommendation.
+  checked and there is no recommendation. The reading skips bibliography
+  entries and resumes for later sections, including appendices.
   - The language of each part comes from the source (babel, polyglossia,
     `\selectlanguage`, Markdown front matter), else from its words; an abstract
     in English in a French paper is read as English.

@@ -525,19 +525,38 @@ class ModeOrchestrator(Orchestrator):
         return (goal, None) if goal else (None, 'the question of the literature review could not be written in public '
                                                 'words from the manuscript')
 
+    @staticmethod
+    def _sole_review_task(decision):
+        tasks = decision.get('tasks') or []
+        return (decision.get('route') == 'workers' and len(tasks) == 1
+                and not any(decision.get(key) for key in ('later', 'question', 'assignment_recovery', 'chat_recap'))
+                and all(d.get('producer') in (None, '', tasks[0].get('id')) for d in decision.get('deliverables') or []))
+
     def _review_reply(self):
         """Return the reviewer's saved report directly, plus a literature comparison when requested."""
         state = self.state
         fan = state.get('review_fanout')
-        review = next((c for c in reversed(state['children']) if c['action']['mode'] in REVIEW_MODES), None)
+        single = len(state['children']) == 1
+        kinds = (*REVIEW_MODES, 'quick_review', 'typo_check') if single else REVIEW_MODES
+        review = next((c for c in reversed(state['children']) if c['action']['mode'] in kinds), None)
         if review is None or review['status'] != 'complete':
             return None
         companion = next((c for c in state['children'] if c.get('companion')), None)
         decision = state.get('proof_routing') or {}
-        whole_turn = (state.get('required_mode') in REVIEW_MODES or state.get('automatic_source_mode') in REVIEW_MODES
-                      or (decision.get('route') == 'workers' and len(decision.get('tasks') or []) == 1
-                          and not any(decision.get(key) for key in ('later', 'question', 'assignment_recovery'))))
-        report = (review.get('result') or {}).get('answer')
+        mode = review['action']['mode']
+        modes = REVIEW_MODES if mode in REVIEW_MODES else (mode,)
+        whole_turn = (state.get('required_mode') in modes or state.get('automatic_source_mode') in modes
+                      or self._sole_review_task(decision))
+        result = review.get('result') or {}
+        # A failed identification needs new input. A second guess in chat can
+        # bypass the checker's refusal and give a verdict on a different proof.
+        error = result.get('error')
+        if (whole_turn and single and isinstance(error, dict)
+                and error.get('scope') == 'input' and error.get('retryable') is False and error.get('message')):
+            return self._worker_reply(review, error['message'])
+        if mode not in REVIEW_MODES:
+            return None
+        report = result.get('answer')
         if (not whole_turn or any(c is not review and c is not companion for c in state['children'])
                 or not isinstance(report, str) or not report.strip()
                 or (companion is not None and companion['status'] != 'complete')):
@@ -1329,12 +1348,8 @@ class ModeOrchestrator(Orchestrator):
                                           + held)
         decision = self.state.get('proof_routing') or {}
         children = self.state['children']
-        tasks = decision.get('tasks') or []
         if (len(children) == 1 and children[0]['action']['mode'] == 'typo_check'
-                and (self.state.get('automatic_source_mode') == 'typo_check'
-                     or (decision.get('route') == 'workers' and len(tasks) == 1
-                         and not any(decision.get(key) for key in ('later', 'question', 'assignment_recovery', 'chat_recap'))
-                         and all(d.get('producer') in (None, '', tasks[0].get('id')) for d in decision.get('deliverables') or [])))):
+                and (self.state.get('automatic_source_mode') == 'typo_check' or self._sole_review_task(decision))):
             # A typo check the routing chose as the whole turn ("find the typos in this document") is shown as written,
             # as a selected one is: a rewrite by the Assistant changed its tables and dropped their tickboxes. When the
             # turn owes something more (a recap, an answer of the Assistant's own), the Assistant writes that and the

@@ -38,6 +38,7 @@ class ManuscriptWorkspace(Workspace):
         super().__init__(parent.root, literature=copy.copy(library), read_types=(), numerics=numerics)
         self.cancelled = parent.cancelled
         self.documents = {self.root / src['path']: src for src in sources}
+        self.line_maps = {src['path']: src['line_map'] for src in sources if src.get('line_map')}
         self.aliases = {}
         for src in sources:
             if src.get('source_archive'):
@@ -69,7 +70,10 @@ class ManuscriptWorkspace(Workspace):
     def _document_lines(self, p, deadline=None, needle=None):
         doc = self.documents[p]
         pages = doc.get('pages') or ()
-        return doc['content'].splitlines(), pages, f'{len(pages)} extracted PDF pages; ' if pages else ''
+        pagination = f'{len(pages)} extracted PDF pages; ' if pages else ''
+        if doc.get('line_map'):
+            pagination = 'assembled manuscript line numbers, '
+        return doc['content'].splitlines(), pages, pagination
 
     def read_file(self, path, start_line=1, end_line=None, start_column=1):
         text, last = self._file_excerpt(path, start_line, end_line, start_column)
@@ -265,8 +269,7 @@ class ReadingReviewRunner(PaperReviewRunner):
             if self._needs_manuscript():
                 self.state['sources'] = self._linked_manuscripts() + self.state['sources']
             self._assemble_archives()
-            if len(self.state['sources']) > 1:
-                self._select_pinned_source()
+            self._select_pinned_source()
             primary = self.state['sources'][0]
             if not primary['content'].strip():
                 raise WorkerInputError(f"The selected manuscript {primary['path']} has no readable text.", code='needs_source')
@@ -314,6 +317,9 @@ class ReadingReviewRunner(PaperReviewRunner):
             request += '\n\nOriginal user request (context for the assigned review):\n' + context['query']
         if len(s['sources']) > 1:
             request += '\n\nSelected manuscript: ' + s['sources'][0]['path'] + '. Other pinned files are supporting material.'
+        if any(source.get('line_map') for source in s['sources']):
+            request += ('\n\nFor assembled archives, cite the original member and its line. '
+                        'Bracketed L numbers and file tools use the assembled manuscript.')
         if s.get('target'):
             request += '\n\nRequested focus: ' + s['target']
         reference = s.get('review_reference') or {}
@@ -438,6 +444,8 @@ class ReadingReviewRunner(PaperReviewRunner):
                         report += '\n\n' + '\n'.join(coverage)
             if s.get('source_incomplete'):
                 report += '\n\n' + '\n'.join(s['warnings'])
+            if s['draft'] and s['sources'] and s['sources'][0].get('line_map'):
+                report += '\n' + '\n'.join(self._assembly_note(s['sources'][0]['id']))
             _atomic_write(self.directory / 'report.md', _bytes(report))
             if s['draft']:
                 s['outputs'] = {'review': 'report.md'}
