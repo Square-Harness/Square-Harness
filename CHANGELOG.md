@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- The typo check no longer uses LanguageTool unless the interface is started with `--languagetool` (or
+  `SQUARE_LANGUAGETOOL=on`) where it is installed. On 36 benchmark runs the model found 396 of 397 seeded slips
+  without it, while it holds 0.6 to 0.8 GiB of memory for each interface that uses it. The report no longer says that
+  LanguageTool, or a dictionary, is missing: it names only what checked the text besides the model.
+- Corrections of a typo check copied by the Assistant into its own reply keep their tickboxes: a row is recognised by
+  its text and its correction, wherever it stands and whether or not the box column was copied. Only the report shown
+  as written had them. No other table of a reply is touched: a checklist with its own ☐ column, in the same reply as
+  corrections, keeps it (it lost it when the reply held a report).
+- The typo check's report no longer opens with "Typo check: N remark(s). The proofs were not checked.": the tables
+  follow the manuscript's name, and "What was checked" says that the proofs were not.
+
 - Literature Check now uses one reader to investigate a reference and write
   the answer, including what it could not verify. Topic searches now
   return leads without downloading every paper. The saved job lists

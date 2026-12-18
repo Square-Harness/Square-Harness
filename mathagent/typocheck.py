@@ -10,7 +10,7 @@ paper (Nov 2026), three lanes do better, each with the check that suits it:
   lines and paragraph by paragraph (a sentence is never cut by a source line break or between two units); the model
   returns corrected paragraphs and the edits come from a word diff, placed back on their source line, which gives
   fewer junk remarks than a list of remarks. The first reading reasons before it answers, the second is quick.
-  LanguageTool, when the server has it, reads the text in the languages it knows and its corrections join the readings'. A second
+  LanguageTool, when the server switched it on, reads the text in the languages it knows and its corrections join the readings'. A second
   look, which reasons, sorts the edits into error / style / wrong;
 - mathematics: one formula-reading call per part, with a notation sheet of the paper and the statements the part
   cites, and one call on notation with the whole paper in front, told to report every doubt; a quick look at
@@ -668,7 +668,7 @@ class TypoLanes:
     """Overrides of the paper review runner for the typo check. Everything a lane decides is kept in
     state['typo_lanes'] and state['presentation'], so a stopped job resumes without asking again.
 
-    On a TeX or Markdown source, whichever way the paper is read, two more steps run: LanguageTool (when the server
+    On a TeX or Markdown source, whichever way the paper is read, two more steps run: LanguageTool (when the server switched it on and
     has it) reads the text in the languages it knows for grammar and spelling, its corrections join the language
     reading's for the same second look, and the words no dictionary knows go to the word check, a model that sees
     the places a word is used (WORD_CONTEXTS of them with their words, each by its line)
@@ -954,9 +954,13 @@ class TypoLanes:
             each = self._line_languages()[:len(lines)]
             keep, _ = self._keep()
             started = time.monotonic()
-            engine = {'tool': None, 'reason': languagetool.unavailable(), 'checked': [], 'dictionaries': {}, 'missing': []}
+            # LanguageTool runs only where the server switched it on (languagetool.enabled): it holds 0.6 to 0.8 GiB of
+            # memory per interface that uses it, and the readings found what it found in a benchmark (Dec 2026).
+            wanted = languagetool.enabled()
+            engine = {'tool': None, 'reason': languagetool.unavailable() if wanted else '', 'checked': [],
+                      'dictionaries': {}, 'missing': []}
             edits, found = [], {}
-            if not engine['reason']:
+            if wanted and not engine['reason']:
                 try:
                     supported = set(languagetool.languages())
                     for code, a, b in _runs(each):
@@ -985,7 +989,7 @@ class TypoLanes:
                 except (languagetool.Unavailable, OSError, ValueError) as exc:
                     engine['reason'] = str(exc) or type(exc).__name__
                     edits, found, engine['checked'] = [], {}, []
-            if engine['reason']:
+            if wanted and engine['reason']:
                 _log_once(f'Typo check without LanguageTool: {engine["reason"]}')
             others = {code for code in set(each) if code is not None and code not in engine['checked']}
             if others:
@@ -1612,8 +1616,9 @@ class TypoLanes:
         return out
 
     def _render_typos(self):
-        """The report of the base, and under "What was checked", in its paragraph, what could only be checked by the
-        model: a language without LanguageTool or without a spelling dictionary. Nothing more when everything ran."""
+        """The report of the base, and under "What was checked", in its paragraph, what checked the text besides the
+        model: LanguageTool when the server switched it on, the system's spelling dictionaries. A program the server
+        does not use is not named: the model alone is the default."""
         body, appendix = super()._render_typos()
         if not self._extras_on() or '## What was checked' not in body:
             return body, appendix
@@ -1624,7 +1629,8 @@ class TypoLanes:
         return body, appendix
 
     def _unchecked_notes(self):
-        """What the paper's languages did not get, one sentence each: LanguageTool or a spelling dictionary."""
+        """What checked the paper's languages besides the model, one sentence each, and the languages LanguageTool
+        skipped when it ran."""
         lanes = self._lanes_state()
         codes = []
         for _, _, code in (lanes.get('languages') or {}).get('runs') or []:
@@ -1635,14 +1641,11 @@ class TypoLanes:
         checked = [name(c) for c in engine.get('checked') or []]
         unchecked = [name(c) for c in codes if name(c) not in checked]
         notes = []
+        if engine.get('tool') and checked:
+            notes.append(f'{engine["tool"]} also checked grammar and spelling in {", ".join(checked)}.')
         if engine.get('tool') and unchecked:
             notes.append(f'{engine["tool"]} does not check {", ".join(unchecked)}: its grammar was checked by the model only.')
-        elif not engine.get('tool') and engine:
-            notes.append('LanguageTool is not available on this server. The model checked grammar and spelling.')
         dictionaries = [name(c) for c in engine.get('dictionaries') or {}]
         if dictionaries:
             notes.append(f'System dictionaries also checked spelling in {", ".join(dictionaries)}.')
-        missing = [name(c) for c in engine.get('missing') or [] if name(c) not in checked]
-        if missing:
-            notes.append(f'No spelling dictionary for {", ".join(missing)}: its spelling was checked by the model only.')
         return notes

@@ -108,6 +108,17 @@ def java():
 INSTALL = 'python -m mathagent.languagetool install'
 
 
+SWITCH = 'SQUARE_LANGUAGETOOL'  # "on" (or the interface's --languagetool) lets the typo check use LanguageTool
+
+
+def enabled():
+    """Whether the server lets the typo check use LanguageTool. Off by default, even where it is installed: one
+    LanguageTool holds 0.6 to 0.8 GiB of memory for each running interface that uses it (measured Dec 2026), and on a
+    benchmark of 36 typo checks the model's readings found 396 of the 397 seeded slips without it. A user who installs
+    it on their own machine switches it on with --languagetool."""
+    return os.environ.get(SWITCH, '').strip().lower() in ('1', 'on', 'true', 'yes')
+
+
 def unavailable():
     """Why LanguageTool cannot run here, or '' when it can."""
     if not (directory() / 'languagetool-server.jar').is_file():
@@ -345,7 +356,7 @@ def unknown_in_variants(words, language):
 def doctor():
     """What the typo check will use, as a dict; a short check in English and in French when LanguageTool runs."""
     path, major = java()
-    report = {'languagetool': VERSION, 'directory': str(directory()),
+    report = {'languagetool': VERSION, 'directory': str(directory()), 'switched_on': enabled(),
               'installed': (directory() / 'languagetool-server.jar').is_file(), 'java': path, 'java_version': major}
     reason = unavailable()
     if reason:

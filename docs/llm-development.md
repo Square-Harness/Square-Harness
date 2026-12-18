@@ -3480,9 +3480,16 @@ paper is read (`_extras_on`), two steps follow:
   mathematics (English "the space X" read as SpaceX, German recommended
   spellings, French typography) listed under that language only. Add an entry
   only from a measured misfire, and only to its language; a single wrong match is
-  the second look's to reject, never a pattern here. When it cannot run, the
-  report names the languages for which system dictionaries ran. The server
-  log gives the reason. Rules, dictionaries and the grammar engine use the
+  the second look's to reject, never a pattern here. It runs only when the
+  server switched it on (`languagetool.enabled`: `--languagetool` or
+  `SQUARE_LANGUAGETOOL=on`), off by default even where it is installed: it
+  holds 0.6 to 0.8 GiB per interface that uses it, and on 36 benchmark runs
+  (Dec 2026, `c/typo-probes/lt-bench` outside the repository) the readings
+  found 396 of 397 seeded slips without it; its own corrections found none
+  the readings had not also found, and on the French paper it added two
+  corrections the authors called wrong. Switched on but unable to run, it is
+  reported in the server log only. The report names the programs that ran
+  (`_unchecked_notes`), never one that did not. Rules, dictionaries and the grammar engine use the
   same end of the manuscript as the reading plan (`_proofreading_lines`).
 - The word check: every word no dictionary of its language knows (LanguageTool's
   spelling, with every variant of the language, else the system's `hunspell` or
@@ -3528,13 +3535,39 @@ paper is read (`_extras_on`), two steps follow:
 - Selectable rows retain the exact cell values in `typo_rows` beside the
   Markdown draft. The digest of a rendered row locates its values within
   that report. A list per digest preserves identical rows in source order.
-  When a step commits, `store._bind_typo_rows` checks the verbatim report
-  and draft and gives each row its manuscript and line in the reply.
+  When a step commits, `store._bind_typo_rows` gives a row of any reply of
+  the step the saved row of a typo check of the conversation (the chain's own,
+  and those of earlier turns, from their route items) when the row shows the
+  same text and correction (`_cell_text`: fences, escaped bars and spacing do
+  not count), wherever it stands: the report as written, or a reply of the
+  Assistant that copied, reordered or cut its tables, with or without the box
+  column. The place only separates two corrections showing the same words; a
+  row whose correction was changed is not bound, since ticking sends what the
+  check proposed. Matching on the verbatim report alone left every reply the
+  Assistant wrote itself without boxes. The Assistant's instructions ask it to
+  copy rows as they are when it shows some corrections itself. A reply holds
+  other tables too, and none of them may become a tick table: only a table
+  row is bound (never a line of a code block), and only when it shows the
+  text with, next to it, what the report's row says of it (the replacement,
+  or the remark of a formula row), compared as the report writes its cells
+  (`typocheck.cell`); a table that merely holds the same words, a notation
+  table with a flagged symbol, is not taken for corrections.
   This metadata belongs to the transcript and stays out of model history.
   A combined reply may contain reports for several files. Old reports
   without the saved fields stay readable.
 - `numberTicks` marks the final ☐ cell with the reply line number before
-  math normalization and splitting. The React context holds the selection
+  math normalization and splitting, and gives a table holding a bound row the
+  box column when it has none. It touches no other table, and a table it
+  cannot number cleanly (a row without the cells of the header, or without
+  its box) is left untouched rather than half numbered, which showed a row
+  number as text. In a conversation `rehypeTickTables({ bound: true })` reads
+  only a table with a numbered row: a checklist with its own ☐ column, in the
+  same reply as corrections, once lost that column. A row of a tick table
+  that is no correction gets an empty cell (`TickCell`), and the header box
+  ticks the rows that are (`TickAllCell`). On the check's own page
+  (`bound` false) every ☐ column of the report is hidden.
+  `c/typo-probes/ticks/run_harness.sh` (outside the repository) renders
+  these shapes through the same code to static HTML. The React context holds the selection
   outside the cached tree. `tickedMessage` uses the saved fields for each
   file. Only a successful send clears the selection. Questions have no
   controls. Only revisable text formats outside source archives get a
