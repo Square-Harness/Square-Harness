@@ -3108,8 +3108,12 @@ Saved conversations that used them open as before.
 
 A run stopped at its time or memory limit keeps what it printed and the files it
 saved before it stopped. Explicit files take priority over automatic captures
-of open figures. A run returns up to 20 files and figures in total, subject to
-its byte allowance. Check the warnings for omitted outputs.
+of open figures. If a Matplotlib PNG or SVG has a name the sandbox cannot
+return, such as `my plot.png`, the sandbox can return the saved file as
+`figure-N.png` or `figure-N.svg`. Deleting the file discards that copy and
+leaves the open figure eligible for automatic capture. A run returns up to
+20 files and figures in total, subject to its byte allowance. Check the
+warnings for omitted outputs.
 Its record keeps the error, the limits, why it stopped
 and how long it ran. At most two sandbox containers run at once
 (`--python-concurrency`, 1–8); further runs wait their turn.
@@ -3120,6 +3124,7 @@ script. Set `sanity.max_runs` to `null` for unlimited automatic runs, or to
 an integer from 1 to 10 for a finite allowance. Omitting the field keeps the
 three-run default for ordinary chat. Saved Proof jobs retain explicit allowances.
 The overall per-script maxima are 600 s, 32 GB and 4 CPUs.
+A lowered `lab.ceiling` also lowers each Python Lab default you did not set.
 
 ```json
 {"sanity": {"limits": {"timeout_seconds": 5, "memory_mb": 2048}, "max_runs": 3},
@@ -3128,7 +3133,7 @@ The overall per-script maxima are 600 s, 32 GB and 4 CPUs.
 
 The experiment record identifies a selected skill as `explicit`, a requested Python Lab run started by the Assistant as `routed`, and an automatic check as `automatic`.
 
-Each run is saved under `.mathagent/experiments/<id>/`. At 256 MB the oldest healthy artifact directories rotate. The evidence index retains each new run’s full returned values, code, parameters, diagnostics and artifact descriptions. The binary figures and files require the native directory. Older retained records can contain explicitly shortened fields.
+Each run is saved under `.mathagent/experiments/<id>/`: the files it returned, and the harness's own record and code in the `.run/` subfolder. A run may therefore return any valid file name, `record.json` included. Two returned names that differ only in letter case are one file on macOS and Windows, so only the first is kept, with a warning. A run that cannot be saved is not counted. At 256 MB the oldest healthy artifact directories rotate. The evidence index retains each new run’s full returned values, code, parameters, diagnostics and artifact descriptions. The binary figures and files require the native directory. Older retained records can contain explicitly shortened fields.
 The model can page through a record using `read_experiment` and the returned `next_offset`. A structured `RESULT` that fits the per-run output allowance is returned in full. A larger one shares the available artifact bytes with plots and files. If the value exceeds both allowances, the record says so and the experiment can return it in separate runs.
 Manage runs with `python -m mathagent.numerics list`,
 `show <id>`, `rerun <id>` (same code, seed, parameters, limits and cited web data) and `clean`

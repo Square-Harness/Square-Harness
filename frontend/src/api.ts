@@ -290,7 +290,7 @@ export type Approval = {
   task: string
   task_kind: string
   target: string | null
-  kind: 'write' | 'python' | 'confirm'
+  kind: 'write' | 'python' | 'sandbox' | 'confirm'
   preview: string
   /** [conversation id, run id] of the run that asks, when it is one. */
   run?: [string, string] | null

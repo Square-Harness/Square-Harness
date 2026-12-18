@@ -543,12 +543,12 @@ class Task:
 
 
 class Approval:
-    def __init__(self, task, preview):
+    def __init__(self, task, preview, kind=None):
         self.id = uuid.uuid4().hex
         self.task = task
         self.preview = preview
-        self.kind = ('write' if preview.startswith('WRITE ') else
-                     'python' if preview.startswith('RUN PYTHON') else 'confirm')
+        self.kind = kind or ('write' if preview.startswith('WRITE ') else
+                             'python' if preview.startswith('RUN PYTHON') else 'confirm')
         self.decided = threading.Event()
         self.approved = False
 
@@ -2740,7 +2740,7 @@ class Hub:
                 self.runs.claim_file(task, path, relative=relative, running=True)
             except KeyboardInterrupt:
                 return False
-        approval = Approval(task, str(preview))
+        approval = Approval(task, str(preview), getattr(preview, 'kind', None))  # a typed request names its kind
         self.bus.publish('approval', mutate=lambda: self._approvals.__setitem__(approval.id, approval),
                          state='pending', approval=approval.summary())
         # Like the terminal prompt this waits for an answer; a pause denies it.

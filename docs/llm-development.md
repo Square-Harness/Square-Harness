@@ -4230,7 +4230,7 @@ Keep the old call roles renderable for saved jobs.
 - `checks/<id>/`: literature checks;
 - `chats/`: conversations and Assistant checkpoints; an Assistant conversation also holds
   its runs (`runs`, `run_seq`, `state_version`), and each route card of a run names it (`run`);
-- `experiments/`: sandbox runs (256 MB of native artifacts, oldest healthy directories rotated; complete newly returned numerical evidence persists in `index/experiments/`);
+- `experiments/`: sandbox runs (returned files in `<id>/`, the store's `record.json` and `code.py` in `<id>/.run/`; runs saved earlier keep them beside the files and are read there; 256 MB of native artifacts, oldest healthy directories rotated; complete newly returned numerical evidence persists in `index/experiments/`);
 - `literature/`: source cache.
 
 - `memory/projects/<id>/notes/`: the Assistant's notes for a project.

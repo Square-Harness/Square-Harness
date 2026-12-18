@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+- **Rebuild the sandbox image** after updating (`python -m mathagent.numerics
+  build`): the sandbox runner changed. Until then Python Lab reports that the
+  image is out of date, and automatic numerical checks are skipped.
+- Python Lab runs the script as the real `__main__` module, so `pickle`,
+  `multiprocessing.Pool` and `ProcessPoolExecutor` work with the script's own
+  functions and classes.
+- A run keeps its result and output when its scratch space fills up, when it
+  writes a file name that is not UTF-8 or raises an error with such text, and
+  when rendering its open figures reaches the time limit; a warning says what
+  was lost. `plt.savefig('name')` without an extension no longer returns the
+  figure twice.
+- When a Matplotlib PNG or SVG has a name or location the sandbox cannot
+  return, the sandbox copies the saved file as `figure-N.png` or `figure-N.svg`
+  within the output limits. Changing or closing the figure leaves that copy
+  intact. Deleting the temporary file frees its place for a later plot.
+- A malformed `--python-limits` file stops the start with a clear "Python
+  sandbox limits" error instead of a traceback, and a lowered `lab.ceiling`
+  also lowers the Python Lab defaults you did not set.
+- The interface asks for more sandbox resources in its own dialog, which says
+  the run stays in the sandbox, instead of the warning for unsandboxed Python.
+- A run's card lists every file the run returned (up to 20, not 16), a chart
+  title with mathematical letters is checked as the interface counts it, a
+  figure is never displayed taller than the window, and the Outputs failure
+  line no longer ends in ".." nor calls a run that stopped early an error.
+- A sandbox run that returns a file named `record.json` is now saved with its
+  output instead of being lost. The harness keeps its own record and code in
+  the run's `.run/` subfolder; earlier runs stay readable. A run that cannot be
+  saved no longer uses up one of the runs or shows a path on this computer.
+  Returned names that differ only in letter case keep the first file, with a
+  warning. `python -m mathagent.numerics show` and `rerun` report an unknown
+  id as "Unknown experiment id", and `list` shows control characters in a
+  purpose escaped.
+
 ## 1.3.2 — 2026-12-18
 
 - Literature Check now uses one reader to investigate a reference and write

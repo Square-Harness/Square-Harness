@@ -49,10 +49,15 @@ say nothing about a figure. Files not placed are shown with the run.
 '''
 
 
+def _length(text):
+    """Length as the interface counts it (JavaScript .length, UTF-16 units): 𝔼 or 𝑋 count twice."""
+    return len(text.encode('utf-16-le', 'surrogatepass')) // 2
+
+
 def _text(value, what, required=False):
     if value is None and not required:
         return
-    if not isinstance(value, str) or len(value) > MAX_TEXT or required and not value.strip():
+    if not isinstance(value, str) or _length(value) > MAX_TEXT or required and not value.strip():
         raise ValueError(f'{what} must be {"nonempty " if required else ""}text of at most {MAX_TEXT} characters')
 
 
@@ -74,7 +79,7 @@ def _series(value, kind, where, log):
         if not isinstance(x, list) or not isinstance(y, list) or len(x) != len(y) or not 1 <= len(x) <= MAX_POINTS:
             raise ValueError(f'{at}: x and y must be lists of the same length, of 1 to {MAX_POINTS} values')
         if kind == 'bar':
-            if not all(isinstance(v, str) and len(v) <= MAX_TEXT or _number(v) for v in x):
+            if not all(isinstance(v, str) and _length(v) <= MAX_TEXT or _number(v) for v in x):
                 raise ValueError(f'{at}: x must hold the category names')
         elif not all(_number(v) for v in x):
             raise ValueError(f'{at}: x must hold finite numbers')
