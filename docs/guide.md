@@ -3108,6 +3108,7 @@ script. Set `sanity.max_runs` to `null` for unlimited automatic runs, or to
 an integer from 1 to 10 for a finite allowance. Omitting the field keeps the
 three-run default for ordinary chat. Saved Proof jobs retain explicit allowances.
 The overall per-script maxima are 600 s, 32 GB and 4 CPUs.
+A lowered `lab.ceiling` also lowers each Python Lab default you did not set.
 
 ```json
 {"sanity": {"limits": {"timeout_seconds": 5, "memory_mb": 2048}, "max_runs": 3},
