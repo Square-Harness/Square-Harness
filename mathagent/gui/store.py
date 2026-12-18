@@ -4791,6 +4791,8 @@ def conversation_references(root, chat, before=None):
             records = {record['n']: record for record in pool if isinstance(record, dict) and type(record.get('n')) is int} \
                 if isinstance(pool, list) else {}
             chosen = [records[n] for n in dict.fromkeys(n for n in numbers if type(n) is int) if n in records]
+        elif 'reference_records' in state:
+            chosen = state['reference_records']
         else:
             candidates = state.get('candidates') or []
             chosen = []

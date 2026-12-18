@@ -1230,7 +1230,7 @@ app and the other way round: both use the same saved files.
 | Guided investigation | A research plan and an evidence-linked report | `@investigate` | `/investigate` |
 | Prove | A proof, its review and every attempt | `@prove`, New proof | `/prove` (default) |
 | Explore | Approaches and useful first steps with heuristics labelled | `@explore` | `/explore` |
-| Literature check | 1–2 references, each with its evidence level | `@literature_check` (or `@check`) | `/check` |
+| Literature check | A focused reference question or a bibliography audit | `@literature_check` (or `@check`) | `/check` |
 | Literature review | A survey of the requested question, with theorems in their settings, proof ideas and linked references | `@literature`, New literature review | `/literature` |
 | Proof check | Is this proof correct? Verdict and located issues | `@proof_check` (or `@quick_review`) | `/quick_review` |
 | Review | Two independent whole-manuscript readings combined into a pre-submission report | `@review`, `@referee`, New review | `/referee` |
@@ -1829,72 +1829,46 @@ read and continued as ordinary mathematical chats.
 Use it for "a reference for the tubular neighbourhood theorem", or "is Theorem
 9.26 of Brezis about this?".
 
-How it works:
+One reader follows your question, searches bibliographic indexes and can
+open public papers or read the files you select. It chooses the searches and
+writes the answer. If you have a particular edition, theorem number or page
+in mind, include it in the question. An explicit arXiv PDF link requests
+that PDF. If an arXiv HTML page has no usable article text, the reader can
+try the corresponding PDF.
 
-1. The model recalls candidate books or papers and, for a book, the
-   chapter or section where it remembers the result. The answer gives that place
-   as memory ("By memory, I think it is in Chapter 3, Section 3.5"), never as
-   checked.
-2. The code checks that they exist in bibliographic indexes (zbMATH, Crossref,
-   arXiv), and the model picks the records that fit the question. It can
-   consult another page or search by topic if a requirement remains open.
-3. For a precise request (an exact or numbered theorem, page or edition, a
-   result's exact statement, or checking a given citation), the code opens
-   open-access papers that cite the work and reads how they cite it, and the
-   work itself when it is open (an arXiv paper). A statement read in the work is
-   quoted in the answer. Your own words decide whether a check is precise, even
-   when the Assistant words the request it passes on.
+A citation search can read papers linked to the work. A topic search
+returns a list for the reader to choose from. The reader can search a
+particular attachment and follow another lead if a link fails. When a
+search yields no new records, the reader can give a qualified answer and
+identify any unresolved claims.
 
-You can mix BibTeX with a numbered reference list. An identifier can point
-to a real paper even when the entry supplies too little information to
-compare titles or authors. The report distinguishes these cases.
+When the reader marks a direct quotation, the job compares the words with
+the lines it read in that copy, ignoring differences in whitespace. A matching
+excerpt shows its file or document handle and line range. If a quotation fails
+this check, the reader can correct it, consult another source or qualify the
+answer. Unresolved extracts are omitted with a warning. A match establishes
+the wording in that copy only. Check the interpretation, surrounding prose
+and any claim about another edition separately.
 
-A DOI or arXiv identifier in your question is looked up first, in Crossref or
-the DOI registry and in arXiv's own records (title, authors, journal reference,
-comments, latest version, withdrawal notice): one request shows whether it
-exists and which work it names. A work your question cites by authors and quoted
-title ("Theorem 1 of T. E. Harris, 'A lower bound for …'") is always one of the
-candidates checked. Links in the question are opened as given; a refusal (such
-as arXiv's rule against automated source downloads) is reported as it is.
+Open the saved Literature check to see the answer and its search and reading
+log. Findings distinguishes a bibliographic record from an excerpt in a
+paper or an attachment. A web excerpt can be saved separately when the
+reader could not verify the page as a paper. A record can establish the
+publication details.
+For a mathematical claim, compare the cited passage and hypotheses yourself.
+The log records what the reader consulted. It cannot certify the reader's
+interpretation. A result with no confirmed passage or bibliographic record
+carries an evidence warning.
 
-A pasted reference list or an attached `.bib` with `@literature_check` is checked entry by
-entry against the registries, without reading the papers: each entry is
-reported as matching a record, matching with differences (year, authors,
-title), naming a nonexistent identifier, or without a matching record. Entries
-the request budget does not reach are listed as not checked.
+To audit a bibliography, ask for an entry-by-entry check and paste the list
+or attach a `.bib` file. You can mix BibTeX and numbered entries. The
+audit compares each entry with registry records and reports differences or
+missing evidence. A valid identifier alone may leave the title or authors
+unconfirmed. The audit does not check the theorems inside those papers.
 
-For the latest papers by a named author, it searches arXiv's author field and
-orders matching records by their original submission date. Revisions are listed
-separately. The result lists the retrieved records and the query scope.
-References whose requested scope is only partially supported remain labelled
-as unconfirmed leads; rejecting a lead in a later check removes its recommendation.
-A broad reference request checks relevance from indexed descriptions. Exact
-theorems, pages and hypotheses require a precise check when you ask for them.
-When a worker collects further reading, the checker sees the caller's assignment
-as well as the search topic. It can return a checked excerpt from an indexed description to explain why a book or paper is useful. The selector uses the requested number of references.
-A precise check first seeks the original work. When it can verify the requested
-passage there, it can finish that candidate immediately. Missing evidence can
-trigger a search through citing papers. Different requested places and editions
-remain separate checks.
-
-Each reference gets an evidence level:
-
-- **read**: the statement was read in the work itself (a numbered or lettered
-  place such as "Theorem 9.26" or "Theorem A");
-- **cited**: another paper was read that cites the work at that place for that
-  result;
-- **located**: the work exists, but the exact place is unconfirmed;
-- **contradicted**: a passage that was read, in the work or citing it there,
-  attributes that place to another statement;
-- **not found**: no evidence;
-- **inconclusive**: no record was found while a source was failing, so the
-  absence proves nothing.
-
-The code lowers any level that the passages read do not support. A chapter,
-section or theorem number the model remembers stays labelled as memory. If sources
-are unreachable and cached records supply no evidence, the check reports an inconclusive result. A
-question about the sources of a literature review shown in the conversation
-uses that review's saved records and the full texts it cached.
+Resuming a paused check keeps its source snapshots and saved observations.
+Checks started under the earlier workflow retain their original verification
+steps and evidence levels.
 
 ### Literature review
 
@@ -1953,9 +1927,7 @@ A hosted response can repeat a passage while the connection stays active.
 Square Harness stops sustained repetition in the answer or reasoning,
 including repeated labels, symbols and uninterrupted whitespace. Proof
 retains the candidate and completed checks and retries the affected step.
-A second repetition leaves the job available to resume. For a precise
-citation check, the first call proposes bibliographic details. The reference
-worker then checks the publication and the cited result against source evidence.
+A second repetition leaves the job available to resume.
 
 A repeated sequence can span several pages. Square Harness compares the actual intervening passages, including their mathematical values. This lets a verifier continue working through different cases that use the same wording. A model that paraphrases an earlier argument can still escape detection.
 
@@ -2160,10 +2132,24 @@ frames and what each one shows, the slides are written at once from your plan;
 when you ask for other work in the same message, such as a proof or a picture the
 talk uses, that work is done first and the talk is planned after it; work you
 ask for on the finished slides, such as a typo check, starts by itself once
-they are written). It
-is exposition, not research: every statement, hypothesis and constant of the
-material is kept as it is, and nothing reviews the mathematics, so write up
-results you have checked. What the request asks for beyond the material (an
+they are written), or a research poster for a
+poster session (one large page, A0 portrait unless you ask for another size:
+it keeps the title of the paper, one main block states the main result and
+five to eight blocks give the problem, the setting, the other results, the
+method and what follows). For a paper you attach or name, the Assistant
+reads it and shows you a plan. Press **Yes, write the poster** or answer in
+your own words. You can also ask to change the plan or start a different
+presentation. If you give the full block-by-block design, writing can start
+directly. A proof you require must succeed before the presentation can proceed.
+
+Each new drawing in an approved plan gets its own TikZ worker, card and
+file. An existing drawing made for that plan can be reused. A missing
+drawing keeps the presentation in draft, even if its placeholder disappears.
+When several presentations need planning, the Assistant asks which to plan first.
+
+Write-up preserves the statements, hypotheses and constants in your
+material. It does not review the mathematics, so write up results you
+have checked. What the request asks for beyond the material (an
 introduction, exercises, solutions, exam questions) is written in sections of
 its own, and any new mathematics in them is marked as generated: a document
 that contains some is a draft until it has been checked.
@@ -2424,6 +2410,11 @@ How it works:
    The report counts the PDF pages checked, including overlays. If pages
    remain unchecked or a layout problem remains, the deck stays a draft.
    Check the mathematics yourself and fill in any missing title details.
+   For a poster, Write-up measures the blocks, balances the columns and
+   checks the rendered page. A poster stays in draft if it spans several
+   pages, cannot be measured or checked, or still has a layout defect.
+   Asking to keep the supplied LaTeX prevents layout rewrites while retaining
+   these checks. You still need to check the mathematics.
    For a written document, a fresh check compares it with your material and request. It looks for a result,
    hypothesis or constant that changed, something left out, mathematics added
    where the text restates your notes, a generated exercise or solution that is
@@ -3157,9 +3148,9 @@ your request
    in a fixed format, usually JSON, which the code validates. Independent calls
    can run in parallel.
 
-For example, Literature check combines model-generated candidates with
-bibliographic lookups and source passages. The controller stores the retrieved
-records and assigns evidence levels from those passages.
+For example, Literature check lets one reader decide which sources to
+consult. The controller records what the reader saw and checks the saved
+passage locations against the source text.
 
 The Assistant is one level up: a controller whose model may hand a precise
 objective to any of the skills above, within one shared budget.

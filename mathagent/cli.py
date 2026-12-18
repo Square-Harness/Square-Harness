@@ -117,7 +117,7 @@ class UI:
 HELP = '''Commands
   /prove [goal]                      Solve, verify, then repair if needed (default mode)
   /explore [query]                     Explore approaches and connections
-  /check [result]                     Quick literature check: 1-2 precise references, verified online
+  /check [result]                     Check a reference, locate a result or audit a bibliography
   /literature [topic]                 Saved bibliographical research and Markdown report
   /referee [task]                     Two readings of a linked paper or --research-file manuscript, then a combined review.
                                       /detailed_review is the same. Specify a focus or a target journal in the task.
@@ -587,7 +587,8 @@ def main():
         elif agent.mode == 'check':
             prepare_model()
             runner = CheckRunner(agent, ui.emit)
-            result = runner.start(query, lookup='auto', material=bibcheck.attached_material(workspace, args.research_file),
+            result = runner.start(query, lookup='auto', source_files=args.research_file,
+                                  material=bibcheck.attached_material(workspace, args.research_file),
                                   max_tokens=args.research_tokens, max_input_tokens=args.research_input_tokens,
                                   max_seconds=args.research_seconds if args.research_seconds_explicit else None,
                                   max_requests=args.research_requests, max_chars=args.research_chars)

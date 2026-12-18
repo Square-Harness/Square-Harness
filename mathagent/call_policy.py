@@ -10,7 +10,7 @@ import copy
 import json
 from functools import wraps
 
-from .agent import AgentError
+from .agent import AgentError, MIN_CALL_OUTPUT
 
 
 CONTEXT_MARGIN = 512
@@ -115,7 +115,7 @@ as one payload. Backends determine how their response schema affects input.
     return count, getattr(client, 'input_token_count_method', 'server token count')
 
 
-def allocate_call(client, payload, desired, minimum=128, explicit_cap=None):
+def allocate_call(client, payload, desired, minimum=MIN_CALL_OUTPUT, explicit_cap=None):
     """Return ``(fitted_payload, allocation)`` with a physical output allowance.
 
 ``desired`` is a phase's requested allowance, not ordinary-chat ``--predict``.

@@ -33,6 +33,21 @@
   warning. `python -m mathagent.numerics show` and `rerun` report an unknown
   id as "Unknown experiment id", and `list` shows control characters in a
   purpose escaped.
+- Literature Check now uses one reader to investigate a reference and write
+  the answer, including what it could not verify. Topic searches now
+  return leads without downloading every paper. The saved job lists
+  the sources consulted and distinguishes web excerpts from papers.
+  The reader can search a single attachment. Crossref results preserve
+  volume, issue and page details when available. Formatting a DOI label
+  in bold no longer detaches a cited record from the answer.
+  The reader can now check quoted wording against the exact lines it read.
+  An unmatched extract goes back to the reader for correction. The answer
+  flags any unresolved quotation and retains the other findings.
+  Bibliography audits still compare entries with registry records.
+  Existing jobs retain their original workflow on resume.
+- Explicit arXiv PDF links open the requested version. When the HTML page
+  lacks article text, the reader can try the corresponding PDF. Excluded
+  sources remain blocked on cache hits.
 - Investigate now respects the same explicit limits as ordinary workers.
   New tasks, follow-ups and draft reports no longer inherit cumulative
   limits from effort estimates. Saved plans retain their original allowances.
@@ -45,6 +60,37 @@
   Undo and interrupted saves retain verified links, including for mixed-case
   source extensions. The viewer and result cards check the PDF version again
   when reading or downloading it.
+- **A poster goes the way slides go.** The step that plans the work decides that a request asks for a poster, as it
+  does for slides, with the whole request and its files in view. A request that already lists the blocks of the
+  poster is written at once from that plan; other work asked for in the same message (a proof, a picture) is done
+  first and the poster is planned after it; work asked for on the finished poster starts once it is written. A
+  paper given as a `.tex` file is never taken for the template of a poster.
+- **Posters.** Write-up has a new kind of document, the research poster of a poster session: ask for a poster of a
+  paper, of notes or of a conversation's results. The writer gives the head, one main block that states the result
+  and five to eight blocks in reading order; the controller lays the page out (A0 portrait unless the request says
+  otherwise), balances the columns and sets the size of the type from what LaTeX measures, never under the size
+  read from a distance (28pt at A0), and has the blocks rewritten from the measures of the page when they hold too
+  much or leave a column partly empty (text is cut first, a picture fills first), so that the page is printed almost
+  full with few words, then looks at the compiled page. The poster keeps the title of the paper and says what its abstract says it proves, every main
+  result included. A poster is not sent to the paper review. For a poster about an
+  attached paper (a PDF or a `.tex` file), the Assistant has the paper read first, shows the plan of the poster
+  (title, main block, blocks and pictures) and writes it once you agree: **Yes, write the poster**, or an answer
+  in your own words. Posters do not all look alike: each takes one of nine templates (how the head and the blocks
+  are set) and one pair of colours.
+- **Drawings of slides and posters by the TikZ worker.** Once you accept the design of a talk or the plan of a
+  poster, each drawing it specifies is made by a TikZ worker of its own (its own card and file), all at the same
+  time as the write-up, which pastes each one where the design puts it. The figures of the document stay the
+  document's own, placed by the writer, never redrawn. The plan says what each drawn thing is (a sample path of
+  the process, the graph of a function of the paper), and each worker gets the text of its frame or block, so that
+  a Brownian path is not drawn as a billiard. Before, the writer drew every picture
+  itself in the same call as the text. A drawing that could not be made, or that does not compile, shows as a
+  framed box with its name. The slides and the poster load the TikZ libraries their drawings may use (a library
+  loaded inside one frame was lost to the next frame).
+- Slide and poster approvals keep the selected plan, its files and required
+  proofs together. A completed drawing can be reused after a budget stop.
+  The final document stays in draft if a planned drawing is missing.
+  Poster checks now verify the final one-page PDF and its measurements even
+  when the source is frozen. Layout repairs protect the supplied mathematics.
 
 ## 1.3.1 — 2026-12-18
 

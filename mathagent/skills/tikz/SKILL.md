@@ -55,6 +55,22 @@ hand in TikZ for a journal: sober, exact, readable at column width, and short en
 - Define each style once (in the `tikzpicture` options or `\tikzset`) and reuse it by name.
 - Keep the code short and readable: the user will edit it.
 
+## On a slide or a poster
+
+A drawing for the slides of a talk or for a research poster follows the rules above, with these
+differences. The task says which it is and where the drawing goes.
+
+- On a slide (a Beamer frame, 16:9, about 16 by 9 cm), the drawing is seen from the back of a room at
+  its own size: it is not scaled. Draw it at the size of its place: beside the text, about 6.5 cm wide
+  and 4 to 5 cm high; alone on its frame, up to 12 cm wide and 6 cm high. Its labels are at the text
+  size of the slide.
+- On a poster, the drawing is made at the size of a figure in a paper (about 6 to 9 cm wide) and scaled
+  to its place, its lines and its labels with it: write a label at the size it would have in a paper
+  (`\small` or `\normalsize`, never `\Large`), and draw lines `thick` or `very thick`.
+- One colour besides black and gray, the presentation's accent colour (`accent`), may mark the object
+  the frame or the block is about; on a poster, `alertcolour` may mark the one thing to notice. The
+  presentation defines both.
+
 ## The file
 
 Your answer is the complete file and nothing else: no explanation, no code fence. Its first line is a
@@ -74,3 +90,20 @@ comment saying in a few words what the figure shows (the file is named after it)
 Load `tikz-cd` or `pgfplots` (with `\pgfplotsset{compat=1.18}`) only when the figure uses them. Use only
 packages of a standard TeX Live installation, and define every macro you use. The harness compiles the
 file and shows the user the PDF.
+
+## A drawing for slides or a poster
+
+Another worker writes the slides or the poster at the same time, and your drawing is pasted into them
+where it belongs. Your answer is then the picture alone and nothing else: no explanation, no code fence.
+Its first line is a comment saying in a few words what the drawing shows, then comes the `tikzpicture`
+(or the `tikzcd`).
+
+- Write no `\documentclass`, `\usepackage`, `\usetikzlibrary`, `\tikzset`, `\newcommand` or
+  `\begin{document}`: inside the presentation, nothing outside the picture reaches it. Styles go in the
+  picture's own options, and the mathematics uses the commands of amsmath and amssymb (`\mathbb{R}`,
+  not `\R`).
+- The slides read each frame as an argument: a `tikzcd` (or a `matrix`) takes the option
+  `ampersand replacement=\&` and separates its cells with `\&`, and a drawing for a slide contains no
+  `#` (a style with a parameter, `.style={fill=#1}`, cannot be read inside a frame: write its uses out).
+- The presentation loads the packages and libraries listed after these rules, and your picture is
+  compiled alone with them before it is pasted: use no other.

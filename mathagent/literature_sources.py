@@ -83,9 +83,8 @@ class LiteratureSources:
                     name = 'read_work'
                 self.index.observe(role, name, {}, result)
 
-    def export(self, runner, answer):
-        """Project the finished index into the native evidence, references and BibTeX inputs."""
-        state = runner.state
+    def catalog(self, answer):
+        """Keep all observed identities separate from those actually named in an answer."""
         rows = self.index.rows()
         pool = []
         # An unversioned open often has no byline. Use the same work's unique
@@ -106,8 +105,14 @@ class LiteratureSources:
             if not record['authors'] and len(versions) == 1 and versions[0]['title']:
                 record.update({k: versions[0][k] for k in ('authors', 'year', 'title') if versions[0].get(k)})
             pool.append(record)
+        return pool, list(dict.fromkeys(self._matches(answer, pool)))
+
+    def export(self, runner, answer):
+        """Project the finished index into the native evidence, references and BibTeX inputs."""
+        state = runner.state
+        rows = self.index.rows()
+        pool, cited = self.catalog(answer)
         state.update(pool=pool, selected=[], cards={}, documents={})
-        cited = list(dict.fromkeys(self._matches(answer, pool)))
         for n, row in enumerate(rows, 1):
             for passage in row['passages']:
                 data = json.loads(self.index.passage(passage['id']))
@@ -154,8 +159,8 @@ def _pages(data):
             yield dict(data, start_line=first, end_line=hit['end_line'], lines_complete=True, passage=numbered)
 
 
-def _attach(runner, n, data, cited):
-    lib = runner.literature if runner.agent or runner._task_library else None
+def verified_pages(lib, data, *, web_observations=None, web_excerpts=None):
+    """Only whole, visible passages matching the immutable extraction may leave a job."""
     if not lib:
         return
     try:
@@ -173,18 +178,12 @@ def _attach(runner, n, data, cited):
             if meta['text_sha256'] != data['text_sha256']:
                 return
             viewed = lines
-        if (meta['source_url'] != data['source_url'] or meta['source_url'].startswith('workspace:')
-                or meta['original_file'].endswith('.html') and not lib._has_article_body(meta)):
+        if meta['source_url'] != data['source_url'] or meta['source_url'].startswith('workspace:'):
             return
-        if n not in cited and not _key(meta.get('canonical_identifier', '')).startswith(('doi:', 'arxiv:')):
-            # An independently opened public copy can support its catalogue
-            # entry only with the same title and byline as in native surveys.
-            opening = _front_matter(lines)
-            matches = [k for k in cited if not runner._by_n(k).get('arxiv')
-                       and _matches(runner._by_n(k), meta, opening)]
-            if len(matches) == 1:
-                n = matches[0]
-        if viewed != lines:
+        web_only = meta['original_file'].endswith('.html') and not lib._has_article_body(meta)
+        if web_only and (web_observations is None or not data.get('page_id')):
+            return
+        if not web_only and viewed != lines:
             if data.get('source_kind') == 'pdf':
                 # Web serialization can omit a final empty PDF line.
                 viewed = lines
@@ -196,9 +195,32 @@ def _attach(runner, n, data, cited):
                 continue
             if page['passage'] != '\n'.join(f'{i}: {viewed[i-1]}' for i in range(first, last + 1)):
                 continue
-            saved = runner.state['documents'].setdefault(str(n), _paper_reference(meta))
-            if saved['document_id'] == meta['document_id']:
-                runner._passage(page, n)
+            if web_only:
+                # A verified browser excerpt is never a manuscript for Review or Proof.
+                observation = dict(page_id=data['page_id'], url=data['source_url'], text_sha256=data['text_sha256'],
+                                   start_line=first, end_line=last)
+                if web_excerpts is not None:
+                    web_excerpts.append(page)
+                if observation not in web_observations:
+                    web_observations.append(observation)
+                continue
+            yield meta, lines, page
     except (KeyError, OSError, ValueError):
         # A missing or no longer permitted cache entry cannot supply a passage.
         return
+
+
+def _attach(runner, n, data, cited):
+    lib = runner.literature if runner.agent or runner._task_library else None
+    for meta, lines, page in verified_pages(lib, data):
+        if n not in cited and not _key(meta.get('canonical_identifier', '')).startswith(('doi:', 'arxiv:')):
+            # An independently opened public copy can support its catalogue
+            # entry only with the same title and byline as in native surveys.
+            opening = _front_matter(lines)
+            matches = [k for k in cited if not runner._by_n(k).get('arxiv')
+                       and _matches(runner._by_n(k), meta, opening)]
+            if len(matches) == 1:
+                n = matches[0]
+        saved = runner.state['documents'].setdefault(str(n), _paper_reference(meta))
+        if saved['document_id'] == meta['document_id']:
+            runner._passage(page, n)
