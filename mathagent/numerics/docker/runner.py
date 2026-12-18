@@ -40,7 +40,8 @@ KINDS = {'.png': 'figure', '.svg': 'figure', '.pdf': 'document', '.html': 'page'
          '.csv': 'data', '.txt': 'data', '.json': 'data'}
 MAX_FIGURES = 8
 MAX_PIXELS = 4_000_000
-NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
+NAME_CHARACTERS = 64  # the host's ARTIFACT_NAME, the interface and its file route use the same rule
+NAME = re.compile(rf'^[A-Za-z0-9][A-Za-z0-9._-]{{0,{NAME_CHARACTERS - 1}}}$')
 SOURCE = '<experiment>'
 
 
@@ -252,13 +253,16 @@ def collect(limits, warnings, before_figures=None):
     if ignored:
         warnings.append('Ignored files of unsupported types: ' + ', '.join(ignored[:5])[:200])
     # Explicit outputs take precedence over implicit captures under both budgets.
+    saved_paths = set()  # files returned: a figure saved to one of them is not captured again
     maximum = limits.get('max_artifacts', len(files) + MAX_FIGURES)
     for position, (name, entry) in enumerate(files):
         if len(artifacts) >= maximum:
             warnings.append(f'File count limit reached. Omitted {len(files) - position} files starting with {name[:80]}')
             break
         if not NAME.match(name):
-            warnings.append(f'Ignored {name[:80]}: use simple file names (letters, digits, . _ -)')
+            warnings.append(f'Ignored {name[:80]}: a returned file name has at most {NAME_CHARACTERS} characters, '
+                            'starts with a letter or digit and uses only letters, digits, . _ - (no spaces or '
+                            'accents). An open figure saved under it is returned as figure-N.png instead.')
             continue
         try:
             fd = os.open(entry.path, os.O_RDONLY | os.O_NOFOLLOW)
@@ -268,7 +272,8 @@ def collect(limits, warnings, before_figures=None):
             warnings.append(f'Could not read {name}: {exc}'[:300])
             continue
         add(name, KINDS[os.path.splitext(name)[1].lower()], data)
-    saved_paths = {os.path.abspath(entry.path) for _, entry in files}
+        if name in names:
+            saved_paths.add(os.path.abspath(entry.path))
     plt = sys.modules.get('matplotlib.pyplot')
     if plt is not None:
         # Figures already saved to a collected file are not captured again.

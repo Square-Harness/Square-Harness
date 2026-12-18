@@ -48,7 +48,8 @@ nothing persists between calls, so every script must be complete.
 Assign the main numbers to `RESULT` (a dict, list or number) so they come back
 structured. Open Matplotlib figures are saved automatically and summarised in
 text (axes, labels, ranges); save extra `.png/.csv/.txt/.json` files in
-`OUTPUT_DIR` (the working directory). `PARAMS` holds the `parameters` object,
+`OUTPUT_DIR` (the working directory); name them with at most 64 letters,
+digits and `. _ -` (no spaces or accents). `PARAMS` holds the `parameters` object,
 `SEED` the seed. Rendering the open figures counts towards the time limit: save
 or close large figures yourself. If rendering runs out of time, `RESULT` and the
 output are kept and `warnings` says which figures are missing.
