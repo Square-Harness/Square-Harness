@@ -30,6 +30,9 @@ class _SupportLibrary(LiteratureTools):
         self.char_ceiling = min(request.get('remaining_chars', parent.max_chars),
                                 max(0, parent.max_chars - parent.stats['returned_chars']))
         super().__init__(parent.root, online=parent.online, timeout=parent.timeout)
+        self.restriction = getattr(parent, 'restriction', None)
+        self.allowed_local_sources = getattr(parent, 'allowed_local_sources', None)
+        self.excluded_url_keys = set(getattr(parent, 'excluded_url_keys', ()))
         if parent.assigned_sources is not None:
             self.assigned_sources = set(parent.assigned_sources)
         self.cancelled = parent.cancelled
@@ -233,7 +236,14 @@ def _evidence(runner, request, view, *, investigation_view=None):
     # It shares the enclosing inference
     # client, including admission, cancellation, input/output accounting and the provider profile.
     child_library = _SupportLibrary(library, {**request, 'remaining_chars': max(0, chars)})
-    child_library.outbound_guard = desk.check_outbound
+    parent_guard = getattr(library, 'outbound_guard', None)
+
+    def public_only(url):
+        if parent_guard:
+            parent_guard(url)
+        desk.check_outbound(url)
+
+    child_library.outbound_guard = public_only
     guarded_context = state.get('prior_passage_context') if saved else private_context
     if guarded_context:
         private_desk = copy.copy(desk)
@@ -241,6 +251,7 @@ def _evidence(runner, request, view, *, investigation_view=None):
                               *(p.get('content', '') for p in guarded_context['passages'])))
 
         def guarded(url):
+            public_only(url)
             if DOC_ID.search(unquote_plus(url)):
                 raise LiteratureError('Use public mathematical terms or a public paper identifier.')
             private_desk.check_outbound(url)
@@ -248,7 +259,7 @@ def _evidence(runner, request, view, *, investigation_view=None):
     workspace = Workspace(library.root, literature=child_library, read_types=())
     agent = Agent(runner.agent.client, workspace, runner.agent.model, runner.agent.ctx, runner.agent.predict,
                   runner.agent.think, 'check' if kind == 'check' else 'literature', seed=runner.agent.seed,
-                  temperature=runner.agent.temperature)
+                  temperature=runner.agent.temperature, top_p=runner.agent.top_p)
     explicit_caps = (runner.state['settings'].get('specialist_output_cap'),
                      getattr(runner.agent, 'document_output_cap', None))
     agent.document_output_cap = min((cap for cap in explicit_caps if cap is not None), default=None)
@@ -273,7 +284,7 @@ def _evidence(runner, request, view, *, investigation_view=None):
                        max_requests=child_library.max_requests, max_chars=child_library.max_chars)
         try:
             if kind == 'check':
-                child.start(question, asker='proof', lookup='precise', **budgets)
+                child.start(question, asker='proof', lookup='precise', source_files=(), **budgets)
             else:
                 # The public question cannot authorize loading a local file mentioned by name.
                 if private_context:
@@ -297,6 +308,8 @@ def _evidence(runner, request, view, *, investigation_view=None):
               'sources': [{'status': row['status'], 'reference': row['summary']} for row in rows],
               'note': 'The attached primary passages can be checked directly. Bibliographic records and citing '
                       'sources alone cannot establish the requested theorem.'}
+    if kind == 'check' and state.get('reference_rows') is not None and state.get('answer'):
+        result['untrusted_summary'] = state['answer']
     if exhausted:
         result.update(status='inconclusive', native_status=state['status'], exhausted_allowances=exhausted,
                       worker_error=state['worker_error'])

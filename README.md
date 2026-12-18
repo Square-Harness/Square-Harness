@@ -86,8 +86,9 @@ Mac. For smaller machines and other model servers, see the
 - **Proof Check**: is this proof correct? A verdict and located issues.
 - **Review** and **Typo**: a pre-submission report on the statements and proofs
   of a manuscript, and a list of its typos, each correction checked.
-- **Literature Check**: one or two references for a known result, each with an
-  evidence level (read, cited, located, contradicted, not found).
+- **Literature Check** verifies a citation, locates a result or recommends
+  further reading. The report lists the sources consulted. It can also
+  compare a reference list with registry records.
 - **Literature**: a survey of a question through its main results, methods and
   sources, built from verified records.
 - **Explain**: a result, a passage or a whole paper explained from its source.

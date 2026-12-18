@@ -413,12 +413,13 @@ class ExploreTasks:
         data.update(background_check_id=ident, background_tool=row['tool'])
         return json.dumps(data, ensure_ascii=False)
 
-    def pending_receipts(self, messages):
+    @staticmethod
+    def pending_receipts(messages):
         for message in messages:
             if message['role'] == 'tool' and 'background_check_id' in message.get('content', ''):
                 try:
                     data = json.loads(message['content'])
-                except ValueError:
+                except (ValueError, RecursionError):
                     continue
                 if isinstance(data, dict) and data.get('status') == 'submitted':
                     return True

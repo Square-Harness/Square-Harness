@@ -272,7 +272,7 @@ class ProofTurns:
         except (OSError, ValueError, KeyError, TypeError):
             return lines
         for item in job.get('evidence', []):
-            arguments = item.get('arguments') or {}
+            arguments = item['arguments'] if isinstance(item.get('arguments'), dict) else {}
             if item.get('tool') not in ('search_papers', 'find_quotes', 'open_paper'):
                 continue
             try:
@@ -284,7 +284,8 @@ class ProofTurns:
             outcome = ('failed' if isinstance(found, dict) and found.get('error') else
                        f'{len(found["results"])} records' if isinstance(found, dict) and isinstance(found.get('results'), list)
                        else 'done')
-            label = item['tool'] + (' ' + arguments['provider'] if arguments.get('provider') else '')
+            provider = arguments.get('provider')
+            label = item['tool'] + (' ' + provider if isinstance(provider, str) and provider else '')
             lines.append(f'  in the check, {label}: {_short(str(target), 140)} → {outcome}')
         return lines
 

@@ -245,12 +245,14 @@ def exclude_urls(library, roles):
     if library is None:
         return
     blocked = {_url_key(library, name) for name, role in roles.items() if role == 'excluded' and '://' in name}
+    exclude_url_keys(library, blocked)
+
+
+def exclude_url_keys(library, blocked):
+    """Reapply saved canonical identities to this reader, preserving its parent's guard."""
     if not blocked:
         return
-    if hasattr(library, 'excluded_url_keys'):
-        library.excluded_url_keys.update(blocked)
-        return
-    library.excluded_url_keys = blocked
+    library.excluded_url_keys = set(getattr(library, 'excluded_url_keys', ())).union(blocked)
     previous = getattr(library, 'outbound_guard', None)
 
     def guard(url):

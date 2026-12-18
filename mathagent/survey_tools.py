@@ -48,10 +48,10 @@ def additions(library, native):
     ]
 
 
-def _source(library, value):
+def _source(library, value, *, for_read=False):
     if not isinstance(value, str) or not value.strip() or excluded_url(library, value):
         raise LiteratureError('Supply one permitted paper identifier or URL.', code='invalid_arguments')
-    canonical, _, _ = library._canonical(value)
+    canonical, url, _ = library._canonical(value)
     if canonical.startswith('https://doi.org/'):
         doi = unquote(canonical.removeprefix('https://doi.org/'))
         if not re.fullmatch(r'10\.\d{4,9}/[^\s?#\\]+', doi) or {'', '.', '..'} & set(doi.split('/')):
@@ -62,6 +62,8 @@ def _source(library, value):
             return 'doi:' + doi
     if excluded_url(library, canonical):
         raise LiteratureError('The user excluded this source from the current request.')
+    if for_read and canonical.startswith('arxiv:') and url.startswith('https://arxiv.org/pdf/'):
+        return url
     return canonical
 
 
@@ -163,7 +165,7 @@ def _read(library, identifier_or_url, query=None, start_line=None, end_line=None
     if any(type(n) is not int or n < 1 for n in (start_line, end_line) if n is not None) or (
             start_line and end_line and start_line > end_line):
         raise LiteratureError('Use an increasing range of positive line numbers.', code='invalid_arguments')
-    source = _source(library, identifier_or_url)
+    source = _source(library, identifier_or_url, for_read=True)
     try:
         paper = library.open_paper(source)
     except LiteratureError as exc:

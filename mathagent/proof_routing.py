@@ -1338,6 +1338,8 @@ def _inspection(inspect, request):
         if tool == 'search_text':
             target = request['pattern']
             args = {k: request[k] for k in ('pattern', 'offset', 'start_line') if k in request}
+            if request.get('path') not in ('', None):
+                args['path'] = request['path']
         elif tool == 'read_file':
             target = request['path']
             args = {k: request[k] for k in ('path', 'start_line', 'end_line', 'start_column') if k in request}

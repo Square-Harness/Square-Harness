@@ -995,6 +995,7 @@ def run_worker(host, parent, budget, action, child, save):
                 # No text was written: there is no proof file to point to, and read_result holds what was saved.
                 del result['artifact']
         elif mode == 'check':
+            # Keep the exact assignment and only the local files authorized for this child.
             # Reference context preserves the hypotheses. Public queries must omit private source text.
             runner = CheckRunner(agent, emit)
             if child.get('job_id'):
@@ -1004,8 +1005,8 @@ def run_worker(host, parent, budget, action, child, save):
                     raise AssistantBudget('No budget remains for a literature check.')
                 evidence = action.get('evidence') or 'auto'
                 result = runner.start(action['request'], effort=action['effort'], reference_context=child['context'],
-                    job_id=native, max_requests=level['requests'], max_chars=level['chars'],
-                    material=bibcheck.attached_material(agent.workspace, files) if evidence in ('auto', 'bibliography') else '',
+                    job_id=native, max_requests=level['requests'], max_chars=level['chars'], source_files=local_files,
+                    material=bibcheck.attached_material(agent.workspace, local_files) if evidence in ('auto', 'bibliography') else '',
                     lookup=evidence,
                     max_tokens=allocation,
                     max_input_tokens=input_limit,
@@ -1016,7 +1017,10 @@ def run_worker(host, parent, budget, action, child, save):
                        'partial': 'No exact place confirmed; see the levels.'}.get(status, status.replace('_', ' ').capitalize() + '.')
             if runner.state['check'].get('evidence') in ('statement', 'bibliography') and runner.state.get('stop_reason'):
                 outcome = runner.state['stop_reason']
-            if references.get('lookup') == 'standard':
+            if runner._direct():
+                references.pop('answer', None)  # The worker result already carries the complete answer.
+                outcome = runner.state.get('stop_reason') or 'Literature check finished.'
+            elif references.get('lookup') == 'standard':
                 outcome = ('Standard reference lookup finished; precise place unconfirmed.'
                            if references.get('references') else
                            'No bibliographic record confirmed; no verified recommendation.')

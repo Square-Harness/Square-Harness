@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Literature Check now uses one reader to investigate a reference and write
+  the answer, including what it could not verify. Topic searches now
+  return leads without downloading every paper. The saved job lists
+  the sources consulted and distinguishes web excerpts from papers.
+  The reader can search a single attachment. Crossref results preserve
+  volume, issue and page details when available. Formatting a DOI label
+  in bold no longer detaches a cited record from the answer.
+  The reader can now check quoted wording against the exact lines it read.
+  An unmatched extract goes back to the reader for correction. The answer
+  flags any unresolved quotation and retains the other findings.
+  Bibliography audits still compare entries with registry records.
+  Existing jobs retain their original workflow on resume.
+- Explicit arXiv PDF links open the requested version. When the HTML page
+  lacks article text, the reader can try the corresponding PDF. Excluded
+  sources remain blocked on cache hits.
 - Investigate now respects the same explicit limits as ordinary workers.
   New tasks, follow-ups and draft reports no longer inherit cumulative
   limits from effort estimates. Saved plans retain their original allowances.

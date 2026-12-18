@@ -612,9 +612,10 @@ class _HTMLText(HTMLParser):
                          r'(?:buy|access|unlock|rent) (?:this|the) (?:full )?(?:text|article|content)|'
                          r'access (?:through|via|options)|institutional access)\b', re.I)
 
-    def __init__(self, check=lambda: None):
+    def __init__(self, check=lambda: None, *, arxiv=False):
         super().__init__(convert_charrefs=True)
         self.check = check
+        self.arxiv = arxiv
         self.parts = []
         self.hidden = 0
         self.math_depth = 0
@@ -628,6 +629,7 @@ class _HTMLText(HTMLParser):
         self.body_heading = None
         self.block_start = 0
         self.leaf_start = None
+        self.pdf_reference = False
 
     def handle_starttag(self, tag, attrs):
         self.check()
@@ -652,9 +654,17 @@ class _HTMLText(HTMLParser):
                     self.body_heading = None
                 self.article_containers.append((tag, marked or inherited))
                 self.leaf_start = len(self.parts)
+                self.pdf_reference = False
         if self.article_containers and (tag in self._HEADINGS or tag == 'p'):
             self.block_start = len(self.parts)
             self.leaf_start = None
+            self.pdf_reference = False
+        # LaTeXML can represent an included PDF by a paragraph of links.
+        # Look for independent article content without following those links.
+        if self.arxiv and self.article_containers and tag in ('a', 'object', 'embed', 'iframe'):
+            ref = attrs.get('href') or attrs.get('data') or attrs.get('src') or ''
+            if ref.partition('#')[0].partition('?')[0].lower().endswith('.pdf'):
+                self.pdf_reference = True
         if tag == 'math':
             self.math_depth += 1
             if self.math_depth == 1 and (attrs.get('alttext') or attrs.get('aria-label')):
@@ -674,7 +684,7 @@ class _HTMLText(HTMLParser):
                 body_section = marked or tag != 'h1' and self._BODY_HEADING.match(heading)
                 self.body_heading = bool(body_section and not self._FRONT_BACK.match(heading)
                                          and not self._ACCESS.search(heading))
-            elif tag == 'p' and (self.body_heading or marked and self.body_heading is None):
+            elif tag == 'p' and (self.body_heading or marked and (self.arxiv or self.body_heading is None)):
                 self._check_body_text(self.block_start)
             elif tag == container:
                 # A marked leaf can contain plain text without paragraph markup.
@@ -708,7 +718,10 @@ class _HTMLText(HTMLParser):
 
     def _check_body_text(self, start):
         text = ''.join(self.parts[start:]).strip()
-        self.article_body = bool(re.search(r'\w', text) and not self._ACCESS.search(text))
+        if self.arxiv:
+            self.article_body = bool(text) and not self.pdf_reference
+        else:
+            self.article_body = bool(re.search(r'\w', text) and not self._ACCESS.search(text))
 
     def text(self):
         # Stable line numbers refer to this exact stored extraction, not PDF lines.
@@ -728,7 +741,7 @@ class _ArxivArticleText(_HTMLText):
                             'ltx_section', 'ltx_appendix', 'ltx_bibliography', 'ltx_acknowledgements'))
 
     def __init__(self, check, selection):
-        super().__init__(check)
+        super().__init__(check, arxiv=True)
         self.container = None
         self.depth = 0
         self.selection = selection
@@ -854,21 +867,19 @@ class LiteratureTools:
                     'Use freshness for a publication window; it does not filter on event dates.' + offline,
                     {'query': string, 'limit': integer, 'offset': integer,
                      'freshness': {'type': 'string', 'description': 'Optional UTC calendar window: day, week, month, year, or inclusive YYYY-MM-DD/YYYY-MM-DD.'}}, ['query']),
-            _schema('find_quotes', 'See how open papers cite a work at a given place: finds papers that cite the work '
-                    '(OpenCitations and Crossref reference lists) and are about the topic, opens their arXiv versions and '
-                    'returns the exact lines that cite the requested place, or the places cited if no number was given. '
-                    'Give the title: it identifies the work '
-                    '(not the author\'s other works). Use next_offset for more quotes from these papers, '
-                    'or use search_source and next_search_offset as search_offset with offset reset to scan more papers. '
-                    'Choose chain for Crossref citations, topic for direct arXiv search. Auto tries the chain first. '
-                    'Each source has its own cursor. search_limit controls the number of topic records per page.' + offline,
+            _schema('find_quotes', 'Find how other papers cite a work. Give a surname, the title and a numbered '
+                    'locator or topic. Auto and chain open indexed citing papers on arXiv and look for citations. '
+                    'Check the work and passage before relying on a match. For discovery, search_source=topic '
+                    'requires a topic and returns only arXiv records. Select relevant papers with open_paper. '
+                    'Use next_offset for more quotes, or next_search_offset as search_offset for the next page '
+                    'of the same source with offset reset. search_limit controls the topic page size.' + offline,
                     {'author': string, 'locator': string, 'topic': string, 'title': string, 'offset': integer, 'limit': integer,
                      'search_offset': integer, 'search_source': string, 'search_limit': integer}, ['author']),
             _schema('lookup_identifier', 'Registry record of one DOI (Crossref, else the DOI registry) or arXiv ID (arXiv API: '
                     'title, authors, journal reference, comments, latest version, withdrawal notice). found=false means the '
                     'registry has no such identifier. One request; use it before a topic search when an identifier is given.' + offline,
                     {'identifier': string}, ['identifier']),
-            _schema('open_paper', 'Cache a public HTTPS paper, arXiv ID, or DOI. Explicit arXiv /src/ or /e-print/ URLs request TeX source, including source archives, only when site access rules permit. Source files are never executed. Returns source ID/index; continue the heading index with next_section_offset. Use read_paper for full heading text.' + offline,
+            _schema('open_paper', 'Cache a public HTTPS paper, arXiv ID, or DOI. An arXiv /pdf/ URL requests the PDF. Explicit arXiv /src/ or /e-print/ URLs request TeX source, including source archives, only when site access rules permit. Source files are never executed. Returns source ID/index; continue the heading index with next_section_offset. Use read_paper for full heading text.' + offline,
                     {'identifier_or_url': string, 'section_offset': integer}, ['identifier_or_url']),
             _schema('read_paper', 'Read exact numbered lines of a cached extraction. Follow next_line and next_column for the next page. Verify uncertain math against the original.',
                     {'document_id': string, 'start_line': integer, 'end_line': integer, 'start_column': integer}, ['document_id']),
@@ -959,17 +970,19 @@ class LiteratureTools:
                     result['source_files_truncated'] = True
                 omitted = key + '_omitted'
                 result[omitted] = result.get(omitted, 0) + 1
-            if size() > cap:
-                # Even the complete envelope does not fit. Return an explicit
-                # control error, never a misleading fragment of source metadata.
-                result = {'error': 'Literature output budget exhausted; request smaller excerpts.',
-                          'truncated': True}
             if result.get('sections_omitted') and 'section_offset' in result:
                 result['next_section_offset'] = result['section_offset'] + len(result['sections'])
             if result.get('quotes_omitted') and 'offset' in result:
                 result['next_offset'] = result['offset'] + len(result['quotes'])
-            if result.get('results_omitted') and 'offset' in result:
-                result['next_offset'] = result['offset'] + len(result.get('results', []))
+            if result.get('results_omitted') and 'search_offset' in result:
+                result['next_search_offset'] = result['search_offset'] + len(result['results'])
+            elif result.get('results_omitted') and 'offset' in result:
+                result['next_offset'] = result['offset'] + len(result['results'])
+            # Never offer the same cursor again when even the first hit does not fit.
+            empty_page = any(result.get(key + '_omitted') and not result[key] for key in ('results', 'quotes'))
+            if empty_page or size() > cap:
+                result = {'error': 'Literature result does not fit. Request a smaller page or excerpt.',
+                          'truncated': True}
             value = json.dumps(result, ensure_ascii=False)
         if len(value) > cap:
             value = '{}' if cap >= 2 else ''
@@ -1491,7 +1504,8 @@ class LiteratureTools:
         uncapped; records carry open reference lists (DOIs), used to follow citations backwards."""
         if type(limit) is not int or not 1 <= limit <= 100:
             raise LiteratureError('Crossref batches hold 1 to 100 works')
-        params = {'rows': limit, 'select': 'DOI,title,author,issued,type,container-title,is-referenced-by-count,reference,abstract,link'}
+        params = {'rows': limit, 'select': 'DOI,title,author,issued,type,container-title,volume,issue,page,'
+                                           'is-referenced-by-count,reference,abstract,link'}
         if type(offset) is int and offset > 0:
             params['offset'] = offset
         if dois:
@@ -1515,6 +1529,8 @@ class LiteratureTools:
                             'authors': [_plain(' '.join(x for x in (a.get('given'), a.get('family')) if x), None)
                                         for a in r.get('author') or [] if isinstance(a, dict)],
                             'venue': _plain(unescape(re.sub(r'<[^>]+>', '', (r.get('container-title') or [''])[0])), None) or None,
+                            **{key: str(r[key]).strip() for key in ('volume', 'issue', 'page')
+                               if type(r.get(key)) in (str, int) and str(r[key]).strip()},
                             'full_text_url': next((link['URL'] for link in r.get('link') or [] if isinstance(link, dict)
                                                    and link.get('content-type') == 'application/pdf'
                                                    and isinstance(link.get('URL'), str) and link['URL'].startswith('https://')), None),
@@ -1661,10 +1677,7 @@ class LiteratureTools:
 
     def find_quotes(self, author, locator='', topic='', title='', offset=0, limit=None, search_offset=0,
                     search_source='auto', search_limit=None):
-        """Find papers that cite the work, open them, and read the lines that cite it.
-
-        The citation chain: papers citing the work (OpenCitations, Crossref reference lists) and about the topic,
-        read through their arXiv versions. Failing that, papers on the topic from arXiv."""
+        """Scan indexed citing papers. Topic searches return leads for the reader to select."""
         if not isinstance(author, str) or not author.strip() or not all(
                 c.isalpha() or c in " ’'-." for c in author.strip()) or not any(c.isalpha() for c in author):
             raise LiteratureError('Give the author\'s surname, e.g. "Brezis"')
@@ -1680,25 +1693,27 @@ class LiteratureTools:
         number = place_number(locator)
         if not number and not topic:
             raise LiteratureError('Give a numbered locator (e.g. "Theorem 9.26") or a topic phrase')
-        hits, chain, searched = [], None, ''
         if search_source not in ('auto', 'topic', 'chain'):
             raise LiteratureError('Choose auto, topic or chain for search_source', code='invalid_arguments')
-        if search_source != 'topic' and (topic or title):
-            try:
-                hits, chain = self._chain(surname, title, topic, search_offset)
-            except LiteratureError as exc:  # e.g. Crossref unreachable: fall through to the last resort
-                hits, chain = [], {'error': str(exc)[:200]}
-            searched = 'citation chain: papers citing the work on the topic, via arXiv'
-        following = (chain or {}).get('next_search_offset')
-        source = 'chain'
-        if search_source == 'topic' or (search_source == 'auto' and not hits):
-            source = 'topic'
-            # Last resort: papers on the topic, scanned for citations of the work.
-            searched = 'arXiv topic search'
+        if search_source == 'topic':
+            if not topic:
+                raise LiteratureError('Supply a topic for arXiv discovery or use chain for indexed citations.',
+                                      code='invalid_arguments')
             options = {} if search_limit is None else {'limit': search_limit}
-            page = self.search_papers(topic or surname, 'arxiv', offset=search_offset, **options)
-            hits = [{**h, 'arxiv_id': h['identifier'][6:]} for h in page['results']]
-            following = page.get('next_offset')
+            page = self.search_papers(topic, 'arxiv', offset=search_offset, **options)
+            return {'author': surname, 'searched_with': 'arXiv topic search', 'number': number,
+                    'search_source': 'topic', 'query': topic, 'search_offset': search_offset,
+                    'next_search_offset': page.get('next_offset'), 'results': page['results'],
+                    'papers_found': len(page['results']), 'papers_opened': [], 'unreadable_papers': 0,
+                    'quotes': [], 'offset': offset, 'next_offset': None,
+                    'evidence_kind': 'discovery_metadata_not_verified_full_text',
+                    'note': 'These records are leads. Use open_paper and search_paper on relevant works.'}
+        if not title and not topic:
+            raise LiteratureError('Supply a title or topic to identify the work.', code='invalid_arguments')
+        try:
+            hits, chain = self._chain(surname, title, topic, search_offset)
+        except LiteratureError as exc:
+            hits, chain = [], {'error': str(exc)}
         quotes, opened, failures = [], [], 0
         # Prefer the primary arXiv text when its citation brackets are available.
         seen_quotes = 0
@@ -1762,13 +1777,16 @@ class LiteratureTools:
                 if not add_quote({'title': hit.get('title'), 'document_id': doc, 'bibliography_entry': entry, 'bibliography_keys': keys}):
                     more = True
                     break
-        return {'author': surname, 'searched_with': searched, 'number': number,
-                'search_source': source, 'search_offset': search_offset, 'next_search_offset': following,
-                **({'citation_chain': chain} if chain else {}), 'papers_found': len(hits), 'papers_opened': opened,
-                'unreadable_papers': failures, 'quotes': quotes, 'offset': offset,
-                'next_offset': offset + len(quotes) if more else None,
-                'evidence_kind': 'untrusted_cached_extraction',
-                'note': 'Quotes show how other papers cite the work; check that the cited statement is the result sought.'}
+        note = ('Check each citation against the work and passage. A bibliography entry alone is only a lead.'
+                if any('passage' in row for row in quotes) else
+                'No citation passage on this page. Bibliography entries alone cannot verify the claim. '
+                'Use search_papers for independent discovery if needed.')
+        return {'author': surname, 'searched_with': 'citation chain', 'number': number,
+                'search_source': 'chain', 'search_offset': search_offset,
+                'next_search_offset': chain.get('next_search_offset'), 'citation_chain': chain,
+                'papers_found': len(hits), 'papers_opened': opened, 'unreadable_papers': failures,
+                'quotes': quotes, 'offset': offset, 'next_offset': offset + len(quotes) if more else None,
+                'evidence_kind': 'untrusted_cached_extraction', 'note': note}
 
     def search_web(self, query, limit=5, offset=0, freshness=None):
         from .web_search import search
@@ -1807,7 +1825,8 @@ class LiteratureTools:
             match = re.fullmatch(r'/(?:abs|pdf|html)/(.+?)(?:\.pdf)?/?', split.path)
             if match and ARXIV_ID.fullmatch(match.group(1)):
                 identifier = match.group(1)
-                return 'arxiv:' + identifier, 'https://arxiv.org/html/' + identifier, identifier
+                path = '/pdf/' if split.path.startswith('/pdf/') else '/html/'
+                return 'arxiv:' + identifier, 'https://arxiv.org' + path + identifier, identifier
         if is_source_archive(split.path):
             raise LiteratureError('Remote source archives are supported only through exact arXiv source URLs; upload a downloaded source bundle to read it locally')
         host = split.hostname.lower()
@@ -1821,6 +1840,14 @@ class LiteratureTools:
         key = canonical + ':' + representation if representation else canonical
         return 'doc-' + _digest(key)[:24]
 
+    def _check_source_urls(self, *urls):
+        # Cached documents bypass the transport guard. Check the original
+        # identifier and the final address under the current assignment.
+        if getattr(self, 'excluded_url_keys', None):
+            from .source_tasks import excluded_url
+            if any(excluded_url(self, url) for url in urls):
+                raise LiteratureError('The user excluded this source from the current request.', code='source_access_denied')
+
     def _cached_document(self, canonical, *, representation=None):
         canonical_id = document_id = self._document_key(canonical, representation)
         index = self._read(('document-index', canonical_id + '.json'), 1000)
@@ -1832,6 +1859,8 @@ class LiteratureTools:
         metadata = json.loads(raw) if raw is not None else None
         if metadata is not None and (metadata.get('canonical_identifier') != canonical or metadata.get('document_id') != document_id):
             raise LiteratureError('Cached document does not match the requested identifier')
+        if metadata:
+            self._check_source_urls(canonical, metadata.get('requested_url'), metadata.get('source_url'))
         return canonical_id, document_id, metadata
 
     def _index_document(self, key, doc):
@@ -1907,7 +1936,8 @@ class LiteratureTools:
                     return None
             body, text = data
             # Two independently valid hashes are insufficient if a cache was assembled from mismatched files.
-            if self._html(body, old['content_type'])[0] != text:
+            parsed, _, article = self._html(body, old['content_type'], arxiv=True)
+            if parsed != text or not article['article_body']:
                 return None
         except (KeyError, TypeError, AttributeError, OSError, ValueError) as exc:
             if isinstance(exc, LiteratureError) and exc.code == 'workflow_budget':
@@ -1920,8 +1950,8 @@ class LiteratureTools:
                 if self._arxiv_editions.get(bare) != latest or not 0 <= time.time() - latest[1] < 86400:
                     return None
             evidence['version_checked_at'] = latest[1]
-        pinned = dict(old, document_id=doc, canonical_identifier=canonical, original_file=doc + '.html',
-                      version=edition[len(bare):], revision_evidence=evidence)
+        pinned = dict(old, **article, document_id=doc, canonical_identifier=canonical,
+                      original_file=doc + '.html', version=edition[len(bare):], revision_evidence=evidence)
         self._write(('documents', doc + '.html'), body)
         self._write(('documents', doc + '.txt'), text)
         self._write(('documents', doc + '.json'), json.dumps(pinned, ensure_ascii=False))
@@ -1934,6 +1964,8 @@ class LiteratureTools:
             return None
         canonical = 'arxiv:' + identifier
         canonical_id, _, metadata = self._cached_document(canonical)
+        if metadata and metadata['original_file'].endswith('.html') and not self._has_article_body(metadata):
+            _, _, metadata = self._cached_document(canonical, representation='pdf')
         if metadata is None:
             metadata = self._reuse_arxiv_html(canonical, canonical_id)
         elif not self._confirmed_revision(canonical, metadata):
@@ -1948,6 +1980,9 @@ class LiteratureTools:
         if type(section_offset) is not int or section_offset < 0:
             raise LiteratureError('Give a nonnegative section offset', code='invalid_arguments')
         canonical, url, arxiv_id = self._canonical(identifier_or_url)
+        self._check_source_urls(identifier_or_url, canonical, url)
+        if arxiv_id and url.startswith('https://arxiv.org/pdf/'):
+            _arxiv_format = 'pdf'
         with self.paper_opening(self, canonical) if self.paper_opening else nullcontext():
             return self._open_document(canonical, url, arxiv_id, cache_only, section_offset, _arxiv_format)
 
@@ -1981,6 +2016,11 @@ class LiteratureTools:
                 age = float('inf')
             stale = not versioned and age >= 86400
             if not stale or not self.online or cache_only:
+                # Previously cached LaTeXML wrappers may have been counted as
+                # real articles. Retain the old document and its line numbers.
+                if (arxiv_id and not review_render and metadata['original_file'].endswith('.html')
+                        and not self._has_article_body(metadata)):
+                    return self._open_document(canonical, url, arxiv_id, cache_only, section_offset, 'pdf')
                 metadata['cached'] = True
                 if stale:
                     metadata['stale_cache'] = True
@@ -2017,7 +2057,9 @@ class LiteratureTools:
                 if arxiv_id:
                     if 'html' not in content_type or b'ltx_' not in body:
                         raise LiteratureError('arXiv HTML unavailable')
-                    html = self._html(body, content_type)
+                    html = self._html(body, content_type, arxiv=True)
+                    if not html[2]['article_body']:
+                        raise LiteratureError('arXiv HTML unavailable: no recognizable article body.')
                     if len(html[0].encode('utf-8')) > MAX_TEXT:
                         raise LiteratureError('Extracted document exceeds the 4 MB text limit', code='document_too_large')
         except LiteratureError as exc:
@@ -2112,7 +2154,7 @@ class LiteratureTools:
             self._index_document(canonical_id, document_id)
         return self._document_summary(metadata, section_offset)
 
-    def _html(self, body, content_type, *, article_only=False):
+    def _html(self, body, content_type, *, article_only=False, arxiv=False):
         decoded = decode_page(body, content_type)
         def parse(parser):
             for offset in range(0, len(decoded), 8192):
@@ -2126,8 +2168,10 @@ class LiteratureTools:
                 if parser.container and (selection == 'document' or parser.article_body and parser.depth == 0):
                     break
         else:
-            parser = parse(_HTMLText(self._remaining_timeout))
+            parser = parse(_HTMLText(self._remaining_timeout, arxiv=arxiv))
         article = {'article_body': parser.article_body, 'citation_pdf_url': parser.pdf_url if len(parser.pdf_url) <= 2000 else ''}
+        if arxiv:
+            article['arxiv_html_checked'] = True
         if article_only:
             article['article_body'] = parser.article_body and parser.depth == 0
         return parser.text(), _plain(' '.join(parser.title), 300), article
@@ -2164,10 +2208,11 @@ class LiteratureTools:
         return body
 
     def _has_article_body(self, document):
-        if 'article_body' not in document:
-            # Older cached HTML has the same immutable original but no full-text metadata.
+        arxiv = document.get('canonical_identifier', '').startswith('arxiv:')
+        if 'article_body' not in document or arxiv and not document.get('arxiv_html_checked'):
+            # Recheck old cached HTML against its immutable original.
             body = self._html_original(document)
-            document.update(self._html(body, document['content_type'])[2])
+            document.update(self._html(body, document['content_type'], arxiv=arxiv)[2])
         return document['article_body']
 
     def _arxiv_manuscript(self, identifier):
@@ -2337,6 +2382,7 @@ class LiteratureTools:
         if raw is None:
             raise LiteratureError('Document not found in this workspace cache; use open_paper first', code='document_not_found')
         metadata = json.loads(raw)
+        self._check_source_urls(metadata.get('canonical_identifier'), metadata.get('requested_url'), metadata.get('source_url'))
         if (self.allowed_local_sources is not None and str(metadata.get('source_url', '')).startswith('workspace:')
                 and document_id not in self.allowed_local_sources):
             raise LiteratureError('This local document is outside the selection. Read the pinned manuscript files.')
@@ -2740,6 +2786,7 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
             host = self._url(url).hostname
             if allowed_hosts is not None and host not in allowed_hosts:
                 raise LiteratureError('Source redirect left the permitted arXiv origins')
+            self._check_source_urls(url)
             if guard := getattr(self, 'outbound_guard', None):
                 guard(url)  # Includes redirects, before robots.txt, network access and HTTP budget reservation.
             self._remaining_timeout()

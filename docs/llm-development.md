@@ -181,12 +181,30 @@ summary. A build follow-up uses the saved job's pinned sources. Package
 removal requires a matching missing-package diagnostic and a direct import
 in the generated preamble.
 
-Precise Check seeks direct source passages before spending requests tracing citations.
-Merge compatible bibliographic leads before verification and preserve distinct
-locators, editions and explicit revisions. A source that cannot substantiate the
-requested claim still needs the usual fallback and evidence-level assessment.
-The shared worker and interactive entries use the same check. A reading-list
-request can finish with qualified catalogue records.
+Literature Check uses one read-only Explore agent (`reference_job.py`).
+Set its mode instruction to the job's pinned Check skill before fitting
+resume evidence. Only unrestricted online jobs receive search feedback.
+An empty, failed or repeated discovery batch can prompt the reader to give
+a qualified answer. A batch of failed opens instead reminds the reader
+to check relevant sources supplied by the user. Keep every tool available
+and leave the decision to continue with the reader. Changes to publication
+details, passages or links can change the conclusion.
+Crossref records retain volume, issue and page when supplied. A reader can
+scope `search_text` to a single allowed path, including on continuation.
+
+If a delegated bibliography request has no parseable entries,
+recheck the scope with the model. A confirmed list still needs parseable input.
+Keep full, hash-checked browser excerpts from ordinary HTML separate from
+paper passages. They can support the answer without becoming primary sources
+for Proof. Literature Review continues to require the article body.
+In `find_quotes`, auto and chain scan indexed citing papers. Preserve the
+chain cursor and any retrieval error. An explicit topic search returns
+metadata for selection, with a separate search cursor. Never infer a topic
+from the author's name or treat a bibliography entry as a passage.
+Keep the job identity, original request, selected model settings, source scope
+and user-approved limits. Keep registry list reconciliation separate. Preserve
+distinct editions. An observed passage proves access to those lines only.
+Proof must verify the hashes and reopen the passage independently.
 
 For an Explore citation call, `lookup` selects the evidence level and
 `required_for_report` says whether delivery depends on its result. An optional
@@ -196,16 +214,10 @@ optional check. Keep these decisions independent when changing the tool loop.
 For precise checks, reuse an earlier citation search only when the records
 establish the same work and the evidence fits the current obligation. The
 original passages and the limits of their verification travel with the result.
-During recall for a precise nested Explore check, the original user request
-helps decide whether the answer depends on pursuing an indirect citation.
-An incidental attribution may finish with primary evidence only. An explicit
-request for verification, a claim essential to the answer, or uncertainty about
-its role keeps the usual citation search. When the worker supplies a DOI, the
-checker first tries the original. It can assess the need for further sources
-in its verdict, or just before tracing citations if the original did not open.
-A source identifier or URL shared by the user's request and the nested check
-keeps citation tracing available. Preserve explicit bylines when suggested
-authors disagree. A catalogue record establishes only bibliographic identity.
+Give a nested reader the original request, requested evidence and caller's
+leads. It decides when to pursue a citation chain. Preserve explicit bylines
+when suggested authors disagree. A catalogue record establishes only
+bibliographic identity.
 
 Pass the runtime review concurrency into Literature when Proof starts it,
 including direct, resumed, and delegated jobs. Keep a parent-owned or finite
@@ -979,8 +991,30 @@ interface and verify the version in the wheel, CLI, status API and start page.
   content redirect to arXiv origins and retain robots rules. The export host's
   API exemption applies only to `/api/query`, never its source endpoints. Site
   denial should suggest a local source upload, not bypasses or mirror retries.
-- **Reference retrieval.** Keep all eligible fetched records within the existing
-  request and character budgets; early results must not hide later providers.
+- **Reference retrieval.** The current Check engine is `explore-v1`. Its
+  `reference` phase runs a single Explore turn over the pinned attachments
+  and permitted public tools. Do not install a recursive checker. The model
+  receives the caller's requested evidence and writes the answer. Tool outputs
+  from completed calls supply the search log. Drop pending background receipts
+  on resume. Reopen readings that no longer fit the model context.
+  `reference_rows` contains cited records and verified observations.
+  The Check workspace alone installs an answer callback. For
+  `[[quote SOURCE:Lx-Ly]]verbatim text[[/quote]]` use the pinned attachment
+  path or the tool's document or page ID. Require continuous text with
+  whole tokens on complete observed lines in one extraction. Browser-only
+  passages stay separate from paper evidence. Store accepted spans with
+  their source hash in `reference_quotes`. A discrepancy returns to the
+  same turn with its tools. With unchanged evidence, withhold unresolved
+  quotes and mark the answer partial. No extra inference on a match.
+  Unmarked prose, mathematical scope and other editions remain unverified.
+  `reference_records` supplies matched bibliographic identities to Write-Up.
+  Model prose is never proof evidence. Keep explicit source exclusions through
+  resume and on cache hits. An arXiv PDF request keeps its format. A missing
+  HTML article body can fall back to the same edition's PDF.
+  For an automatic lookup, only a parseable list needs a scope decision.
+  An explicit bibliography audit goes directly to `bibcheck`.
+  Unmarked Check jobs resume with their saved plan and original verifier.
+  The following selection and recall rules describe that legacy workflow.
   The selector receives registry identities and decides byline variants, type
   and scope. Preserve different identifiers and editions. Retain the identity
   of any archived record that is found again when resuming older searches.
@@ -1020,18 +1054,12 @@ interface and verify the version in the wheel, CLI, status API and start page.
   and zbMATH links are upgraded to HTTPS (`upgrade_url`); no other host is.
   `lookup_identifier` reads one DOI (Crossref, else the doi.org handle API, whose
   404 means the DOI does not exist) or arXiv ID (the export API, with comment,
-  journal reference and latest version). A check looks up the identifiers of the
-  user's words before recall, opens other links in them as given, and seeds the
-  work a quoted citation names as a candidate. A reference list or attached
-  `.bib` takes `bibcheck` (registry metadata only, no model call, entries the
-  budget does not reach are listed as not checked). A delegated Check receives
-  the files explicitly selected for that child. Its report records the actual
-  registry or identifier lookups for each bibliography entry. A check reuses the saved
-  records and cached full texts of a literature review in the workspace whose
-  bibliography holds an identifier of the conversation (`_review_works`); a
-  conversation's own text never creates a record. Offline, a work with nothing
-  cached is `inconclusive`, and no model round or open-paper search is spent on
-  it. A DOI page that never names the work's registered title is refused, not
+  journal reference and latest version). The legacy verifier opens identifiers
+  before recall and can reuse a previous review through `_review_works`.
+  Never treat text from a conversation as a registry record. A delegated Check
+  receives only files selected for that child. The audit report records actual
+  lookups for each bibliography entry. A DOI page that never names the work's
+  registered title is refused, not
   cached (`_landing_check`). A read that stopped at its character cap keeps its
   complete lines as read provenance (`lines_complete`); a clipped line or a
   shortened passage does not.
@@ -2894,12 +2922,11 @@ An Explore worker's `check_reference` is a nested check (`refcheck.nested_checke
 The calling model can request `lookup=standard` to confirm a source's
 bibliographic identity and relevance, or `lookup=precise` for the evidence
 behind a particular statement, attribution or locator. Omitting the field
-retains the existing precise lookup. The verifier reports the available
-evidence for each result. Supporting research belongs in the assignment
-whose answer uses it. Independent deliverables can have separate workers.
-It gets a quarter of the worker's remaining time and at most
-`refcheck.EFFORTS[effort]['seconds']` for the worker's own effort: on DS4 the
-check's own allowance is hours.
+retains the existing precise lookup. Return the assessment separately from
+the source handles. Preserve the calling model and sampling settings and
+share its remaining source, inference and time allowances. Keep background
+cancellation local to the child. Supporting research belongs in the
+assignment whose answer uses it.
 
 A conversational worker (Explore, Python Lab, Sanity check) that writes nothing
 after its tool results gets one answer-only call

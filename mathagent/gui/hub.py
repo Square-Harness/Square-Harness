@@ -3510,7 +3510,7 @@ class Hub:
                 limits = {'max_' + key: value for key, value in workflow_budget(self.model_args(task.model)).items()}
                 # Pin candidate entries. The Check objective decides whether to audit the list.
                 material = bibcheck.attached_material(Workspace(root, read_types=store.read_types(root)), files)
-                result = runner.start(question, effort='high', **limits, material=material,
+                result = runner.start(question, effort='high', **limits, material=material, source_files=files,
                                       max_requests=self.args.research_requests, max_chars=self.args.research_chars,
                     lookup='auto')
             except BaseException as exc:
