@@ -9,6 +9,11 @@ export type NewsAction = 'personalization' | 'new-project'
 export type NewsItem = { title: string; text: string; action?: { label: string; opens: NewsAction } }
 
 export const WHATS_NEW: Record<string, NewsItem[]> = {
+  '1.3.0': [
+    { title: 'Literature review', text: 'In unrestricted online reviews, an author and an independent researcher work in parallel. The researcher looks for missing papers and checks the draft.' },
+    { title: 'Check the evidence', text: 'Open Sources to read the passages behind a review. Download the review as Markdown and the matched references as BibTeX.' },
+    { title: 'Revise a Write-up', text: 'Ask for changes in the same conversation. The writer starts from the saved source and figures.' },
+  ],
   '1.2.1': [
     { title: 'Markdown notes', text: 'Ask about a passage or double-click a block to edit it in place.' },
     { title: 'Reply to a passage', text: 'Select text in a reply or file to quote it and add a comment. You can quote several passages in one message.' },

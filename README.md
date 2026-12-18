@@ -10,7 +10,7 @@ inspection. Around it, the same principles serve literature checks, literature
 reviews, manuscript reviews, explanations, LaTeX write-ups, the slides of a
 talk, figures and numerical experiments.
 
-**Version 1.2.1. Self-host first.** Run the model, harness and workspace on your own
+**Version 1.3.0. Self-host first.** Run the model, harness and workspace on your own
 computer or research server. This setup needs no model-provider API key.
 
 <img alt="A request typed on the start page of the Square Harness web app, the proof at work in the notebook, then the reviewed proof in the conversation" src="https://raw.githubusercontent.com/Square-Harness/Square-Harness/main/docs/images/demo.gif">
@@ -21,15 +21,20 @@ the reviewed proof in the conversation. The model here is DeepSeek V4.1 Flash,
 through the API trial route.* More at
 [squareharness.org](https://squareharness.org/).
 
-## What’s new in 1.2.1
+## What’s new in 1.3.0
 
-- **Work in Markdown notes.** Ask a question about a passage or double-click
-  a block to edit it in place.
-- **Reply to a passage.** Select text in a reply or file and add a comment.
-  You can quote several passages in one message.
-- **Keep replies in long conversations.** A reply already in progress can
-  finish and be saved when the conversation crosses 16 MiB. Start a new
-  conversation for your next message.
+- **Literature review.** On an unrestricted online review, an author and
+  an independent researcher work in parallel. The researcher looks for
+  missing papers and checks the draft. The author weighs each proposed
+  change against the sources.
+- **Check the evidence.** Open Sources to inspect the passages behind a
+  review. Download the review as Markdown and the matched references as
+  BibTeX.
+- **Revise a Write-up.** Ask for changes in the same conversation. The
+  writer starts from the saved source and figures.
+
+Back up your workspace before upgrading. Earlier versions cannot open
+conversations saved in the new storage format.
 
 See the [changelog](CHANGELOG.md) for all changes and compatibility notes.
 

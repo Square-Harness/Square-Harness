@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.3.0 — 2026-12-18
+
 - Large conversations store repeated answers once. New work accounts for
   available memory on Linux. Stopped jobs, search and job lists keep less
   data in memory. Back up workspaces before upgrading as older releases
