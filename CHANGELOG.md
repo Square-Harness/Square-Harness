@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- A sandbox run that returns a file named `record.json` is now saved with its
+  output instead of being lost. The harness keeps its own record and code in
+  the run's `.run/` subfolder; earlier runs stay readable. A run that cannot be
+  saved no longer uses up one of the runs or shows a path on this computer.
+  Returned names that differ only in letter case keep the first file, with a
+  warning. `python -m mathagent.numerics show` and `rerun` report an unknown
+  id as "Unknown experiment id", and `list` shows control characters in a
+  purpose escaped.
 - Investigate now respects the same explicit limits as ordinary workers.
   New tasks, follow-ups and draft reports no longer inherit cumulative
   limits from effort estimates. Saved plans retain their original allowances.

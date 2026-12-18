@@ -533,8 +533,11 @@ class DockerExecutor:
             warnings.append(f'Only the first {MAX_ARTIFACTS} artifacts fit the sandbox file-count limit.')
         for item in items[:MAX_ARTIFACTS]:
             name = item.get('name') if isinstance(item, dict) else None
-            if not isinstance(name, str) or not ARTIFACT_NAME.match(name) or name in names:
+            if not isinstance(name, str) or not ARTIFACT_NAME.match(name):
                 warnings.append('Rejected an output with an invalid or duplicate name')
+                continue
+            if name.lower() in names:  # one file on a case-insensitive disk (macOS, Windows): keep the first
+                warnings.append(f'Rejected {name}: another returned file has the same name up to letter case')
                 continue
             suffix = os.path.splitext(name)[1].lower()
             try:
@@ -580,6 +583,6 @@ class DockerExecutor:
                 else:
                     warnings.append(f'The full metadata for {name} exceeded the artifact allowance; its file was kept.')
                     summary = None
-            names.add(name)
+            names.add(name.lower())
             accepted.append(Artifact(name, ARTIFACT_TYPES[suffix][0], data, summary, width, height))
         return accepted

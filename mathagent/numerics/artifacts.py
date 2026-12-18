@@ -3,9 +3,11 @@
 
 """Experiment records: a small, bounded, managed directory per workspace.
 
-Layout: ``<workspace>/.mathagent/experiments/<experiment-id>/`` holding
-``record.json`` (code, parameters, seed, image, limits, status, results),
-``code.py`` and the validated figures/data files of that run. Names come from
+Layout: ``<workspace>/.mathagent/experiments/<experiment-id>/`` holding the validated
+figures/data files of that run and, in its ``.run/`` subfolder, the store's own
+``record.json`` (code, parameters, seed, image, limits, status, results) and ``code.py``.
+A returned file name never starts with a dot, so it cannot take the place of these.
+Runs saved before ``.run/`` keep both files beside their outputs and stay readable. Names come from
 the executor's validated artifacts and the store's own identifiers; a model can
 read a record by identifier only, never by host path. Oldest records are pruned
 past ``max_records`` or ``max_bytes``.
@@ -25,6 +27,21 @@ from .executor import ARTIFACT_NAME
 from ..ledger import _atomic_write, _directory, _read, _regular
 
 EXPERIMENT_ID = re.compile(r'^exp-\d{8}-\d{6}-[0-9a-f]{6}$')
+INTERNAL = '.run'  # the store's own files of a run, outside the names a run may return (ARTIFACT_NAME)
+
+
+def record_file(folder):
+    """The record of a run folder: in ``.run/``, or beside the outputs for a run saved before ``.run/`` existed.
+    A folder with ``.run/`` is read only from there, so a returned file never stands in for the record."""
+    internal = Path(folder) / INTERNAL
+    return internal / 'record.json' if internal.exists() or internal.is_symlink() else Path(folder) / 'record.json'
+
+
+def _size(folder):
+    """Bytes of a run folder: its files and those of its ``.run/`` subfolder."""
+    return sum(f.stat().st_size for directory in (folder, folder / INTERNAL)
+               if directory.is_dir() and not directory.is_symlink()
+               for f in directory.iterdir() if f.is_file() and not f.is_symlink())
 
 
 def _write(path, data):
@@ -53,7 +70,7 @@ class ExperimentStore:
         folder = self.directory / experiment_id
         if name is None:
             return folder
-        if not isinstance(name, str) or not (ARTIFACT_NAME.match(name) or name in ('record.json', 'code.py')):
+        if not isinstance(name, str) or not ARTIFACT_NAME.match(name):
             raise ValueError('Invalid experiment file name')
         return folder / name
 
@@ -75,31 +92,37 @@ class ExperimentStore:
             self._ensure()
             folder = self.path(experiment_id)
             folder.mkdir(mode=0o700)
-            files = []
-            for artifact in result.artifacts:
-                _write(self.path(experiment_id, artifact.name), artifact.data)
-                files.append({**artifact.describe(), 'sha256': hashlib.sha256(artifact.data).hexdigest(),
-                              'path': (folder / artifact.name).relative_to(self.root).as_posix()})
-            _write(self.path(experiment_id, 'code.py'), code.encode('utf-8'))
-            record = {
-                'evidence_version': 2, 'id': experiment_id, 'created': now.isoformat(timespec='seconds'),
-                'skill': policy, 'invocation': invocation,
-                'purpose': purpose, 'code': code, 'seed': seed, 'parameters': parameters or {},
-                'image': image, 'limits': limits.as_dict(), 'harness_version': harness_version,
-                'status': result.status, 'exit_code': result.exit_code,
-                'elapsed_seconds': result.elapsed_seconds, 'wall_seconds': result.wall_seconds,
-                'stdout': result.stdout, 'stderr': result.stderr,
-                'stdout_truncated': result.stdout_truncated,
-                'stderr_truncated': result.stderr_truncated,
-                'error': result.error, 'result': result.result, 'artifacts': files,
-                'warnings': result.warnings, 'message': result.message,
-            }
-            if web_inputs is not None:
-                # Cited public text the run read as PARAMS["web_data"], by reference to the verified cache
-                # (an empty mapping when no cited source was available, so a rerun passes the same empty input).
-                record['web_inputs'] = web_inputs
-            _write(self.path(experiment_id, 'record.json'),
-                   _encode(record))
+            internal = folder / INTERNAL
+            try:
+                internal.mkdir(mode=0o700)  # before any output: a folder with outputs always has .run/
+                files = []
+                for artifact in result.artifacts:
+                    _write(self.path(experiment_id, artifact.name), artifact.data)
+                    files.append({**artifact.describe(), 'sha256': hashlib.sha256(artifact.data).hexdigest(),
+                                  'path': (folder / artifact.name).relative_to(self.root).as_posix()})
+                _write(internal / 'code.py', code.encode('utf-8'))
+                record = {
+                    'evidence_version': 2, 'id': experiment_id, 'created': now.isoformat(timespec='seconds'),
+                    'skill': policy, 'invocation': invocation,
+                    'purpose': purpose, 'code': code, 'seed': seed, 'parameters': parameters or {},
+                    'image': image, 'limits': limits.as_dict(), 'harness_version': harness_version,
+                    'status': result.status, 'exit_code': result.exit_code,
+                    'elapsed_seconds': result.elapsed_seconds, 'wall_seconds': result.wall_seconds,
+                    'stdout': result.stdout, 'stderr': result.stderr,
+                    'stdout_truncated': result.stdout_truncated,
+                    'stderr_truncated': result.stderr_truncated,
+                    'error': result.error, 'result': result.result, 'artifacts': files,
+                    'warnings': result.warnings, 'message': result.message,
+                }
+                if web_inputs is not None:
+                    # Cited public text the run read as PARAMS["web_data"], by reference to the verified cache
+                    # (an empty mapping when no cited source was available, so a rerun passes the same empty input).
+                    record['web_inputs'] = web_inputs
+                _write(internal / 'record.json', _encode(record))
+            except BaseException:
+                # No record was written: remove the half-saved folder rather than leave an unreadable run.
+                shutil.rmtree(folder, ignore_errors=True)
+                raise
             try:
                 self._retain(record)
             except (OSError, ValueError) as exc:
@@ -108,8 +131,8 @@ class ExperimentStore:
         return record
 
     def load(self, experiment_id):
-        path = self.path(experiment_id, 'record.json')
-        for folder in (self.root / '.mathagent', self.directory, path.parent):
+        path = record_file(self.path(experiment_id))
+        for folder in (self.root / '.mathagent', self.directory, self.path(experiment_id), path.parent):
             _directory(folder)
         record = json.loads(_read(path))
         if record.get('id') != experiment_id:
@@ -122,6 +145,8 @@ class ExperimentStore:
         if path.exists() or path.is_symlink():
             return self.load(experiment_id)
         directory = self.root / '.mathagent' / 'index' / 'experiments'
+        if not os.path.lexists(directory / (experiment_id + '.json')):
+            raise ValueError('Unknown experiment id')  # neither a run folder nor a kept copy
         for folder in (directory.parent.parent, directory.parent, directory):
             _directory(folder)
         saved = json.loads(_read(directory / (experiment_id + '.json')))
@@ -184,7 +209,7 @@ class ExperimentStore:
     def _prune(self, keep):
         folders = sorted(p for p in self.directory.iterdir()
                          if EXPERIMENT_ID.match(p.name) and p.is_dir() and not p.is_symlink())
-        sizes = {p: sum(f.stat().st_size for f in p.iterdir() if f.is_file() and not f.is_symlink()) for p in folders}
+        sizes = {p: _size(p) for p in folders}
         total = sum(sizes.values())
         older = sorted((p for p in folders if p.name != keep), key=lambda p: (p.stat().st_mtime_ns, p.name))
         while older and ((self.max_records is not None and len(older) + 1 > self.max_records) or total > self.max_bytes):

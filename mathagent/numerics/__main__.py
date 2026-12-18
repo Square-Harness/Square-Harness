@@ -54,7 +54,8 @@ def main(argv=None):
         experiments = ExperimentStore(getattr(args, 'workspace', '.'))
         if args.command == 'list':
             for item in experiments.list():
-                print(f'{item["id"]}  {item["skill"]:<24} {item["status"]:<12} {item.get("purpose") or ""}')
+                item = {key: _shown(item.get(key)) for key in ('id', 'skill', 'status', 'purpose')}
+                print(f'{item["id"]}  {item["skill"]:<24} {item["status"]:<12} {item["purpose"]}')
         elif args.command == 'show':
             print(json.dumps(experiments.read_saved(args.experiment_id), indent=1, ensure_ascii=False))
         elif args.command == 'rerun':
@@ -84,6 +85,12 @@ def main(argv=None):
     except (SandboxUnavailable, ValueError, OSError) as exc:
         print(f'Error: {exc}', file=sys.stderr)
         return 2
+
+
+def _shown(value):
+    """A saved field as one terminal-safe line: control and other nonprinting characters (a model writes the
+    purpose) are shown escaped, so they cannot move the cursor, erase rows or set the window title."""
+    return ''.join(c if c.isprintable() else repr(c)[1:-1] for c in str(value or ''))
 
 
 def _web_data(workspace, inputs):

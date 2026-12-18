@@ -19,7 +19,7 @@ import re
 import threading
 
 from .ledger import ProofStore, _directory, _ID, _read
-from .numerics.artifacts import EXPERIMENT_ID, FAILED_RUNS
+from .numerics.artifacts import EXPERIMENT_ID, FAILED_RUNS, record_file
 from .research import _job_directory, _read_state
 
 VERSION = 1
@@ -221,7 +221,7 @@ def render(view):
 
 
 def _experiment_entries(base, remembered):
-    live = {p.name: p / 'record.json' for p in _children(base / 'experiments')
+    live = {p.name: record_file(p) for p in _children(base / 'experiments')
             if EXPERIMENT_ID.fullmatch(p.name) and p.is_dir()}
     retained = {}
     index = base / 'index'

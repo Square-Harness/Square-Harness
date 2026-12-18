@@ -246,20 +246,25 @@ class NumericsSession:
             image = self.executor.probe(cancel=cancel)
             result = self.executor.run(code, limits, seed=seed, parameters=parameters, cancel=cancel)
         except (AdmissionCancelled, SandboxUnavailable, OSError, ValueError) as exc:
-            with self._lock:
-                self.runs -= 1
-                if self.on_run_change:
-                    self.on_run_change(self.runs)
+            self._give_back_run()
             if isinstance(exc, ValueError):
                 raise
             if isinstance(exc, AdmissionCancelled):
                 return {'status': 'cancelled', 'message': 'Cancelled before the numerical check started.'}
             return {'status': 'sandbox_unavailable',
                     'message': f'{exc} Continue without numerical evidence and say that no computation was run.'}
-        record = self.store.save(code=code, result=result, limits=limits, policy=self.policy.name, image=image,
-                                 seed=seed, parameters=recorded, purpose=purpose, invocation=self.invocation,
-                                 harness_version=__version__, experiment_id=_experiment_id,
-                                 web_inputs=self.web_inputs if self.web_data is not None else None)
+        try:
+            record = self.store.save(code=code, result=result, limits=limits, policy=self.policy.name, image=image,
+                                     seed=seed, parameters=recorded, purpose=purpose, invocation=self.invocation,
+                                     harness_version=__version__, experiment_id=_experiment_id,
+                                     web_inputs=self.web_inputs if self.web_data is not None else None)
+        except (OSError, ValueError) as exc:
+            # Unsaved, the run is no evidence: it is not counted, and the host path in the error stays here.
+            self._give_back_run()
+            reason = getattr(exc, 'strerror', None) or type(exc).__name__
+            return {'status': 'not_saved', 'runs_left': self.runs_left,
+                    'message': f'The run could not be saved ({reason}), so it is not counted and verified nothing. '
+                               'Run it again; if this repeats, say that no computation could be recorded.'}
         hit = {'timeout': 'timeout_seconds', 'memory': 'memory_mb'}.get(result.status)
         if hit:
             with self._lock:
@@ -272,6 +277,12 @@ class NumericsSession:
             except Exception:  # Display is best effort; the run and its record stand.
                 pass
         return self._summary(record, limits)
+
+    def _give_back_run(self):
+        with self._lock:
+            self.runs -= 1
+            if self.on_run_change:
+                self.on_run_change(self.runs)
 
     def _summary(self, record, limits):
         value = {'experiment_id': record['id'], 'status': record['status'], 'elapsed_seconds': record['elapsed_seconds'],
