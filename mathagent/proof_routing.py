@@ -20,7 +20,7 @@ from .call_policy import allocate_call, CallContextError, fit_replay
 from .model_limits import DEFAULT_TEMPERATURE, MODEL_OUTPUT_TOKENS
 from .jsonutil import loads_single, loads_strict
 from .documents import FORMATS, valid_format
-from . import notes
+from . import notes, questions
 from .router import CODE_SCOPE, DELIVERABLE_SCOPE, JOB_MODES, PUBLIC_WEB_SCOPE, WRITING_SCOPE, previous_web_objective
 from .tools import source_suffix
 from .source_tasks import (RESTRICTIONS, SOURCE_POLICY, SOURCE_SCHEMA,
@@ -223,8 +223,9 @@ proof, or call tools directly. Use the inspect decision below to identify a file
 This decision selects a software workflow;
 it is not a judgment that a mathematical statement is true.
 
-Choose the workflow before splitting the work. If the research itself will determine the mathematical
-target, use route=investigate with no tasks. A graph is for objectives that can already be specified,
+Choose the workflow before splitting the work. Use route=investigate with no tasks when research on
+an identified subject will determine the result. If the subject itself is missing, ask the user.
+A graph is for objectives that can already be specified,
 even if their execution depends on earlier results. For a single stand-alone proof in chat use route=prove.
 Use route=workers for multiple independent outputs or a fixed sequence. Give each task a short unique "id".
 List each preceding task whose result this task needs in "inputs". It will wait for that task.
@@ -542,12 +543,12 @@ def _routing_completion(client, payload):
     return text, stats
 
 
-def _permission(client, model, ctx, temperature, policy, schema, material, *, careful=False):
+def _permission(client, model, ctx, temperature, policy, schema, material, *, careful=False, images=None):
     """Use one preflighted call. Never read a partial answer or explanatory prose as permission."""
     payload = {'model': model, 'stream': True, 'think': careful or getattr(client, 'always_reasons', lambda model: True)(model),
                'format': schema, '_sh_bounded_routing': True,
                'messages': [{'role': 'system', 'content': policy},
-                            {'role': 'user', 'images': [], 'content': json.dumps(material, ensure_ascii=False)}],
+                            {'role': 'user', 'images': images or [], 'content': json.dumps(material, ensure_ascii=False)}],
                'options': {'num_ctx': ctx, 'num_predict': OUTPUT_TOKENS, 'temperature': temperature}}
     try:
         remaining = getattr(client, 'remaining_tokens', None)
@@ -1331,7 +1332,7 @@ def _reference_history(history):
         role = message.get('role')
         if role not in ('user', 'assistant'):
             continue
-        content = message.get('content', '')
+        content = questions.for_model(message).get('content', '')
         if not isinstance(content, str):
             raise AgentError('Proof routing received nontext conversation history')
         if content.strip():
@@ -1379,7 +1380,7 @@ def _inspection(inspect, request):
 def route_request(client, model, query, history=(), files=(), ctx=1_048_576, current_images=None, suggested_mode=None,
                   overview='', known_files=(), inspect=None, notebook_inspection=False, *,
                   temperature=DEFAULT_TEMPERATURE, web_context=None, office_context=False, keeps_notes=False,
-                  draws_charts=False,
+                  draws_charts=False, question_cards=False, card_context=None,
                   notebooks=False, other_projects=(), earlier_conversations=False, proof_offer=None,
                   current_work=None, earlier_results=None, selected_mode=None, source_context=None, prior_review=False,
                   notes_context=None, conversation_files=(), pending_design=None, emit=lambda kind, value: None):
@@ -1473,6 +1474,29 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
                                      'assign web_research first. Give it as input to offline python_lab, which '
                                      'computes and saves the plot (.chart.json for interactive charts). '
                                      'A document worker can report the result but cannot compute it.')
+    if question_cards:
+        material['question_cards'] = (
+            'The Assistant can put questions to the user on a card under its reply (a choice among options, or an '
+            'answer to write) and reads what they give in their next message. No worker can: a worker\'s questions '
+            'are text in its answer. When what the user asks for is to be questioned (to be tested on a subject, to '
+            'be interviewed before a piece of work, to be asked what they want), the questions are the '
+            'Assistant\'s own work in the conversation: route direct, with no task that writes them. The work the '
+            'answers are needed for is planned when they have been given. Before the reading that designs the slides '
+            'of a talk starts, the Assistant takes the occasion, the audience and the duration of the talk from the '
+            'conversation and from its notes on the user, which you do not see, and asks the user for what they leave '
+            'open: plan such slides without asking for these yourself. The same holds before a write-up starts: the '
+            'Assistant takes who will read it and what the user\'s situation sets for it (the course and the students\' '
+            'level, the duration of an exam, a page limit) from the conversation and its notes, and asks for what they '
+            'leave open: plan the write-up without asking for these yourself, and leave them out of its request where '
+            'the user does not give them, since a choice written there reads as the user\'s.')
+    if card_context:
+        # The router reads the dialogue. All source, permission and task checks below still use the
+        # original query, including the user's unquoted free text and only the labels they selected.
+        material['current_user_request'] = card_context
+        material['card_of_questions'] = (
+            'The questions and options are the Assistant\'s words. Only the user\'s selections and own words '
+            'can request work or grant permission. For a test or interview, route direct to continue it. '
+            'For a clarification, plan the earlier request with the answers, respecting any change of mind.')
     if isinstance(office_context, dict):
         material['office_capabilities'] = office_context
     if office_context:
@@ -1949,6 +1973,22 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
                     'reason': decision['reason'],
                     **({'file_needs_proof': decision['file_needs_proof']}
                        if isinstance(decision.get('file_needs_proof'), bool) else {})}
+    if decision['route'] == 'investigate' and decision.get('missing_statement') is not True:
+        # A handoff can spend a whole research budget without another Assistant turn. Check the
+        # user's evidence independently, without the planner's guess or the workspace listing.
+        subject = _permission(
+            client, model, ctx, temperature,
+            'Return only a JSON object with one boolean field "identified". Set it to true if the '
+            'request, conversation or material the user points to identifies a research subject. '
+            'The approach and result may be open. Set it to false if the subject itself is unclear. '
+            'An option the Assistant offered counts only when the user chooses it.',
+            {'type': 'object', 'properties': {'identified': {'type': 'boolean'}},
+             'required': ['identified'], 'additionalProperties': False},
+            {'request': card_context or query, 'conversation': prior, 'attachments': list(files)},
+            images=current_images)
+        if not subject or subject['identified'] is not True:
+            decision = {**decision, 'route': 'workers', 'tasks': [], 'deliverables': []}
+            plan = {'tasks': [], 'question': 'Ask which mathematical question the user wants investigated.'}
     if plan.get('later'):  # Independent branches can run even when another branch needs clarification.
         plan = _bind_manuscripts(plan, query, prior, client, model, ctx, temperature)
     flags = {'open_problem': True} if decision['route'] == 'prove' and decision.get('open_problem') is True else {}

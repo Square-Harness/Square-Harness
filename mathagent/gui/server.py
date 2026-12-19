@@ -46,7 +46,7 @@ from ..ledger import _directory
 from ..proof import MAX_ADD_ROUNDS, MAX_ADD_TOKENS
 from ..model_limits import HOSTED_DS4, UNLIMITED_SECONDS
 from ..openrouter import MODEL_CHOICES, model_choices
-from .. import images, memory, notes, quotes, revisions
+from .. import images, memory, notes, questions, quotes, revisions
 from ..literature import DOC_ID, UNLIMITED_SOURCE
 from . import effort, personalization, projects, runs, store, texsync
 from .agent_views import RUN_STATUS
@@ -907,6 +907,17 @@ def chat_message(h, body, id):
 
 @route('POST', '/api/chats/' + UUID + '/route')
 def chat_route(h, body, id):
+    answers = questions.checked(body.get('answers'))
+    if answers is not None:
+        # What the user gave on a card of questions (questions.py) is the whole message: the selected model goes with
+        # it, nothing else does.
+        if set(body) - {'answers', 'model', 'reasoning_effort'}:
+            raise ValueError('The answers to a card of questions are sent alone.')
+        store.admit(h.server.hub.root, id)
+        posted = h.server.hub.post_message(id, '', model=body.get('model'),
+                                           reasoning_effort=body.get('reasoning_effort'), answers=answers)
+        return {'ok': True, 'chain': posted['chain'], 'task': posted['task'].summary(),
+                'waiting_for_reply': posted['waiting_for_reply']}
     content, mode = validated_mode_call(_text(body, 'content'), body.get('mode_call'), _files(body, 'files'))
     # A button of the interface says which one it is as data, beside the text shown as the user's message.
     button = body.get('button')

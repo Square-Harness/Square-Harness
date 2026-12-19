@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+- In the web app the Assistant can put questions on a card under its reply
+  (`ask_user`). Each question is a choice of one option, of several, or an
+  answer to write, and every question has a field for your own words. The
+  card shows one question at a time and is sent from the last one, with
+  questions left unanswered if you wish; it closes when you write a
+  message instead. The routing
+  step's question and a missing proof statement can use it. When you ask
+  to be questioned (a test on a subject, an interview before a write-up),
+  the Assistant asks over several cards; on its own it asks only what
+  blocks the work. Shared pages show the card and the answers, and a
+  write-up or summary of the conversation reads them too. Stopping the
+  reply or encountering an error before work begins returns your answers
+  to the card for editing. Only your selections and your own words count
+  as answers when checking files and permissions. There is no maximum
+  number of questions or options.
+- Slides of a talk no longer assume an audience. In the web app the Assistant
+  takes the occasion, the audience and the length from the request, the
+  conversation and its notes, and asks on a card for what is missing before
+  the paper is read; the design says what it chose for what was left open.
+  A proof check that finds several matching proofs, or a check or review
+  planned on a file you never named, asks on a card first.
+- Before starting an investigation automatically, the Assistant checks that
+  the research subject is clear and asks for it if needed.
+- Write-ups and documents the Assistant starts now follow its notes about
+  you, as explanations already did: your conventions, your language, the readers of
+  your documents. Private notes stay out of saved request journals and
+  are checked again before each retry. Before starting a write-up in the
+  web app, the Assistant takes the audience and constraints (the course and
+  the students' level, an exam's duration, a page limit) from your request,
+  the conversation and its notes, and asks on a card only for what they leave
+  open. Explain writes at the level your request or the notes describe, and
+  otherwise, as before, for a mathematician from another field.
 - Long reading tasks can free room for the answer by keeping references to
   cached pages. Literature Check can reopen individual saved results on Resume
   when the whole collection would crowd out the answer.

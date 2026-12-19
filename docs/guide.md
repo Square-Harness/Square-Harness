@@ -350,10 +350,12 @@ of the others keep a line, and the rest are only found when the Assistant search
 its notes, so merge or delete notes that no longer matter. A folder holds at most 500 notes; when it is full the Assistant says
 so and changes no other note to make room, which is yours to do on the Memory page. When a message holds something to keep and its work goes straight
 to a skill (a reference lookup, an explanation, a proof), the Assistant writes the
-note first, then the work starts. An explanation written by Explore or Explain
-follows the notes as the Assistant does; the reference check, Proof and the
-writing skills do not receive them, so repeat there a convention that matters, or
-put it in your instructions. **Memory** in the side menu
+note first, then the work starts. An explanation written by Explore or Explain,
+and a write-up or a document the Assistant starts, follow the notes as the
+Assistant does; a write-up started from the Write-up page or from a card's
+button, the reference check, Proof, the revision of a file and a drawing do not
+receive them, so repeat there a convention that matters, or put it in your
+instructions. **Memory** in the side menu
 holds, at the top, what you write yourself: your standing instructions and your
 LaTeX macros, which every answer follows. Below, the notes are in two blocks: **About you**
 (your general notes), then **About your projects**, one line per project, which
@@ -1305,6 +1307,34 @@ chat. The Assistant chooses the tools and starts the necessary work, including
 a calculation in Python Lab. If a necessary input is missing, it can ask
 for that input. See [Python Lab and the sanity check](#python-lab-and-the-sanity-check).
 
+**Questions on a card.** In the web app the Assistant can put its questions on
+a card under its reply. The card shows one question at a time, with its place
+in the list. Click the option you choose (several when the question allows it),
+or write your own answer in the field under the options. You can also add a
+note to a choice. **Next** leads to the following question and **Previous**
+goes back. On the last question, click **Send** to submit your answers.
+You can leave some questions blank. Only the options you pick and the words
+you write count as your answer.
+
+To answer in your own way, write a message as usual. The card closes and the
+Assistant reads your message with the questions it asked. You can unfold the
+card later to see the choices. Answers in progress survive a reload of the tab.
+If the turn stops or fails before saving a reply or starting work, the card
+reopens with your answers so you can change them and try again.
+
+The Assistant asks for information it cannot find in the conversation, in your
+files or in its notes about you when a wrong guess would cost more than the
+question. If a check could concern several proofs, it can ask which one you
+mean. If it picks a file for a check or review on its own, it asks you to
+confirm the file before starting. For a write-up other than slides or a poster,
+the Assistant looks for the intended audience and any constraints, such as the
+students' level, the duration of an exam or a page limit. It asks only about
+details left open by your request, the conversation and its notes.
+
+You can also ask to be tested on a chapter before an exam or interviewed before
+a paper is written. The Assistant can then ask a series of questions over
+several cards. Tell it if you want more questions before work starts, or none.
+
 **Reply to a passage.** Select part of a reply with the mouse (or the keyboard,
 or a touch screen's handles) and a **Reply** button appears under it. Click it:
 a bubble recalls the passage on one line (its lines a space apart, its end
@@ -1536,6 +1566,9 @@ restricted case, then give Proof an exact statement. The plan appears in the
 conversation and work starts automatically. You can follow the steps in the
 notebook or pause while the workers are running. DS4 can also select an investigation
 from an ordinary Assistant question that calls for several lines of research.
+Before starting one automatically, the Assistant checks that it can tell
+what you want investigated. If the subject is unclear, it asks you first.
+You can leave the approach and the result open.
 A simple question can receive a direct answer. Selecting **@prove** still
 starts the usual proof workflow. A planner’s clarification appears as a question in the conversation.
 
@@ -2121,7 +2154,8 @@ references to the assembled text.
     For tickboxes, check an editable text file in chat. The job page and
     older reports without saved correction details remain read-only.
 
-- **Explain**: an explanation of a text for a mathematician from another field:
+- **Explain**: an explanation of a text at the level your request or the
+  Assistant's notes describe, otherwise for a mathematician from another field:
   a result and its proof, a page, a section, a whole paper, a screenshot, or a
   question about one of them ("why is this space well defined?"). It opens with
   the context (what the source is, where the part sits in it, what it claims),
@@ -2157,7 +2191,10 @@ Turns rough notes, a draft, a PDF or the results of a conversation into a LaTeX
 document in your own style: an article, cleaned-up notes, lecture notes, an
 exercise sheet, an exam, one part of a paper (an introduction, a section), or the
 slides of a talk (a Beamer presentation: attach the paper as a PDF or a `.tex`
-file and its figures as images; the Assistant has the paper read first, shows
+file and its figures as images; in the web app the Assistant first takes the
+occasion, the audience and the length of the talk from your request, the
+conversation and its notes about you, and asks on a card for what they leave
+open; it has the paper read next, shows
 you the plan of the talk, and writes the slides once you agree: press **Yes,
 write the slides** under its reply, or answer in your own words, with the
 changes you want or to ask for another plan; when your request already lists the

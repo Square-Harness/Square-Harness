@@ -13,7 +13,7 @@ import stat
 from uuid import uuid4
 from zipfile import ZipFile
 
-from .. import images, project_index, revisions
+from .. import images, project_index, questions, revisions
 from ..agent import AgentError
 from ..investigation import load_record
 from ..numerics.artifacts import ExperimentStore
@@ -209,7 +209,7 @@ class _Snapshot:
 
     def transcript(self, view):
         # Link answers to public message positions. Internal chat, chain and run IDs stay private.
-        questions = {}
+        asked = {}
         for item in view['transcript']:
             role = item.get('role')
             text = item.get('content') or ''
@@ -218,11 +218,19 @@ class _Snapshot:
                 if item.get('starts'):
                     continue  # The job card already represents this action. Its request and inputs are not the author's.
                 files = self.attachments(item)
+                card = (self.chat['transcript'][item['answers']['reply']].get('questions')
+                        if item.get('answers') else None)
+                if card:
+                    # What the user gave on a card of questions (questions.py), under the questions it answers.
+                    text = questions.shared(card, item['answers']['items'])
                 self.macros.update(macro_definitions(text))
                 title = 'Chat author'
             elif role == 'assistant':
                 title = 'Square Harness'
-                if item.get('tool_calls'):
+                if item.get('questions'):
+                    # A reply that put questions to the user: its text, then its card as a list.
+                    text = '\n\n'.join(part for part in (text, questions.shared(item['questions'])) if part)
+                elif item.get('tool_calls'):
                     continue
                 self.readings(item.get('readings'))
             elif role == 'review':
@@ -245,10 +253,10 @@ class _Snapshot:
                         self.count_text(quote['text'], quote['comment'])
                 chain = item.get('chain') or item.get('turn_id')
                 if chain and role == 'user':
-                    questions[chain] = len(self.messages) - 1
+                    asked[chain] = len(self.messages) - 1
                 elif role in ('assistant', 'route', 'revision'):
                     # Null means a standalone reply. Older snapshots omit the field entirely.
-                    entry['reply_to'] = questions.get(chain)
+                    entry['reply_to'] = asked.get(chain)
 
     def readings(self, record):
         for row in (record or {}).get('readings', []):

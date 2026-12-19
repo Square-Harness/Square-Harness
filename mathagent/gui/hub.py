@@ -61,7 +61,7 @@ from ..numerics import PythonSandbox
 from ..tools import Workspace, decode_text, is_project_notebook, source_suffix
 from ..writeup import WriteupRunner, requested_package_removal
 from ..worker_errors import WorkerInputError
-from .. import briefs, images, memory, notes, quotes as reply_quotes, revisions
+from .. import briefs, images, memory, notes, questions, quotes as reply_quotes, revisions
 from . import effort, memory_review, office, personalization, projects, store, thinking
 from .uploads import PendingUploads
 from .inference import MAX_CAPACITY, InferencePool
@@ -3689,7 +3689,7 @@ class Hub:
 
     def post_message(self, chat_id, content, files=(), *, required_mode=None, required_effort=None,
                      reasoning_effort=None, upload_ids=(), model=None, button=None, starts=None, taking=(), quotes=None,
-                     notes_anchor=None, quote_only=None):
+                     notes_anchor=None, quote_only=None, answers=None):
         """Save a user message and its `message` event in one write (W1) and poke the loop (3.2). Returns
         {'chain', 'task' (the Task of the step that will answer it), 'waiting_for_reply'}. `starts`: the planned run
         this message starts (a start message, stage 3 3.3: a card's Start, or due work with no open chain); its item
@@ -3697,10 +3697,15 @@ class Hub:
         same write removes (W11). `quotes`: passages of earlier replies quoted with it (quotes.py), checked against
         the transcript here and kept on the saved message. `notes_anchor`: what a notes conversation's
         question is about (notes.checked_anchor), checked here and kept on the saved message: its step reads the file
-        at that place (`_notes_turn`)."""
+        at that place (`_notes_turn`). `answers`: what the user gave on the open card of questions (questions.py),
+        instead of a typed message; they are kept on the saved message, whose text is the labels chosen and the words
+        written, and the card is checked to be still open inside the write that saves it."""
         chat = store.load_chat(self.root, chat_id)
         if chat['mode'] != 'free':
             raise ValueError('Only Assistant conversations orchestrate workers.')
+        if answers is not None:
+            questions.resolved(chat.get('transcript') or [], answers)
+            content = questions.given(chat['transcript'][answers['reply']]['questions'], answers['items'])
         if not isinstance(content, str) or not content.strip():
             raise ValueError('Write a nonempty message.')
         reply_quotes.check_replies(chat.get('transcript') or [], quotes)
@@ -3728,6 +3733,7 @@ class Hub:
                     # The viewer gave the worker these files only to locate quoted passages.
                     **({'quote_only': quote_only} if quotes and quote_only is not None else {}),
                     **({'notes_anchor': notes_anchor} if notes_anchor else {}),
+                    **({'answers': answers} if answers else {}),
                     **({'starts': starts, 'start_kind': 'scheduled' if taking else 'card'} if starts else {}),
                     # the memory review never keeps anything from a message sent with notes off
                     **({'notes_off': True} if notes_off else {}),
@@ -3758,7 +3764,9 @@ class Hub:
                     store.append_items(self.root, chat_id, [item], review_from=True, expire=True,
                                        events=[('message', chain_id, {'transport': destination})],
                                        live=self.runs.live_check,
-                                       starts=(starts, chain_id, settings) if starts else None, take=taking)
+                                       starts=(starts, chain_id, settings) if starts else None, take=taking,
+                                       check=(lambda saved: questions.resolved(saved['transcript'], answers))
+                                       if answers else None)
             except BaseException:
                 with self._lock:
                     self._message_tasks.pop(chain_id, None)
@@ -4168,6 +4176,14 @@ class Hub:
         # checked when the message was saved; a file's passage with its lines in the file as saved now. The checks on the
         # user's own words below read `content`; a resumed step's saved query already holds the quotes.
         query = content if resume else reply_quotes.request(content, quotes, read=self._quoted_file)
+        # A card is context for the model. Never add its options to the query that binds sources, permissions
+        # and worker inputs. An answer (even a label spelling a command) is data, not a composer command.
+        card_context, answering = None, False
+        if chain_id and not required_mode:
+            user_at = store.chain_user_index(chat, chain_id)
+            if not resume:
+                card_context = questions.context(query, chat['transcript'], user_at)
+            answering = user_at < len(chat['transcript']) and bool(chat['transcript'][user_at].get('answers'))
         model = self.selected_model(task.model if task is not None else model)
         reasoning_effort = task.reasoning_effort if task is not None else self._reasoning_effort(reasoning_effort)
         if not isinstance(content, str) or not content.strip():
@@ -4210,7 +4226,8 @@ class Hub:
         selected_mode = required_mode or (saved.get('required_mode') if resume else None)
         investigating = carrier is not None or (not resume and selected_mode == 'investigate')
         compile_job = saved.get('compile_job') if resume else None
-        if not resume and not (files or upload_ids or queued_images) and selected_mode in (None, 'writeup'):
+        commands = not answering and selected_mode in (None, 'writeup')
+        if commands and not resume and not (files or upload_ids or queued_images):
             remove_package = package_removal_target(content)
             if compile_followup_request(content) or remove_package:
                 compile_job = store.previous_writeup_for_compile(self.root, material)
@@ -4220,7 +4237,7 @@ class Hub:
         initial_style = saved.get('conversion_style_mode') if resume else None
         initial_style = initial_style or load_choice(self.base)['mode']
         if (not previous_markdown and not previous_experiments and not (files or upload_ids or queued_images)
-                and selected_mode in (None, 'writeup') and previous_markdown_request(content, style_mode='auto' if resume else initial_style)):
+                and commands and previous_markdown_request(content, style_mode='auto' if resume else initial_style)):
             before = store.chain_user_index(chat, chain_id) if resume else None  # R1: the request being answered
             snapshot = store.previous_writeup_source(self.root, chat, before=before, transcript=material['transcript'])
             if snapshot and 'experiment_ids' in snapshot:
@@ -4249,9 +4266,9 @@ class Hub:
             if not files and not resume:
                 unavailable_sources = [name for name in selected if not (self.root / name).is_file()]
                 selected = [name for name in selected if name not in unavailable_sources]
-            local_conversion = bool(previous_markdown) or (selected_mode in (None, 'writeup')
+            local_conversion = bool(previous_markdown) or (commands
                                and markdown_conversion_request(content, selected, style_mode=initial_style))
-            if not resume and selected_mode in (None, 'writeup'):
+            if not resume and commands:
                 command = content.strip()
                 if command == '/compile' and not compile_job:
                     raise ValueError('Local compilation needs a single previous write-up and no new files.')
@@ -4725,7 +4742,8 @@ class Hub:
             def capture_main(kind, value):
                 if kind == 'tool':
                     name = str(value).split(' ', 1)[0]
-                    message = ('Starting the requested task…' if name in ('delegate', 'start_run') else
+                    message = ('Starting the requested task…' if name in ('delegate', 'start_run', 'design_talk',
+                                                                            'start_writeup') else
                                'Proposing work…' if name == 'propose_run' else
                                'Scheduling work…' if name == 'schedule_run' else
                                'Cancelling scheduled work…' if name == 'cancel_run' else
@@ -4735,6 +4753,7 @@ class Hub:
                                'Waiting for your approval to save a file…' if name == 'write_file' else
                                'Reading the selected Office file…' if name == 'inspect_office' else
                                'Reading the Square Harness guide…' if name == 'read_guide' else
+                               'Preparing questions…' if name == 'ask_user' else
                                'Preparing the Office download…' if name == 'create_office' else
                                'Searching the web…' if name in ('web_lookup', 'search_web') else
                                'Reading web sources…' if name in ('open_url', 'read_page', 'search_page', 'read_references')
@@ -4787,6 +4806,8 @@ class Hub:
                     parent.starts = start_info
             if selected_mode != 'investigate':
                 parent.background_runs = True  # delegate returns at once (5.1)
+                parent.ask_questions = True  # this interface draws the card of ask_user (questions.py)
+                parent.card_context = card_context
                 step_kind = getattr(task, 'step_kind', None)
                 if step_kind == 'first':
                     # pause_run / stop_run / resume_run only in a step that answers the user's message (7.3), never in

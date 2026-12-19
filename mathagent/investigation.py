@@ -17,6 +17,7 @@ import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
+from . import questions
 from .agent import AgentError
 from .assistant_budget import AssistantBudget
 from .backends import ToolCallError
@@ -726,10 +727,11 @@ class Investigation(Orchestrator):
 
     def _framing_messages(self, policy, tools):
         history = self.state.get('history', [])
-        current = with_notebook_evidence(self.state['messages'], self.state.get('notebook_source'), 0)
+        current = with_notebook_evidence([questions.for_model(row) for row in self.state['messages']],
+                                         self.state.get('notebook_source'), 0)
         if getattr(self.agent, 'project_context', ''):
             current = [{'role': 'user', 'content': self.agent.project_context}, *current]
-        records = [{'index': i, 'role': row['role'], 'text': row['content']}
+        records = [{'index': i, 'role': row['role'], 'text': questions.for_model(row)['content']}
                    for i, row in enumerate(history) if row.get('role') in ('user', 'assistant') and row.get('content')]
         if not records:
             return current

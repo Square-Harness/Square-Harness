@@ -38,6 +38,7 @@ import unicodedata
 import zlib
 import zipfile
 
+from .agent import with_worker_notes, worker_messages
 from .author_names import bibtex_name, latin_key, surname
 from .call_policy import CONTEXT_MARGIN, count_input
 from .jsonutil import loads as json_loads, loads_single
@@ -1947,7 +1948,7 @@ kind: the document asked for: article, notes (cleaned-up notes), lecture_notes, 
 part of a paper, such as an introduction or a section), summary, slides (a talk or presentation: Beamer frames), poster (a
 research poster for a poster session: one large page). scope: document, or part when the text is to be pasted
 into an existing paper. language: the language the document must be written in (the request's, unless it asks for
-another). title, and short_title: the title in at most 40 characters, for running heads.
+another or the user's preferences or the Assistant's notes below set one). title, and short_title: the title in at most 40 characters, for running heads.
 instruction: the user's request without any notes pasted into it.
 requirements: each thing the request asks for explicitly, one per entry ("a line for the date", "no solutions",
 "points out of 20"). They are numbered R1, R2... in this order.
@@ -4048,6 +4049,10 @@ class WriteupRunner(ResearchRunner):
         server already configured with one (vLLM thinking budgets), and only for the duration of this call.
         Jobs cannot overlap on it: the hub builds a client per job and per Assistant worker (Hub._engine), and
         _transport unwraps only this job's budget wrappers."""
+        # Only the plan and the writing and review steps that use the author's priorities
+        # receive notes. Resolve them on each attempt, never in the reusable instruction.
+        kwargs.setdefault('worker_notes', role in ('plan', 'writing', 'abstract', 'style_check', 'reader_check',
+                                                   'revise_section', 'rewrite_section', 'judge_section', 'judge'))
         transport = self._transport() if thinking_budget and kwargs.get('think') and not is_ds4(self.agent) else None
         policy = getattr(transport, 'thinking_budget_policy', None)
         if not policy or 'ordinary' not in policy:
@@ -4266,9 +4271,11 @@ class WriteupRunner(ResearchRunner):
             system = self._system(role)
             def count(source):
                 messages = self._messages(system, fixed, optional, head + source + suffix, 'Answer with the JSON object only.')
-                payload = {'model': self.agent.model, 'messages': messages, 'format': schema, 'think': False,
-                           'options': {'num_predict': cap}, 'stream': True}
-                return count_input(self.agent.client, payload)[0]
+                def measure(notes):
+                    payload = {'model': self.agent.model, 'messages': worker_messages(messages, notes),
+                               'format': schema, 'think': False, 'options': {'num_predict': cap}, 'stream': True}
+                    return count_input(self.agent.client, payload)[0]
+                return with_worker_notes(self.agent, measure) if role == 'plan' else measure('')
 
             full = count(material)
             context = min(self.agent.ctx, getattr(self.agent.client, 'observed_context_tokens', None) or self.agent.ctx)
@@ -6070,7 +6077,7 @@ class WriteupRunner(ResearchRunner):
         cap = int(min(output_limit(self.agent, 'writeup', self.WRITE_TOKENS), remaining, max(2048, len(frozen) // 2 + 1024)))
         try:
             result = self._call('revise_section', instruction, cap=cap, think=False, minimum_output=min(cap, 256),
-                                top_p=self.WRITING_TOP_P, trailer='Output the edits now.')
+                                top_p=self.WRITING_TOP_P, trailer='Output the edits now.', worker_notes=False)
         except ResearchBudget:
             return text, 0, ['no budget left']
         edits = parse_edits(result['text'])
