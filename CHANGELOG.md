@@ -21,6 +21,56 @@
   the paper is read; the design says what it chose for what was left open.
   A proof check that finds several matching proofs, or a check or review
   planned on a file you never named, asks on a card first.
+- Long reading tasks can free room for the answer by keeping references to
+  cached pages. Literature Check can reopen individual saved results on Resume
+  when the whole collection would crowd out the answer.
+- Recovery after an empty generation preserves completed tool calls and
+  skips the empty assistant turn. Hosted calls use the measured cost of
+  unchanged prompt text when checking how much room remains.
+- Literature Check distinguishes rejected requests from temporary outages.
+  A confirmed refusal before generation releases that attempt’s token
+  reservation, including in the parent task.
+
+- Jupyter notebooks (`.ipynb`) can be attached, read, searched and revised. The
+  model sees a notebook as its JSON text, outputs included; a revision must
+  still parse as JSON before it is saved. Notebooks are never run. The file
+  viewer draws a notebook as its cells, with its mathematics typeset, its code
+  coloured and the outputs saved by its last run; **Edit** opens its text.
+- **Rebuild the sandbox image** after updating (`python -m mathagent.numerics
+  build`): the sandbox runner changed. Until then Python Lab reports that the
+  image is out of date, and automatic numerical checks are skipped.
+- Python Lab runs the script as the real `__main__` module, so `pickle`,
+  `multiprocessing.Pool` and `ProcessPoolExecutor` work with the script's own
+  functions and classes.
+- A run keeps its result and output when its scratch space fills up, when it
+  writes a file name that is not UTF-8 or raises an error with such text, and
+  when rendering its open figures reaches the time limit; a warning says what
+  was lost. `plt.savefig('name')` without an extension no longer returns the
+  figure twice.
+- When a Matplotlib PNG or SVG has a name or location the sandbox cannot
+  return, the sandbox copies the saved file as `figure-N.png` or `figure-N.svg`
+  within the output limits. Changing or closing the figure leaves that copy
+  intact. Deleting the temporary file frees its place for a later plot.
+- A malformed `--python-limits` file stops the start with a clear "Python
+  sandbox limits" error instead of a traceback, and a lowered `lab.ceiling`
+  also lowers the Python Lab defaults you did not set.
+- The interface asks for more sandbox resources in its own dialog, which says
+  the run stays in the sandbox, instead of the warning for unsandboxed Python.
+- A run's card lists every file the run returned (up to 20, not 16), a chart
+  title with mathematical letters is checked as the interface counts it, a
+  figure is never displayed taller than the window, and the Outputs failure
+  line no longer ends in ".." nor calls a run that stopped early an error.
+- A sandbox run that returns a file named `record.json` is now saved with its
+  output instead of being lost. The harness keeps its own record and code in
+  the run's `.run/` subfolder; earlier runs stay readable. A run that cannot be
+  saved no longer uses up one of the runs or shows a path on this computer.
+  Returned names that differ only in letter case keep the first file, with a
+  warning. `python -m mathagent.numerics show` and `rerun` report an unknown
+  id as "Unknown experiment id", and `list` shows control characters in a
+  purpose escaped.
+
+## 1.3.2 — 2026-12-18
+
 - Literature Check now uses one reader to investigate a reference and write
   the answer, including what it could not verify. Topic searches now
   return leads without downloading every paper. The saved job lists
@@ -31,8 +81,15 @@
   The reader can now check quoted wording against the exact lines it read.
   An unmatched extract goes back to the reader for correction. The answer
   flags any unresolved quotation and retains the other findings.
-  Bibliography audits still compare entries with registry records.
   Existing jobs retain their original workflow on resume.
+- Literature Check can audit pasted and attached bibliography entries
+  together. It preserves source locations and duplicate entries, reports
+  unresolved items and saves the registry evidence behind each decision.
+  DOI and arXiv lookups can run in batches. Bibliography exports preserve
+  chapter titles, publication details and numbered preprint revisions.
+  The reader can now verify a journal volume year against a second record
+  for the same DOI, review repeated author names and flag withdrawals.
+  Exported records retain name suffixes and original scripts.
 - Explicit arXiv PDF links open the requested version. When the HTML page
   lacks article text, the reader can try the corresponding PDF. Excluded
   sources remain blocked on cache hits.
@@ -48,6 +105,37 @@
   Undo and interrupted saves retain verified links, including for mixed-case
   source extensions. The viewer and result cards check the PDF version again
   when reading or downloading it.
+- **A poster goes the way slides go.** The step that plans the work decides that a request asks for a poster, as it
+  does for slides, with the whole request and its files in view. A request that already lists the blocks of the
+  poster is written at once from that plan; other work asked for in the same message (a proof, a picture) is done
+  first and the poster is planned after it; work asked for on the finished poster starts once it is written. A
+  paper given as a `.tex` file is never taken for the template of a poster.
+- **Posters.** Write-up has a new kind of document, the research poster of a poster session: ask for a poster of a
+  paper, of notes or of a conversation's results. The writer gives the head, one main block that states the result
+  and five to eight blocks in reading order; the controller lays the page out (A0 portrait unless the request says
+  otherwise), balances the columns and sets the size of the type from what LaTeX measures, never under the size
+  read from a distance (28pt at A0), and has the blocks rewritten from the measures of the page when they hold too
+  much or leave a column partly empty (text is cut first, a picture fills first), so that the page is printed almost
+  full with few words, then looks at the compiled page. The poster keeps the title of the paper and says what its abstract says it proves, every main
+  result included. A poster is not sent to the paper review. For a poster about an
+  attached paper (a PDF or a `.tex` file), the Assistant has the paper read first, shows the plan of the poster
+  (title, main block, blocks and pictures) and writes it once you agree: **Yes, write the poster**, or an answer
+  in your own words. Posters do not all look alike: each takes one of nine templates (how the head and the blocks
+  are set) and one pair of colours.
+- **Drawings of slides and posters by the TikZ worker.** Once you accept the design of a talk or the plan of a
+  poster, each drawing it specifies is made by a TikZ worker of its own (its own card and file), all at the same
+  time as the write-up, which pastes each one where the design puts it. The figures of the document stay the
+  document's own, placed by the writer, never redrawn. The plan says what each drawn thing is (a sample path of
+  the process, the graph of a function of the paper), and each worker gets the text of its frame or block, so that
+  a Brownian path is not drawn as a billiard. Before, the writer drew every picture
+  itself in the same call as the text. A drawing that could not be made, or that does not compile, shows as a
+  framed box with its name. The slides and the poster load the TikZ libraries their drawings may use (a library
+  loaded inside one frame was lost to the next frame).
+- Slide and poster approvals keep the selected plan, its files and required
+  proofs together. A completed drawing can be reused after a budget stop.
+  The final document stays in draft if a planned drawing is missing.
+  Poster checks now verify the final one-page PDF and its measurements even
+  when the source is frozen. Layout repairs protect the supplied mathematics.
 
 ## 1.3.1 — 2026-12-18
 

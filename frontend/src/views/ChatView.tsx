@@ -1321,9 +1321,12 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
   /** The write-up jobs whose verification offer goes under the reply at a transcript index (see Transcript). */
   reviewOffers?: Map<number, string[]>
 }) {
-  // The last reply of a turn whose reading designed a talk, with no slides written yet, asks whether to write them.
+  // The last reply of a turn whose reading designed a talk (or planned a poster), with nothing written yet, asks
+  // whether to write it.
   const routes = steps.filter(({ item }) => item.role === 'route').map(({ item }) => item)
-  const designed = routes.some(item => item.talk_design && item.status === 'done') && !routes.some(item => item.mode === 'writeup')
+  const design = routes.find(item => item.talk_design && item.status === 'done')
+  const designed = !!design && !routes.some(item => item.mode === 'writeup')
+  const designKind = design?.talk_kind === 'poster' ? 'poster' : 'slides'
   const lastReply = steps.filter(({ item }) => isReply(item) && !!item.content && !item.discarded).at(-1)?.index
   const out: ReactElement[] = []
   let blocks: ReactElement[] = []
@@ -1411,7 +1414,8 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
             .map(job => <ReviewOffer key={job} job={job} />)}
           {final && item.content && deliveredFiles(steps).map(outputs => <div key={outputs.document} className="message-actions delivered-file">
             <span className="muted small">{outputs.document!.split('/').pop()}</span><RevisionActions outputs={outputs} /></div>)}
-          {designed && onAnswer && index === lastReply && <SlidesAnswer onYes={(label) => onAnswer(label, 'write_slides')} />}
+          {designed && onAnswer && index === lastReply && <SlidesAnswer kind={designKind}
+            onYes={(label) => onAnswer(label, designKind === 'poster' ? 'write_poster' : 'write_slides')} />}
           {item.run && runStates?.[item.run]?.offer && runStates[item.run].actions?.includes('start') && onOffer &&
             <ProofOffer onStart={() => onOffer(item.run!)} />}
           {final && item.content && <div className="message-actions">

@@ -16,7 +16,7 @@ const EXTENSIONS: Record<string, Language> = {
   tex: 'latex', sty: 'latex', cls: 'latex', ltx: 'latex', bib: 'bibtex', py: 'python', jl: 'julia', rs: 'rust',
   js: 'javascript', mjs: 'javascript', ts: 'javascript', c: 'c', h: 'cpp', cpp: 'cpp', cc: 'cpp', cxx: 'cpp', hpp: 'cpp',
   hh: 'cpp', hxx: 'cpp', edp: 'freefem', idp: 'freefem', sh: 'shell',
-  json: 'json', toml: 'toml', ini: 'toml', cfg: 'toml', yaml: 'yaml', yml: 'yaml',
+  json: 'json', ipynb: 'json', toml: 'toml', ini: 'toml', cfg: 'toml', yaml: 'yaml', yml: 'yaml',
 }
 
 /** Longer texts stay plain: colouring them would make typing (or a streamed reply) lag. */

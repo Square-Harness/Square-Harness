@@ -136,8 +136,9 @@ Python Lab produces its own computation artifacts, including plots. Assign those
   LaTeX. Its format is the one the user states, otherwise the one the content calls for, otherwise md. A subject
   stated broadly is still a subject: the writer chooses how to cover it.
 - tikz draws one figure (a diagram, a geometric picture, a commutative diagram, the graph of a function as a
-  paper would show it, a picture or sketch to redraw) as a standalone TikZ file. An inline data chart
-  is presentation. Use python_lab for computation or simulation.
+  paper would show it, a picture or sketch to redraw) as a standalone TikZ file. A drawing for slides or a
+  poster belongs to that writeup. Assign a separate tikz task only for a separately requested file.
+  An inline data chart is presentation. Use python_lab for computation or simulation.
 - revise changes one existing file (add to it, complete, correct, reorganise or translate it or a part of it).
 Choose among them from what the user wants to obtain, never from the wording of the request: a text in LaTeX
 that is not mathematics is a document, and so is a mathematical text the user wants in a format other than LaTeX.
@@ -345,7 +346,7 @@ ROUTER_POLICY = """You route a mathematician's message to the workflows of a loc
   proof of Theorem 2 in notes.md".
 - writeup: turn notes, a draft or a PDF the user names or attaches, or results obtained earlier in the
   conversation, into a clean LaTeX document in the user's saved style (an article, notes, an exercise sheet,
-  an exam, or the Beamer slides of a talk).
+  an exam, the Beamer slides of a talk, or a research poster for a poster session).
 - summarize: a LaTeX summary of the important results obtained so far in the conversation.
 - document: any other document the user asks to have written as a file, when it is not a mathematical text (a
   report of many points, remarks, a plan, long code, data), in the format that suits it; a .tex file is compiled. A
@@ -355,10 +356,11 @@ ROUTER_POLICY = """You route a mathematician's message to the workflows of a loc
   file is compiled. typo_check and quick_review only list problems.
   document and revise only write: a proof, a reference or a computation they are to write in is its own task,
   before them (a missing proof to complete in a file is a prove task, then a revise). A mathematical text in any
-  form (a note, an article, lecture notes, an exercise sheet, slides or a Beamer talk) is a writeup, never a document.
+  form (a note, an article, lecture notes, an exercise sheet, slides or a Beamer talk, a poster) is a writeup, never a
+  document.
 - tikz: draw one figure (a diagram, a geometric picture, a commutative diagram, the graph of a function as it
-  would appear in a paper) as a standalone TikZ file, from a description, a picture to redraw, or both. A figure
-  the user asks to have drawn is a tikz task, never a document. A plot of data or of a simulation the user wants
+  would appear in a paper) as a standalone TikZ file, from a description, a picture to redraw, or both. Keep
+  illustrations within a slide or poster writeup unless requested separately. A plot of data or of a simulation the user wants
   computed and run (in Python, numerically) is not a figure to draw: it is a computation.
 An ordinary mathematical discussion is answered with explore. A request for a
 reference or citation to a known result is a check, not a literature review. A given proof to verify is

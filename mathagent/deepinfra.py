@@ -246,7 +246,7 @@ def generation_window(client, *, replacement=False, deadline=None):
 def replaceable(exc, window, replay):
     """Whether a failed request may be sent again: a transient provider failure, replacements left, and
     (for a request whose output had started) a caller that restarts the whole call."""
-    if (window is None or window.retry_spent or isinstance(exc, DeepInfraRateLimit)
+    if (window is None or window.retry_spent or isinstance(exc, DeepInfraRefusal)
             or exc.category not in {'server_error', 'service_unavailable', 'interrupted', 'rate_limit'}):
         return False
     return not exc.started or (replay and window.replays < REPLAYS)
@@ -337,14 +337,20 @@ class DeepInfraSilentStart(DeepInfraGenerationError):
                          confirmed_terminal=True, retry_spent=retry_spent)
 
 
-class DeepInfraRateLimit(DeepInfraGenerationError):
-    """A refusal before streaming. Keep a more specific provider category when supplied.
-    code=None leaves the HTTP status out of the message: a transient 402 must not read as a credit
-    refusal (referee.provider_refused stops a review on 'HTTP 402')."""
+class DeepInfraRefusal(DeepInfraGenerationError):
+    """A definitive HTTP rejection before any stream opened. Only this attempt is uncharged."""
+
+    def __init__(self, hint, *, code, category, display, completion_rejected=True):
+        super().__init__((f'{display} HTTP {code}: ' if code else f'{display}: ') + hint, category=category)
+        self.http_status = code
+        self.completion_rejected = completion_rejected
+
+
+class DeepInfraRateLimit(DeepInfraRefusal):
+    """A transient 402 omits its code: referee.provider_refused stops a review on 'HTTP 402'."""
 
     def __init__(self, hint, *, completion_rejected, transient=False, display='DeepInfra', code=429, category='rate_limit'):
-        super().__init__((f'{display} HTTP {code}: ' if code else f'{display}: ') + hint, category=category)
-        self.completion_rejected = completion_rejected
+        super().__init__(hint, code=code, category=category, display=display, completion_rejected=completion_rejected)
         self.retryable = transient
 
 
@@ -352,9 +358,8 @@ class DeepInfraUnavailable(DeepInfraRateLimit):
     """A definitive HTTP 5xx response before any stream: the provider refused the request without generating."""
 
     def __init__(self, code, *, completion_rejected, display='DeepInfra'):
-        DeepInfraGenerationError.__init__(self, f'{display} HTTP {code}: the provider is temporarily unavailable.',
-                                          category='service_unavailable')
-        self.completion_rejected = completion_rejected
+        super().__init__('the provider is temporarily unavailable.', code=code, category='service_unavailable',
+                         transient=True, display=display, completion_rejected=completion_rejected)
 
 
 class TesterAllowanceInsufficient(DeepInfraGenerationError):
@@ -382,7 +387,7 @@ def provider_busy(exc):
 
 def rejected_before_inference(exc):
     return isinstance(exc, (TesterAllowanceInsufficient, ModelNotDispatched)) or (
-        isinstance(exc, (DeepInfraRateLimit, _RejectedRetryCancelled)) and exc.completion_rejected)
+        isinstance(exc, (DeepInfraRefusal, _RejectedRetryCancelled)) and exc.completion_rejected)
 
 
 def _provider_signals(value):
@@ -430,8 +435,21 @@ def _credit_limit(value):
                                            'quota exhausted', 'account credit balance is insufficient', 'payment required'})
 
 
+def _request_error(value):
+    """Map only recognized protocol identifiers. Never copy a reflected message or arbitrary code."""
+    error = value.get('error', value) if isinstance(value, dict) else None
+    if isinstance(error, dict):
+        for field in ('error_type', 'code', 'type'):
+            if error.get(field) in ('context_length_exceeded', 'context_window_exceeded', 'context_overflow'):
+                return 'context_overflow', 'The request exceeds the model’s context window.'
+            if error.get(field) in ('invalid_prompt', 'invalid_request_assistant_message'):
+                return 'invalid_request', 'The provider rejected the conversation format.'
+
+
 def _generation_failure(value, display='DeepInfra'):
     """Map known provider signals to public diagnostics. Raw fields may reflect private inputs."""
+    if problem := _request_error(value):
+        return problem
     signals = _provider_signals(value)
     if _credit_limit(value):
         return 'quota', f'{display} reported a credit or spending limit during generation.'
@@ -471,7 +489,7 @@ def _read_error_body(exc, deadline):
                 complete = True
                 break
             body.extend(chunk)
-            if response.isclosed():
+            if hasattr(response, 'isclosed') and response.isclosed():
                 complete = len(body) <= 4096
                 break
     except (OSError, HTTPException, ValueError):
@@ -485,14 +503,12 @@ def _read_error_body(exc, deadline):
     return value
 
 
-def _rate_limit(exc, deadline):
-    value = _read_error_body(exc, deadline)
-    signals = _provider_signals(value)
+def _rate_limit(value):
     if _credit_limit(value):
-        return 'Check the provider credit balance and spending limit.', False
-    if _mentions(signals, _BUSY):
-        return 'The model is temporarily at capacity.', True
-    return 'The provider is temporarily limiting requests.', True
+        return 'quota', 'Check the provider credit balance and spending limit.', False
+    if _mentions(_provider_signals(value), _BUSY):
+        return 'rate_limit', 'The model is temporarily at capacity.', True
+    return 'rate_limit', 'The provider is temporarily limiting requests.', True
 
 
 def _refusal_delay(delay, header, attempt):
@@ -628,13 +644,23 @@ class DeepInfra(OpenAICompatible):
 
     def _refusal(self, exc, deadline):
         """How an HTTP refusal is handled (category, hint, transient)."""
+        if exc.code in (400, 422):
+            value = _read_error_body(exc, deadline)
+            if _credit_limit(value):
+                return 'quota', HINTS[402], False
+            if problem := self._request_error(value):
+                return *problem, False
+            return 'invalid_request', HINTS[exc.code], False
+        if exc.code == 408:
+            return 'service_unavailable', 'The provider timed out receiving the request.', False
         if exc.code in {500, 502, 503, 504}:
             # Refused before any generation: the provider or its gateway is overloaded.
             return 'unavailable', None, True
         if exc.code != 429:
             return 'fatal', HINTS.get(exc.code, 'The provider request failed; check its service status.'), False
-        hint, transient = _rate_limit(exc, deadline)
-        return 'rate_limit', hint, transient
+        return _rate_limit(_read_error_body(exc, deadline))
+
+    _request_error = staticmethod(_request_error)
 
     def _stream_error(self, detail):
         """(category, message) of an error event inside an accepted stream."""
@@ -722,8 +748,13 @@ class DeepInfra(OpenAICompatible):
                     if optional and exc.code in {404, 405}:
                         return None
                     kind, hint, transient = self._refusal(exc, deadline)
-                    if kind == 'fatal':
-                        raise AgentError(f'{self.display} HTTP {exc.code}: {hint}') from None
+                    if kind not in ('rate_limit', 'unavailable'):
+                        if not completion:
+                            raise AgentError(f'{self.display} HTTP {exc.code}: {hint}') from None
+                        if kind == 'fatal':
+                            kind = {401: 'auth', 402: 'quota', 403: 'auth', 404: 'invalid_request',
+                                    405: 'invalid_request'}.get(exc.code, 'provider_refused')
+                        raise DeepInfraRefusal(hint, code=exc.code, category=kind, display=self.display) from None
                     if kind == 'unavailable':
                         rejection = DeepInfraUnavailable(exc.code, completion_rejected=completion, display=self.display)
                         transient = True
@@ -959,9 +990,10 @@ class DeepInfra(OpenAICompatible):
                 yield event
 
     def _prompt_fingerprints(self, data):
-        """One fingerprint per message prefix of a wire request, under its model, tools and answer format."""
-        digest = hashlib.sha256(json.dumps([data.get('model'), data.get('tools'), data.get('response_format')],
-                                           sort_keys=True, ensure_ascii=False).encode())
+        """Only reuse counts under the same request template and routing policy."""
+        template = {k: data[k] for k in ('model', 'tools', 'tool_choice', 'response_format', 'reasoning',
+                                         'reasoning_effort', 'provider') if k in data}
+        digest = hashlib.sha256(json.dumps(template, sort_keys=True, ensure_ascii=False).encode())
         prints = []
         for index, message in enumerate(data['messages']):
             if index == 0 and isinstance(message.get('content'), str):
@@ -999,11 +1031,11 @@ class DeepInfra(OpenAICompatible):
         from .call_policy import text_token_estimate
         size, counted = self._counted_prefix(data)
         messages = data['messages']
-        # A reported prefix already includes the tools. Preserve the allowance for replayed reasoning.
+        # The exact prefix fingerprint covers replayed reasoning too. Its rendered cost
+        # is already reflected in the provider count. Keep the extra byte allowance
+        # only in count_input_tokens for conservative spending reservations.
         if counted is None:
             counted = self._extras(data)
-        else:
-            counted += sum(len(str(m.get('reasoning_content') or '').encode()) for m in messages[:size])
         tail = messages[size:]
         return (counted + text_token_estimate(json.dumps(tail, ensure_ascii=False))
                 + self._framing(tail) + self._image_allowance(payload))

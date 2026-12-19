@@ -27,11 +27,12 @@ from xml.etree.ElementTree import ParseError
 from .agent import AgentError
 from .backends import RepetitionLoop, TokenBudgetError
 from .call_policy import allocate_call, CallContextError, prefer_different_upstream, REPETITION_RECOVERY, wire_output_cap
+from .author_names import latin_key, surname as _surname
 from .jsonutil import complete_fields, loads, loads_single
 from .ledger import _atomic_write, _bytes
 from .literature import ARXIV_ID, UNLIMITED_SOURCE, LiteratureError, _fold, _crossref_title
 from .model_limits import is_ds4, substantive_output, UNLIMITED_SECONDS, HOSTED_DS4
-from .deepinfra import (DeepInfraGenerationError, DeepInfraRateLimit, DeepInfraSilentStart, generation_window,
+from .deepinfra import (DeepInfraGenerationError, DeepInfraRefusal, DeepInfraSilentStart, generation_window,
                         refusal_notices, rejected_before_inference)
 from .assistant_budget import AssistantBudget
 from .reporting import usage_footer
@@ -519,14 +520,9 @@ def _section_heading(value):
                   r'\d+(?:\.\d+)*[.)]|[IVXLCDM]+[.)])\s+)+', '', heading).strip().rstrip('.')
 
 
-def _surname(author):
-    author = str(author).strip()
-    return (author.split(',')[0] if ',' in author else (author.split() or [''])[-1]).strip()
-
-
 def _names_author(text, author):
-    name = _fold(_surname(author))
-    return bool(name and re.search(r'(?<!\w)' + re.escape(name) + r'(?!\w)', _fold(text)))
+    name = latin_key(_surname(author)).casefold()
+    return bool(name and re.search(r'(?<!\w)' + re.escape(name) + r'(?!\w)', latin_key(text).casefold()))
 
 
 def _entry_title(text, title):
@@ -998,7 +994,7 @@ class ReviewRunner(SurveyRunner):
                     self._warn(f'{exc} Retrying the {role} step from its saved evidence.')
                     continue
                 if isinstance(exc, DeepInfraGenerationError) or rejected_before_inference(exc):
-                    if (not isinstance(exc, DeepInfraGenerationError) or isinstance(exc, DeepInfraRateLimit)
+                    if (not isinstance(exc, DeepInfraGenerationError) or isinstance(exc, DeepInfraRefusal)
                             or exc.category in ('quota', 'auth', 'rate_limit') or self._provider_pause):
                         # Neither recovery call has published its result yet. The outer
                         # checkpoint can resume the stage while retaining every debit.
@@ -1172,7 +1168,7 @@ class ReviewRunner(SurveyRunner):
                 self._interrupt_call(call, exc)
                 call['seconds'] = round(time.monotonic() - began, 1)
                 if isinstance(exc, DeepInfraGenerationError):
-                    if isinstance(exc, DeepInfraRateLimit) or exc.category in ('quota', 'auth', 'rate_limit'):
+                    if isinstance(exc, DeepInfraRefusal) or exc.category in ('quota', 'auth', 'rate_limit'):
                         self._provider_pause = exc
                     else:
                         if not (isinstance(exc, DeepInfraSilentStart) and resubmission < RESUBMISSIONS):

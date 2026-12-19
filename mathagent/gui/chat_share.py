@@ -295,8 +295,6 @@ class _Snapshot:
             try:
                 if not store._ARTIFACT_NAME.fullmatch(name) or Path(name).suffix.lower() not in store.ARTIFACT_MIME:
                     raise ValueError('Invalid artifact name')
-                if name in ('record.json', 'code.py'):
-                    raise ValueError('Private run record')
                 path = runs.path(job, name).relative_to(self.root)
                 data = _read_regular(self.root, path, 16_000_000)
                 if hashlib.sha256(data).hexdigest() != artifact.get('sha256'):

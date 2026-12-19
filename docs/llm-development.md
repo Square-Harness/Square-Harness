@@ -83,6 +83,19 @@ Keep the harness independent of the model:
   that would lose output room, use the transport estimate for physical fit.
   Counted prefixes, images, actual server limits and explicit spending caps
   still bind. Apply explicit caps to the wire request including reasoning.
+  Match the final provider policy, reasoning format, model, tools, answer
+  format and message prefix. Include replayed reasoning bytes in the
+  conservative reservation only. For physical fit the measured prefix already
+  accounts for whatever reasoning the provider rendered. Estimate only the new
+  tail and its framing.
+- During tool use, try replacing already delivered cached readings with
+  reopenable handles when context would reduce the requested output. Keep
+  the original fit if losing a measured prefix would cancel the gain. Keep
+  newly received text, mutable file contents and live searches out of this
+  optimization. An actual overflow can still require paging. After a confirmed
+  pre-stream context refusal, retry only with a shorter request and retain the
+  previous wire ceiling. Never replay a blank assistant turn without tool
+  calls. Keep complete call/result pairs and image attachments on their turns.
 - A role keeps the room to write its answer. A Proof role's tool turns stop
   when one more tool reply could leave less context than its answer needs; it
   then writes from the evidence gathered. This mirrors the existing rule for
@@ -189,11 +202,20 @@ a qualified answer. A batch of failed opens instead reminds the reader
 to check relevant sources supplied by the user. Keep every tool available
 and leave the decision to continue with the reader. Changes to publication
 details, passages or links can change the conclusion.
+On a focused Check resume, inline the previous observations if the complete
+request leaves room for the configured response. Otherwise expose a read-only
+`read_research_evidence` index scoped to that job. Omit the ID to page the
+inventory or use an E ID and a character offset to read the saved result.
+Keep the original observations as the evidence for quotation checks. Reopening
+a page or replacing a delivered result with a marker creates no new evidence.
+If the schema itself cannot fit, keep the assignment and report the fallback.
 Crossref records retain volume, issue and page when supplied. A reader can
 scope `search_text` to a single allowed path, including on continuation.
 
-If a delegated bibliography request has no parseable entries,
-recheck the scope with the model. A confirmed list still needs parseable input.
+When a delegated list has no structural markers, ask the model to
+distinguish an audit from a focused question. A confirmed list can include
+unstructured text. Never substitute a delegated summary for the original
+message or flatten the selected files into one source.
 Keep full, hash-checked browser excerpts from ordinary HTML separate from
 paper passages. They can support the answer without becoming primary sources
 for Proof. Literature Review continues to require the article body.
@@ -261,7 +283,7 @@ propose a simpler version first.
 
 ### Release version
 
-The current release is 1.3.1. Before deploying a new application revision,
+The current release is 1.3.2. Before deploying a new application revision,
 compare it with the last version shipped. Give each new live release a
 distinct version. Increment the patch number for fixes alone (1.2.1 to
 1.2.2). For new features, increment the minor number and reset the patch
@@ -1011,9 +1033,44 @@ interface and verify the version in the wheel, CLI, status API and start page.
   Model prose is never proof evidence. Keep explicit source exclusions through
   resume and on cache hits. An arXiv PDF request keeps its format. A missing
   HTML article body can fall back to the same edition's PDF.
-  For an automatic lookup, only a parseable list needs a scope decision.
-  An explicit bibliography audit goes directly to `bibcheck`.
-  Unmarked Check jobs resume with their saved plan and original verifier.
+  An automatic request with labelled or multiple blocks gets a scope
+  decision. The classifier selects the task without performing it.
+  For new bibliography audits (`check.audit_version = 1`), `bib_inventory`
+  indexes ranges in the current request and each selected source. Keep
+  duplicate occurrences separate. The same read-only Check reader uses
+  `read_audit`, `lookup_identifiers` and `record_audit`. It can group wrapped
+  lines, judge identity and editions, and explain discrepancies or exclusions.
+  Save the records, decisions and pending ranges across pause and resume.
+  Give rejected decisions back to that reader. Preserve structured entry
+  boundaries. A reader can confirm that a label on a wrapped line belongs to
+  the preceding citation. Check typed fields before resolving registry aliases.
+  Missing decisions or unresolved references make the result partial. Keep
+  unreviewed locations and non-citation decisions in the report. Only
+  unambiguous single-record agreements can supply Write-Up metadata. Keep
+  the original deposit date distinct from the date of a numbered revision.
+
+  Keep caller leads intact and unverified. When a journal year conflicts
+  with an online date, a second record for the same DOI must support the
+  publication fields together. Keep the original author rows. Combine
+  contributors automatically only on a shared valid ORCID. For repeated
+  names, validate the reader's `byline` partition against every row and
+  known ORCID. Preserve the decision on resume.
+
+  A focused arXiv lookup can check the download panel of the exact
+  registry revision. Scope that choice to the reader. Batch audits reuse
+  cached status and ask the reader to check available comments and
+  abstracts (`notices_checked`). An unavailable panel leaves status
+  unknown. Keep withdrawal evidence scoped to its revision through export.
+
+  Batch exact supplied identifiers within each provider's request format.
+  Respect the job's permissions, exclusions, account limits and registry
+  pacing on prefetch, ordinary search and cache reads. Do not send a raw
+  entry as a fallback query. Protect comments and notes even if an entry
+  is damaged. Keep cancellation in scope across batch lookups. Keep retrieval
+  failures distinct from absence of a record. When context is tight, share
+  repeated tool help, page inputs and continue from saved progress without
+  changing source boundaries.
+  Older jobs retain their saved plan, including `bibcheck` list reconciliation.
   The following selection and recall rules describe that legacy workflow.
   The selector receives registry identities and decides byline variants, type
   and scope. Preserve different identifiers and editions. Retain the identity
@@ -1490,6 +1547,11 @@ interface and verify the version in the wheel, CLI, status API and start page.
     delete mode, on the user's **Delete N files**) removes each file the explorer
     lists (`store.delete_file`: `store.root_file` checks, a `_listable` type, not in a
     skipped folder, never a project's notebook, a folder or a symlink);
+  - a Jupyter notebook (a text file named `.ipynb`) is drawn read-only by
+    `components/Notebook.tsx` until **Edit** opens its JSON: of its saved outputs only
+    text, Markdown, LaTeX and PNG, JPEG, GIF or SVG pictures are shown, the pictures as
+    `data:` images (an `<img>` runs no script); HTML, JavaScript and widget outputs
+    never enter the page;
   - `document` and `revise` are Assistant workers. Their workspace tools
     read the user's files. Only the controller publishes files. The planner
     obtains any required proof, calculation, reference or typo check through
@@ -1516,7 +1578,7 @@ interface and verify the version in the wheel, CLI, status API and start page.
     Match the requested text literally after newline normalization.
     Never strip a possible line number from either side of an edit.
     A mismatch follows the usual refusal and retry path.
-    For Python and JSON, `Draft._guarded` refuses a change that breaks a
+    For Python and JSON (`.ipynb` included), `Draft._guarded` refuses a change that breaks a
     passing syntax check. An invalid source can be repaired in stages.
     The final changed file must pass. Standalone TeX is compiled and a
     regression must be repaired before publication.
@@ -3799,6 +3861,11 @@ it and their own verification after it. Whether a turn asks for slides is
 decided by the routing step with the rest of the plan: its write-up task
 carries `"slides": true` (`ModeOrchestrator._slides_asked` reads it from
 `proof_routing`; before the plan exists the answer is no and is not kept).
+The same step recognizes a research poster (`"poster": true`).
+`_slides_asked` returns the kind of the planned task
+(`SLIDES`, `POSTER` or `''`, `ModeOrchestrator._task_kind`), and
+everything said below of slides holds for a poster, with the differences
+listed under the poster kind.
 The routing step reads the whole request, the conversation and the files.
 Until 2026-12-15 a separate yes/no question about the message alone
 (`Orchestrator._slides_asked`, `SLIDES_ASKED`) was asked before routing and
@@ -3806,8 +3873,9 @@ replaced the plan: measured that day, it took an edit request that mentions
 a talk for slides in 3 to 4 runs of 10, which the routing step sent to Revise
 every time. That question remains only where no plan is made: a skill the
 user selected (`@writeup`), a routing step that failed, and the terminal;
-its answer is saved in the turn's `slides_asked`, and a call that fails
-counts as no. No list of words decides it. For such a request
+it answers for slides and for a poster at once, its answer is saved in the
+turn's `talk_asked` (`slides_asked` in a turn saved before posters), and a
+call that fails counts as neither. No list of words decides it. For such a request
 with no selected skill, `Orchestrator._slides_steps` starts an Explore worker
 with `SLIDES_BRIEF` and the user's request, as soon as the plan is saved and
 before the Assistant's first call (its call before routing sees no plan).
@@ -3821,8 +3889,10 @@ plan that holds other tasks runs as routing wrote it: `_plan_talk` takes the
 slides out of the plan and keeps them as `decision['talk']`, with the tasks
 the plan put before them, and that reading starts when those tasks have ended
 (`ModeOrchestrator._slides_free`, called again at the end of
-`_complete_pending` and after a wake-up's results, `_take_wake`), whatever
-their result. A task the plan put after the slides (a typo check of them)
+`_complete_pending` and after a wake-up's results, `_take_wake`). The
+writer's ordinary `_ready_inputs` check applies before design or approval.
+Required results must succeed and the accepted proof travels with the request.
+A task the plan put after the slides (a typo check of them)
 leaves the plan with them, as `decision['talk']['then']`, and starts once the
 slides are written. The design call records those tasks in its mark
 (`talk['plan']`, from `_talk_plan`: the ids the plan gave the slides, the
@@ -3844,8 +3914,8 @@ answer out. No slide is written in the turn of a design
 show the design and ask). The controller marks the delegate calls of a talk
 with the argument `talk`: `{'step': 'design', 'request': the user's words so
 far, 'files': the files the reading did not read}` on the reading,
-`{'step': 'write'}` on the write-up of its slides. Those other files are the
-ones a worker can read (`_worker_reads`): a Word or Excel file attached to the
+`{'step': 'write', 'design_call': ...}` when writing an approved design.
+The other files must be readable by the worker (`_worker_reads`). A Word or Excel file attached to the
 turn is left to the Assistant, since `_validate_delegate` refuses it to every
 worker. `talk_step` reads that
 mark, and nothing recognises a talk by the text of a request, so the brief can
@@ -3854,15 +3924,15 @@ and closing lines the brief had then, `_OLD_BRIEF_OPENING` and
 `_OLD_BRIEF_CLOSING`: leave those two alone). The design awaits the user's
 answer for as long as no write-up follows it: `_slides_design` finds it in
 the saved history (the marked reading, with an answer, and no later
-write-up), and `SLIDES_AWAITED` tells the Assistant how to carry the answer
-out. The Assistant only chooses between a write-up and another design, with
-the same argument (`talk`: `write` or `redesign`, offered by `_tools` only
-while a design awaits); `_slides_answer` completes the delegate itself: the
-request is the user's own words (the first request, then `SLIDES_ANSWER` and
-each answer), the files are those of the first request, and `_child` gives
-the write-up that request in place of the turn's message. Without the
-argument, a write-up counts as the slides only when it names the presented
-documents, or names no file while the message answers the design directly.
+write-up). With a pending design, routing policy 41 asks for
+`design_response`. Only `write` or `redesign` for the same kind can carry
+the plan forward. Routing sees the pending follow-ups and replaces them
+with its current plan, including an empty list. The button uses the saved
+plan. A new task has its own files even when its source is shared with the
+old one. The explicit `talk` choices remain available for
+delegation. The controller owns structured marks and binds the plan's call ID.
+Concurrent plans requiring approval need separate answers. The controller
+asks which to plan first. Fully specified presentations use separate tasks.
 The button under the design says which button it is as data: the route's
 `button` (`orchestrator.TURN_BUTTONS`, here `write_slides`) travels with the
 message to the turn's state, and `_slides_steps` then starts the write-up itself,
@@ -3914,6 +3984,138 @@ the last turn only, while no turn runs. The look of a deck written without a the
 from the job's id: `writeup.BEAMER_PALETTES`, `BEAMER_TEMPLATES` and a tint
 (`beamer_look`). Every template's foot ends its last line of text with
 "n / total", which the `look` phase reads (`pdf_figures.frame_numbers`).
+
+A poster is the Write-up kind `poster`; everything of its own is in
+`mathagent/poster.py` (no model call there) and the guideline sheet
+`skills/writeup/guidelines/poster.md`. The writer gives a `\postersetup`
+line, the head's commands, one `postermain` and the `posterblock`
+environments (`poster.WRITING`); it never places a block. The controller
+writes the preamble (`WriteupRunner._poster_preamble`, `poster.preamble`:
+`article` class, `tcolorbox` blocks, the paper's size), deals the blocks into
+columns (`_poster_layout`, `poster.arrange`; what follows the last block,
+where writers put `\posterfoot`, goes with the head's commands, since the
+columns are set from the height of the foot) and, after each compilation,
+reads the heights that the preamble's macros write to the log
+(`POSTER-BLOCK`, `POSTER-COLUMN`; `poster.measures`) to balance the columns
+or set the size of the type again (`_poster_fit`, `poster.fit`, from
+`_after_tidy`). The type is never set under the size read from a distance
+(`SCALE_FLOOR`: 28pt at A0 in three columns), and a poster is printed almost
+full. When the size of the type cannot do that (the page still holds too much
+at the smallest type, or a column is filled to less than `poster.FILL_LOW`
+while the tallest one is full), the model is given what LaTeX measured, in
+lines of text (the room of a column, the height of each block and column),
+the blocks and, to complete a column, the material, and writes the blocks
+again in one call
+(`_poster_balance`, `poster.BALANCE`): it may shorten or complete a block,
+move a statement, split, merge or drop blocks. Such rounds have no fixed
+count: another one runs while the round before reduced what is wrong with the
+page by a tenth at least (`poster.PROGRESS`); a rewrite that the budget
+stopped before its call is not a round, and blocks rewritten by the look start
+the count again. A column filled to `SPREAD_LOW`
+at least is spread to the foot of the page. A rewrite of blocks, here or in
+the look, that breaks a poster that compiled is undone: the compile step puts
+back the text that compiled (`poster['compiled']`) and spends no repair call.
+The final PDF must have one page. Even when `keep_latex` forbids edits,
+the controller records measurements and checks column overflow. A layout
+repair must preserve mathematical expressions, statements, labels, citations
+and drawings. The visual pass uses the verified PDF digest and the final
+body. A malformed report or missing measurements cannot certify a fit.
+The `look` phase shows the model the page and its four quarters
+(`_look_poster`). An area left
+white inside a block (a small picture in a wide place) is one of its defects.
+The blocks with a defect are rewritten after one look only
+(`look['repaired']`): a later look changes nothing and records what is left.
+Its system prompt is `poster.LOOK_SYSTEM`. A look that gives no usable answer
+(no budget, an unfinished or unreadable reply) is not counted, and blocks
+rewritten after a look are `look['pending']` until a look has seen them. What is left
+(more than one page, an overflow, a page largely empty, a column partly empty
+beside a full one (`poster['short']`), a block with a defect, rewritten blocks
+that no look saw) fails gate G7. A poster is not offered the paper review (`_review_held`).
+In the Assistant, a poster about a PDF or `.tex` document takes the two steps
+of slides, by the same code, and has the same place in a plan: the routing
+step marks its write-up task `"poster": true` (and `"design_given": true`
+when the request sets the poster out block by block: it is then written at
+once), `_plan_talk` takes it out of the plan to be planned first, after the
+tasks the plan put before it, and what the plan put after it starts once it
+is written (`_follow_talk`). Where no plan is made, the model's answer to
+`SLIDES_ASKED` says `poster`. The reading gets `POSTER_BRIEF` (what the paper does, with
+every main result its abstract announces; the title, which is the paper's
+own, and the message; the notions; the method; what to leave out; the main
+block and the blocks in the order of a poster, with their pictures; the head;
+the sources), and the mark of its calls carries `'kind': 'poster'`
+(`orchestrator.talk_kind`; a mark without a kind is a talk's). All that
+differs between the two kinds is in `orchestrator.TALK_WORDS`: the brief, the
+words that carry the user's answer, the button (`write_poster`), the notes to
+the Assistant (`POSTER_DESIGNED`, `POSTER_AWAITED`, `POSTER_DELIVERED`, and
+what `_talk_note` says of the tasks planned after it) and
+the refusals of `_slides_wait`. A write-up marked `write` with that kind
+starts its worker with `poster_requested`: a complete `.tex` document is
+never its template, even when the plan gives it for its preamble (the page
+of a poster is the controller's; `workers.py` leaves it among the material,
+and `_beamer_templates` names none for a poster), the figures of a PDF are cut out
+before the plan, and `poster.WRITING` tells the writer to write the poster
+that the plan in the material describes. The card of the reading carries
+`talk_kind` beside `talk_design`, and `SlidesAnswer` shows **Yes, write the
+poster**. From the terminal, or with a selected `@writeup`, there is no plan
+step: the request goes to Write-up directly.
+
+The drawings of an accepted design are made by tikz workers beside the
+write-up, not by the writer. Before the batch of the write-up runs,
+`Orchestrator._plan_drawings` (called by `_plan_pending`, which
+`ModeOrchestrator._plan_pending` extends) asks the model once to list every
+picture of the design (`_list_drawings`, `DRAWINGS_LISTED`: its `source`,
+where it goes, what it shows and its `context`, the point and text of its frame
+or block and what the design says of the objects drawn; it is also given the
+write-up's request, which ends with the user's answer to the design, so that
+an answer that drops, replaces or adds a picture changes the list; its output
+allowance is the length of what it is given). The worker's request joins what it shows, its
+context and its place: the worker draws from these words, so the plan's brief
+(`SLIDES_BRIEF`, `POSTER_BRIEF`) asks for each drawing what each drawn thing
+is, as the document's object, and the property the picture must show, before
+its shapes and labels (a path described only as "reflecting at the wall" was
+drawn as a billiard path, not a Brownian one). A figure of the material, and a plot of measured or simulated data,
+has `source` "material": the writer places it, since a worker that reads the
+document as text would invent it. A completed standalone TikZ drawing from
+the plan or its approval can also be chosen by its saved ID. The hub checks
+the chat, TikZ run, child and both creation digests. The writer pins that
+PDF as an asset, retaining the standalone preamble's effect without granting
+access to workspace files by name. For each new "drawing" the hook puts a
+delegate with mode `tikz` before the write-up in the same batch
+and the same assistant message. Their mark is `{'step': 'draw', 'id': 'd1',
+'request': the user's words}` (`TALK_DRAW`); `_child` gives each drawing the
+write-up's request as its query and `companion: 'drawing'`, so that the batch
+wakes the chain once (`conversation._batch_open`), and adds to the
+write-up's mark the list of drawings with the child that draws each. The list
+is kept in the chain's `drawings` under the write-up's call id: it is decided
+once. A drawing's worker gets the skill's sections for a presentation
+(`tikz.instructions(place)`: the rules of a figure, `On a slide or a poster`
+and `A drawing for slides or a poster`, then `tikz.DRAWING_PACKAGES`), answers
+with the picture alone, and `tikz.take_drawing` puts it in
+`tikz.DRAWING_PREAMBLE`, which the Document worker compiles and saves as
+usual (its result tells the Assistant not to describe it). The writer is told
+the drawings (`writeup.planned_drawings`) and writes `\drawing{d1}` where one
+goes (`\posterdrawing{\drawing{d1}}` on a poster). The first assembly waits
+for them (`WriteupRunner._paste_drawings`, through `receive_drawings`, which
+the worker sets to `_ChatWorkerHost.drawings` and `Hub.resume_research`, for
+a job resumed from its page, to the same `Hub.drawings` on the job's
+conversation: the drawings' runs, found by their child, until each has ended;
+pause or stop interrupts the wait), then
+pastes the body of each drawing's saved file (`tikz.picture`, from its
+revision record) in place of its `\drawing{id}`, once, in the state's body.
+The creation revision survives consumption of the worker result. The writer
+checks current and saved exclusions again for reused PDFs. A failed
+drawing leaves a framed box at its marker. Gate G4 compares the planned
+drawings with the final body and the IDs that `\sqhdrawing` logged when TeX
+shipped the pages. A drawing outside a frame can compile without appearing
+on any slide. Other documents
+keep their own macros. Drawing workers never close the parent turn or
+replace its receipt. Both presentations load
+`tikz.DRAWING_PACKAGES` in their preamble and their drawings load nothing: a
+frame is a group, and a library loaded inside one frame is lost to the next.
+In a frame, a `tikzcd` needs `ampersand replacement=\&` and a drawing cannot
+contain `#`. With no design (an explicit `@writeup`), or when the list cannot
+be made, the writer draws the pictures itself (`SLIDES_DRAWING`,
+`poster.DRAWING`, then `tikz.drawing_rules()`).
 
 ### Resuming staged literature reviews
 
@@ -4059,7 +4261,7 @@ Keep the old call roles renderable for saved jobs.
 - `checks/<id>/`: literature checks;
 - `chats/`: conversations and Assistant checkpoints; an Assistant conversation also holds
   its runs (`runs`, `run_seq`, `state_version`), and each route card of a run names it (`run`);
-- `experiments/`: sandbox runs (256 MB of native artifacts, oldest healthy directories rotated; complete newly returned numerical evidence persists in `index/experiments/`);
+- `experiments/`: sandbox runs (returned files in `<id>/`, the store's `record.json` and `code.py` in `<id>/.run/`; runs saved earlier keep them beside the files and are read there; 256 MB of native artifacts, oldest healthy directories rotated; complete newly returned numerical evidence persists in `index/experiments/`);
 - `literature/`: source cache.
 
 - `memory/projects/<id>/notes/`: the Assistant's notes for a project.
@@ -4478,8 +4680,8 @@ questions to the user on a card under its reply. Read the module's docstring fir
   first question (`store._list_row`).
 - **Before a talk is designed.** The design of a talk depends on what only the user knows
   (the occasion, who attends, how long), and `SLIDES_BRIEF` gives no default for them. Where
-  the Assistant can put a card, `_slides_steps` does not start the design reading: it sets
-  the turn's `talk_check`. While `_talk_checking`, `_tools` offers `design_talk`, the
+  the Assistant can put a card, `_slides_steps` does not start the design reading of slides
+  (a poster, `POSTER_BRIEF`, is planned as before): it sets the turn's `talk_check`. While `_talk_checking`, `_tools` offers `design_talk`, the
   narrowing of `_mode_payload` keeps it and `ask_user`, and `_slides_note` adds `TALK_CHECK`
   to what the step is told. It is an addition, not the whole step: the step can also be the
   one woken by the results of tasks the talk waited for, and it still presents them, with
@@ -4487,7 +4689,7 @@ questions to the user on a card under its reply. Read the module's docstring fir
   the memory tool opens earlier conversations. It asks on a card, which ends the turn, or
   calls `design_talk` (`_design_talk` sets `talk_ready`), and the `_slides_steps` call at the
   end of that round starts the reading as before. A card put while the check is pending sets
-  `talk_asked`: a later step of the same turn, woken by another result while the card is
+  `talk_card` (not `talk_asked`, which holds what the turn asks to be made): a later step of the same turn, woken by another result while the card is
   open, neither checks the talk again nor starts its design. The answers turn needs no saved record of the talk: the routing step plans the
   slides again from the conversation (`card_of_questions`), the check runs again with the
   answers in view and calls `design_talk`, and the reading receives the whole conversation,
@@ -4688,6 +4890,12 @@ Use explicit provider error identifiers for billing and service state.
 Only recognized standalone billing refusals can stand in for a missing
 machine-readable reason. Keep the bounded retry policy for transient
 rate limits and never echo raw request content in a public error.
+For a confirmed pre-stream HTTP refusal, `DeepInfraRefusal` carries a
+sanitized category and status through worker delegation. Release the
+reservation for that attempt only. Preserve charges for earlier accepted
+attempts and conservative estimates for ambiguous interruptions. Classify
+context overflow from structured identifiers. Other invalid requests stop
+without replay. Account and temporary service failures can be resumed.
 
 The long-cycle detector retains a bounded text tail and fingerprints recurring sequences of complete passages. It distinguishes changes to numbers, symbols, and internal text. A positive signal requires consecutive matching blocks. The fingerprint path can recognize periods longer than the literal text tail.
 
@@ -4717,7 +4925,7 @@ provider's name. `api_profiles.profile_class(name)` returns the client class. `d
 transport; its provider values are class attributes (`display`, `origin_host`, `api_path`, `host_paths`, `routes`,
 `public_routes`, `tokenize_path`, `key_file_env`/`key_env`/`loopback_env`, `model_ids` mapping Square Harness's
 model name to the wire name, `tolerate_repeated_finish`) and its provider wording sits in `_refusal` (HTTP refusals:
-unavailable, rate_limit or fatal), `_stream_error` (errors inside an accepted stream) and `_read_service_tier`.
+category, safe message and retry policy), `_stream_error` (errors inside an accepted stream) and `_read_service_tier`.
 `openrouter.OpenRouter` uses the selected catalog entry’s wire model and a byte
 estimate for tokenization. Its payload specifies the endpoint allowlist, optional order,
 required parameters, ZDR, denied data collection, precision filters, price caps,

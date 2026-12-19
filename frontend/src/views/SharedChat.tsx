@@ -122,7 +122,7 @@ function SharedText({ text, role, files, sections, count }: {
 // Keep the preview small enough to open a long manuscript on a phone. Its download always has all bytes.
 const PREVIEW_BYTES = 512 * 1024
 const textFile = (file: SharedFile) => file.mime.startsWith('text/') ||
-  /\.(?:tex|sty|cls|bib|md|txt|json|yaml|yml|toml|csv|tsv|py|jl|sage|m|c|cpp|h|hpp|f|f90|r|sh|rs)$/i.test(file.name)
+  /\.(?:tex|sty|cls|bib|md|txt|json|ipynb|yaml|yml|toml|csv|tsv|py|jl|sage|m|c|cpp|h|hpp|f|f90|r|sh|rs)$/i.test(file.name)
 
 async function readPreview(file: SharedFile, signal: AbortSignal) {
   const response = await fetch(fileUrl(file), { signal, credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer' })

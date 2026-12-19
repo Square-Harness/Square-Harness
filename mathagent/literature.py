@@ -36,6 +36,7 @@ from urllib.robotparser import RobotFileParser
 import xml.etree.ElementTree as ET
 
 from . import arxiv_gate
+from .author_names import byline_review, crossref_byline, latin_key
 from .tools import ENCODING_NAMES, decode_text, result_budget
 from .arxiv_source import SourceArchiveError, assemble_source_manuscript, extract_source, is_source_archive
 
@@ -70,6 +71,64 @@ DOC_ID = re.compile(r'doc-[0-9a-f]{24}')
 def upgrade_url(value):
     """A plain-HTTP link to arXiv, doi.org or zbMATH read over HTTPS; every other value unchanged."""
     return _UPGRADABLE.sub(lambda m: 'https://' + m.group(1), value, count=1) if isinstance(value, str) and _UPGRADABLE.match(value) else value
+
+
+def _citation_token(value):
+    """Strip surrounding prose punctuation, preserving balanced delimiters and internal DOI punctuation."""
+    raw = value.rstrip('.,;:!?»”’。，—')
+    raw = re.sub(r'^(\*{1,3}|`+|_{1,2})(.+?)\1$', r'\2', raw)
+    while raw.endswith((')', ']')):
+        if raw.count(raw[-1]) <= raw.count('(' if raw[-1] == ')' else '['):
+            break
+        raw = raw[:-1].rstrip('.,;:')
+    return raw
+
+
+def registry_identifier(value, kind='', *, resolve_aliases=True):
+    """One typed registry ID from a complete field. Never search URL parameters for possible IDs."""
+    if not isinstance(value, str):
+        return None
+    raw = re.sub(r'\\([_%&#])', r'\1', value.replace('\u00ad', '').strip()).lower()
+    if kind == 'url':
+        raw = _citation_token(raw)
+    raw = re.sub(r'^(?:doi|arxiv|zbl)\s*:\s*(?=https?://)', '', raw)
+    doi = re.fullmatch(r'https?://(?:dx\.)?doi\.org/([^?#]+)(?:[?#].*)?', raw)
+    arxiv = re.fullmatch(r'https?://(?:(?:www|export)\.)?arxiv\.org/(?:abs|pdf|html)/'
+                         r'([^?#]+?)(?:\.pdf)?/?(?:[?#].*)?', raw)
+    zbl = re.fullmatch(r'https?://(?:www\.)?zbmath\.org/(?:\?q=an(?::|%3a))?([\d.]+)/?(?:[&#?].*)?', raw)
+    if zbl or raw.startswith('zbl:') or kind == 'zbl':
+        number = zbl[1] if zbl else raw.removeprefix('zbl:').strip()
+        if re.fullmatch(r'\d+(?:\.\d+)*', number):
+            return 'zbl:' + number
+        # Older cached zbMATH preprints put the arXiv identifier in the Zbl field.
+        if not number.startswith('arxiv:'):
+            return None
+        raw = number
+    if doi:
+        raw = 'doi:' + doi[1]
+    elif kind == 'url' and re.match('https?://', raw) and not arxiv:
+        # A publisher can use the DOI as a path suffix. Keep query, fragment and credentials private.
+        path = re.fullmatch(r'https?://[^/@?#]+/[^/?#]+/(?:[^?#]*/)?(10\.\d{4,9}/[a-z0-9._();:+-]+)(?:[?#].*)?', raw)
+        if not path:
+            return None
+        raw = 'doi:' + path[1]
+    if arxiv:
+        raw = 'arxiv:' + arxiv[1]
+    number = raw.removeprefix('doi:').strip()
+    if number.startswith('10.'):
+        number = unquote(number).lower()
+        if '?' in number or '#' in number:
+            return None  # An ambiguous bare query or fragment may include private parameters.
+        if not re.fullmatch(r'10\.\d{4,9}/(?:[^\s\x00-\x1f<>{}"\\]|<[^\s<>{}"\\]*>)+', number):
+            return None
+        preprint = number.removeprefix('10.48550/arxiv.')
+        if not resolve_aliases or preprint == number or not ARXIV_ID.fullmatch(preprint):
+            return 'doi:' + number
+        raw = 'arxiv:' + preprint
+    number = raw.removeprefix('arxiv:').strip()
+    if (kind != 'doi' or raw.startswith('arxiv:')) and ARXIV_ID.fullmatch(number) and not re.search(r'v0\d*$', number):
+        # Pre-2007 subject classes are optional aliases for the same archive/number.
+        return 'arxiv:' + re.sub(r'\.[a-z]{2}(?=/)', '', number)
 
 
 def question_urls(text):
@@ -325,6 +384,25 @@ def _plain(value, size=1000):
     return ' '.join(str(value or '').split())[:size]
 
 
+def _crossref_key(query, filters, offset, texts, abstract):
+    return json.dumps([query, filters, offset] + (['texts'] if texts else [])
+                      + ([f'abstract {abstract}'] if abstract is not None and abstract != 900 else []))
+
+
+def _crossref_dates(record):
+    """Crossref's issued date may precede the print volume. Keep each supplied precision."""
+    dates = {}
+    for field in ('issue-print', 'published-print', 'issued', 'published-online'):
+        date = ((record.get('journal-issue') or {}).get('published-print')
+                if field == 'issue-print' else record.get(field))
+        parts = ((date or {}).get('date-parts') or [[]])[0]
+        if parts and all(type(part) is int for part in parts):
+            dates[field.replace('-', '_')] = '-'.join(f'{part:02}' for part in parts)
+            dates.setdefault('year', parts[0])
+    dates.setdefault('year', None)
+    return dates
+
+
 def _crossref_title(raw):
     """Some records carry equivalent TeX and MathML presentations of the same inline formula."""
     title = str(raw or '')
@@ -438,10 +516,10 @@ def bibliography_entries(lines):
 def bibliography_keys(lines, surname, title=''):
     """Citation keys of the bibliography entries naming the author, with a year.
     With a title, only entries sharing one of its distinctive words count (not the author's other works)."""
-    name, words, keys = _fold(surname), title_words(title), []
+    name, words, keys = latin_key(surname).casefold(), title_words(title), []
     for key, text in bibliography_entries(lines):
         folded = _fold(text)
-        if (name and re.search(r'(?<!\w)' + re.escape(name) + r'(?!\w)', folded)
+        if (name and re.search(r'(?<!\w)' + re.escape(name) + r'(?!\w)', latin_key(folded))
                 and re.search(r'(?:19|20)\d\d', text) and (not words or any(w in folded for w in words))
                 and key not in keys):
             keys.append(key)
@@ -525,18 +603,56 @@ def _zbmath_record(r):
     source = r.get('source') or {}
     hidden = lambda value: '' if ZBMATH_HIDDEN in str(value or '') else value
     book = (source.get('book') or [{}])[0] or {}
+    series = source.get('series') or []
+    imprint = series[0] if len(series) == 1 and isinstance(series[0], dict) else {}
     links = [x for x in r.get('links') or [] if isinstance(x, dict)]
     doi = next((x.get('identifier') for x in links if x.get('type') == 'doi' and x.get('identifier')), None)
     reviews = [e.get('text') for e in r.get('editorial_contributions') or [] if isinstance(e, dict) and e.get('text')
                and 'contents unavailable' not in e['text']]
-    return {'identifier': 'zbl:' + str(r.get('identifier') or r.get('id') or ''),
+    label = str(r.get('identifier') or r.get('id') or '')
+    identifier = registry_identifier(label, 'zbl') or ('zbl:' + label)
+    return {'identifier': identifier,
             'title': _plain(hidden((r.get('title') or {}).get('title')), None),
             'authors': [_plain(a.get('name'), None) for a in (r.get('contributors') or {}).get('authors') or []
                         if isinstance(a, dict) and hidden(a.get('name'))],
             'year': r.get('year'), 'type': (r.get('document_type') or {}).get('description'),
+            **{k: str(imprint[k]) for k in ('volume', 'issue') if hidden(imprint.get(k))},
+            **({'page': str(source['pages'])} if hidden(source.get('pages')) and not book else {}),
             'source': _plain(hidden(source.get('source')), None), 'publisher': _plain(hidden(book.get('publisher')), None) or None,
             'doi': doi, 'url': r.get('zbmath_url'), 'review': _review(reviews[0]) if reviews else '',
             'msc': [m.get('code') for m in r.get('msc') or [] if isinstance(m, dict) and m.get('code')]}
+
+
+class _ArxivDownloads(HTMLParser):
+    """Read the status of the requested version from arXiv's download panel, never the author's prose."""
+
+    def __init__(self, revision):
+        super().__init__()
+        self.pdf = '/pdf/' + revision
+        self.depth = 0
+        self.item = None
+        self.withdrawn = None
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == 'div' and (self.depth or 'full-text' in (attrs.get('class') or '').split()):
+            self.depth += 1
+        if self.depth and tag == 'li':
+            self.item = ''
+        if self.depth and tag == 'a' and attrs.get('href') == self.pdf and self.withdrawn is None:
+            self.withdrawn = False
+
+    def handle_data(self, text):
+        if self.item is not None:
+            self.item += text
+
+    def handle_endtag(self, tag):
+        if tag == 'div' and self.depth:
+            self.depth -= 1
+        if tag == 'li' and self.item is not None:
+            if self.item.strip() == 'Withdrawn':
+                self.withdrawn = True
+            self.item = None
 
 
 class _ArxivPageHeader(HTMLParser):
@@ -776,6 +892,9 @@ class _ArxivArticleText(_HTMLText):
 
 
 class LiteratureTools:
+    # Discovery uses Atom metadata. A focused Check can also request the revision's status page.
+    verify_arxiv_status = False
+
     def __init__(self, root, *, online=True, max_requests=UNLIMITED_SOURCE, max_chars=UNLIMITED_SOURCE, timeout=15):
         self.root = Path(root).resolve(strict=True)
         if not self.root.is_dir():
@@ -857,7 +976,8 @@ class LiteratureTools:
         offline = ' Offline: cached data only.' if not self.online else ''
         return [
             _schema('search_papers', 'Search scholarly metadata; abstracts are not proof evidence. zbmath also finds '
-                    'books, and its reviews often list their chapters. Use au: for the author and ti: for title words. '
+                    'books, and its reviews often list their chapters. Use au: for the author, ti: for title words, '
+                    'an: for a Zbl number or doi: to check a journal volume and its year independently. '
                     'Crossref finds journal articles and books (plain author/title/topic query); Open Library is a book catalog. '
                     'For arXiv author searches use au:"Full Name"; sort=newest returns newest submissions first '
                     '(arXiv only). Request the number of records needed.' + offline,
@@ -877,7 +997,7 @@ class LiteratureTools:
                      'search_offset': integer, 'search_source': string, 'search_limit': integer}, ['author']),
             _schema('lookup_identifier', 'Registry record of one DOI (Crossref, else the DOI registry) or arXiv ID (arXiv API: '
                     'title, authors, journal reference, comments, latest version, withdrawal notice). found=false means the '
-                    'registry has no such identifier. One request; use it before a topic search when an identifier is given.' + offline,
+                    'registry has no such identifier. Use it before a topic search when an identifier is given.' + offline,
                     {'identifier': string}, ['identifier']),
             _schema('open_paper', 'Cache a public HTTPS paper, arXiv ID, or DOI. An arXiv /pdf/ URL requests the PDF. Explicit arXiv /src/ or /e-print/ URLs request TeX source, including source archives, only when site access rules permit. Source files are never executed. Returns source ID/index; continue the heading index with next_section_offset. Use read_paper for full heading text.' + offline,
                     {'identifier_or_url': string, 'section_offset': integer}, ['identifier_or_url']),
@@ -897,6 +1017,12 @@ class LiteratureTools:
                 args = json.loads(args)
             if not isinstance(args, dict):
                 raise LiteratureError('Tool arguments must be an object')
+            if name == 'lookup_identifier':
+                if set(args) != {'identifier'}:
+                    raise LiteratureError('Supply only the identifier.')
+                identifier = args['identifier']
+                if isinstance(identifier, str) and (registry_identifier(identifier.rstrip('.,;')) or '').startswith('arxiv:'):
+                    args = dict(args, verify_status=self.verify_arxiv_status)
             result = getattr(self, name)(**args)
         except LiteratureError as exc:
             result = {'error': str(exc), 'error_code': exc.code}
@@ -1065,6 +1191,11 @@ class LiteratureTools:
                 age = float('inf')
             stale = age >= (86400 if provider in ('arxiv-recent', 'arxiv-ids', 's2-citations', 'brave', 'exa', 'mwmbl') or not (result or {}).get('results') else 7 * 86400)
             if result is not None and (not stale or not self.online):
+                # Older Crossref cache entries predate contributor IDs and byline review.
+                if provider == 'crossref':
+                    for row in result['results']:
+                        if isinstance(row, dict) and byline_review(row.get('authors'), row.get('author_orcids')):
+                            row['byline_review'] = True
                 result['cached'] = True
                 if stale:
                     result['stale_cache'] = True
@@ -1080,6 +1211,8 @@ class LiteratureTools:
 
     def search_papers(self, query, provider='arxiv', limit=5, sort='relevance', offset=0):
         query = self._query(query, limit)
+        if self._registry_excluded(query):
+            raise LiteratureError('The user excluded this source from the current request.', code='source_access_denied')
         if limit > CATALOG_PAGE:
             raise LiteratureError(f'Catalog search pages accept up to {CATALOG_PAGE} results')
         if provider not in PROVIDERS:
@@ -1102,8 +1235,14 @@ class LiteratureTools:
         result['results'] = result['results'][offset-start:]
         result['offset'] = offset
         result['next_offset'] = start + fetched if fetched == limit else None
+        # Filter after paging, before zbMATH can ask Crossref to fill a missing title.
+        if getattr(self, 'excluded_url_keys', None):
+            result['results'] = [r for r in result['results'] if not self._record_excluded(r)]
         if provider == 'zbmath':
             result['results'] = self._unhide(result['results'])
+        if provider == 'arxiv':
+            for record in result['results']:
+                self._arxiv_status(record, cache_only=True)
         if provider == 'crossref':
             result['results'] = [{key: value for key, value in record.items()
                                   if key not in ('references', 'reference_texts')}
@@ -1197,6 +1336,8 @@ class LiteratureTools:
             filled = [key for key in ('title', 'authors') if not record.get(key) and match.get(key)]
             for key in filled:
                 record[key] = match[key]
+            if 'authors' in filled:
+                record.update({k: match[k] for k in ('author_orcids', 'author_variants', 'byline_review') if k in match})
             if filled:
                 record['filled_from_crossref'] = filled
         return records
@@ -1291,33 +1432,59 @@ class LiteratureTools:
             record.setdefault('version_checked_at', checked)
         return result['results']
 
-    @staticmethod
-    def _registry_identifier(identifier):
-        value = upgrade_url(str(identifier or '').strip())
-        value = re.sub(r'^https://(?:www\.)?arxiv\.org/(?:abs|pdf|html)/', 'arxiv:', value, flags=re.I)
-        value = re.sub(r'\.pdf$|/$', '', value, flags=re.I)
-        value = re.sub(r'^https://(?:dx\.)?doi\.org/', 'doi:', value, flags=re.I)
-        arxiv_doi = re.fullmatch(r'(?:doi:\s*)?10\.48550/arxiv\.(.+)', value, re.I)
-        if arxiv_doi:
-            value = 'arxiv:' + arxiv_doi.group(1)
-        bare = re.sub(r'^(?:arxiv|doi)\s*:\s*', '', value, flags=re.I)
-        return re.sub(r'V(?=\d+$)', 'v', bare) if ARXIV_ID.fullmatch(bare) else bare
-
     def arxiv_lookup_key(self, identifier):
-        bare = self._registry_identifier(identifier)
-        if ARXIV_ID.fullmatch(bare) and not bare.startswith('10.'):
-            return re.sub(r'v\d+$', '', bare)
+        key = registry_identifier(identifier)
+        if key and key.startswith('arxiv:'):
+            return re.sub(r'v\d+$', '', key[6:])
+
+    def _registry_excluded(self, *values):
+        """A registry API URL is different from the excluded paper URL, even on a cache hit."""
+        blocked = getattr(self, 'excluded_url_keys', None)
+        if not blocked:
+            return False
+        from .source_tasks import excluded_url
+
+        def identity(value):
+            # The arXiv registry fetches the latest record by base ID, even for an edition request.
+            key = registry_identifier(value) or registry_identifier(value, 'url')
+            return re.sub(r'v\d+$', '', key) if key and key.startswith('arxiv:') else key
+
+        aliases = {key for source in blocked if (key := identity(source))}
+        return any(excluded_url(self, value) or identity(value) in aliases for value in values if value)
+
+    def _record_excluded(self, record):
+        return self._registry_excluded(*(record.get(k) for k in (
+            'identifier', 'doi', 'arxiv_id', 'url', 'open_access_url', 'full_text_url')))
 
     def prefetch_arxiv(self, identifiers):
-        """Warm only requested singleton caches from fresh, unambiguous records.
+        def identity(record):
+            if record.get('title') and re.search(r'v[1-9]\d*$', record['identifier']):
+                return self.arxiv_lookup_key(record['identifier'])
+        self._prefetch('arxiv-ids', identifiers, lambda key: key, self._arxiv_ids, identity)
 
-        A missing entry in a batch is not evidence of absence. Leave misses for
-        ordinary lookup, which still checks each requested edition separately.
-        """
+    def prefetch_dois(self, identifiers):
+        """Use exactly the same projection and cache keys as individual DOI lookups."""
+        ids = (key[4:] for raw in identifiers if (key := registry_identifier(raw)) and key.startswith('doi:')
+               and ',' not in key)
+        def cache_key(doi):
+            return _crossref_key(None, 'doi:' + doi, 0, False, 1200)
+        def identity(record):
+            doi = record.get('doi')
+            if doi and record.get('identifier') == 'doi:' + doi:
+                return doi
+        self._prefetch('crossref', ids, cache_key,
+                       lambda page: self.crossref(dois=page, limit=len(page), abstract=1200), identity)
+
+    def _prefetch(self, provider, identifiers, cache_key, fetch, identity):
+        """Cache unambiguous records under their own IDs. Missing or repeated IDs need ordinary lookup."""
+        if not self.online or self.assigned_sources is not None:
+            return
         missing = []
         for key in dict.fromkeys(identifiers):
+            if self._registry_excluded(key):
+                continue
             try:
-                self._cache_search('arxiv-ids', key, 1, None, cache_only=True)
+                self._cache_search(provider, cache_key(key), 1, None, cache_only=True)
             except LiteratureError as exc:
                 if exc.code == 'offline_uncached':
                     missing.append(key)
@@ -1329,22 +1496,67 @@ class LiteratureTools:
                 break
             try:
                 unique = {}
-                for record in self._arxiv_ids(ids):
-                    key = self.arxiv_lookup_key(record['identifier'])
+                for record in fetch(ids):
+                    key = identity(record)
                     if key in ids:
                         unique[key] = record if key not in unique else None
                 for key, record in unique.items():
-                    if record and record['title'] and re.search(r'v[1-9]\d*$', record['identifier']):
-                        self._cache_search('arxiv-ids', key, 1, lambda: [record])
+                    if record:
+                        self._cache_search(provider, cache_key(key), 1, lambda: [record])
             except (ValueError, LookupError, OSError, ET.ParseError, http.client.HTTPException):
                 return  # Fall back to the same per-call error and retry handling.
 
-    def lookup_identifier(self, identifier):
+    def lookup_identifier(self, identifier, *, verify_status=True):
         """The registry record of one DOI or arXiv identifier, or found=false when the registry has none."""
-        bare = self._registry_identifier(identifier)
-        if ARXIV_ID.fullmatch(bare) and not bare.startswith('10.'):
+        key = registry_identifier(identifier.rstrip('.,;') if isinstance(identifier, str) else identifier)
+        if not self._registry_excluded(identifier, key):
+            result = self._lookup_record(key)
+            if not self._record_excluded(result.get('record') or {}):
+                record = result.get('record') or {}
+                if result.get('found') and record.get('latest_version'):
+                    self._arxiv_status(record, cache_only=not verify_status)
+                return result
+        raise LiteratureError('The user excluded this source from the current request.', code='source_access_denied')
+
+    def _arxiv_status(self, record, *, cache_only):
+        # Atom advertises a PDF even for a withdrawn revision. Check the matching download panel.
+        identifier = record.get('identifier', '')
+        if not identifier.startswith('arxiv:'):
+            return
+        revision = identifier[6:]
+        if record.get('latest_version'):
+            revision += 'v' + str(record['latest_version'])
+        if not ARXIV_ID.fullmatch(revision) or not re.search(r'v[1-9]\d*$', revision):
+            return
+        url = 'https://arxiv.org/abs/' + revision
+        if record.get('url') != url or self._registry_excluded(url):
+            record['status_unverified'] = True
+            return
+
+        def fetch():
+            body, _, final = self._fetch(url, allowed_hosts=ARXIV_HOSTS)
+            if final != url:
+                return []
+            panel = _ArxivDownloads(revision)
+            panel.feed(body.decode('utf-8', 'replace'))
+            return [panel.withdrawn] if panel.withdrawn is not None else []
+
+        try:
+            flags = self._cache_search('arxiv-status', revision, 1, fetch, cache_only=cache_only)['results']
+        except (ValueError, OSError, http.client.HTTPException):
+            flags = []
+        if flags and type(flags[0]) is bool:
+            record.update(withdrawn=flags[0], status_url=url)
+            if flags[0]:
+                record.pop('open_access_url', None)
+        elif not cache_only:
+            record['status_unverified'] = True
+
+    def _lookup_record(self, key):
+        if key and key.startswith('arxiv:'):
+            bare = key[6:]
             versioned = re.search(r'v(\d+)$', bare)
-            records = self.arxiv_records([bare])
+            records = self.arxiv_records([self.arxiv_lookup_key(key)])
             if not records:
                 return {'identifier': 'arxiv:' + bare, 'registry': 'arXiv API', 'found': False,
                         'note': 'arXiv has no paper with this identifier.'}
@@ -1360,25 +1572,21 @@ class LiteratureTools:
             if versioned and latest and int(versioned.group(1)) > int(latest.group(1)):
                 return {'identifier': 'arxiv:' + bare, 'registry': 'arXiv API', 'found': False,
                         'note': f'arXiv has this paper only up to version {latest.group(1)}.', 'record': record}
-            text = ' '.join(str(record.get(k) or '') for k in ('comment', 'abstract'))
-            if re.search(r'\b(?:this (?:paper|article|submission) (?:has been|is) withdrawn|withdrawn by (?:the )?(?:author|arxiv))', text, re.I):
-                record['withdrawn'] = True
-            return {'identifier': 'arxiv:' + bare, 'registry': 'arXiv API', 'found': True, 'record': record}
-        if not re.fullmatch(r'10\.\d{4,9}/\S+', bare):
+            result = {'identifier': key, 'registry': 'arXiv API', 'found': True, 'record': record}
+            if versioned and int(versioned[1]) != record['latest_version']:
+                result['note'] = 'The registry metadata describes the latest revision, not the requested older copy.'
+            return result
+        if not key or not key.startswith('doi:'):
             raise LiteratureError('Give one DOI (10.xxxx/...) or arXiv identifier (2303.09521, math/0601001)')
-        doi = bare.lower().rstrip('.,;')
+        doi = key[4:]
         records = self.crossref(dois=[doi], limit=1, abstract=1200)
         if records:
-            return {'identifier': 'doi:' + doi, 'registry': 'Crossref', 'found': True,
+            if len(records) != 1 or records[0].get('doi') != doi or records[0].get('identifier') != key:
+                raise LiteratureError('Crossref returned an unexpected identifier.', code='source_unavailable')
+            return {'identifier': key, 'registry': 'Crossref', 'found': True,
                     'record': {k: v for k, v in records[0].items() if k not in ('references', 'reference_texts')}}
         # Not every DOI is Crossref's (DataCite, mEDRA): the DOI registry itself says whether it exists.
-        try:
-            body = self._cache_search('doi-handle', doi, 1, lambda: [self._doi_handle(doi)])['results'][0]
-        except LiteratureError as exc:
-            if 'Offline mode' in str(exc):
-                raise
-            return {'identifier': 'doi:' + doi, 'registry': 'Crossref', 'found': False,
-                    'note': 'Crossref has no record of this DOI; the DOI registry could not be asked (' + str(exc)[:120] + ').'}
+        body = self._cache_search('doi-handle', doi, 1, lambda: [self._doi_handle(doi)])['results'][0]
         if not body.get('exists'):
             return {'identifier': 'doi:' + doi, 'registry': 'DOI registry', 'found': False,
                     'note': 'The DOI registry (doi.org) has no such DOI: it does not resolve.'}
@@ -1394,6 +1602,9 @@ class LiteratureTools:
                 return {'exists': False}
             raise
         value = json.loads(body)
+        if (value.get('responseCode') not in (1, 100)
+                or str(value.get('handle', doi)).lower() != doi.lower()):
+            raise LiteratureError('DOI registry returned an unexpected result.', code='source_unavailable')
         url = next((v.get('data', {}).get('value') for v in value.get('values') or []
                     if isinstance(v, dict) and v.get('type') == 'URL' and isinstance(v.get('data'), dict)), None)
         return {'exists': value.get('responseCode') == 1,
@@ -1504,7 +1715,8 @@ class LiteratureTools:
         uncapped; records carry open reference lists (DOIs), used to follow citations backwards."""
         if type(limit) is not int or not 1 <= limit <= 100:
             raise LiteratureError('Crossref batches hold 1 to 100 works')
-        params = {'rows': limit, 'select': 'DOI,title,author,issued,type,container-title,volume,issue,page,'
+        params = {'rows': limit, 'select': 'DOI,title,subtitle,author,issued,published-print,published-online,'
+                                           'type,container-title,publisher,volume,issue,page,'
                                            'is-referenced-by-count,reference,abstract,link'}
         if type(offset) is int and offset > 0:
             params['offset'] = offset
@@ -1522,13 +1734,18 @@ class LiteratureTools:
             body, _, _ = self._fetch('https://api.crossref.org/works?' + urlencode(params), max_bytes=4_000_000)
             out = []
             for r in (json.loads(body).get('message') or {}).get('items', [])[:limit]:
-                year = ((r.get('issued') or {}).get('date-parts') or [[None]])[0][0]
                 refs = [str(x['DOI']).lower() for x in r.get('reference') or [] if isinstance(x, dict) and x.get('DOI')]
+                containers = [_plain(unescape(re.sub(r'<[^>]+>', '', name)), None)
+                              for name in r.get('container-title') or () if isinstance(name, str) and name]
+                # Chapters can list the enclosing series first, then the actual volume.
+                chapter = r.get('type') in ('book-chapter', 'book-part', 'book-section', 'reference-entry')
                 out.append({'identifier': 'doi:' + str(r.get('DOI', '')).lower(), 'doi': str(r.get('DOI', '')).lower() or None,
-                            'title': _crossref_title((r.get('title') or [''])[0]), 'type': r.get('type'), 'year': year,
-                            'authors': [_plain(' '.join(x for x in (a.get('given'), a.get('family')) if x), None)
-                                        for a in r.get('author') or [] if isinstance(a, dict)],
-                            'venue': _plain(unescape(re.sub(r'<[^>]+>', '', (r.get('container-title') or [''])[0])), None) or None,
+                            'title': _crossref_title((r.get('title') or [''])[0]), 'type': r.get('type'), **_crossref_dates(r),
+                            **({'subtitle': _crossref_title(r['subtitle'][0])} if r.get('subtitle') else {}),
+                            **({'publisher': _plain(r['publisher'], None)} if r.get('publisher') else {}),
+                            **crossref_byline(r.get('author')),
+                            'venue': containers[-1 if chapter else 0] if containers else None,
+                            **({'container_titles': containers} if len(containers) > 1 else {}),
                             **{key: str(r[key]).strip() for key in ('volume', 'issue', 'page')
                                if type(r.get(key)) in (str, int) and str(r[key]).strip()},
                             'full_text_url': next((link['URL'] for link in r.get('link') or [] if isinstance(link, dict)
@@ -1541,8 +1758,7 @@ class LiteratureTools:
                             'abstract': _plain(re.sub(r'<[^>]+>', ' ', r.get('abstract') or ''), abstract),
                             'url': 'https://doi.org/' + str(r.get('DOI', ''))})
             return out
-        key = json.dumps([params.get('query.bibliographic'), params.get('filter'), params.get('offset', 0)] + (['texts'] if texts else [])
-                         + ([f'abstract {abstract}'] if abstract is not None and abstract != 900 else []))
+        key = _crossref_key(params.get('query.bibliographic'), params.get('filter'), offset, texts, abstract)
         return self._cache_search('crossref', key, limit, fetch)['results']
 
     def repository_versions(self, doi):
@@ -1640,12 +1856,12 @@ class LiteratureTools:
         The work's DOI comes from Crossref; who cites it from OpenCitations and from the reference lists of
         Crossref's papers on the topic; their arXiv versions from one grouped title search."""
         info = {'work_dois': [], 'citing_known': 0, 'topic_papers': 0, 'topic_citing': 0, 'on_arxiv': 0}
-        name = re.compile(r'(?<!\w)' + re.escape(_fold(surname)) + r'(?!\w)')
+        name = re.compile(r'(?<!\w)' + re.escape(latin_key(surname).casefold()) + r'(?!\w)')
         if title:
             # Search hints do not establish identity. Follow exact records only.
             info['work_dois'] = [r['doi'] for r in self.crossref(query=f'{title} {surname}', limit=CATALOG_PAGE)
                                  if r.get('doi') and _title_identity(r.get('title')) == _title_identity(title)
-                                 and any(name.search(_fold(a)) for a in r.get('authors') or [])]
+                                 and any(name.search(latin_key(a).casefold()) for a in r.get('authors') or [])]
         citing = set()
         for doi in info['work_dois']:
             try:
@@ -1658,7 +1874,7 @@ class LiteratureTools:
         def cites(r):
             if r.get('doi') in citing or works & set(r.get('references') or []):
                 return True
-            return any(name.search(_fold(t)) and (not title or _contains_title(_title_identity(title), t))
+            return any(name.search(latin_key(t).casefold()) and (not title or _contains_title(_title_identity(title), t))
                        for t in r.get('reference_texts') or [])
         papers = self.crossref(query=topic or title or surname, limit=CATALOG_PAGE, texts=True, offset=search_offset)
         info['topic_papers'] = len(papers)
@@ -1754,7 +1970,7 @@ class LiteratureTools:
                     if re.search(_num(number), lines[i]) and cites_place(window, number, surname, keys):
                         hits_here.append(i + 1)
                 elif keyed_citations(lines[i], keys) or (
-                        _fold(surname) in _fold(lines[i]) and re.search(PLACE_WORDS + r'\.?\s*\d+(?:\.\d+)+', window, re.I)
+                        latin_key(surname).casefold() in latin_key(lines[i]).casefold() and re.search(PLACE_WORDS + r'\.?\s*\d+(?:\.\d+)+', window, re.I)
                         and not re.search(r'(?:19|20)\d\d', lines[i])):
                     hits_here.append(i + 1)
             if not number:  # citations near the topic words first

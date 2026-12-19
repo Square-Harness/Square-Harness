@@ -479,8 +479,13 @@ def input_allowance(refs, messages):
 def materialize(root, refs, messages, *, originals=None):
     """Only transport copies carry base64; durable histories keep plain text and refs."""
     result = copy.deepcopy(messages)
-    for position, attached in message_images(refs, messages if originals is None else originals):
-        user = result[position]
+    # Omitted empty assistant turns can shift the wire positions. User turns stay in order.
+    users = [m for m in result if m.get('role') == 'user']
+    source = users if originals is None else [m for m in originals if m.get('role') == 'user']
+    if len(users) != len(source):
+        _fail('Native images need matching user turns')
+    for position, attached in message_images(refs, source):
+        user = users[position]
         if not isinstance(user.get('content', ''), str):
             _fail('Native images need a plain-text user message to accompany them')
         blocks = [{'type': 'text', 'text': user.get('content', '')},

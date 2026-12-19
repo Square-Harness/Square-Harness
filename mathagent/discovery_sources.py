@@ -9,9 +9,8 @@ Passage handles return the actual tool response with its locators and limitation
 import copy
 import json
 import re
-from urllib.parse import unquote
 
-from .literature import ARXIV_ID
+from .literature import registry_identifier
 
 
 _REGISTRY = ('arxiv:', 'doi:', 'zbl:', 's2:', 'openlibrary:')
@@ -22,21 +21,7 @@ _TOOLS = _SEARCH | _READ | {'lookup_identifier', 'open_paper', 'open_url', 'find
 
 def _key(value):
     """Match exact identifiers, retaining arXiv revisions and case-sensitive web paths."""
-    value = value.strip()
-    lower = value.lower()
-    doi = re.fullmatch(r'https?://(?:dx\.)?doi\.org/([^?#]+)(?:[?#].*)?', lower)
-    raw = unquote(doi[1]).lower() if doi else lower.removeprefix('doi:').strip()
-    preprint = raw.removeprefix('10.48550/arxiv.')
-    if raw != preprint and ARXIV_ID.fullmatch(preprint):
-        return 'arxiv:' + preprint
-    if re.fullmatch(r'10\.\d{4,9}/\S+', raw):
-        return 'doi:' + raw
-    paper = re.fullmatch(r'https?://(?:(?:www|export)\.)?arxiv\.org/(?:abs|pdf|html)/'
-                         r'([^?#]+?)(?:\.pdf)?/?(?:[?#].*)?', lower)
-    raw = paper[1] if paper else lower.removeprefix('arxiv:').strip()
-    if ARXIV_ID.fullmatch(raw):
-        return 'arxiv:' + raw
-    return value
+    return registry_identifier(value) or value.strip()
 
 
 def _records(name, data):

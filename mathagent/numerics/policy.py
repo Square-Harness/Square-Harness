@@ -132,7 +132,11 @@ def review_policy(role):
 def lab_policy(defaults=None, ceiling=None, max_runs=None):
     """The explicit policy: user-approved escalation from defaults up to the ceiling."""
     top = _limits(LAB_CEILING, ceiling, HARD_LIMITS, 'lab.ceiling')
-    base = _limits(LAB_DEFAULTS, defaults, top, 'lab.defaults')
+    # A built-in default the operator did not set follows a lowered ceiling; a value the operator set is checked as written.
+    given = set(defaults) if isinstance(defaults, dict) else set()
+    builtin = replace(LAB_DEFAULTS, **{f.name: min(getattr(LAB_DEFAULTS, f.name), getattr(top, f.name))
+                                       for f in fields(Limits) if f.name not in given})
+    base = _limits(builtin, defaults, top, 'lab.defaults')
     return Policy(LAB, base, top, _explicit_runs(max_runs), escalation=True)
 
 
@@ -150,6 +154,9 @@ def load_policies(path=None):
             raise ValueError(f'Cannot read Python sandbox limits {path}: {exc}') from exc
         if not isinstance(config, dict) or set(config) - {'sanity', 'lab'}:
             raise ValueError('Python sandbox limits must be a JSON object with "sanity" and/or "lab"')
+    for section in ('sanity', 'lab'):
+        if config.get(section) is not None and not isinstance(config[section], dict):
+            raise ValueError(f'Python sandbox limits: "{section}" must be a JSON object; see docs/guide.md')
     sanity = config.get('sanity') or {}
     lab = config.get('lab') or {}
     if set(sanity) - {'limits', 'max_runs', 'explicit_max_runs'} or set(lab) - {'defaults', 'ceiling', 'max_runs'}:
@@ -159,6 +166,12 @@ def load_policies(path=None):
 
 
 PREVIEW_CODE_LINES = 12
+
+
+class ResourceRequest(str):
+    """The preview of a request for more sandbox resources. A terminal shows the text; the interface reads ``kind``
+    to show a sandbox request, not the warning of unsandboxed Python (--allow-python)."""
+    kind = 'sandbox'
 
 
 def step_limit(policy, key, reached=None):
@@ -219,7 +232,7 @@ def resolve(policy, requested, approve=None, *, purpose='', code='', reached=Non
     if raised:
         if not isinstance(purpose, str) or not purpose.strip():
             raise PolicyError('Larger limits need a purpose: say in one sentence why this run needs them.')
-        preview = _preview(policy, raised, purpose, code if isinstance(code, str) else '')
+        preview = ResourceRequest(_preview(policy, raised, purpose, code if isinstance(code, str) else ''))
         if approve is None or not approve(preview):
             raise PolicyError('The user did not approve the larger limits. Run within the defaults: '
                               + ', '.join(f'{k}={getattr(policy.defaults, k):g}' for k in raised))

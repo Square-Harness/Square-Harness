@@ -35,7 +35,7 @@ from .refcheck import CheckRunner, nested_checker
 from .research import ResearchRunner
 from .review import runner_class as review_runner, runner_for_state, variant_for_state
 from .writeup import WriteupRunner, delivery_folder
-from . import __version__, bibcheck
+from . import __version__
 
 # Never let model/file content inject terminal escape sequences.
 def clean(text):
@@ -588,7 +588,6 @@ def main():
             prepare_model()
             runner = CheckRunner(agent, ui.emit)
             result = runner.start(query, lookup='auto', source_files=args.research_file,
-                                  material=bibcheck.attached_material(workspace, args.research_file),
                                   max_tokens=args.research_tokens, max_input_tokens=args.research_input_tokens,
                                   max_seconds=args.research_seconds if args.research_seconds_explicit else None,
                                   max_requests=args.research_requests, max_chars=args.research_chars)

@@ -1,0 +1,25 @@
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors */
+
+/* A Jupyter notebook in the viewer (Notebook.tsx): the measure of Markdown notes, code cells with their run number in
+   the left margin, their outputs under them. */
+.notebook { max-width: calc(var(--measure) * 1.2); padding: 6px 4px 28px 52px; display: grid; gap: 14px; }
+.nb-note { margin: 0; }
+.nb-cell { min-width: 0; }
+.nb-markdown .prose > :first-child { margin-top: 0; }
+.nb-markdown .prose > :last-child { margin-bottom: 0; }
+.nb-code-cell { position: relative; }
+.nb-count { position: absolute; right: calc(100% + 8px); top: 13px; font: var(--small); font-family: var(--font-mono);
+  color: var(--text-3); white-space: pre; }
+.nb-body { display: grid; gap: 6px; min-width: 0; }
+/* The code and its text outputs in the chat's code block style; outputs sit on the page, not in a box. */
+.notebook pre { margin: 0; padding: 12px 14px; overflow-x: auto; font: 14px/20px var(--font-mono); border-radius: 6px; }
+.nb-code pre { background: var(--sheet); border: 1px solid var(--line); }
+.nb-code pre code { padding: 0; background: none; font-size: inherit; }
+.notebook .nb-output { padding: 2px 14px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-2); }
+.notebook .nb-stderr { background: var(--red-soft); color: var(--text); padding: 8px 14px; }
+.nb-picture { display: block; max-width: calc(100% - 14px); height: auto; margin-left: 14px; background: #fff; border-radius: 4px; }
+.nb-rich { padding: 0 14px; }
+.nb-hidden { margin: 0 14px; }
+
+@media (max-width: 560px) { .notebook { padding-left: 42px; } .nb-count { right: calc(100% + 4px); } }

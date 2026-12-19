@@ -350,7 +350,7 @@ Fallbacks:
 Check:
 
 ```bash
-.venv/bin/square-harness --version        # prints: Square Harness 1.3.1
+.venv/bin/square-harness --version        # prints: Square Harness 1.3.2
 ```
 
 If this fails with `ModuleNotFoundError: mathagent`, run the harness as
@@ -1035,6 +1035,10 @@ Install the parts the user chose in step 1:
   The `bbold` and `dsfont` LaTeX packages are in `texlive-fonts-extra`.
   Use `kpsewhich lmodern.sty`, `kpsewhich bbold.sty` and `kpsewhich dsfont.sty`
   under the service account to check those templates' dependencies.
+  A poster needs `tcolorbox` and `varwidth` (`texlive-latex-extra`), and posters
+  and slides load `pgfplots` and `tikz-cd` (`texlive-pictures`) for their drawings.
+  For a poster to pass the visual check, the service also needs Poppler
+  and a model that can inspect the rendered page. An unchecked poster stays a draft.
 - General web search works with the public Exa search service without an account or a key.
   Anonymous providers have shared rate limits. Set `BRAVE_SEARCH_API_KEY` in the
   service environment to use Brave for general discovery. A supplied public URL

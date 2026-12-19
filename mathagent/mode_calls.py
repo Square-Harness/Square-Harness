@@ -11,8 +11,9 @@ from .call_policy import CallContextError
 from .backends import MeasuredStreamCancellation
 from .deepinfra import DeepInfraGenerationError, busy_patience, provider_busy, rejected_before_inference
 from . import memory
-from .orchestrator import (MAIN_PREDICT, REVIEWED_PROOF, SLIDES_ANSWER, TALK_DESIGN, TALK_WRITE, TURN_BUTTONS,
-                           WORKER_SUCCESS, Orchestrator, UndesignatedFile, check_calculation_inputs, talk_step)
+from .orchestrator import (MAIN_PREDICT, POSTER, REVIEWED_PROOF, SLIDES, TALK_DESIGN, TALK_WORDS, TALK_WRITE,
+                           TURN_BUTTONS, WORKER_SUCCESS, Orchestrator, UndesignatedFile, check_calculation_inputs,
+                           talk_step)
 from .proof_routing import execution_matches, input_digest, route_request, ROUTING_PATIENCE, TASK_OPTIONS, WRITERS
 from .research import _job_directory, _read_state
 from .review_position import (BRIEF_OUTPUT, BRIEF_POLICY, BRIEF_SCHEMA, position_answer,
@@ -446,7 +447,7 @@ class ModeOrchestrator(Orchestrator):
         super()._validate_delegate(args, planned=planned or preflight)
 
     def _worker_files(self, args):
-        if args.get('mode') == 'python_lab':
+        if args.get('mode') == 'python_lab' or talk_step(args):
             return list(args.get('files', ()))
         # New independent assignments already carry their specific source set.
         # Older checkpoints and ordinary delegation retain their original inheritance.
@@ -477,6 +478,7 @@ class ModeOrchestrator(Orchestrator):
         question is written from the manuscript's title, abstract and introduction, in public words. Without
         online search, or when the request excludes it, the review starts alone and the reply says why no
         position follows. Decided once per turn, before the review starts: an interruption decides again."""
+        super()._plan_pending()
         state = self.state
         delegates = [p for p in state['pending_calls'] if p['call']['function']['name'] == 'delegate'
                      and isinstance(p['call']['function']['arguments'], dict)]
@@ -563,7 +565,7 @@ class ModeOrchestrator(Orchestrator):
         review = next((c for c in reversed(state['children']) if c['action']['mode'] in kinds), None)
         if review is None or review['status'] != 'complete':
             return None
-        companion = next((c for c in state['children'] if c.get('companion')), None)
+        companion = next((c for c in state['children'] if c.get('companion') == 'review'), None)
         decision = state.get('proof_routing') or {}
         mode = review['action']['mode']
         modes = REVIEW_MODES if mode in REVIEW_MODES else (mode,)
@@ -687,20 +689,56 @@ class ModeOrchestrator(Orchestrator):
              'function': {'name': 'delegate', 'arguments': action}}]}, ''
 
     def _slides_tasks(self):
-        """The write-up tasks that the routing step planned as the slides of a talk: those still in its plan, and
-        those that _plan_talk took out of it to be designed first."""
+        """The write-up tasks that the routing step planned as the slides of a talk or as a research poster: those
+        still in its plan, and those that _plan_talk took out of it to be designed first."""
         routed = self.state.get('proof_routing')
         if not isinstance(routed, dict) or not routed.get('route'):
             return []
         return [task for task in [*(routed.get('tasks') or ()), *(routed.get('later') or ()),
                                   *((routed.get('talk') or {}).get('tasks') or ())]
-                if isinstance(task, dict) and task.get('mode') == 'writeup' and task.get('slides') is True]
+                if isinstance(task, dict) and task.get('mode') == 'writeup' and self._task_kind(task)]
+
+    @staticmethod
+    def _task_kind(task):
+        """What a planned write-up task makes when it is one of the two that are designed first: SLIDES for the
+        slides of a talk ("slides": true), POSTER for a research poster ("poster": true), '' for any other
+        document."""
+        return SLIDES if task.get('slides') is True else POSTER if task.get('poster') is True else ''
+
+    def _slides_design(self):
+        """Only an answer to this particular presentation can inherit its files, drawings and follow-up tasks."""
+        design = super()._slides_design()
+        route = self.state.get('proof_routing') or {}
+        if not design or not route.get('route'):
+            return design
+        response = route.get('design_response')
+        tasks = self._slides_tasks()
+        if response == 'new' or route.get('question') or route.get('unrunnable'):
+            return None
+        if not tasks:
+            return None if route['route'] == 'workers' else design
+        if len(tasks) != 1 or self._task_kind(tasks[0]) != design['kind']:
+            return None
+        if response in ('write', 'redesign'):
+            # A change in the user's answer may add sources. Only this explicit answer keeps the original ones.
+            excluded = {role['source'] for role in route.get('source_roles') or () if role['role'] == 'excluded'}
+            names = dict.fromkeys([*design['files'], *tasks[0].get('files', ())])
+            files = [name for name in names if name not in excluded]
+            templates = set(design['templates']) | set(tasks[0].get('templates', ()))
+            documents = [name for name in files if name.lower().endswith(('.pdf', '.tex')) and name not in templates]
+            return {**design, 'files': files, 'documents': documents,
+                    'templates': [name for name in files if name in templates]}
+        # A saved route predating design_response still needs the Assistant's explicit talk choice.
+        if not tasks[0].get('design_given') and set(tasks[0].get('files', ())) <= set(design['files']):
+            return design
+        return None
 
     def _plan_talk(self, decision):
         """Give the slides of a talk their place in the plan that routing has just made.
 
         Slides are one job in two steps, a reading that designs the talk and the write-up, with the user's word
-        between them. When the request gives the design, there is one step, and it is a task of the plan like
+        between them, and so is a research poster (a reading that plans it, then the write-up): what is said here of
+        slides holds for it. When the request gives the design, there is one step, and it is a task of the plan like
         another: it is marked as the slides of a talk (TALK_WRITE), gets the user's own words and the files of the
         talk, and starts when the plan starts it. Slides still to design, or whose design awaits the user's answer
         (which the Assistant carries out), cannot be carried out by the plan of one turn, so they leave it: they are
@@ -709,26 +747,12 @@ class ModeOrchestrator(Orchestrator):
         slides leaves the plan with them ('then'): it starts once the slides are written (_follow_talk)."""
         if 'talk' in decision:
             return  # placed before a pause: the tasks it took are no longer in the plan
-        slides, documents, design = self._slides_tasks(), self._slides_documents(), self._slides_design()
-        if self._slides_design_given() and not (design and set(documents) <= set(design['files'])):
-            others, templates = self._slides_others(documents)
-            files, words = [*documents, *others], self.state['query']
-            if design and design['fresh']:
-                # The design routing found given is the one this conversation made, and the message answers it (the
-                # plan names documents it did not read, such as a picture drawn since): the talk keeps its words,
-                # its files and their roles, as when the Assistant carries the answer out (_slides_answer).
-                words = design['request'] + SLIDES_ANSWER + words
-                files = list(dict.fromkeys([*design['files'], *files]))
-                templates = list(dict.fromkeys([*design['templates'], *templates]))
+        slides = self._slides_tasks()
+        if self._slides_design_given() and not self._slides_design():
             for task in slides:
-                task.update(request=words, files=files, talk={'step': TALK_WRITE})
-                # The earlier results that the plan gives this task (_attach_used) followed the request that these
-                # words replace: they follow these words too, with what their review said.
-                self._attach_inputs(task, task.get('used', ()), task.get('required_uses', ()),
-                                    saved_proof=task.get('proof_source') == 'saved', prior=True)
-                task.pop('templates', None)
-                if templates:
-                    task['templates'] = templates
+                task['talk'] = self._talk_mark(TALK_WRITE, self._task_kind(task))
+                if len(slides) == 1 and not task.get('files'):
+                    task['files'] = [f for f in self.state['files'] if self._worker_reads(f)]
         else:
             waited, then = {task['id'] for task in slides if task.get('id')}, []
             for task in decision.get('later') or ():  # in the order of the plan: what waits for a task follows it
@@ -748,7 +772,8 @@ class ModeOrchestrator(Orchestrator):
         (decision['talk']), else the one recorded with the design that this turn answers (`answered`, from
         _slides_design), because a turn can have no plan (the button under a design starts the write-up before any
         routing). As {'slides': the ids that plan gave the slides, 'then': the tasks, in its order, 'runs': the run
-        of every other task of that plan they wait for (None when it has none), 'effort': the plan's}. None when
+        of every other task of that plan they wait for (None when it has none), 'effort': the plan's, 'kind': SLIDES
+        or POSTER (a plan recorded before posters has none: slides)}. None when
         nothing waits, when the user selected the skill, and when this turn's plan starts the slides itself: what it
         put after them follows them there (_schedule_later)."""
         state = self.state
@@ -761,7 +786,7 @@ class ModeOrchestrator(Orchestrator):
         if not talk:
             return answered['plan'] if answered else None
         if not talk['then']:
-            return None
+            return None  # The current plan placed this presentation and has nothing following it.
         slides = [task['id'] for task in talk['tasks'] if task.get('id')]
         started = {c.get('call_id'): c.get('run') for c in state['children']}
         placed = {task.get('id'): run for task, run in [
@@ -769,6 +794,7 @@ class ModeOrchestrator(Orchestrator):
             *zip(decision.get('later') or (), state.get('later_runs') or ())]}
         inner = {*slides, *(task['id'] for task in talk['then'])}
         return {'slides': slides, 'then': talk['then'], 'effort': decision.get('effort'),
+                'kind': next((self._task_kind(task) for task in talk['tasks']), SLIDES),
                 'runs': {key: placed.get(key) for task in talk['then'] for key in task['after'] if key not in inner}}
 
     def _follow_talk(self):
@@ -778,7 +804,9 @@ class ModeOrchestrator(Orchestrator):
         scheduler nothing starts them, and the Assistant says so (_talk_note)."""
         state = self.state
         written = next((c for c in state['children'] if talk_step(c['action']) == TALK_WRITE and c.get('run')), None)
-        plan = (self._talk_plan(self._slides_design()) if written is not None and not state.get('talk_runs')
+        design = self._slides_design()
+        plan = (self._talk_plan(design) if written is not None and design and not state.get('talk_runs')
+                and (written['action'].get('talk') or {}).get('design_call') == design['call']
                 else None)
         if plan:
             self._schedule_later({'later': plan['then'], 'effort': plan['effort']},
@@ -796,38 +824,28 @@ class ModeOrchestrator(Orchestrator):
         if (callable((getattr(self, 'run_tools', None) or {}).get('schedule_later'))
                 and getattr(self, 'background_runs', False)
                 and not any(talk_step(c['action']) == TALK_WRITE for c in state['children'])):
-            return ('\nThese tasks were planned after the slides of the talk. They stay with the talk: once the write-up '
-                    'of the slides has started, which needs the user\'s answer to the design, the controller itself '
-                    'schedules them behind it. Do not delegate or schedule them yourself: they would run twice. Nothing '
-                    'has started them yet, and the user needs to know that they follow the slides.\n' + tasks)
-        return ('\nThese tasks were planned after the slides of the talk. Nothing has started them and nothing starts '
-                'them by itself here. The user needs to know it, and can ask for them once the slides are written.\n'
-                + tasks)
+            return TALK_WORDS[plan.get('kind') or SLIDES]['then_scheduled'] + tasks
+        return TALK_WORDS[plan.get('kind') or SLIDES]['then_left'] + tasks
 
     def _slides_free(self):
-        """Slides that the plan left to be designed (_plan_talk) start their reading once every task the plan put
-        before them has ended, whatever its result: the Assistant reports that result, and the user answers the
-        design before any slide is written. A task that could not start gives nothing to wait for."""
-        state = self.state
-        decision = state.get('proof_routing')
-        talk = decision.get('talk') if isinstance(decision, dict) else None
+        """A plan split across turns still has the same evidence requirements as any other writer."""
+        talk = (self.state.get('proof_routing') or {}).get('talk')
         if not talk:
-            return super()._slides_free()
-        if self._slides_designed_now() is not None:
-            return False
-        planned = _routed_tasks(decision)
-        roots, runs = len(decision.get('tasks') or ()), state.get('later_runs') or []
-        for key in dict.fromkeys(key for task in talk['tasks'] for key in task.get('after') or ()):
-            index = next((i for i, task in enumerate(planned) if task.get('id') == key), None)
-            if index is None:
-                continue
-            call = f"{state['id']}_routed_{index}"
-            run = runs[index - roots] if roots <= index < roots + len(runs) else None
-            child = next((c for c in state['children']
-                          if c.get('call_id') == call or run and run in (c.get('run'), c.get('start'))), None)
-            if child is None or child['status'] != 'complete':
-                return False
-        return True
+            return not self._slides_tasks() and super()._slides_free()
+        return (self._slides_designed_now() is None and len(talk['tasks']) == 1
+                and self._ready_inputs(talk['tasks'][0]) is not None)
+
+    def _slides_request(self):
+        """Carry the designated earlier results and the reviewed proof through design and approval."""
+        talk = (self.state.get('proof_routing') or {}).get('talk')
+        if not talk:
+            return super()._slides_request()
+        task = talk['tasks'][0]
+        inputs = self._ready_inputs(task)
+        if inputs is None:
+            raise ValueError('The presentation is waiting for its required inputs.')
+        return task['request'] + ''.join(REVIEWED_PROOF + self._writer_proof_text(c)
+                                        for c in inputs if c['action']['mode'] == 'prove')
 
     def _take_wake(self):
         """The results a step is woken with can be those that the slides of a talk waited for (_slides_free)."""
@@ -852,21 +870,22 @@ class ModeOrchestrator(Orchestrator):
         return bool(tasks) and all(task.get('design_given') is True for task in tasks)
 
     def _slides_asked(self):
-        """Whether this turn asks for the slides of a talk. The routing step decides it with the rest of the plan (a
-        writeup task with "slides": true): it reads the whole request, the conversation and the files, where the
-        separate question about the message alone (Orchestrator._slides_asked) took an edit that mentions a talk for
-        a request for slides. Before the plan exists the answer is no, and is not kept. A turn that gets no plan (a
-        skill the user selected, a routing step that failed) is still asked that question."""
+        """What this turn asks to be made: SLIDES (the slides of a talk), POSTER (a research poster) or '' (anything
+        else). The routing step decides it with the rest of the plan (a writeup task with "slides": true or
+        "poster": true): it reads the whole request, the conversation and the files, where the separate question
+        about the message alone (Orchestrator._slides_asked) took an edit that mentions a talk for a request for
+        slides. Before the plan exists the answer is neither, and is not kept. A turn that gets no plan (a skill the
+        user selected, a routing step that failed) is still asked that question."""
         state = self.state
         routed = state.get('proof_routing')
-        if ('slides_asked' in state or state.get('required_mode')
+        if ('talk_asked' in state or 'slides_asked' in state or state.get('required_mode')
                 or isinstance(routed, dict) and routed.get('status') == 'error'):
             return super()._slides_asked()
         if not isinstance(routed, dict) or not routed.get('route'):
-            return False
-        state['slides_asked'] = self._slides_task_files() is not None
+            return ''
+        state['talk_asked'] = next((self._task_kind(task) for task in self._slides_tasks()), '')
         self._save()
-        return state['slides_asked']
+        return state['talk_asked']
 
     def _slides_documents(self):
         """The documents a routed talk presents, which its design reads: the PDF and .tex files of its write-up task
@@ -877,15 +896,14 @@ class ModeOrchestrator(Orchestrator):
         if not planned or self.state.get('required_mode'):
             return documents
         templates = set(self._slides_task_files('templates') or ())
-        return [name for name in planned if name.lower().endswith(('.pdf', '.tex')) and name not in templates] or documents
+        return [name for name in planned if name.lower().endswith(('.pdf', '.tex')) and name not in templates]
 
     def _slides_others(self, documents):
-        """The other files of a routed talk: those of its task and of the turn that its design does not read and
-        that a worker reads (_worker_reads). The plan says which of them only give the form of the slides."""
+        """Other readable files assigned to this presentation, with attachments as a fallback for an empty list."""
         planned = self._slides_task_files()
         if planned is None:
             return super()._slides_others(documents)
-        others = [name for name in dict.fromkeys([*planned, *self.state['files']])
+        others = [name for name in planned or self.state['files']
                   if name not in documents and self._worker_reads(name)]
         templates = set(self._slides_task_files('templates') or ())
         return others, [name for name in others if name in templates]
@@ -1447,7 +1465,13 @@ class ModeOrchestrator(Orchestrator):
         A Proof result goes to a writer as a
         reviewed argument only when its review accepted it; otherwise the writer is told what it is, so that the
         file says so. Never execute an approved computation after silently losing one of its inputs."""
-        for task in _routed_tasks(decision):
+        tasks = _routed_tasks(decision)
+        writers = [t for t in tasks if t['mode'] in WRITERS]
+        if len(writers) == 1 and self._task_kind(writers[0]):
+            # Keep the user's wording before appending any designated results. Independent writers keep
+            # their own briefs and source sets.
+            writers[0]['request'] = self.state['query']
+        for task in tasks:
             grant = task.get('execution_grant') or {}
             if task['mode'] == 'python_lab' and not task.get('needs_consent'):
                 if (not execution_matches(task, task['id'], self.state['query'])
@@ -1524,21 +1548,26 @@ class ModeOrchestrator(Orchestrator):
             self._save()
 
     def _ready_inputs(self, task):
-        """For synchronous runs the predecessor results live on the children, without GUI run records."""
+        """Use completed children by routed call or, for scheduled predecessors, by their saved run IDs."""
         from .router import evidence_ready
         state = self.state
         done = {c.get('call_id'): c for c in state['children'] if c['status'] == 'complete'}
-        tasks = _routed_tasks(state['proof_routing'])
+        route = state['proof_routing']
+        tasks = _routed_tasks(route)
         inputs = {t['id']: done.get(f"{state['id']}_routed_{i}") for i, t in enumerate(tasks) if t.get('id')}
-        for key in task['after']:
+        for candidate, run in zip(route.get('later') or (), state.get('later_runs') or ()):
+            if run and candidate.get('id'):
+                inputs[candidate['id']] = next((c for c in state['children'] if c['status'] == 'complete'
+                                                and run in (c.get('run'), c.get('start'))), None)
+        for key in task.get('after', ()):
             child = inputs.get(key)
             if not child:
                 return None
             mode = child['action']['mode']
-            writer = task['mode'] in ('revise', 'document', 'writeup')
-            if (key in task['requires'] or writer and mode == 'prove') and not evidence_ready(mode, child.get('result')):
+            required = key in task.get('requires', ()) or task['mode'] in WRITERS and mode == 'prove'
+            if required and not evidence_ready(mode, child.get('result')):
                 return None
-        return [inputs[k] for k in task['after']]
+        return [inputs[k] for k in task.get('after', ())]
 
     def _advance_graph(self):
         """Submit ready synchronous work through the normal, checkpointed delegation batches."""
@@ -1754,6 +1783,7 @@ class ModeOrchestrator(Orchestrator):
                                                               getattr(self.agent.workspace, 'web', None)
                                                               and getattr(self.agent.workspace, 'literature', None))},
                                              proof_offer=(offer or {}).get('request'),
+                                             pending_design=self._slides_design(),
                                              current_work=getattr(self.agent, 'current_work', None),
                                              earlier_results=getattr(self.agent, 'earlier_results', None),
                                              office_context=office.routing_context() if office is not None else False,
@@ -1852,13 +1882,23 @@ class ModeOrchestrator(Orchestrator):
                                       'and the result when they asked about one proof.')
                     if reason:
                         held.append({'mode': task['mode'], 'request': task['request'], 'files': files, 'reason': reason})
+                if (not held and decision.get('design_response') in ('write', 'redesign')
+                        and (design := self._slides_design())):
+                    # Do not let a routing suggestion become a user-designated file through a new design.
+                    added = [name for name in design['files'] if name not in design['original_files']]
+                    guessed = [name for name in added if not self._designated(name)]
+                    if guessed:
+                        held.append({'mode': 'writeup', 'request': state['query'], 'files': guessed,
+                                     'reason': 'Ask the user whether to add these sources to the presentation: '
+                                               + ', '.join(guessed)})
                 if held:
                     decision.update(unrunnable=held, tasks=[], route='other')
                     decision.pop('later', None)
                     state['proof_routing'] = decision
                     self._save()
                     return
-            if decision['route'] == 'workers' and self._slides_documents():
+            if (decision['route'] == 'workers' and not state.get('required_mode') and self._slides_tasks()
+                    and (self._slides_documents() or self._slides_design_given() or self._slides_design())):
                 # The plan has just said that the turn asks for slides about an attached document (the call of
                 # _slides_steps above ran before it and saw none): they get their place in it (_plan_talk), before
                 # the Assistant's first call. Slides to design that are the whole plan start their reading now; with

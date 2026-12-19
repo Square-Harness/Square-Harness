@@ -221,6 +221,9 @@ def _messages(messages):
                 pending.append({'id': call_id, 'name': name})
             if calls:
                 message['tool_calls'] = calls
+            elif not message['content'] or (isinstance(message['content'], str) and not message['content'].strip()):
+                # Older saved turns can contain an empty response before a recovery prompt.
+                continue
         elif role == 'tool':
             call_id, name = original.get('tool_call_id'), original.get('tool_name', original.get('name'))
             match = next((item for item in pending if

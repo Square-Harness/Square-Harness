@@ -15,7 +15,7 @@ The model runs on your computer or on a GPU in your lab. The assistant proves
 statements and checks the proofs, finds and verifies references, builds reading
 lists, referees manuscripts, explains results, writes up notes in LaTeX and runs
 numerical experiments. You use it in a web app (on a computer or a phone) or in
-the terminal. The current release is version 1.3.1.
+the terminal. The current release is version 1.3.2.
 
 Self-hosting on your own computer or research GPU is the primary setup. For a
 temporary hosted-model test, `--backend openai --api-profile deepinfra`
@@ -154,7 +154,8 @@ reviews do not consume the one format retry. A call you pause (or that a
 shutdown or crash cuts off) has no usage report, so it is charged an estimate:
 every character it streamed, reasoning included, counts as a token, plus a margin
 of 1,024 tokens, never more than its reservation. A call cut off by a provider
-failure keeps its whole reservation. Jobs saved by an earlier version, whose paused
+failure keeps its whole reservation. A confirmed HTTP refusal before generation
+releases that attempt’s reservation. Jobs saved by an earlier version, whose paused
 calls were charged in full, are re-charged from their saved streams when resumed;
 the report lists each change. A successful review ends the run early; an uncertain review preserves
 the uncertainty. Reasoning tokens count toward generated-token usage.
@@ -847,8 +848,9 @@ refused with a short message and the buttons redraw to the current state.
   window to add them to the folder (`.tex .sty .cls .bib .md .txt .log .pdf`, code
   such as `.py .jl .rs .c .h .cpp .cc .cxx .hpp .hh .hxx .edp .idp .r .m .js .sh`,
   build files (`Makefile`, `GNUmakefile`, `Dockerfile`, `Containerfile`,
-  `.mk .cmake .dockerfile`), data in `.json .yaml .toml .csv`,
-  and `.png .jpg` figures for write-ups, up to 20 MB). **Attach files** lets you
+  `.mk .cmake .dockerfile`), data in `.json .yaml .toml .csv`, Jupyter notebooks (`.ipynb`),
+  and `.png .jpg` figures for write-ups, up to 20 MB). A notebook is read and
+  changed as its JSON text, with the outputs saved in it; it is never run. **Attach files** lets you
   choose any file and explains why an unsupported upload is refused. When a
   name is taken, the new file gets a number. For example, another `Makefile`
   is saved as `Makefile-2`. A further copy can become `Makefile-3`. A name such
@@ -905,9 +907,11 @@ refused with a short message and the buttons redraw to the current state.
   editor as **View file**. When the source passage cannot be matched, the
   citation opens the edition the worker read, at that edition’s lines.
   The file viewer shows a PDF in the browser's PDF viewer, fitted to the
-  viewer's width (the PDF of a LaTeX source: see below), Markdown rendered with its mathematics, an image as is, and
+  viewer's width (the PDF of a LaTeX source: see below), Markdown rendered with its mathematics, a Jupyter notebook as its cells (Markdown typeset, code coloured, and the
+  outputs saved by its last run in Jupyter: text, formulas and pictures; HTML and interactive outputs are only
+  named; **Edit** opens its text), an image as is, and
   other text files as text, coloured as in VS Code for TeX, BibTeX, Python,
-  Julia, Rust, JavaScript, C, C++ (a `.h` header as C++), FreeFEM, shell, JSON, TOML and YAML. Archives and
+  Julia, Rust, JavaScript, C, C++ (a `.h` header as C++), FreeFEM, shell, JSON (Jupyter notebooks too), TOML and YAML. Archives and
   other files are marked as not supported. The viewer can open and save text
   files up to the 20 MiB per-file upload allowance. To edit text, click in the text, type, then **Save**
   or Ctrl+S (⌘S on a Mac). Markdown is shown rendered, block by block (see
@@ -1883,11 +1887,40 @@ The log records what the reader consulted. It cannot certify the reader's
 interpretation. A result with no confirmed passage or bibliographic record
 carries an evidence warning.
 
-To audit a bibliography, ask for an entry-by-entry check and paste the list
-or attach a `.bib` file. You can mix BibTeX and numbered entries. The
-audit compares each entry with registry records and reports differences or
-missing evidence. A valid identifier alone may leave the title or authors
-unconfirmed. The audit does not check the theorems inside those papers.
+When a reading task needs more room for its answer, the reader can replace
+earlier readings with references to cached copies and reopen the text.
+On **Resume**, a focused Literature check can look up individual saved results
+if including them all would leave too little room to answer. The index belongs
+to that check. If even the lookup tool cannot fit, a notice explains that the
+reader will need to reopen sources. A provider rejection of an invalid request
+is reported separately from an outage. The saved evidence remains available.
+
+To audit a bibliography, ask for a check of each entry. Paste the list in
+the current message, attach files, or do both. You can mix BibTeX with
+numbered or wrapped references. For a long list, attach a file so the
+reader can work through it in parts. For a question about one result,
+specify the claim or location to check.
+
+The audit shows the supplied entry, the reader's finding and the registry
+records it used. It distinguishes a conflicting identifier from a difference
+in publication details. Unresolved entries or missing decisions leave the
+audit partial. The report identifies unchecked locations and lists material
+the reader classified as outside the bibliography. Check those choices when the formatting is
+ambiguous. A matching identifier alone cannot confirm authorship or the
+content of a theorem.
+
+An online publication date can differ from the journal volume year. The
+reader can check another record for the same DOI. When a registry lists
+several spellings of a name, the reader can identify which belong to one
+author. The saved audit keeps the supplied spellings and the decision.
+
+An individual arXiv lookup can check the download panel for the revision
+described by the registry. List audits use the available notices in the
+registry records and any previously checked status. A clean list audit
+does not guarantee that every preprint is still available. Known withdrawals
+and unresolved bylines are left out of the automatic Write-Up catalog.
+BibTeX preserves the original script. A PDF may show a question mark if
+the document's fonts cannot print a character.
 
 Resuming a paused check keeps its source snapshots and saved observations.
 Checks started under the earlier workflow retain their original verification
@@ -2158,10 +2191,24 @@ frames and what each one shows, the slides are written at once from your plan;
 when you ask for other work in the same message, such as a proof or a picture the
 talk uses, that work is done first and the talk is planned after it; work you
 ask for on the finished slides, such as a typo check, starts by itself once
-they are written). It
-is exposition, not research: every statement, hypothesis and constant of the
-material is kept as it is, and nothing reviews the mathematics, so write up
-results you have checked. What the request asks for beyond the material (an
+they are written), or a research poster for a
+poster session (one large page, A0 portrait unless you ask for another size:
+it keeps the title of the paper, one main block states the main result and
+five to eight blocks give the problem, the setting, the other results, the
+method and what follows). For a paper you attach or name, the Assistant
+reads it and shows you a plan. Press **Yes, write the poster** or answer in
+your own words. You can also ask to change the plan or start a different
+presentation. If you give the full block-by-block design, writing can start
+directly. A proof you require must succeed before the presentation can proceed.
+
+Each new drawing in an approved plan gets its own TikZ worker, card and
+file. An existing drawing made for that plan can be reused. A missing
+drawing keeps the presentation in draft, even if its placeholder disappears.
+When several presentations need planning, the Assistant asks which to plan first.
+
+Write-up preserves the statements, hypotheses and constants in your
+material. It does not review the mathematics, so write up results you
+have checked. What the request asks for beyond the material (an
 introduction, exercises, solutions, exam questions) is written in sections of
 its own, and any new mathematics in them is marked as generated: a document
 that contains some is a draft until it has been checked.
@@ -2422,6 +2469,11 @@ How it works:
    The report counts the PDF pages checked, including overlays. If pages
    remain unchecked or a layout problem remains, the deck stays a draft.
    Check the mathematics yourself and fill in any missing title details.
+   For a poster, Write-up measures the blocks, balances the columns and
+   checks the rendered page. A poster stays in draft if it spans several
+   pages, cannot be measured or checked, or still has a layout defect.
+   Asking to keep the supplied LaTeX prevents layout rewrites while retaining
+   these checks. You still need to check the mathematics.
    For a written document, a fresh check compares it with your material and request. It looks for a result,
    hypothesis or constant that changed, something left out, mathematics added
    where the text restates your notes, a generated exercise or solution that is
@@ -2848,7 +2900,7 @@ conversation", with a link to the latest changes. You can also ask for a new
 revision that undoes or adjusts the latest change, for example “undo the
 change to the conclusion and keep the new introduction”.
 
-A Python or JSON revision must pass its syntax check before it can replace
+A Python or JSON revision (a Jupyter notebook is JSON) must pass its syntax check before it can replace
 the file, even if the original already had errors. Python is compiled without
 execution. JSON is parsed and nonstandard numbers such as `NaN` are refused.
 These checks cannot establish whether the program works or the data is correct.
@@ -3094,8 +3146,12 @@ Saved conversations that used them open as before.
 
 A run stopped at its time or memory limit keeps what it printed and the files it
 saved before it stopped. Explicit files take priority over automatic captures
-of open figures. A run returns up to 20 files and figures in total, subject to
-its byte allowance. Check the warnings for omitted outputs.
+of open figures. If a Matplotlib PNG or SVG has a name the sandbox cannot
+return, such as `my plot.png`, the sandbox can return the saved file as
+`figure-N.png` or `figure-N.svg`. Deleting the file discards that copy and
+leaves the open figure eligible for automatic capture. A run returns up to
+20 files and figures in total, subject to its byte allowance. Check the
+warnings for omitted outputs.
 Its record keeps the error, the limits, why it stopped
 and how long it ran. At most two sandbox containers run at once
 (`--python-concurrency`, 1–8); further runs wait their turn.
@@ -3106,6 +3162,7 @@ script. Set `sanity.max_runs` to `null` for unlimited automatic runs, or to
 an integer from 1 to 10 for a finite allowance. Omitting the field keeps the
 three-run default for ordinary chat. Saved Proof jobs retain explicit allowances.
 The overall per-script maxima are 600 s, 32 GB and 4 CPUs.
+A lowered `lab.ceiling` also lowers each Python Lab default you did not set.
 
 ```json
 {"sanity": {"limits": {"timeout_seconds": 5, "memory_mb": 2048}, "max_runs": 3},
@@ -3114,7 +3171,7 @@ The overall per-script maxima are 600 s, 32 GB and 4 CPUs.
 
 The experiment record identifies a selected skill as `explicit`, a requested Python Lab run started by the Assistant as `routed`, and an automatic check as `automatic`.
 
-Each run is saved under `.mathagent/experiments/<id>/`. At 256 MB the oldest healthy artifact directories rotate. The evidence index retains each new run’s full returned values, code, parameters, diagnostics and artifact descriptions. The binary figures and files require the native directory. Older retained records can contain explicitly shortened fields.
+Each run is saved under `.mathagent/experiments/<id>/`: the files it returned, and the harness's own record and code in the `.run/` subfolder. A run may therefore return any valid file name, `record.json` included. Two returned names that differ only in letter case are one file on macOS and Windows, so only the first is kept, with a warning. A run that cannot be saved is not counted. At 256 MB the oldest healthy artifact directories rotate. The evidence index retains each new run’s full returned values, code, parameters, diagnostics and artifact descriptions. The binary figures and files require the native directory. Older retained records can contain explicitly shortened fields.
 The model can page through a record using `read_experiment` and the returned `next_offset`. A structured `RESULT` that fits the per-run output allowance is returned in full. A larger one shares the available artifact bytes with plots and files. If the value exceeds both allowances, the record says so and the experiment can return it in separate runs.
 Manage runs with `python -m mathagent.numerics list`,
 `show <id>`, `rerun <id>` (same code, seed, parameters, limits and cited web data) and `clean`

@@ -267,7 +267,7 @@ function ExperimentPreview({ text, run }: { text: string; run?: RunDetails }) {
     ? Object.entries(data.limits as Record<string, unknown>).filter(([, value]) => ['string', 'number', 'boolean'].includes(typeof value)) : []
   return <div className="work-experiment">
     {(error || stop) && <div className="error-note experiment-failure" role="note">
-      <p><strong>{stop ? `The run stopped: ${stop}.` : 'The run failed.'}</strong>{error ? ' ' + error : ''}</p>
+      <p><strong>{stop ? `The run stopped: ${stop}${stop.endsWith('.') ? '' : '.'}` : 'The run failed.'}</strong>{error ? ' ' + error : ''}</p>
     </div>}
     {traceback && <details className="work-fold" open><summary>Traceback</summary><pre className="work-output-source">{traceback}</pre></details>}
     {tail && <><h4>Last output before it stopped</h4><pre className="work-output-source">{tail}</pre></>}
