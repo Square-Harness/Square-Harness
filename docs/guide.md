@@ -693,11 +693,13 @@ Some releases contain only the server and command-line package.
 | Computer | File |
 | --- | --- |
 | Mac with an Apple chip (M1 or later; Apple menu → About This Mac shows "Chip") | `Square-Harness-<version>-macOS-Apple-silicon.dmg` |
-| Mac with an Intel processor (About This Mac shows "Processor") | `Square-Harness-<version>-macOS-Intel.dmg` |
 | Ubuntu, Debian and similar Linux (x86_64) | `Square-Harness-<version>-Linux-x86_64.deb` |
 | Other Linux (x86_64) | `Square-Harness-<version>-Linux-x86_64.AppImage` |
 
-It needs macOS 14 or later, or a Linux as recent as Ubuntu 22.04. Each file has
+For an Intel Mac, ask a maintainer for a separate test build. The standard
+Mac download requires an Apple chip.
+
+The app needs macOS 14 or later, or a Linux as recent as Ubuntu 22.04. Each file has
 a `.sha256` checksum next to it.
 
 **On a Mac.** The app is not signed with a paid Apple certificate, so macOS

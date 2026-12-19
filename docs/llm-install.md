@@ -612,8 +612,10 @@ store. For this build, use the preview ID in the paths below. Inside the
 app, **Workspace → Model Provider… → Forget key** removes the selected
 credential from that profile only. **Change Folder…** returns to setup.
 
-Pick the file from `uname -m` (`arm64`: `macOS-Apple-silicon`; `x86_64` on macOS:
-`macOS-Intel`). When asked to help with an installed app:
+Check **About This Mac**. A Mac with an Apple chip uses
+`macOS-Apple-silicon`. For an Intel processor, a maintainer can request
+a separate `macOS-Intel` test build in the Desktop app workflow.
+When asked to help with an installed app:
 
 - **macOS blocks it.** Verify the build source and checksum. Use the
   instructions for the preview in the desktop guide.

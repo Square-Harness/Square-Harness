@@ -2676,7 +2676,7 @@ documented together when releasing these features.
 | Desktop launcher | `desktop/src-tauri/`, `desktop/pages/`, `desktop/runtime/square_desktop.py` | On macOS and Linux, Rust reads the installed `mathagent/desktop_launch.json`, starts the private child, redacts the log and stops orphaned harnesses. External links open in the browser. The main chat gets one restricted IPC command for [inline approvals](#desktop-launch-and-direct-mistral-access). The server launcher has its own configuration. |
 | Desktop accounts | `mathagent/desktop_launch.py`, `desktop/src-tauri/src/openrouter.rs` | OpenRouter uses PKCE S256 and state on a random loopback port or a pasted key. The helper exchanges JSON on stdin and stdout and respects `SSL_CERT_FILE`. Keep keys in Keychain, Secret Service or a private file. The child receives a per-launch mode-0600 key file via `OPENROUTER_API_KEY_FILE` or `MISTRAL_API_KEY_FILE`. |
 | Desktop LaTeX | `desktop/src-tauri/src/tex.rs` | Verify the platform-specific TinyTeX archive digest and paths, install packages, recover interrupted swaps and compile in place before writing `.square-ready`. Managed TeX sets `SQUARE_TEX_AUTOINSTALL=1` and prepends its binary folder to PATH. The Linux package depends on Perl. Network installer checks are ignored by default. |
-| Desktop releases | `.github/workflows/desktop.yml`, `desktop/src-tauri/src/updates.rs` | Build macOS arm64 and x64 disk images and Linux x64 Debian packages and AppImages. Run `cargo test --workspace --locked` and the installed app’s offline `--self-test`. The latter runs before window startup with command access disabled. [Check inline approvals in the installed app](../desktop/release/HUMAN-TESTS.md#both-platforms-before-shipping). |
+| Desktop releases | `.github/workflows/desktop.yml`, `desktop/src-tauri/src/updates.rs` | Build Apple silicon disk images and Linux x64 Debian packages and AppImages. Intel Mac test builds are manual. Run `cargo test --workspace --locked` and the installed app’s offline `--self-test`. The latter runs before window startup with command access disabled. [Check inline approvals in the installed app](../desktop/release/HUMAN-TESTS.md#both-platforms-before-shipping). |
 | Desktop updates | `desktop/xtask/`, `tauri-plugin-updater` | For AppImage and Mac builds, configure `SQH_UPDATER_PUBKEY`, `SQH_UPDATER_ENDPOINT` and `TAURI_SIGNING_PRIVATE_KEY` at packaging. `cargo xtask feed <version> <base-url> [notes]` verifies signatures before writing `dist/latest-desktop.json`. Install after the harness stops. Builds without the key offer Releases. Update Debian installs through the package. |
 
 The launcher claims a start before preparing the child and accepts a new
@@ -5272,12 +5272,26 @@ the smaller of the [DeepSeek V4.1 Flash](https://docs.mistral.ai/models/deepseek
 and [Mistral 5 Flash](https://docs.mistral.ai/models/mistral-5-flash)
 published output limits. Other models may require smaller requests.
 
-The desktop workflow builds test artifacts separately from publication.
+CI calls `desktop-checks.yml` on every push and pull request. It checks
+the sandbox on Apple silicon and Ubuntu 22.04 and 24.04. For pull requests
+and pushes to `main`, the shared path list in `desktop.yml` selects native
+code, launch, packaging and dependency changes for full builds. General
+Python and interface changes still run the wheel and interface checks.
+Use **Desktop app → Run workflow** to test a specific revision after
+changes to shared code. Select `intel_only` for an Intel Mac test build
+instead of the Apple silicon and Linux pair.
+
+Test builds cache the pinned packaging tools and Cargo downloads.
+Published releases rebuild both standard packages and install the tools
+from scratch. All builds check the hashes of cached Python archives and
+wheels. Never cache app binaries, bundled resources or release artifacts.
+Manual builds and releases run the sandbox checks within the same workflow.
+
 Only enable release uploads for qualified targets via the repository variable
-`SQH_DESKTOP_TARGETS`, a JSON array of workflow artifact labels, for example
-`["Linux-x86_64"]`. Leaving it unset disables release uploads. The release
-job also requires build and sandbox checks. Never reuse an earlier release
-tag for a changed package.
+`SQH_DESKTOP_TARGETS`, a JSON array drawn from
+`["macOS-Apple-silicon", "Linux-x86_64"]`. Leaving it unset disables
+release uploads. The release job also requires build and sandbox checks.
+Never reuse an earlier release tag for a changed package.
 
 ### Hosted provider profiles (DeepInfra, OpenRouter, Mistral)
 

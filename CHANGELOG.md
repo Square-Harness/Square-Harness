@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Desktop packages now build automatically for Apple silicon and Linux x86_64.
+  Intel Mac test builds are available on request. Routine changes run the
+  sandbox checks without repackaging the app. Test builds reuse cached tools
+  and downloads.
+
 - Desktop can answer follow-ups while a command runs or waits for approval.
   Checking progress leaves the original turn responsible for reporting the result.
   Expand the command to see both its purpose and the permission decision.
