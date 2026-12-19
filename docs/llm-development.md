@@ -2183,6 +2183,15 @@ workers are records with `origin.by investigation` (no events; Resume all never 
 terminal (`terminal_investigation.py`) waits on that carrier Task, pauses it on Ctrl-C and resumes it with
 Resume all (`/investigate-resume`); it reads the investigation's chain, not the newest one.
 
+Before an automatic handoff, `route_request` checks the subject in a separate
+model call using the request, conversation and attachments. Leave out the
+workspace listing and the proposed plan. A planner once selected Investigation
+to find out what to prove and the run chose an unrelated statement in the folder.
+Without a positive decision, use the existing clarification path with no tasks.
+This check adds one call only to automatic investigations. Explicit
+`@investigate` keeps its own framing step. Both paths use `questions.for_model`
+when reading cards in the current request or prior conversation.
+
 **Planned runs** (stage 3 of the never-busy redesign). A proposed run waits
 for the user. A scheduled run waits for its predecessors (`after`) or is
 ready to start (`due`). A hold records `predecessor_stopped`,

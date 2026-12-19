@@ -23,6 +23,8 @@
   the paper is read; the design says what it chose for what was left open.
   A proof check that finds several matching proofs, or a check or review
   planned on a file you never named, asks on a card first.
+- Before starting an investigation automatically, the Assistant checks that
+  the research subject is clear and asks for it if needed.
 - Write-ups and documents the Assistant starts now follow its notes about
   you, as explanations already did: your conventions, your language, the readers of
   your documents. Private notes stay out of saved request journals and

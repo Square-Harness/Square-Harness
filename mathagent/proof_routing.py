@@ -223,8 +223,9 @@ proof, or call tools directly. Use the inspect decision below to identify a file
 This decision selects a software workflow;
 it is not a judgment that a mathematical statement is true.
 
-Choose the workflow before splitting the work. If the research itself will determine the mathematical
-target, use route=investigate with no tasks. A graph is for objectives that can already be specified,
+Choose the workflow before splitting the work. Use route=investigate with no tasks when research on
+an identified subject will determine the result. If the subject itself is missing, ask the user.
+A graph is for objectives that can already be specified,
 even if their execution depends on earlier results. For a single stand-alone proof in chat use route=prove.
 Use route=workers for multiple independent outputs or a fixed sequence. Give each task a short unique "id".
 List each preceding task whose result this task needs in "inputs". It will wait for that task.
@@ -542,12 +543,12 @@ def _routing_completion(client, payload):
     return text, stats
 
 
-def _permission(client, model, ctx, temperature, policy, schema, material, *, careful=False):
+def _permission(client, model, ctx, temperature, policy, schema, material, *, careful=False, images=None):
     """Use one preflighted call. Never read a partial answer or explanatory prose as permission."""
     payload = {'model': model, 'stream': True, 'think': careful or getattr(client, 'always_reasons', lambda model: True)(model),
                'format': schema, '_sh_bounded_routing': True,
                'messages': [{'role': 'system', 'content': policy},
-                            {'role': 'user', 'images': [], 'content': json.dumps(material, ensure_ascii=False)}],
+                            {'role': 'user', 'images': images or [], 'content': json.dumps(material, ensure_ascii=False)}],
                'options': {'num_ctx': ctx, 'num_predict': OUTPUT_TOKENS, 'temperature': temperature}}
     try:
         remaining = getattr(client, 'remaining_tokens', None)
@@ -1972,6 +1973,22 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
                     'reason': decision['reason'],
                     **({'file_needs_proof': decision['file_needs_proof']}
                        if isinstance(decision.get('file_needs_proof'), bool) else {})}
+    if decision['route'] == 'investigate' and decision.get('missing_statement') is not True:
+        # A handoff can spend a whole research budget without another Assistant turn. Check the
+        # user's evidence independently, without the planner's guess or the workspace listing.
+        subject = _permission(
+            client, model, ctx, temperature,
+            'Return only a JSON object with one boolean field "identified". Set it to true if the '
+            'request, conversation or material the user points to identifies a research subject. '
+            'The approach and result may be open. Set it to false if the subject itself is unclear. '
+            'An option the Assistant offered counts only when the user chooses it.',
+            {'type': 'object', 'properties': {'identified': {'type': 'boolean'}},
+             'required': ['identified'], 'additionalProperties': False},
+            {'request': card_context or query, 'conversation': prior, 'attachments': list(files)},
+            images=current_images)
+        if not subject or subject['identified'] is not True:
+            decision = {**decision, 'route': 'workers', 'tasks': [], 'deliverables': []}
+            plan = {'tasks': [], 'question': 'Ask which mathematical question the user wants investigated.'}
     if plan.get('later'):  # Independent branches can run even when another branch needs clarification.
         plan = _bind_manuscripts(plan, query, prior, client, model, ctx, temperature)
     flags = {'open_problem': True} if decision['route'] == 'prove' and decision.get('open_problem') is True else {}

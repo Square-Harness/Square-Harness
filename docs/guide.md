@@ -1566,6 +1566,9 @@ restricted case, then give Proof an exact statement. The plan appears in the
 conversation and work starts automatically. You can follow the steps in the
 notebook or pause while the workers are running. DS4 can also select an investigation
 from an ordinary Assistant question that calls for several lines of research.
+Before starting one automatically, the Assistant checks that it can tell
+what you want investigated. If the subject is unclear, it asks you first.
+You can leave the approach and the result open.
 A simple question can receive a direct answer. Selecting **@prove** still
 starts the usual proof workflow. A planner’s clarification appears as a question in the conversation.
 
