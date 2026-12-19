@@ -603,6 +603,8 @@ in a named subfolder. Check the actual path and content on disk against
 the reply. A Document save needs no command permission.
 For commands, leave a harmless approval pending and ask for progress.
 The reply should arrive while the approval remains available in chat.
+Check the result again after the original command finishes. Only one
+copy of the command should have run.
 
 A build named **Square Harness Preview** uses the separate application ID
 `org.squareharness.desktop.preview` for its data directory and credential

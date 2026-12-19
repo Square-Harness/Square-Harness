@@ -4996,6 +4996,8 @@ class Hub:
                         fresh=(step_kind == 'first' and not button and bool(chain_id)
                                and getattr(task, 'desktop_turn', None) == chain_id))
                     parent.desktop_command.followup = task.desktop_followup
+                    parent.desktop_command.observed_jobs = frozenset(
+                        job.id for owner, job in self.loop.commands(chat_id).items() if owner != chain_id)
                     if any((e.get('kind') == 'message' or e.get('command_ready'))
                            and e.get('chain') != chain_id and not e.get('held')
                            for e in store.inbox(fresh)):

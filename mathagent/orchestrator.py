@@ -2274,8 +2274,7 @@ class Orchestrator:
         if runtime.desktop and any(
                 'output_folder' in (child.get('action') or {}) for child in self.state.get('children', ())):
             parts.append('Check file delivery against the original request. Only the exact path in a successful '
-                         'publication receipt was saved. Use that path in links and commands too, discarding '
-                         'draft names. Identify failed, partial or missing work explicitly. '
+                         'publication receipt was saved. Identify failed, partial or missing work explicitly. '
                          'A writing task cannot establish any additional computer operation.')
         if 'run_shell' in names and (desktop := self._desktop()) is not None:
             parts.append(desktop.assistant_policy)

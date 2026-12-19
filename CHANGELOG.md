@@ -3,11 +3,13 @@
 ## Unreleased
 
 - Desktop can answer follow-ups while a command runs or waits for approval.
+  Checking progress leaves the original turn responsible for reporting the result.
   Expand the command to see both its purpose and the permission decision.
   Stopping after a command submission or a successful direct save keeps
   the related question card answered.
 
 - Desktop checks which tasks need the main Assistant to act on the computer.
+  The destination check can recover a missing file format before writing.
   Document can save new files in requested workspace or project subfolders
   and verifies the published file before reporting success.
 

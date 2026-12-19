@@ -5032,6 +5032,9 @@ Small explicit new files can use the Assistant's existing approved diff.
 The Assistant explains the delivered files using their receipt paths.
 Reject a Document task assigned only a reply during plan correction.
 Distinguish a new destination from evidence that requires inspection.
+If the desktop planner omits a format, the existing target check can
+return a supported extension. Require one consistent binding per writer.
+Conflicting paths or an unresolved format need clarification.
 If a plan retains an earlier user path that the current message cannot
 confirm, clarify the mismatch before saving. Only the current request
 can authorize that destination.
@@ -5056,7 +5059,9 @@ command authority. A new user message is required for a new grant.
 step. When a foreground command, approval or waiting status check yields,
 W4 saves the unfinished batch, call metadata and original job ID. Leave
 the call out of the committed history until it has a result. A live
-observer polls without holding an Assistant step. The conversation loop
+observer polls without holding an Assistant step. A second turn checking
+the same job gets its current status even if it requests a wait. The
+original observer still owns completion. The conversation loop
 skips events on that chain and handles later messages. Completion queues
 a resume for the original chain. Keep the chat in its project while the
 observer or its queued resume owns the handoff. The resume reads the matching receipt,

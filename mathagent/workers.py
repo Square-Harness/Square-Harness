@@ -1656,6 +1656,10 @@ def _publish_document(root, host, child, record, state_lock, save):
                   + ' '.join(warnings) + ' Reply with a short recap of what it contains, from this outline and the '
                   'findings you already have; never repeat its content, and state no result, value or formula that '
                   'neither gives (the document has them). Its outline:\n' + documents.outline(text, fmt))
+    if 'output_folder' in (child.get('action') or {}):
+        # Keep the effective filename next to the worker result, including after a background wake.
+        answer += (f'\nUse the published path {json.dumps(outputs["document"], ensure_ascii=False)} in commands '
+                   'and links. It supersedes any name in the assignment or example.')
     result = {'status': 'partial' if warnings else 'complete', 'answer': answer, 'job_id': None, 'warnings': warnings,
               'document': outputs['document'], 'outputs': outputs}
     if record.get('needs'):

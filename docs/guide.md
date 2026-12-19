@@ -885,6 +885,8 @@ or stop commands before deleting their chat or project or opening a
 different folder in the chat interface.
 Ending the desktop session cancels pending requests and stops command groups.
 
+When a command is already being watched, a follow-up can check its status
+immediately. The original turn still reports the result when it finishes.
 A background job may outlast the reply. Ask in the same chat with the same
 model to check its status or wait. Cancelling the wait leaves the job running.
 Completion sends no automatic reply. After restarting, a saved record may

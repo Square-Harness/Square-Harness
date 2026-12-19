@@ -203,6 +203,9 @@ Respect later instructions when the original result arrives.
         data = {'current_user_request': query, 'tasks': {k: v['request'] for k, v in writers.items()}}
         fields = {'task': {'type': 'string', 'enum': list(writers)},
                   'folder': {'type': 'string'}, 'name': {'type': 'string'}}
+        if any(not t.get('format') for t in writers.values()):
+            fields['format'] = {'type': 'string', 'enum': sorted(documents.FORMATS),
+                                'description': 'Requested file extension. Use clarify if no format fits.'}
         # A later delegation has no planner task ID. Bind it to one output so that an
         # unnamed file in the same request cannot excuse losing another file's path.
         if len(files) > 1:
@@ -211,14 +214,16 @@ Respect later instructions when the original result arrives.
                                 'description': 'ID of the planned output this task creates.'}
         schema = {'type': 'object', 'additionalProperties': False, 'required': ['operation', 'targets'],
                   'properties': {'operation': {'type': 'string', 'enum': ['publish', 'host', 'clarify']},
-                                 'targets': {'type': 'array', 'items': {'type': 'object', 'properties': fields,
+                                 'targets': {'type': 'array', 'maxItems': len(writers),
+                                             'items': {'type': 'object', 'properties': fields,
                                              'required': list(fields), 'additionalProperties': False}}}}
         result = check(
             'Check each writing task against the original request. The publisher creates directories, '
             'chooses a filename if needed and writes a new file. The Assistant explains the result. '
             'Use publish if these capabilities suffice. Use host only for an additional operation '
             'outside these capabilities. Use clarify for an ambiguous destination or unrequested file. '
-            'For publish, copy the exact relative folder and basename separately from current_user_request. '
+            'For publish, return one target per task. Copy the exact relative folder and basename separately '
+            'from current_user_request. '
             'Use "" for every part the user left unspecified, even if a task suggests a name.', schema, data)
         if result and result.get('operation') == 'host':
             raise AmbiguousAssignment('A writing task needs a host operation. Set desktop_action=host and keep '
@@ -227,9 +232,16 @@ Respect later instructions when the original result arrives.
         if not isinstance(targets, list) or result.get('operation') != 'publish':
             raise AmbiguousAssignment('Confirm the requested files and destinations before writing.')
         remaining = dict(files)
+        seen = {}
         for item in targets:
-            if not isinstance(item, dict) or not isinstance(item.get('task'), str) or item['task'] not in writers:
+            if not isinstance(item, dict) or not isinstance(item.get('task'), str):
                 raise AmbiguousAssignment('Each document needs one unambiguous destination.')
+            # Identical repeats describe one target. Conflicting repeats still fail before dispatch.
+            if seen.get(item['task']) == item:
+                continue
+            if item['task'] not in writers:
+                raise AmbiguousAssignment('Each document needs one unambiguous destination.')
+            seen[item['task']] = item
             task = writers.pop(item['task'])
             try:
                 name = item.get('name')
@@ -266,6 +278,11 @@ Respect later instructions when the original result arrives.
             if name:
                 from mathagent.tools import source_suffix
                 task.update(output_name=name, format=documents.valid_format(source_suffix(name)))
+            if not task.get('format'):
+                fmt = documents.valid_format(item.get('format'))
+                if not fmt:
+                    raise AmbiguousAssignment('Ask which file format to use before writing.')
+                task['format'] = fmt
         if writers:
             raise AmbiguousAssignment('A document destination is missing.')
 
@@ -339,6 +356,7 @@ Respect later instructions when the original result arrives.
         self.cancel, self.progress = cancel, progress
         self.turn_id, self.fresh = turn_id, fresh
         self.followup = threading.Event()
+        self.observed_jobs = frozenset()
 
     @staticmethod
     def schemas():
@@ -354,7 +372,8 @@ Respect later instructions when the original result arrives.
                                    'script leaves running stop when it ends.'}},
                    ['command']),
             schema('shell_status', 'Read output of a desktop job in this chat with this model. '
-                   'Set wait to true to wait for completion instead of polling.',
+                   'Set wait to true to wait for completion. Jobs already watched by another turn '
+                   'return immediately because that turn will report completion.',
                    {'job_id': {'type': 'string'}, 'wait': {'type': 'boolean'}}, ['job_id']),
         ]
 
@@ -388,6 +407,9 @@ Respect later instructions when the original result arrives.
             if (set(args) - {'job_id', 'wait'} or not isinstance(job_id, str)
                     or not job_id or not isinstance(wait, bool)):
                 raise ValueError('Specify a job ID and optional boolean wait.')
+            # A second wait on the same live job would also block the user's follow-up.
+            if job_id in self.observed_jobs:
+                wait = False
 
         def request(action, **fields):
             job = _checked_job(self.client.request(chat=self.chat, model=self.model, id=job_id, action=action, **fields))

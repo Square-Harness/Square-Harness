@@ -1040,7 +1040,8 @@ def _authorize_computations(tasks, query, allowed, check, roles=()):
     return blocked
 
 
-def _validated_tasks(decision, query, files=(), reading=(), known=(), results=(), notes_path=None, *, check=None, scope=None, edit_targets=()):
+def _validated_tasks(decision, query, files=(), reading=(), known=(), results=(), notes_path=None, *, check=None,
+                     scope=None, edit_targets=(), check_document_targets=False):
     """`known`: the workspace paths the routing step was shown; a task may name them like attachments. `results`:
     the run ids of the earlier results it was shown; a task may name those it works from (`uses`). `notes_path`:
     the notes of a notes conversation, which its writing tasks change (notes.py)."""
@@ -1214,7 +1215,9 @@ def _validated_tasks(decision, query, files=(), reading=(), known=(), results=()
             task = {**task, 'format': source_suffix(assignment['output_name'])}
         if task['mode'] == 'document' and valid_format(task.get('format')):
             assignment['format'] = valid_format(task['format'])
-        if task['mode'] == 'document' and not assignment.get('format') and not isinstance(decision.get('file_needs_proof'), bool):
+        if (task['mode'] == 'document' and not assignment.get('format')
+                and not isinstance(decision.get('file_needs_proof'), bool)
+                and not (check_document_targets and not task.get('format'))):
             raise InvalidPlan('Provide the format of each document using its file extension.')
         if task['mode'] == 'revise':
             # The one file to modify: named by the decision, or the only file the task or the message gives.
@@ -1893,7 +1896,8 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
                     raise
             _preserve_proof_requirements(inspected_draft, decision, prior_runs)
             plan = _validated_tasks(decision, query, files, reading, known_files, prior_runs, notes_path,
-                                    check=confirm_run, scope=scoped.get('web_restriction'), edit_targets=edit_targets)
+                                    check=confirm_run, scope=scoped.get('web_restriction'), edit_targets=edit_targets,
+                                    check_document_targets=desktop is not None)
             batch = plan.get('tasks', []) + plan.get('later', [])
             if desktop is not None:
                 try:
