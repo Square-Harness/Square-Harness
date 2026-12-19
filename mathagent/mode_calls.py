@@ -413,8 +413,11 @@ class ModeOrchestrator(Orchestrator):
         if pending and 'retry_task' in args:
             task_id = args['retry_task']
             original = isinstance(task_id, str) and self._web_retries(routed_attempts(self.state)[0]).get(task_id)
-            if not original or args.get('files') != []:
-                raise ValueError('Only a pending Web prerequisite with one incomplete attempt can be retried.')
+            if not original:
+                raise ValueError('Only a pending Web prerequisite whose one attempt ended incomplete or partial '
+                                 'can be retried.')
+            if args.get('files') != []:
+                raise ValueError('A retry reuses the saved assignment: give files [] and request "".')
             # Only the pending transaction changes. The model's native call remains in the transcript.
             pending['web_retry_of'] = original['id']
             args.clear()
@@ -1101,7 +1104,8 @@ class ModeOrchestrator(Orchestrator):
         return excerpt + ('\n\n' + frames if frames else '')
 
     def _web_retries(self, attempts):
-        """Only a controller-bound assignment can replace a strict input. A reworded lookup is supplemental."""
+        """Only a controller-bound assignment can replace a strict input. A reworded lookup is supplemental.
+        A first attempt that ended incomplete or partial blocks its strict dependents and can be retried once."""
         state = self.state
         route = state.get('proof_routing') or {}
         scope = self.web_restriction()
@@ -1117,7 +1121,7 @@ class ModeOrchestrator(Orchestrator):
             child = children.get(tried[0]) or {}
             if (child.get('call_id') == f"{state['id']}_routed_{i}" and child.get('status') == 'complete'
                     and child.get('action') == self._task_action(task, route)
-                    and (child.get('result') or {}).get('status') == 'incomplete'):
+                    and (child.get('result') or {}).get('status') in ('incomplete', 'partial')):
                 eligible[task['id']] = child
         return eligible
 
@@ -1231,13 +1235,14 @@ class ModeOrchestrator(Orchestrator):
                 # on a retry; the final answer has no tools.
                 status = {c['id']: (c.get('result') or {}).get('status') for c in self.state['children']}
                 retries = self._web_retries(attempts) if can_start else {}
-                if (can_start
+                if retries or (can_start
                         and any(t.get('mode') == 'web_research' and len(tried) == 1 and status.get(tried[0]) == 'incomplete'
                                 for t, tried in zip(_routed_tasks(decision), attempts))):
                     modes_to_start.append('web_research')
-                    instruction += (' If another read could resolve a blocked requirement, retry the original '
-                                    'Web task with delegate.retry_task before giving up. A separate lookup '
-                                    'cannot satisfy that requirement.' if retries else
+                    instruction += (' Work that requires a Web task waits while that task is incomplete or partial. '
+                                    'Retry the original Web task once with delegate.retry_task before giving up. '
+                                    'After that retry, a partial report with its open questions lets the waiting '
+                                    'work start. A separate lookup cannot satisfy that requirement.' if retries else
                                     ' An incomplete web task can be retried with a different approach. Reuse verified material.')
                 if retry:
                     modes_to_start.append(retry['action']['mode'])

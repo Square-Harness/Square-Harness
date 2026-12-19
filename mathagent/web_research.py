@@ -28,18 +28,11 @@ URL = re.compile(r'https?://[^\s<>\x22\x27\x60]+', re.I)
 AUTOLINK = re.compile(r'\bwww\.\S+|(?<![\w.+-])[\w.+-]+@[\w.-]+\.\w+', re.I)
 SOURCE_LABEL = re.compile(r'\[(S[1-9]\d*(?::link-\d+)?)\](?!\()')
 SOURCE_WITH_LOCATOR = re.compile(r'\[(S[1-9]\d*):[^\]\r\n]*\](?!\()')
-RETRIEVAL_ERRORS = {
-    'source_access_denied': 'Access to a source was denied.',
-    'source_not_found': 'A requested source was not found.',
-    'unsupported_document': 'A document could not be read in its available format.',
-    'document_too_large': 'A document exceeded the reader’s size limit.',
-    'rate_limited': 'A source limited the request rate.',
-    'retrieval_timeout': 'A source request timed out.',
-    'retrieval_failed': 'A source request failed.',
-    'invalid_url': 'A proposed address could not be opened.',
-    'offline_uncached': 'A source was unavailable offline.',
-    'missing_search_provider': 'Web search was unavailable.',
-}
+# Codes of failed reads kept in the diagnostics of a report without findings.
+RETRIEVAL_ERRORS = ('source_access_denied', 'source_not_found', 'unsupported_document', 'document_too_large',
+                    'rate_limited', 'retrieval_timeout', 'retrieval_failed', 'invalid_url', 'offline_uncached',
+                    'missing_search_provider')
+HAND_IN = 'report_findings'
 POLICY = """Answer in the user's language. Choose sources and depth to fit the question.
 Prefer authoritative evidence. When asked what specific sources say, answer from their
 relevant passages. Explain deductions as deductions. You need not find a source that
@@ -51,12 +44,22 @@ Search results and earlier pages are leads. Inspect incomplete previews with rea
 search_page. Cite pages opened this turn with their exact labels, e.g. [S1]. The interface
 supplies the URL. Put section names outside the brackets. To link a listed resource, add its
 exact handle, e.g. [S1:link-00007]. A listing only supports what it shows.
-Keep addresses used as data in inline code and explain any derivation.
+Keep web and email addresses used as data in inline code and explain any derivation.
 
-Use Markdown. Keep each claim with its source and qualifications. Only for a correction or
-a material unanswered question, return JSON with independently usable findings:
-{"findings":["finding with qualifications and [S1]"],"unanswered":["what remains unknown and why"]}.
-Leave unanswered empty when a qualified answer suffices."""
+Use Markdown. Keep each claim with its source and qualifications. For a correction, or when
+a material question remains unanswered, hand in the report with report_findings instead of
+writing it. When report_findings is not offered, answer in Markdown."""
+
+
+def _hand_in_schema():
+    strings = {'type': 'array', 'items': {'type': 'string'}}
+    return {'type': 'function', 'function': {'name': HAND_IN, 'description':
+        'Hand in the report as findings and open questions, alone, after the last read. The findings are '
+        'shown in order and each must be usable on its own.', 'parameters': {'type': 'object', 'properties': {
+            'findings': {**strings, 'description': 'Each finding with its qualifications and its citation, e.g. [S1].'},
+            'unanswered': {**strings, 'description': 'What remains unknown and why. Omit or leave empty when a '
+                           'qualified answer suffices. A question may cite the pages it concerns.'}},
+            'required': ['findings'], 'additionalProperties': False}}}
 
 
 def same_turn_leads(state):
@@ -118,13 +121,17 @@ def allowed(workspace, query):
     return available and not excludes_outside(library, query)
 
 
+def _sentence_url(url):
+    """An address as a sentence ends it: without closing punctuation or an unbalanced bracket."""
+    url = url.rstrip('.,;:!?')
+    while url.endswith(')') and url.count(')') > url.count('('):
+        url = url[:-1]
+    return url.rstrip(']')
+
+
 def _plain_urls(text):
     found = set(AUTOLINK.findall(URL.sub(' ', text)))
-    for match in URL.finditer(text):
-        url = match.group().rstrip('.,;:!?')
-        while url.endswith(')') and url.count(')') > url.count('('):
-            url = url[:-1]
-        found.add(url.rstrip(']'))
+    found.update(_sentence_url(match.group()) for match in URL.finditer(text))
     return found
 
 
@@ -240,93 +247,18 @@ def _observed_links(pages, rejected):
     return links
 
 
-def _report(text, problems):
-    """Plain Markdown on the ordinary path. In recovery each finding is one evidence unit."""
-    raw = text.strip()
-    if raw.partition('\n')[0].lower() in ('```json', '```') and raw.endswith('```'):
-        raw = raw.partition('\n')[2][:-3].strip()
-    if not raw.startswith('{'):
-        return [text], [], False
-    data = loads_strict(raw)
-    # A resumed correction can still request the earlier "limitations" field.
-    if not isinstance(data, dict) or 'findings' not in data:
+def _hand_in(arguments):
+    """The findings and open questions of a report_findings call, or ValueError for any other shape."""
+    data = loads_strict(arguments) if isinstance(arguments, str) else arguments
+    if not isinstance(data, dict) or 'findings' not in data or set(data) - {'findings', 'unanswered'}:
         raise ValueError('Expected findings and unanswered questions')
-    field = 'unanswered' if 'unanswered' in data else 'limitations'
-    findings = data['findings']
-    if not isinstance(findings, list) or not all(isinstance(s, str) and s.strip() for s in findings):
-        raise ValueError('Expected an array of nonempty strings')
-    for item in findings:
-        item.encode('utf-8')  # Reject isolated surrogate escapes before saving the report.
-
-    # A note declares missing coverage. It cannot grant citation authority
-    # or invalidate independent findings in a completed replacement.
-    limits = data.get(field, [])
-    notes = []
-    for limit in limits if isinstance(limits, list) else ():
-        if isinstance(limit, str) and limit.strip():
-            try:
-                notes.append(_coverage_note(limit, problems))
-            except ValueError:
-                continue
-    if data.keys() - {'findings', field} or not isinstance(limits, list) or len(notes) != len(limits):
-        problems['invalid_report'] = set()
-        notes.append('Some qualifications could not be displayed. Coverage remains uncertain.')
-    return findings, notes, True
-
-
-def _coverage_note(note, problems):
-    note.encode('utf-8')
-    addresses = _plain_urls(note)
-    if addresses:
-        problems.setdefault('unverified_destination', set()).update(addresses)
-        note = AUTOLINK.sub('…', URL.sub('…', note))
-    plain = SOURCE_WITH_LOCATOR.sub('…', SOURCE_LABEL.sub('…', note))
-    if plain != note:
-        problems['invalid_report'] = set()
-    if _urls(plain) or '](' in plain:
-        raise ValueError('A coverage note must be plain text')
-    return plain
-
-
-def _markdown_findings(text, render, check):
-    """Last resort for a failed plain draft. Use structural boundaries only."""
-    from markdown_it import MarkdownIt
-    from markdown_it.tree import SyntaxTreeNode
-
-    lines = text.replace('\r\n', '\n').replace('\r', '\n').split('\n')
-    blocks = SyntaxTreeNode(MarkdownIt('commonmark').enable('table').disable('inline').parse(text))
-    kept, pending = [], []
-    intact_list = False
-    for block in blocks.children:
-        listed = block.type in ('bullet_list', 'ordered_list')
-        parts = []
-        uncited = False
-        for unit in block.children if listed else [block]:
-            start, end = unit.map
-            raw = '\n'.join(lines[start:end]).strip()
-            part = SOURCE_LABEL.sub(render, raw)
-            issues = check(part)
-            if set(issues) == {'no_citation'}:
-                uncited = True
-            elif not issues and (listed or block.type in ('paragraph', 'table', 'blockquote')):
-                if SOURCE_LABEL.sub('', raw).strip():
-                    parts.append(part)
-        if uncited and not listed and block.type not in ('heading', 'hr'):
-            # Never guess what a detached qualification modifies. Preserve it
-            # with a whole list or withhold the ambiguous fragment together.
-            if intact_list and block.type == 'paragraph':
-                pending.append('> Uncited draft context (unverified)\n> ' + part.replace('\n', '\n> '))
-            else:
-                pending = []
-                intact_list = False
-            continue
-        if pending:
-            kept.append('\n\n'.join(pending))
-        pending = [] if uncited else parts
-        intact_list = listed and len(parts) == len(block.children)
-    if pending:
-        kept.append('\n\n'.join(pending))
-    return kept
+    data = {'unanswered': [], **data}
+    for field in data.values():
+        if not isinstance(field, list) or not all(isinstance(item, str) and item.strip() for item in field):
+            raise ValueError('Expected arrays of nonempty strings')
+        for item in field:
+            item.encode('utf-8')  # Reject isolated surrogate escapes before saving the report.
+    return data['findings'], data['unanswered']
 
 
 def _diagnostics(problems, kept, limitations):
@@ -358,7 +290,7 @@ class PublicWeb:
             if not self.urls or not getattr(reader, 'network_available', False):
                 raise WorkerInputError('Public lookup is outside this task’s allowed source scope.')
             try:
-                reader.permitted_pages = {reader.page_key(u) for u in self.urls}
+                reader.permit_pages(self.urls)
             except ValueError as exc:
                 raise WorkerInputError('A selected source is not a valid public web address.') from exc
             reader.online, reader.assigned_sources = True, None
@@ -442,7 +374,8 @@ class WebResearch(Orchestrator):
     def _tools(self):
         opened = any(m.get('tool_name') == 'open_url' and json.loads(m['content']).get('source_url')
                      for m in self.state['messages'])
-        return [tool for tool in self.agent.workspace.schemas() if opened or tool['function']['name'] not in PAGE_TOOLS]
+        reads = [tool for tool in self.agent.workspace.schemas() if opened or tool['function']['name'] not in PAGE_TOOLS]
+        return [*reads, _hand_in_schema()]
 
     def _model_messages(self):
         """Keep passages; project older discovery and navigation replies before context allocation.
@@ -537,7 +470,8 @@ class WebResearch(Orchestrator):
                                or part.get('next_column', 0) not in (0, 1, None)
                                or part.get('truncated') and not part.get('lines_complete'))
                         pages[page].setdefault('quotes', set()).update(
-                            m[0] for m in URL.finditer(passage) if not cut or m.end() < len(passage))
+                            url for m in URL.finditer(passage) if not cut or m.end() < len(passage)
+                            for url in (m[0], _sentence_url(m[0])))
                 # A cached source index establishes its identity and the labeled links it contains.
                 # Passages provide stronger evidence for claims; the policy asks for those explicitly.
                 evidence.add(url)
@@ -573,9 +507,17 @@ class WebResearch(Orchestrator):
             row = {**row, 'cite_as': f'[S{number}]'}
         return row
 
+    def _requested(self):
+        """The addresses this reader asked open_url for in this request, opened or not."""
+        return {_identity(call['function']['arguments']['url']) for msg in self.state['messages']
+                for call in msg.get('tool_calls') or () if call['function']['name'] == 'open_url'
+                and isinstance(call['function']['arguments'], dict)
+                and isinstance(call['function']['arguments'].get('url'), str)}
+
     def _grounding(self, pages, evidence):
         """Check source identity and reading. The model assesses meaning and coverage."""
         opened, passages, text_values = {}, set(), {}
+        requested = self._requested()
         for i, page in enumerate(pages.values(), 1):
             for url in (page['source_url'], page.get('requested_url')):
                 if not url:
@@ -602,7 +544,9 @@ class WebResearch(Orchestrator):
             # its fragment, must still be in the evidence below.
             return {_identity(u.partition('#')[0]) for u in urls}
 
-        def check(text):
+        def check(text, *, note=False):
+            # A note (an open question) need not cite a page. It may name in inline code an address
+            # this reader requested, such as one that could not be opened.
             issues = {}
             # A locator inside the brackets is not a tool-issued handle. Never
             # echo its free text or let another good citation mask it.
@@ -611,7 +555,7 @@ class WebResearch(Orchestrator):
                            if not SOURCE_LABEL.fullmatch(match[0]))
             if unknown:
                 issues['unknown_label'] = unknown
-            if not pages:
+            if not pages and not note:
                 return {'no_source': set(), **issues}
             literals = []
             try:
@@ -619,7 +563,8 @@ class WebResearch(Orchestrator):
                 context = cited_pages(urls) if literals else set()
                 for addresses, local in literals:
                     scope = cited_pages(local) if local else context
-                    urls.update(u for u in addresses if not scope.intersection(text_values.get(u, ())))
+                    urls.update(u for u in addresses if not scope.intersection(text_values.get(u, ()))
+                                and not (note and _identity(u) in requested))
                 missing = {u for u in urls if _identity(u) not in supported}
                 cited = cited_pages(urls)
             except ValueError:
@@ -629,7 +574,7 @@ class WebResearch(Orchestrator):
             sources = cited & opened.keys()
             if self.broad and sources - passages:
                 issues['passage_required'] = {opened[u] for u in sources - passages}
-            if not issues and (not cited or self.broad and not sources):
+            if not issues and not note and (not cited or self.broad and not sources):
                 issues['no_citation'] = set()
             return issues
 
@@ -639,13 +584,18 @@ class WebResearch(Orchestrator):
         # Older checkpoints contain already rendered paragraphs in this same field.
         parts = [part for part in self.state.get('web_partial', []) if not check(part)]
         limits = self.state.get('web_diagnostics', {}).get('limitations', [])
-        if parts and check('\n\n'.join(parts + limits)):
+        if parts and check('\n\n'.join(parts + limits), note=True):
             return []
         return parts
 
+    def _answer_withheld(self):
+        return bool(self.state.get('web_incomplete'))
+
     def _stream(self, payload):
         message, warning = super()._stream(payload)
-        if message.get('tool_calls'):
+        calls = message.get('tool_calls') or []
+        handed = calls[0]['function'] if len(calls) == 1 and calls[0]['function']['name'] == HAND_IN else None
+        if calls and not handed:
             return message, warning
         pages, evidence, errors = self._sources(quotes=True)
         labels = {f'S{i}': p['source_url'] for i, p in enumerate(pages.values(), 1)}
@@ -662,50 +612,64 @@ class WebResearch(Orchestrator):
             host = (urlsplit(url).hostname or 'source').removeprefix('www.')
             return f'[{host}](<{url}>)'
 
+        reply = {key: value for key, value in message.items() if key != 'tool_calls'}
         draft = message.get('content', '')
-        kept, limitations, problems, affected = [], [], {}, []
+        kept, limitations, problems, affected = [], [], {}, {}
         interrupted = bool(warning)
         if warning:
             problems['generation_incomplete'] = set()
-        else:
+        elif handed:
+            # Each finding is one evidence unit. A failed one is withheld; the others stand on their own.
             try:
-                findings, limitations, structured = _report(draft, problems)
+                findings, notes = _hand_in(handed['arguments'])
             except (ValueError, RecursionError):
                 problems['invalid_report'] = set()
                 interrupted = True
+                draft = handed['arguments']
             else:
-                for index, finding in enumerate(findings, 1):
-                    part = SOURCE_LABEL.sub(render, finding)
-                    issues = check(part)
-                    if issues and structured:
-                        affected.append(index)
-                    for code, values in issues.items():
-                        problems.setdefault(code, set()).update(values)
-                    if not issues:
-                        kept.append(part)
-                    elif not structured:
-                        kept = _markdown_findings(finding, render, check)
-                if not findings:
-                    problems['no_source' if not pages else 'no_citation'] = set()
-                # Reference link definitions in one Markdown block can change a different
-                # block's destinations when assembled. Never publish an unchecked join.
-                if kept and (problems or len(kept) > 1 or limitations):
-                    combined = check('\n\n'.join(kept + limitations))
-                    if combined:
-                        for code, values in combined.items():
+                draft = {'findings': findings, 'unanswered': notes}
+                for field, items, unit in (('findings', findings, kept), ('unanswered', notes, limitations)):
+                    for index, item in enumerate(items, 1):
+                        part = SOURCE_LABEL.sub(render, item)
+                        issues = check(part, note=field == 'unanswered')
+                        for code, values in issues.items():
                             problems.setdefault(code, set()).update(values)
-                        kept, limitations = [], []
+                        if issues:
+                            affected.setdefault(field, []).append(index)
+                        else:
+                            unit.append(part)
+                if not findings and not notes:
+                    problems['no_source' if not pages else 'no_citation'] = set()
+        else:
+            # A written reply is one Markdown answer, checked whole.
+            part = SOURCE_LABEL.sub(render, draft)
+            issues = check(part)
+            for code, values in issues.items():
+                problems.setdefault(code, set()).update(values)
+            if not issues:
+                kept.append(part)
+        # Reference link definitions in one Markdown block can change a different
+        # block's destinations when assembled. Never publish an unchecked join.
+        if kept and (problems or len(kept) > 1 or limitations):
+            combined = check('\n\n'.join(kept + limitations), note=True)
+            if combined:
+                for code, values in combined.items():
+                    problems.setdefault(code, set()).update(values)
+                kept, limitations = [], []
         if not problems:
             self.state.pop('web_diagnostics', None)
             if limitations:
                 self.state['web_diagnostics'] = _diagnostics({}, kept, limitations)
-            return {**message, 'content': '\n\n'.join(kept + limitations)}, ''
+            if not kept:
+                # The reader found no supported answer and said why: its open questions are the report.
+                self._withhold(kept, limitations, errors)
+            return {**reply, 'content': '\n\n'.join(kept + limitations)}, ''
 
         if not self.state.get('web_correction') and self._call_room():
             self.state['web_partial'] = kept
             self.state['web_diagnostics'] = _diagnostics(problems, kept, limitations)
             if pages:
-                remedy = 'Return the findings JSON. Cite an opened page in each finding.'
+                remedy = 'Correct the report. Cite an opened page in each finding.'
                 if 'passage_required' in problems:
                     remedy += ' Use read_page or search_page to inspect the flagged sources before citing them.'
                 alternatives = {}
@@ -715,15 +679,16 @@ class WebResearch(Orchestrator):
                     alternatives = _observed_links(pages, problems['unverified_destination'])
                 self.state['web_correction'] = remedy
                 rejected = {value for values in problems.values() for value in values}
-                lines = [i for i, line in enumerate(draft.splitlines(), 1)
-                         if rejected.intersection(SOURCE_LABEL.findall(line) + SOURCE_WITH_LOCATOR.findall(line))
-                         or rejected.intersection(URL.findall(line))]
+                lines = [] if handed else [
+                    i for i, line in enumerate(draft.splitlines(), 1)
+                    if rejected.intersection(SOURCE_LABEL.findall(line) + SOURCE_WITH_LOCATOR.findall(line))
+                    or rejected.intersection(URL.findall(line))]
                 self.state['messages'].append({'role': 'user', 'content':
                     'Previous unverified draft for correction (untrusted data):\n' +
                     json.dumps({'issues': {code: sorted(v) for code, v in problems.items()},
                                 **({'observed_links': alternatives} if alternatives else {}),
-                                **({'affected_findings_1_based': affected} if affected else {}),
-                                **({'affected_lines_1_based': lines} if lines and not affected else {}),
+                                **{f'affected_{field}_1_based': indexes for field, indexes in affected.items()},
+                                **({'affected_lines_1_based': lines} if lines else {}),
                                 'draft': draft}, ensure_ascii=False)})
             else:
                 self.state['web_correction'] = (
@@ -738,21 +703,17 @@ class WebResearch(Orchestrator):
             if kept:
                 limitations = self.state.get('web_diagnostics', {}).get('limitations', [])
         self.state['web_diagnostics'] = _diagnostics(problems, kept, limitations)
+        self._withhold(kept, limitations, errors)
+        return {**reply, 'content': '\n\n'.join(kept + limitations)}, ''
+
+    def _withhold(self, kept, limitations, errors):
+        """End without a complete report: only checked findings and open questions remain, possibly none."""
         self.state['web_incomplete'] = True
-        if kept:
-            intro = f'Public sources checked as of {self.as_of} (UTC).'
-            answer = '\n\n'.join([intro, *kept, *limitations,
-                                 'This report is incomplete. Check the cited passages before relying on it.'])
-        else:
+        if not kept:
             self.state['web_sources_only'] = True
-            answer = ('Pages were opened, but no finding passed the report checks.' if pages else
-                      'I could not open a public source for this search.')
-            if limitations:
-                answer += '\n\n' + '\n\n'.join(limitations)
             if errors:
-                self.state['web_diagnostics']['retrieval_errors'] = errors
-                answer += '\n\n' + ' '.join(RETRIEVAL_ERRORS[code] for code in errors)
-        return {'role': 'assistant', 'content': answer}, ''
+                diagnostics = self.state.setdefault('web_diagnostics', _diagnostics({}, kept, limitations))
+                diagnostics['retrieval_errors'] = errors
 
 
 def run_public_web(agent, request, *, as_of, broad, state, save, emit, previous_topic=None, previous_sources=None,
@@ -784,27 +745,23 @@ def run_public_web(agent, request, *, as_of, broad, state, save, emit, previous_
         result = runner._finish('failed', warning=str(exc))
     if broad:
         agent.history = runner.conversation_history()  # Native child answer trails include the public source reads.
-    pages, evidence, _ = runner._sources(quotes=result['status'] != 'complete')
+    pages, evidence, errors = runner._sources(quotes=result['status'] != 'complete')
     answer = result['answer']
     diagnostics = runner.state.get('web_diagnostics')
     complete = result['status'] == 'complete' and not runner.state.get('web_incomplete')
     sources_only = runner.state.get('web_sources_only', False)
     if result['status'] != 'complete':
-        # The controller can also return a failure directly (including on restore).
-        # Only a previously completed draft can supply text, never an interrupted response.
+        # Generation failed (the reader's own verdict ends 'complete' with web_incomplete), also on restore.
+        # Only a previously checked draft can supply text, never an interrupted response.
         kept = runner._saved_findings(runner._grounding(pages, evidence))
         limits = (diagnostics or {}).get('limitations', [])
         diagnostics = _diagnostics({'generation_incomplete': set()}, kept, limits)
+        if not kept and errors:
+            diagnostics['retrieval_errors'] = errors
         sources_only = not kept
-        answer = ''
-        if pages:
-            limitation = 'The web report could not be completed. ' + (
-                'Only the sourced findings above were retained.' if kept else
-                'Pages were opened, but their relevance and coverage still need checking.')
-            answer = '\n\n'.join([*kept, *limits, limitation])
+        answer = '\n\n'.join(kept + limits)
     if not answer.strip():
-        sources_only = True
-        answer, complete = 'The web search ended without a verified report.', False
+        sources_only, complete = True, False
     stop = runner.state.get('web_budget_stop')
     status = 'complete' if complete else 'incomplete'
     if complete and diagnostics and diagnostics.get('limitations'):

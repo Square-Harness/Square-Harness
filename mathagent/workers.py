@@ -134,7 +134,7 @@ def _save_answer(root, chat_id, child, result, agent, ident):
                   launch_project=(child['context'].get('project_snapshot') or {}).get('id'),
                   result_fields={k: result[k] for k in ('source_excerpt', 'source_coverage', 'shown_files', 'recorded_measurements',
                                                         'experiments', 'web_sources', 'web_sources_only',
-                                                        'web_diagnostics', 'stop_reason')
+                                                        'web_diagnostics', 'web_retry_of', 'stop_reason')
                                  if k in result})
     data = _bytes(json.dumps(record, ensure_ascii=False, allow_nan=False))
     _atomic_write(_answer_path(root, chat_id, ident, create=True), data)
@@ -1085,6 +1085,9 @@ def run_worker(host, parent, budget, action, child, save):
                                     previous_sources=child['context'].get('previous_public_sources'),
                                     leads=child['context'].get('web_leads'))
             result['job_id'] = answer_id
+            if child.get('web_retry_of'):
+                # The explicit retry of a strict input (router.evidence_ready).
+                result['web_retry_of'] = child['web_retry_of']
             outcome = _web_outcome(result)
         elif kind in ('literature', 'writeup', 'summarize') or kind in REVIEW_MODES:
             # Literature writes a review from verified records; the exact conversation sets its scope.

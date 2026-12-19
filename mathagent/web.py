@@ -952,7 +952,8 @@ class WebTools:
         excluded = getattr(self.literature, 'excluded_url_keys', None)
         if excluded or getattr(self.literature, 'permitted_pages', None) is not None:
             # A later fetch of identical bytes may have a different final URL.
-            self.literature._check_source_urls(metadata.get('requested_url'), metadata.get('source_url'), metadata.get('final_url'))
+            self.literature._check_source_urls(metadata.get('requested_url'),
+                                               reached=(metadata.get('source_url'), metadata.get('final_url')))
         if self.literature.assigned_sources is not None or excluded:
             self.literature.document_metadata(metadata['document_id'])
         return metadata, text

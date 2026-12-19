@@ -2960,8 +2960,10 @@ def _accept_web_retry(chat, chain, child, replacement):
     records = chat['runs']
     original = next((r for r in records.values() if (r.get('origin') or {}).get('child') == child
                      and r['origin'].get('chain') == chain), None)
-    if (not original or original['skill'] != 'web_research' or original['state'] != 'failed'
-            or (original.get('result') or {}).get('status') != 'incomplete'
+    # An incomplete attempt failed; a partial one finished with open questions. Both hold strict dependents.
+    ended = (original or {}).get('state'), ((original or {}).get('result') or {}).get('status')
+    if (not original or original['skill'] != 'web_research'
+            or ended not in (('failed', 'incomplete'), ('finished', 'partial'))
             or original['request'] != replacement['request']):
         return
     old, new = original['id'], replacement['id']

@@ -1882,6 +1882,11 @@ class Orchestrator:
     def _action_room(self):
         return self.max_actions is None or self.state['actions'] < self.max_actions
 
+    def _answer_withheld(self):
+        """Whether an empty final answer is this runner's own verdict after checking it (the Web reader keeps no
+        unverified text), not a failed generation to retry."""
+        return False
+
     def _call_room(self):
         return self.max_actions is None or self.state['main_calls'] < self.max_actions + 3
 
@@ -2424,7 +2429,7 @@ class Orchestrator:
                     name = fn.get('name') if isinstance(fn, dict) else None
                     if not isinstance(name, str) or name not in offered:
                         raise ToolCallError('A requested tool was not offered in this round', calls, stats)
-                    if name in ('ask_user', 'missing_statement') and len(calls) != 1:
+                    if name in ('ask_user', 'missing_statement', 'report_findings') and len(calls) != 1:
                         raise ToolCallError(f'Call {name} alone, after any other work', calls, stats)
                     if name != 'delegate':
                         continue
@@ -5046,7 +5051,7 @@ class Orchestrator:
                 # intentions in a completed reply are ordinary answer content.
                 assistant['content'] = self._offer_reply(assistant['content'])
                 self.state['messages'].append(assistant)
-                if not assistant['content'].strip():
+                if not assistant['content'].strip() and not self._answer_withheld():
                     if not self.state['empty_final_retried']:
                         self.state['empty_final_retried'] = True
                         self.state['force_final'] = True
