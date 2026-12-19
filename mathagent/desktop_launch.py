@@ -93,8 +93,8 @@ def _call(method, path, *, key=None, body=None):
         raise _Refused(error.code, f'HTTP {error.code}') from None
     except ssl.SSLError as error:
         raise LaunchError('network', 'The secure connection to OpenRouter failed (' + str(error.reason or error) +
-                          '). On a network that inspects secure connections, choose its CA certificate '
-                          'in the folder settings.') from None
+                          '). On a network that inspects secure connections, start Square with '
+                          'SSL_CERT_FILE set to its CA certificate.') from None
     except (URLError, OSError) as error:
         raise LaunchError('network', 'Cannot reach OpenRouter. Check the network and try again.') from None
     except ValueError:

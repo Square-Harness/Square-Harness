@@ -684,8 +684,8 @@ Pick the file from `uname -m` (`arm64`: `macOS-Apple-silicon`; `x86_64` on macOS
 - **Links:** a conversation link to an external site opens in the default browser.
   A link to an attachment from the current workspace opens inside the app.
 - **Network:** like the scripts, the app ignores proxy settings. Behind a
-  TLS-inspecting network, the user selects the network's root certificate
-  under **Network settings** on the folder page.
+  TLS-inspecting network, start the app with `SSL_CERT_FILE` set to the
+  network's root certificate (PEM).
 - The app uses port 8790 (the next free one if taken) and stops a harness left
   over from a crash at its next launch when it can identify the orphan. If
   the launcher reports a startup error, resolve the error and choose **Start

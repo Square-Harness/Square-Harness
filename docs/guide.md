@@ -911,9 +911,8 @@ open in your browser. Linked workspace attachments open in the app.
 - The app ignores proxy settings, so it can't reach your provider on a network that
   only allows traffic through an HTTP proxy.
 - It uses its own list of trusted certificates. On a network that inspects
-  secure connections with its own certificate (some company networks), choose
-  that certificate under **Network settings** on the folder page
-  (Workspace → Change Folder…).
+  secure connections with its own certificate (some company networks), start
+  the app from a terminal with `SSL_CERT_FILE` set to that certificate (PEM).
 - On Linux under Wayland, if the window stays blank, start the app with
   `WEBKIT_DISABLE_DMABUF_RENDERER=1`.
 

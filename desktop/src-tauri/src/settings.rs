@@ -137,7 +137,6 @@ impl AccountInfo {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Settings {
     pub workspace: Option<PathBuf>,
-    pub ca_file: Option<PathBuf>,
     #[serde(default)]
     pub openrouter: Option<AccountInfo>,
     #[serde(default)]
@@ -372,7 +371,7 @@ mod tests {
     use tempfile::TempDir;
 
     #[test]
-    fn loads_legacy_deepinfra_settings_preserving_workspace_and_ca() {
+    fn loads_legacy_deepinfra_settings_preserving_workspace() {
         let dir = TempDir::new().unwrap();
         let paths = Paths {
             data: dir.path().to_path_buf(),
@@ -389,7 +388,6 @@ mod tests {
         fs::write(paths.settings(), serde_json::to_vec(&legacy).unwrap()).unwrap();
         let loaded = Settings::load(&paths);
         assert_eq!(loaded.workspace, Some(PathBuf::from("/tmp/my-research")));
-        assert_eq!(loaded.ca_file, Some(PathBuf::from("/tmp/corp-ca.pem")));
         assert!(loaded.openrouter.is_none());
     }
 }

@@ -69,7 +69,6 @@ code { font: 14px/1.45 ui-monospace, monospace; flex: 1; }
 .tex { display: flex; align-items: center; justify-content: center; background: #dfe6fe; color: #2e479f; font: 17px Georgia, serif; }
 .tex span { font-size: 14px; margin: 6px -2px 0; text-transform: uppercase; }
 .lab { color: #07695e; background: #d0efe7; }
-.network { color: #63558d; background: #e9e3fa; }
 summary { list-style: none; }
 summary::-webkit-details-marker { display: none; }
 summary::after {

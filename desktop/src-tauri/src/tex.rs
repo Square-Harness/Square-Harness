@@ -398,7 +398,7 @@ fn remove_tree(path: &Path) -> Result<(), String> {
     }
 }
 
-fn find_on(path_env: &str, name: &str) -> Option<PathBuf> {
+pub(crate) fn find_on(path_env: &str, name: &str) -> Option<PathBuf> {
     path_env
         .split(':')
         .filter(|dir| !dir.is_empty())
@@ -484,7 +484,7 @@ fn fetch(
 ) -> Result<(), String> {
     check_cancel(&progress.cancel)?;
     let response = agent(trust)?.get(url).call().map_err(|e| {
-        format!("Cannot download LaTeX ({e}). Check the network; on a network that inspects secure connections, choose its CA certificate in the settings.")
+        format!("Cannot download LaTeX ({e}). Check the network; on a network that inspects secure connections, start Square with SSL_CERT_FILE set to its CA certificate.")
     })?;
     let total = response
         .headers()

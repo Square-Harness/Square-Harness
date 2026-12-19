@@ -7,7 +7,8 @@
   The launcher bundles Python, offers TinyTeX and checks whether it can run
   Python Lab in a local sandbox. Hosted instances with quota configuration
   reject `--allow-python`.
-- Desktop uses system LaTeX by default. Managed installs, updates and
+- Desktop uses system LaTeX by default. Setup says where it found LaTeX,
+  or recommends TinyTeX when there is none. Managed installs, updates and
   missing-package downloads require consent, including on upgrade. Choose
   the system keychain, a key until quit or a private unencrypted file.
   Desktop feedback stays local with conversation traces off by default.

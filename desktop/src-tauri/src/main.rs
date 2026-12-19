@@ -149,20 +149,17 @@ impl Launcher {
         self.path_env.get_or_init(shellpath::resolve).clone()
     }
 
-    fn ssl_cert_file(&self, settings: &Settings) -> Option<PathBuf> {
-        if let Some(file) = &settings.ca_file {
-            return Some(file.clone());
-        }
+    fn ssl_cert_file(&self) -> Option<PathBuf> {
         let inherited = std::env::var_os("SSL_CERT_FILE").is_some()
             || std::env::var_os("SSL_CERT_DIR").is_some();
         let certifi = self.paths.certifi();
         (!inherited && certifi.is_file()).then_some(certifi)
     }
 
-    /// Trust roots for downloads made by the launcher itself (TinyTeX): the CA setting, an
-    /// inherited SSL_CERT_FILE, else the bundled certifi file.
-    fn trust_file(&self, settings: &Settings) -> Option<PathBuf> {
-        self.ssl_cert_file(settings)
+    /// Trust roots for downloads made by the launcher itself (TinyTeX): an inherited
+    /// SSL_CERT_FILE, else the bundled certifi file.
+    fn trust_file(&self) -> Option<PathBuf> {
+        self.ssl_cert_file()
             .or_else(|| std::env::var_os("SSL_CERT_FILE").map(PathBuf::from))
             .or_else(|| self.paths.certifi().is_file().then(|| self.paths.certifi()))
     }
@@ -177,7 +174,7 @@ impl Launcher {
             tex::Inputs {
                 force,
                 paths: self.paths.clone(),
-                trust: self.trust_file(&settings),
+                trust: self.trust_file(),
                 path_env: Arc::clone(&self.path_env),
                 log: Arc::clone(&self.harness.log),
             },
@@ -195,6 +192,11 @@ impl Launcher {
             tex::Status::Preparing { .. } | tex::Status::Failed { .. } => current,
             _ => tex::status(&self.paths, tex::Choice::Managed),
         }
+    }
+
+    /// The folder where the harness finds `latexmk` with system LaTeX (the same PATH).
+    fn system_tex(&self) -> Option<PathBuf> {
+        tex::find_on(&self.path_env(), "latexmk").and_then(|file| file.parent().map(PathBuf::from))
     }
 
     fn idle(&self) -> Result<std::sync::MutexGuard<'_, Phase>, String> {
@@ -287,7 +289,7 @@ fn start_harness(app: &AppHandle<Wry>, offline: bool) -> Result<(), String> {
         provider,
         catalog,
         path_env: Arc::clone(&launcher.path_env),
-        ssl_cert_file: launcher.ssl_cert_file(&settings),
+        ssl_cert_file: launcher.ssl_cert_file(),
         api_key,
         port: None,
         tex_bin: match settings.tex_choice() {
@@ -481,12 +483,15 @@ fn format_credit_summary(info: &AccountInfo) -> String {
 
 // ---- Launcher controls are unavailable to the chat origin. ----
 
-/// Polling background work must never repeatedly open the user's keychain.
+/// Polling background work must never repeatedly open the user's keychain. Async: finding
+/// system LaTeX can ask the login shell for PATH once.
 #[tauri::command]
-fn launcher_progress(launcher: State<Launcher>) -> Value {
+async fn launcher_progress(app: AppHandle<Wry>) -> Value {
+    let launcher = app.state::<Launcher>();
     let settings = Settings::load(&launcher.paths);
     json!({
         "tex": launcher.tex_status(),
+        "system_tex": launcher.system_tex().map(|folder| folder.display().to_string()),
         "tex_choice": settings.tex_choice(),
         "legacy_tex": settings.legacy_tex(),
         "lab": *launcher.lab.lock().unwrap(),
@@ -552,17 +557,12 @@ fn launcher_state(app: AppHandle<Wry>, launcher: State<Launcher>) -> Value {
         "workspace": workspace,
         "workspace_chosen": settings.workspace.is_some(),
         "folder_warning": settings::folder_warning(&workspace),
-        "ca_file": settings.ca_file,
         "access": access,
         "provider": settings.provider,
         "saved": {"openrouter": saved(Provider::OpenRouter), "mistral": saved(Provider::Mistral)},
         "openrouter": openrouter,
         "mistral": mistral,
         "running": !matches!(*launcher.phase.lock().unwrap(), Phase::Idle),
-        "tex": launcher.tex_status(),
-        "tex_choice": settings.tex_choice(),
-        "legacy_tex": settings.legacy_tex(),
-        "lab": *launcher.lab.lock().unwrap(),
         "failure": *launcher.failure.lock().unwrap(),
         "log_tail": launcher.harness.log.tail(),
     })
@@ -589,29 +589,6 @@ async fn choose_folder(app: AppHandle<Wry>) -> Option<Value> {
     settings.workspace = Some(path.clone());
     settings.save(&launcher.paths).ok()?;
     Some(json!({ "workspace": path, "folder_warning": settings::folder_warning(&path) }))
-}
-
-#[tauri::command]
-async fn choose_ca_file(app: AppHandle<Wry>, clear: bool) -> Result<Option<PathBuf>, String> {
-    let launcher = app.state::<Launcher>();
-    let ca_file = if clear {
-        None
-    } else {
-        let picked = app
-            .dialog()
-            .file()
-            .set_title("Choose a CA certificate file (PEM)")
-            .blocking_pick_file();
-        match picked.and_then(|p| p.into_path().ok()) {
-            Some(path) => Some(path),
-            None => return Ok(Settings::load(&launcher.paths).ca_file),
-        }
-    };
-    let _idle = launcher.idle()?;
-    let mut settings = Settings::load(&launcher.paths);
-    settings.ca_file = ca_file;
-    settings.save(&launcher.paths).map_err(|e| e.to_string())?;
-    Ok(settings.ca_file)
 }
 
 #[tauri::command]
@@ -645,8 +622,7 @@ async fn connect_openrouter(
             format!("Could not open the browser for OpenRouter sign-in: {e}")
         })?;
 
-    let settings = Settings::load(&launcher.paths);
-    let ssl = launcher.ssl_cert_file(&settings);
+    let ssl = launcher.ssl_cert_file();
     let path_env = launcher.path_env();
     let paths = launcher.paths.clone();
 
@@ -692,7 +668,7 @@ async fn save_provider_key(
 ) -> Result<AccountInfo, String> {
     let launcher = app.state::<Launcher>();
     let cancel = launcher.begin_connection()?;
-    let ssl = launcher.ssl_cert_file(&Settings::load(&launcher.paths));
+    let ssl = launcher.ssl_cert_file();
     let path_env = launcher.path_env();
     tauri::async_runtime::spawn_blocking(move || {
         let launcher = app.state::<Launcher>();
@@ -752,7 +728,7 @@ async fn refresh_provider_info(
     let Some(key) = launcher.key(&settings, provider) else {
         return Err("Connect this provider first.".into());
     };
-    let ssl = launcher.ssl_cert_file(&settings);
+    let ssl = launcher.ssl_cert_file();
     let path_env = launcher.path_env();
     tauri::async_runtime::spawn_blocking(move || {
         let launcher = app.state::<Launcher>();
@@ -846,9 +822,12 @@ fn install_tex_again(launcher: State<Launcher>) -> Result<tex::Status, String> {
     Ok(launcher.tex_status())
 }
 
-fn describe_tex(status: &tex::Status) -> String {
+fn describe_tex(status: &tex::Status, system: Option<PathBuf>) -> String {
     match status {
-        tex::Status::System => "Square uses system LaTeX if available. To enable TinyTeX downloads, open Workspace → LaTeX Settings.".into(),
+        tex::Status::System => match system {
+            Some(folder) => format!("Square Harness uses your LaTeX in {}. To use TinyTeX instead, open Workspace → LaTeX Settings.", folder.display()),
+            None => "No LaTeX was found on this computer. To compile write-ups, enable TinyTeX in Workspace → LaTeX Settings.".into(),
+        },
         tex::Status::Missing => "TinyTeX is not ready. Choose Reinstall TinyTeX in Workspace → LaTeX Settings.".into(),
         tex::Status::Preparing { step, percent } => match percent {
             Some(p) => format!("{step}: {p}%. You can keep working; documents compile once it is ready."),
@@ -960,12 +939,16 @@ fn on_menu(app: &AppHandle<Wry>, id: &str) {
                 });
         }
         "tex_status" => {
-            let launcher = app.state::<Launcher>();
-            app.dialog()
-                .message(describe_tex(&launcher.tex_status()))
-                .kind(MessageDialogKind::Info)
-                .title("LaTeX")
-                .show(|_| {});
+            let handle = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let launcher = handle.state::<Launcher>();
+                handle
+                    .dialog()
+                    .message(describe_tex(&launcher.tex_status(), launcher.system_tex()))
+                    .kind(MessageDialogKind::Info)
+                    .title("LaTeX")
+                    .show(|_| {});
+            });
         }
         "lab_status" => {
             let launcher = app.state::<Launcher>();
@@ -1106,7 +1089,6 @@ fn main() {
             launcher_state,
             launcher_progress,
             choose_folder,
-            choose_ca_file,
             start,
             restart,
             connect_openrouter,

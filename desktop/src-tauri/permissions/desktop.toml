@@ -6,7 +6,6 @@ commands.allow = [
     "launcher_state",
     "launcher_progress",
     "choose_folder",
-    "choose_ca_file",
     "start",
     "restart",
     "connect_openrouter",

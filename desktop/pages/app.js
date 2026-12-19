@@ -15,9 +15,10 @@ function message(id, text) {
   $(id).hidden = !text;
 }
 
-function describeTex(tex) {
+function describeTex(tex, found) {
   switch (tex?.state) {
-    case 'system': return 'System LaTeX if available · TinyTeX downloads off';
+    case 'system': return found ? `Square Harness found your LaTeX in ${found}`
+      : 'No LaTeX found on this computer. Enable TinyTeX to compile write-ups.';
     case 'missing': return 'TinyTeX is not ready';
     case 'preparing': return tex.step + (typeof tex.percent === 'number' ? ` · ${tex.percent}%` : '…');
     case 'ready': return `TinyTeX ${tex.release} · ${tex.megabytes} MB · Ready`;
@@ -35,13 +36,18 @@ function describeLab(lab) {
   }
 }
 
-let poll;
-function renderProgress({ tex, tex_choice, lab, legacy_tex }) {
+let poll, texOpen;
+function renderProgress({ tex, tex_choice, lab, legacy_tex, system_tex }) {
+  const missing = tex?.state === 'system' && !system_tex;
   for (const line of document.querySelectorAll('.tex-line')) {
-    line.textContent = describeTex(tex);
+    line.textContent = describeTex(tex, system_tex);
     line.hidden = !line.textContent;
-    line.classList.toggle('warning', tex?.state === 'failed');
+    line.classList.toggle('warning', tex?.state === 'failed' || missing);
   }
+  // Offer TinyTeX openly only when no LaTeX was found. Keep the user's own toggle between polls.
+  const open = !(tex?.state === 'system' && system_tex);
+  if (open !== texOpen) $('tex-box').open = texOpen = open;
+  $('tex-enable').classList.toggle('primary', missing);
   const managed = tex_choice === 'managed';
   $('tex-legacy').hidden = !legacy_tex || managed;
   $('tex-enable').hidden = managed;
@@ -166,10 +172,6 @@ async function run(action, progress = '') {
   }
 }
 
-function setCa(path) {
-  $('ca-file').textContent = path || 'Default trusted certificates';
-  $('clear-ca').hidden = !path;
-}
 $('choose-folder').onclick = () => run(async () => {
   const chosen = await invoke('choose_folder');
   if (chosen) {
@@ -177,8 +179,6 @@ $('choose-folder').onclick = () => run(async () => {
     message('folder-warning', chosen.folder_warning);
   }
 });
-$('choose-ca').onclick = () => run(async () => setCa(await invoke('choose_ca_file', { clear: false })));
-$('clear-ca').onclick = () => run(async () => setCa(await invoke('choose_ca_file', { clear: true })));
 const chooseTex = choice => run(async () => {
   try { await invoke('set_tex_choice', { choice }); }
   finally { renderProgress(await invoke('launcher_progress')); }
@@ -278,8 +278,7 @@ async function render() {
     if (view === 'setup') {
       $('workspace').textContent = state.workspace;
       message('folder-warning', state.folder_warning);
-      setCa(state.ca_file);
-      renderProgress(state);
+      renderProgress(await invoke('launcher_progress'));
     } else {
       showProvider(state.provider);
     }
