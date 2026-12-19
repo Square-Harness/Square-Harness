@@ -120,6 +120,10 @@ def evidence_ready(mode, value):
     if (mode in ('writeup', 'summarize') and value.get('status') == 'partial' and value.get('compiled') is True
             and value.get('review_offer') != 'offered'):
         return True
+    if mode == 'web_research' and value.get('status') == 'partial':
+        # Checked findings with open questions. A first attempt can be retried once with its assignment;
+        # after that retry its partial report is what the dependent work starts from, open questions included.
+        return isinstance(value.get('web_retry_of'), str)
     return value.get('status') in WORKER_SUCCESS
 
 
@@ -230,8 +234,9 @@ time range and selection criteria throughout discovery. Use primary public sourc
 Distinguish personal preferences or a starting location from explicit eligibility restrictions.
 Literature is a survey of mathematical results and their hypotheses, Check verifies
 a scholarly reference, and Explore explains mathematics. A word like "recent" does
-not decide the route. An explicit request to use only supplied material rules out
-public retrieval. Give a web task only a short self-contained public objective in the
+not decide the route. A limit to supplied text or files rules out public retrieval.
+If asked to read public pages, plan a Web task even when other sources are excluded.
+Give a web task only a short self-contained public objective in the
 user's language: resolve earlier references to people or events and include supplied public
 URLs and dates it needs. Preserve requested number, superlatives, selection criteria and scope.
 A request for the single latest success and reactions to it concerns one selected item: do not

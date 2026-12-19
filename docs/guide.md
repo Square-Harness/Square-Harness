@@ -1754,7 +1754,34 @@ answers directly with the source. When it needs several sources, a **Web researc
 card shows the work and its answer appears in the conversation. You can follow up
 about a source or ask a mathematical question about the result. Use Literature
 for a scholarly survey of published results and Check for a particular reference.
-You can also supply a public URL or ask the Assistant to work offline.
+
+A **Partial report** in amber means you can read some findings. Open the card
+to see which questions remain unanswered or which checks failed. For example,
+the Assistant may have read a calendar but only seen a preview of one event
+page. It can keep the other events with their sources and qualifications.
+An answer can be complete even when it needs a qualification. The reader
+never shows a finding that failed the checks.
+**No verified report** means there was no checked finding to pass on. The card
+then shows only what the reader said remains open, if anything.
+The reader checks links again when it puts the report together, even
+when the report contains only open questions. A malformed address in
+one lookup does not prevent the reader from using other sources.
+The checks cover the citations and the pages read. Even a finished report can
+miss something. An address shown as code can come from the page text or
+from removing query parameters from an example. This does not mean the
+Assistant visited that address.
+
+You can ask the Assistant to read only specific public pages. Include their
+HTTPS addresses in your message. When the Assistant selects those pages
+for a restricted search, the reader can open them and check site access
+rules. It follows the sites' own redirects from those pages, for example from
+a `https://doi.org/…` link to the publisher's page. Cached copies must also
+come from a selected page and have a valid public destination. The reader
+cannot search the wider web or open another page on its own. You can
+also ask to work entirely offline.
+When the pages support a conclusion without stating it directly, the reader
+can explain how it follows and say what the pages leave open.
+
 The Assistant can open a public page or query a public API directly. It can
 read JSON, CSV and TSV, including records beyond the opening preview. If you
 already have the values, the Assistant can draw them directly in chat.
@@ -1764,10 +1791,16 @@ input allowance. The sandbox stays offline. When coverage is incomplete,
 the Assistant can show the supported portion and say what is missing.
 If the report fails after a page opens, the saved data can still be used
 for a calculation that accepts partial results. A calculation that requires
-a successful report stays blocked if the report fails. If a correction
-fails, the report can retain paragraphs with sources that still pass the
-link and reading checks. If the saved page is unavailable and there is no
-other usable input, the Assistant reports what is missing before calculating.
+a successful report waits for one even if a partial report is available.
+If a document needs a successful Web result, it waits while the search is
+incomplete or partial. The Assistant can retry that assignment once.
+A complete or partial report from that retry lets the document proceed
+with the checked findings and any open questions once its other requirements
+are met. A separate lookup cannot clear the requirement.
+When browsing is disabled, a link alone may be insufficient. The Assistant
+can ask for the relevant text.
+If the saved page is unavailable and there is no other usable input,
+the Assistant reports what is missing before calculating.
 
 For a build failure, attach the source or the compiler's `.log` file. The
 Assistant can use the diagnostic when searching public documentation. Your

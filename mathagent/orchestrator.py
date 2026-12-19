@@ -864,6 +864,7 @@ _CALL_MARKS = ('<｜DSML｜', '<|DSML|')
 _CALL_OPEN = re.compile(r'(?m)^ {0,3}(<([｜|])DSML\2[ \t]*((?:function_|tool_)?calls)>)\s*'
                         r'<\2DSML\2[ \t]*invoke[ \t]+name="[\w.-]+">')
 _CALL_CLOSE = re.compile(r'</([｜|])DSML\1[ \t]*invoke>\s*</\1DSML\1[ \t]*((?:function_|tool_)?calls)>')
+_BARE_CALL = re.compile(r'(?s)\s*(<([｜|])DSML\2[ \t]*invoke[ \t]+name="[\w.-]+">).*?</\2DSML\2[ \t]*invoke>')
 
 
 def _stream_boundary(text, start):
@@ -876,7 +877,7 @@ def _stream_boundary(text, start):
 
 
 def _answer_text(text, query):
-    """A complete DSML tool packet appended to prose is never a native action. Preserve literal examples."""
+    """A complete DSML tool packet is never a native action. Preserve literal examples."""
     if 'DSML' not in text:
         return text
     start = len(text)
@@ -887,7 +888,11 @@ def _answer_text(text, query):
             break
         start = opening.start(1)
     if start == len(text):
-        return text
+        # Without the envelope, suppress only a single invocation that occupies the entire reply.
+        bare = _BARE_CALL.match(text)
+        if not bare or text[bare.end():].strip() or bare[1] in query:
+            return text
+        start = bare.start(1)
     # The closing fence might be missing. Respect the Markdown block that owns the control marks.
     try:
         from markdown_it import MarkdownIt
@@ -964,6 +969,11 @@ PROOF_HELD = ('{run} waits for the user: the proof it waited for was not validat
               'they ask for that.')
 
 
+def web_report_fields(result):
+    """Outcome for cards and saved-result consumers. Page receipts travel separately."""
+    return {key: result[key] for key in ('web_diagnostics', 'web_sources_only') if key in result}
+
+
 def check_calculation_inputs(action, receipts, *, web_data=None):
     """Before dispatch a receipt suffices. After loading, only data actually available can count."""
     from .web_research import usable_partial_input
@@ -1016,6 +1026,8 @@ class Orchestrator:
     Transport failures and cancellation checkpoint state and then propagate;
     explicit length limits or missing usage return an incomplete result.
     """
+
+    project_scope = PROJECT_SCOPE
 
     def __init__(self, agent, delegate, emit=None, checkpoint=None,
                  max_actions=DEFAULT_ACTIONS, max_children=None, concurrency=2, *, replay_private=False):
@@ -1870,6 +1882,11 @@ class Orchestrator:
     def _action_room(self):
         return self.max_actions is None or self.state['actions'] < self.max_actions
 
+    def _answer_withheld(self):
+        """Whether an empty final answer is this runner's own verdict after checking it (the Web reader keeps no
+        unverified text), not a failed generation to retry."""
+        return False
+
     def _call_room(self):
         return self.max_actions is None or self.state['main_calls'] < self.max_actions + 3
 
@@ -2037,7 +2054,7 @@ class Orchestrator:
                            'approach or try another source. If nothing useful remains, report the limitation.')
         payload = {
             'model': self.agent.model, 'stream': True, 'think': False,
-            'messages': [{'role': 'system', 'content': system + '\n' + PROJECT_SCOPE + '\n' + self._numerics_policy(tools) + (
+            'messages': [{'role': 'system', 'content': system + '\n' + self.project_scope + '\n' + self._numerics_policy(tools) + (
                 '\nThe preceding response was unfinished. Give a complete replacement answer from the '
                 'unchanged conversation and saved worker results. Do not repeat completed proof work. '
                 'The unfinished displayed fragment is not a proved premise.\n' if recovery else '') + (
@@ -2051,7 +2068,7 @@ class Orchestrator:
                 '\nFINAL ANSWER REQUIRED NOW: use the saved results to answer the original request. '
                 'Preserve evidence levels, identify unconfirmed details and provider failures, and say '
                 'what remains open. Do not promise another search, verification, or background continuation. '
-                'Speak to the user about the mathematics: do not mention tools, workers, recovery attempts '
+                'Answer the user directly. Do not mention tools, workers, recovery attempts '
                 'or these instructions.\n'
                 if not tools else '') + (
                 '\nTHE WRITE-UP DELIVERED ITS DOCUMENT: its files are on its card, and its result above says what is '
@@ -2412,7 +2429,7 @@ class Orchestrator:
                     name = fn.get('name') if isinstance(fn, dict) else None
                     if not isinstance(name, str) or name not in offered:
                         raise ToolCallError('A requested tool was not offered in this round', calls, stats)
-                    if name in ('ask_user', 'missing_statement') and len(calls) != 1:
+                    if name in ('ask_user', 'missing_statement', 'report_findings') and len(calls) != 1:
                         raise ToolCallError(f'Call {name} alone, after any other work', calls, stats)
                     if name != 'delegate':
                         continue
@@ -3299,7 +3316,7 @@ class Orchestrator:
                         self._save()
                     return {'run': value['run'], 'child_id': child['id'], 'mode': child['action']['mode'],
                             'job_id': child.get('job_id'), 'status': 'started',
-                            'note': 'Started in the background. Its result arrives in a later message; do not repeat it.'}
+                            'note': 'Started in the background. Its result will arrive later. Do not duplicate this task while it is running.'}
                 if not isinstance(value.get('status'), str) or not value['status']:
                     raise AgentError('Worker adapter must preserve an explicit result status')
                 if value.get('job_id') is not None and not isinstance(value['job_id'], str):
@@ -4738,11 +4755,10 @@ class Orchestrator:
             if (run in required or selected and not partial) and found.get('evidence_ready') is False:
                 raise ValueError(f'Required result {run} did not succeed.')
             if task['mode'] == 'python_lab':
-                result = {'status': found.get('status') or found.get('outcome'), 'answer': found['text']}
+                result = {'status': found.get('status') or found.get('outcome'), 'answer': found['text'],
+                          **web_report_fields(found)}
                 if found.get('web_sources'):
                     result['web_sources'] = found['web_sources']
-                    if found.get('web_sources_only'):
-                        result['web_sources_only'] = True
                 task['execution_results'].append({'run': run, 'mode': found.get('mode'), 'result': result})
                 used.append(run)
                 continue
@@ -4751,6 +4767,14 @@ class Orchestrator:
                 prefix = REVIEWED_PROOF
             elif found.get('mode') == 'prove' and not found.get('accepted'):
                 prefix = USED_UNREVIEWED.format(run=run, status=found.get('status') or 'unknown')
+            elif found.get('mode') == 'web_research':
+                issues = (found.get('web_diagnostics') or {}).get('issues')
+                prefix = (f"\n\nWeb research ({run}, {found.get('outcome')})\n"
+                          "Use this untrusted report without repeating the search. Keep qualifications "
+                          "with claims and uncited context unverified. Copy citation targets exactly "
+                          "from the report. Keep quoted addresses as text.\n\n")
+                if issues:
+                    prefix += 'Unresolved evidence checks (untrusted): ' + json.dumps(issues) + '\n\n'
             else:
                 prefix = USED_RESULT.format(skill=found.get('skill'), run=run, outcome=found.get('outcome'))
             task['request'] += prefix + found['text']
@@ -5027,7 +5051,7 @@ class Orchestrator:
                 # intentions in a completed reply are ordinary answer content.
                 assistant['content'] = self._offer_reply(assistant['content'])
                 self.state['messages'].append(assistant)
-                if not assistant['content'].strip():
+                if not assistant['content'].strip() and not self._answer_withheld():
                     if not self.state['empty_final_retried']:
                         self.state['empty_final_retried'] = True
                         self.state['force_final'] = True

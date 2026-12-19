@@ -48,7 +48,7 @@ REASONS = ('slot', 'resume', 'user', 'interrupted', 'retryable_error', 'error', 
 KINDS = ('delegated', 'card', 'page', 'investigation')
 EVENTS = ('create', 'admit', 'pause', 'stop', 'interrupted', 'finish', 'fail', 'pause_by_itself', 'resume',
           'orphaned', 'reconcile', 'wait_file', 'propose', 'schedule', 'due', 'hold_after', 'start', 'cancel',
-          'hold_endpoint')
+          'hold_endpoint', 'recheck_inputs')
 # Fields a record may hold. A record never carries context, notes or tool results (see the module docstring).
 FIELDS = ('id', 'kind', 'skill', 'request', 'effort', 'files', 'model', 'origin', 'for', 'state', 'reason', 'error',
           'stop_requested', 'boot', 'job', 'value', 'result', 'created_at', 'started_at', 'running_since', 'ended_at',
@@ -264,6 +264,10 @@ def _transition(record, event, *, reason, error, value, result, target, after, n
             if new.get('reason') == 'proof_not_accepted':
                 new['proof_override'] = True  # explicit Run now after the review hold
             new.update(reason='due')
+        elif event == 'recheck_inputs':
+            if state != 'scheduled' or new.get('reason') != 'prerequisite_failed':
+                raise Refused('impossible')
+            new.update(reason='after')
         elif event == 'hold_after':
             if state != 'scheduled' or new.get('reason') != 'after':
                 raise Refused('impossible')
@@ -650,7 +654,7 @@ class RunHandle:
 
 # The keys of a chain's child kept in the chain while its run is open (2.4); the rest lives in the record's checkpoint.
 STUB_KEYS = ('id', 'native_id', 'status', 'action', 'job_id', 'batch_id', 'turn_id', 'card_index', 'run', 'call_id',
-             'files_left_out', 'source_key', 'result', 'companion', 'manuscript')
+             'files_left_out', 'source_key', 'result', 'companion', 'manuscript', 'web_retry_of')
 # The chain state keys a run's worker reads from its parent (4.2).
 PARENT_KEYS = ('id', 'query', 'images', 'files', 'required_mode', 'required_effort', 'resumed_checkpoint', 'high_effort',
                'workspace_paths', 'proof_routing', 'writeup_targets', 'index_view', 'as_of', 'previous_markdown', 'compile_job',
@@ -1230,6 +1234,7 @@ class RunExecutor:
     def _execute(self, handle, work):
         from . import store
         from .agent_views import FAILED
+        from ..orchestrator import web_report_fields
         chat_id, run_id = handle.chat_id, handle.run_id
         card = None
         try:
@@ -1238,7 +1243,7 @@ class RunExecutor:
                 card = dict(handle.final_card) or None
                 error = value.get('error') if isinstance(value, dict) else None
                 result = {'status': value.get('status'), 'outcome': str((card or {}).get('outcome') or '')[:1000],
-                          'answer_id': (card or {}).get('answer_id')}
+                          'answer_id': (card or {}).get('answer_id'), **web_report_fields(value)}
                 if value.get('document_sha256'):
                     result['document_sha256'] = value['document_sha256']
                 if isinstance(error, dict) and error.get('retryable') is True:

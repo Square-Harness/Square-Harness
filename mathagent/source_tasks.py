@@ -34,6 +34,13 @@ def _fold(text):
 RESTRICTIONS = ('none', 'no_web', 'given_sources_only')
 
 
+def page_candidates(query):
+    """Only addresses from the current instruction can be granted to a public reader."""
+    from .literature import question_urls
+    return [url for url in question_urls(instruction_prose(query, mask_literals=True))
+            if url.lower().startswith('https://')]
+
+
 def paper_candidates(query):
     """Literal, public scholarly identifiers from this user's instruction, including exact editions."""
     from .literature import ARXIV_ID
@@ -129,7 +136,7 @@ about; they do not hide the other listed files. A task reads the files its work 
 other listed file that the request names or plainly refers to. A listed file that the request neither attaches,
 names nor refers to is not part of the work, however close its subject. When the request refers to a file and it
 is unclear which listed file is meant, ask. Under web_restriction given_sources_only the supplied material is those same
-files, attached or named by the request, and nothing else.
+files, plus any public sources explicitly selected for retrieval under that restriction.
 A request to check access needs inspection of the requested source and an answer based on actual extraction.
 web_scope defaults to turn. A restriction meant to persist is standing. Keep an inherited standing_restriction
 unless the user lifts it (release) or makes a one-turn exception (exception). For either, copy the exact
@@ -287,7 +294,15 @@ def apply_source_plan(agent, state, decision, *, inspection=False):
     roles = {row['source']: row['role'] for row in decision.get('source_roles', ())
              if not row['source'].startswith('writeup://')}  # saved runs have no path or external URL
     if not inspection:
-        exclude_urls(getattr(workspace, 'literature', None), roles)
+        library = getattr(workspace, 'literature', None)
+        exclude_urls(library, roles)
+        if library is not None:
+            pages = decision.get('retrieve_urls')
+            library.retrieve_urls = ()
+            if (decision.get('web_restriction') == 'given_sources_only' and isinstance(pages, list) and pages
+                    and not context.get('standing_restriction') and getattr(library, 'restriction', None) != 'no_web'):
+                supplied = page_candidates(state.get('query', ''))
+                library.retrieve_urls = tuple(u for u in supplied if u in pages and not excluded_url(library, u))
     prior = {name for group in context.get('prior_attachments', ()) for name in group}
     files = list(state.get('files') or ())
     for name, role in roles.items():
@@ -357,7 +372,12 @@ def restrict(library, restriction, sources=None):
     """Narrow access for the turn or worker. An offline installation cannot be enabled by a plan."""
     if library is None or restriction not in RESTRICTIONS:
         return library
-    restriction = stricter(getattr(library, 'restriction', None), restriction)
+    inherited = getattr(library, 'restriction', None)
+    # A file selection may be narrower than no_web. Preserve the network
+    # prohibition as well, including on repeated restores of this reader.
+    if 'no_web' in (inherited, restriction):
+        library.network_available = False
+    restriction = stricter(inherited, restriction)
     library.restriction = restriction
     library.online = getattr(library, 'network_available', library.online) and restriction == 'none'
     if restriction == 'given_sources_only' and sources is not None:
@@ -381,7 +401,7 @@ def scoped_literature(library, *instructions, sources=(), restriction=None):
     if stated == current == 'none':
         return library
     scoped = copy(library)
-    restrict(scoped, stated)
+    restrict(scoped, restriction if restriction in RESTRICTIONS else stated)
     if stated == 'given_sources_only':
         inherited = getattr(library, 'assigned_sources', None)
         allowed = set()

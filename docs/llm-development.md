@@ -5820,17 +5820,101 @@ failed origins from completed attempts in this turn. It must open a source
 itself before citing it. The checkpoint keeps the tool receipts. The model
 sees passages, preview cursors and a shorter view of earlier navigation.
 
+The reader chooses the depth, approach and stopping point from the request
+and available evidence. Keep its instructions independent of audience and
+topic. A turn-wide prohibition on browsing also applies to delegates. If a
+plan conflicts with it, explain what input is missing. A narrower worker
+restriction cannot be handed back to a less restricted parent.
+
+When a planned Web read would be blocked by `given_sources_only`, the
+router can make one structured permission call to select `retrieve_urls`
+from HTTPS addresses in the current instruction after exclusions. An
+empty or invalid answer grants nothing. Only a Web reader under that
+restriction gets this access. Recheck the selection on
+restore. An offline installation, a standing restriction or a network ban
+prevents the grant. Keep discovery disabled and check each requested page,
+including a cached copy's requested address, against the selected host, path
+and query (`LiteratureTools.permit_pages`, which also admits the reader's own
+address for each page, such as a DOI in lower case). A read of a selected page
+may follow that site's redirects and the reader's own requests for the same
+document (`_granted_read`), and the site access check reads robots.txt on every
+host reached. Only the transport may follow a granted read. Always check
+the cached origin against the selection and validate its final public HTTPS
+address. Exclusions apply to both and to each redirect.
+A document identifier can exclude aliases but cannot grant access to a
+page. A fragment selects part of the same page and
+confers no extra citation authority.
+
+The public reader normally answers in Markdown, and a written reply is
+always read as Markdown and checked whole. For a correction or a material
+coverage gap the model hands in the report with the `report_findings` tool,
+offered with the reading tools and called alone: `findings` are independently
+usable Markdown findings with their citations and qualifications, `unanswered`
+lists what it still cannot answer. Keep ordinary caveats with the finding. An
+open question gets the same check as a finding, except that it need not cite a
+page and may name in inline code an address the reader requested with
+`open_url`. Skip unparseable requests when collecting those addresses.
+The saved diagnostics keep the open questions under `limitations`.
+Withhold a finding or note that fails its check without erasing independent
+findings or reviving a withdrawn answer. A hand-in with only valid open
+questions reports that nothing was supported and needs no correction.
+The same check supplies the decision and the failed source labels or
+destinations to the existing correction, within the call and action
+allowances. For a malformed locator, flag the offending citation separately
+from its valid page label and show the available labels in the correction.
+The rejected draft and diagnostic values are untrusted user data.
+Never promote them to instructions.
+
+An inline code address can quote an inspected passage of a cited page or
+show the exact base of a recorded example after removing its query. Only
+examples without fragments qualify for the latter. Use the citations in
+the same paragraph or table row when present. Neither form authorizes a
+destination or creates a data receipt. Check links with queries and fragments
+intact, including links resolved only after joining Markdown blocks.
+Recheck the assembled text even for open questions alone or on recovery
+from a saved correction. A verified section link cites its containing
+page and requires the same
+passage checks. After a redirect, suggest a link handle only when the
+target page actually listed the exact destination with that fragment.
+The model chooses how to cite it.
+If correction fails, retain the independently checked findings and open
+questions of a hand-in, and nothing of a failed Markdown reply. A replacement
+can withdraw findings. Never infer the scope of a retained claim from rejected
+text. The harness adds no sentence of its own to the report: what is missing is
+in `web_diagnostics` (with `retrieval_errors` codes when nothing was kept), and
+the report can be empty. `Orchestrator._answer_withheld` keeps that empty
+answer from the empty-answer retry.
+
+Save `web_diagnostics` with the answer, run and card. It records issue codes,
+source labels or counts, the number of retained findings and reported limits.
+The reader can finish with useful findings and declared limitations
+(`partial`), or end with an unresolved evidence or generation problem
+(`incomplete`). A usable result in either case has an amber card. Neither
+satisfies a strict dependency on a first attempt; a `partial` result of the
+explicit retry (`web_retry_of` in the result) does, so the dependent starts
+from the checked findings and their open questions. Keep the existing budget
+and pause states.
+Older answers can lack diagnostics. Preserve the qualifications when reading
+a saved result and keep page receipts separate from the public card.
+
 Count progress once per completed tool round. Each saved pending call records
 whether it added evidence. Clear the batch and update the counter together on
 resume. Three consecutive rounds without progress end tool use within the
 existing action and time budgets. A different wording of the same web task
 does not by itself count as fresh evidence, and nor does an incomplete web
 lookup that returned no sources. A partial answer from another worker does.
-Each planned web task whose attempt was incomplete may be retried once while the
-parent still has tools; a failed task is not, since a retry cannot change it.
+An incomplete or partial Web assignment can be retried once while the parent
+has tools. For a routed Web input with a strict dependent, `delegate.retry_task`
+names the eligible task. The caller sends an empty request and file list. Reuse
+the saved action and the existing permission and budget
+checks. Record the original child ID on the retry. Only the explicit retry,
+complete or partial, can supply that requirement. Recheck affected waiting
+tasks in the same write. Preserve cancelled work, pinned calculations and unrelated plans.
+Separate lookups can inform the reply without replacing a required input.
+
 `routed_attempts` matches this turn's delegations to the plan from what the
-parent knew when it made each call. A retry and a waiting task's start are both
-reworded, so wording never decides. A call answered with an existing child ran
+parent knew when it made each call. An explicit retry carries its identity.
+For counting other attempts, a call answered with an existing child ran
 nothing and is not an attempt. A call with a task's exact mode and request
 takes that task. Reworded calls are read as doing what the parent was asked. In
 one reply, the reworded calls of a mode start its waiting tasks, in order, when
@@ -5846,6 +5930,11 @@ A reworded call that does something else instead, such as another lookup, is
 read the same way. The planner can set `return_web_text_verbatim` for a single
 public objective. Only a completed whole-request answer can go straight
 to chat, without an additional model call.
+
+Only native tool calls run. The stream withholds possible control text
+until the answer is available. If a standalone invocation occupies the
+entire answer, apply the existing empty-answer recovery. Preserve literal
+examples, fenced code and quotations.
 
 The reader keeps JSON, CSV and TSV as untrusted text with their original
 bytes and decoded text hashed separately. Split lines for display only.
@@ -5892,14 +5981,15 @@ reply. A web worker supplying those values leaves `return_web_text_verbatim`
 false so the Assistant still produces the chart. A calculation and its plot
 belong to one Python Lab task with the usual scope check.
 A terminal web generation failure after a successful read keeps the page
-receipts and an explicit limitation. A retryable interruption still pauses.
+receipts and a `generation_incomplete` diagnostic. A retryable interruption
+still pauses.
 `web_sources_only` distinguishes a limitation from written findings through
 saved results and card restoration. `check_calculation_inputs` checks bound
 inputs on both immediate and scheduled starts. A limitation alone requires
 a supported data receipt or a separate usable input. Preserve full-success
 requirements and return permanent refusals to the Assistant for recovery.
 Handle a terminal exception, a failed controller result and its replay the
-same way. Revalidate paragraphs saved from a completed draft against the
+same way. Revalidate findings saved from a completed draft against the
 opened pages and passage checks. Discard interrupted output.
 Recheck calculation inputs after loading the sandbox data. A receipt whose
 text failed validation or exceeded the input budget cannot initiate a
