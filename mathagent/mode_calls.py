@@ -1008,6 +1008,14 @@ class ModeOrchestrator(Orchestrator):
         child = super()._child(pending, args, shared_proof_objective=target, fresh=fresh or bool(retry))
         if retry:
             child['web_retry_of'] = retry
+        if args['mode'] == 'web_research' and 'context' in child:  # a resumed GUI stub already handed off
+            # Scheduled starts carry the plan ID. Immediate and synchronous calls carry the routed ID.
+            call = pending['call']['id']
+            task_id = pending.get('plan_id') or next(
+                (t.get('id') for i, t in enumerate(_routed_tasks(route)) if call == f"{self.state['id']}_routed_{i}"), None)
+            strict = any(task_id in t.get('requires', ()) for t in route.get('later', ()))
+            if retry or pending.get('require_coverage', strict):
+                child['context']['require_coverage'] = True
         if results is not None:
             child['context']['execution_results'] = results
         brief = (self.state.get('proof_preparation') or {}).get('brief')
@@ -1242,8 +1250,8 @@ class ModeOrchestrator(Orchestrator):
                     modes_to_start.append('web_research')
                     instruction += (' Work that requires a Web task waits while that task is incomplete or partial. '
                                     'Retry the original Web task once with delegate.retry_task before giving up. '
-                                    'After that retry, a partial report with its open questions lets the waiting '
-                                    'work start. A separate lookup cannot satisfy that requirement.' if retries else
+                                    'Only a complete report from that retry satisfies the requirement. '
+                                    'If it falls short, report what is missing.' if retries else
                                     ' An incomplete web task can be retried with a different approach. Reuse verified material.')
                 if retry:
                     modes_to_start.append(retry['action']['mode'])

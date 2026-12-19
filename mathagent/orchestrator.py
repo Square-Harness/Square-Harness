@@ -4695,7 +4695,7 @@ class Orchestrator:
         return {'run': update['run'], 'skill': action['mode'], 'action': copy.deepcopy(action),
                 'exact': bool(update.get('exact') or update.get('proof') or update.get('plan_id')), 'held': None,
                 **{k: copy.deepcopy(update[k]) for k in ('plan_id', 'inputs', 'requires', 'manuscript', 'proof', 'proof_override',
-                                                         'reason', 'web_restriction') if k in update}}
+                                                         'reason', 'web_restriction', 'require_coverage') if k in update}}
 
     def _scheduled_receipt(self, rid, receipt):
         """Keep starts and refusals in the same read_result protocol as other work updates."""
@@ -4900,6 +4900,8 @@ class Orchestrator:
             return result
         if entry.get('plan_id'):
             holder['plan_id'] = entry['plan_id']
+            if 'require_coverage' in entry:
+                holder['require_coverage'] = entry['require_coverage']
             if 'manuscript' in entry:
                 holder['manuscript'] = entry['manuscript']
         child = self._child(holder, args, fresh=True)

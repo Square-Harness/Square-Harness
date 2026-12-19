@@ -1616,6 +1616,15 @@ def load_chat(root, chat_id):
         # Older start messages mislabeled the job's input files as explicit user selections.
         if isinstance(item, dict) and item.get('role') == 'user' and item.get('starts'):
             item['attached_files'] = []
+    # A saved plan could have become due on a partial Web retry. Recheck before showing or waking it.
+    records = chat.get('runs')
+    if isinstance(records, dict):
+        held = {rid for rid, r in records.items() if r.get('state') == 'scheduled' and r.get('reason') == 'due'
+                and r.get('plan_id') and runs.failed_requirements(r, records)}
+        if held:
+            for rid in held:
+                records[rid]['reason'] = 'prerequisite_failed'
+            chat['inbox'] = [e for e in inbox(chat) if not (e.get('kind') == 'due' and e.get('run') in held)]
     # Before any release, a conversation could be bound to any text file of the folder. Only Markdown notes have a
     # conversation of their own: another file's conversation is read as an ordinary one, with all its messages.
     from .. import notes

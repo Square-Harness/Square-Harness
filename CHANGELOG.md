@@ -5,6 +5,9 @@
 - Revise can fill in missing information in a file that Document just
   created, even when the request started with a limited file selection.
   If you edit the file in the meantime, your changes stay in place.
+- Revise keeps compatible edits saved while it works. If combining them
+  would lose a change, exceed the file size limit or fail a Python, JSON
+  or notebook syntax check, it leaves your saved file untouched.
 
 - Investigations identify the selected question and show the statement the
   model proposed. Proof can use earlier findings to correct that formulation.
@@ -109,9 +112,9 @@
   longer interrupts later findings. The reader checks links across open
   questions and validates cached addresses on restricted reads. Citation
   corrections distinguish a misplaced locator from a valid page label.
-- A successful retry of the original Web assignment can unblock a waiting
-  document, and so can a partial report from that retry. A separate lookup
-  leaves the original requirement in place.
+- When work requires a successful Web result, only a complete retry of
+  the original assignment can unblock it. A partial report can still
+  inform tasks that accept partial evidence.
   The Assistant also recovers when a model returns a standalone tool
   invocation as its entire reply.
 - Save, attach, edit and download UTF-8 source files even when Square has

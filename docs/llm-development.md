@@ -1644,24 +1644,22 @@ interface and verify the version in the wheel, CLI, status API and start page.
     The controller preserves the source's encoding, BOM and line endings.
     `revisions.replace_file` compares the expected digest under the shared
     writer lock and atomically replaces each file. New files are created
-    exclusively. For ordinary revisions, `workers._save_revision` can merge
-    conflicting edits. When a revision or document of the same path was published since the
-    worker read the file (`revisions.saved_since`, from the record's `read`
-    and the others' `published_at`) the revision is refused; a deleted file
-    or a changed encoding is refused; otherwise the user's edits are merged
-    line by line (`revisions.merge`: their blocks, adjacent changes joined,
-    that touch a line the revision changed or contain one of its insertions
-    are dropped; insertions at the same place go below the revision's), the
-    merge is checked like the revision and its PDF compiled, and it is
-    written over the file now (retried `MERGE_ATTEMPTS` times if saved again
-    meanwhile). The reply always warns, lists dropped lines, and says when
-    the edits break the check (they are kept; the PDF is then the
-    revision's). The kept pair stays the worker's own version, so the merged
-    edits count as made since; the record notes `merged_sha` and
-    `merged_pdf_sha`, which resume, revert and `Hub._recompile_revision`
-    accept. A refused save discards its unpublished record, as before. A
-    conflicting PDF stays in place, and the saved source revision reports
-    that warning.
+    exclusively. For ordinary revisions, `workers._save_revision` refuses
+    a deleted file, a changed encoding or another publication of that path
+    since the worker read it (`revisions.saved_since`). Otherwise it tries
+    a line merge against the current bytes. Refuse any dropped block from
+    `revisions.merge`. Identical changes count once. Simultaneous insertions
+    place the user's lines below the revision's. Check the encoded size
+    and require a positive syntax verdict for Python, JSON and notebooks
+    before writing, including on Resume. If another save wins the race,
+    repeat those checks on the latest file (up to `MERGE_ATTEMPTS`).
+    Keep the merge warning with `merged_sha` so Resume can recover it
+    after source replacement. The PDF falls back to the worker's version
+    if the combined source fails to compile. The kept pair remains the
+    worker's own version, so merged edits count as later changes. Resume,
+    revert and `Hub._recompile_revision` accept `merged_sha` and
+    `merged_pdf_sha`. A conflicting PDF stays in place, and the saved
+    source revision reports that warning.
     The scratch compile receives the job-name files beside the source
     (`revisions.job_files`: `.bbl`, `.ind`, `.gls`). A build that leaves keys
     undefined which the existing PDF resolves never replaces that PDF, in a
@@ -5929,10 +5927,15 @@ source labels or counts, the number of retained findings and reported limits.
 The reader can finish with useful findings and declared limitations
 (`partial`), or end with an unresolved evidence or generation problem
 (`incomplete`). A usable result in either case has an amber card. Neither
-satisfies a strict dependency on a first attempt; a `partial` result of the
-explicit retry (`web_retry_of` in the result) does, so the dependent starts
-from the checked findings and their open questions. Keep the existing budget
-and pause states.
+satisfies a strict dependency, even on an explicit retry. Tasks that accept
+partial evidence can still assess the supported subset. Keep the existing
+budget and pause states.
+For a strict Web input the plan names the conditions to establish. The
+reader must use `report_findings` and explicitly list unmet requirements
+in `unanswered`. Only a checked report with an empty list declares full
+coverage. Plain prose can still inform a reply. Keep `require_coverage`
+through handoff, retry and Resume. The model assesses support for the
+conditions. The controller checks the declared coverage and citations.
 Older answers can lack diagnostics. Preserve the qualifications when reading
 a saved result and keep page receipts separate from the public card.
 
@@ -5946,9 +5949,11 @@ An incomplete or partial Web assignment can be retried once while the parent
 has tools. For a routed Web input with a strict dependent, `delegate.retry_task`
 names the eligible task. The caller sends an empty request and file list. Reuse
 the saved action and the existing permission and budget
-checks. Record the original child ID on the retry. Only the explicit retry,
-complete or partial, can supply that requirement. Recheck affected waiting
-tasks in the same write. Preserve cancelled work, pinned calculations and unrelated plans.
+checks. Record the original child ID in `web_retry_of`. Only a complete
+retry can supply that requirement. Recheck affected waiting tasks in the
+same write. Recheck the Web status in compact results and hold older
+plans marked due on insufficient evidence before waking them. Preserve
+cancelled work, pinned calculations and unrelated plans.
 Separate lookups can inform the reply without replacing a required input.
 
 `routed_attempts` matches this turn's delegations to the plan from what the

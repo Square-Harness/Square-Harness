@@ -120,10 +120,8 @@ def evidence_ready(mode, value):
     if (mode in ('writeup', 'summarize') and value.get('status') == 'partial' and value.get('compiled') is True
             and value.get('review_offer') != 'offered'):
         return True
-    if mode == 'web_research' and value.get('status') == 'partial':
-        # Checked findings with open questions. A first attempt can be retried once with its assignment;
-        # after that retry its partial report is what the dependent work starts from, open questions included.
-        return isinstance(value.get('web_retry_of'), str)
+    if mode == 'web_research':
+        return value.get('status') == 'complete'
     return value.get('status') in WORKER_SUCCESS
 
 

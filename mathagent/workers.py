@@ -1091,10 +1091,11 @@ def run_worker(host, parent, budget, action, child, save):
                                     broad=True, state=child.get('web_run'), save=checkpoint_web, emit=emit,
                                     previous_topic=child['context'].get('previous_public_topic'),
                                     previous_sources=child['context'].get('previous_public_sources'),
-                                    leads=child['context'].get('web_leads'))
+                                    leads=child['context'].get('web_leads'),
+                                    require_coverage=child['context'].get('require_coverage', False))
             result['job_id'] = answer_id
             if child.get('web_retry_of'):
-                # The explicit retry of a strict input (router.evidence_ready).
+                # Keep the assignment identity even when the retry falls short.
                 result['web_retry_of'] = child['web_retry_of']
             outcome = _web_outcome(result)
         elif kind in ('literature', 'writeup', 'summarize') or kind in REVIEW_MODES:
@@ -1922,7 +1923,7 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
               'added': added, 'removed': removed, 'summary': None, 'reverted': None,
               'unfinished': '', 'not_needed': revisions.not_needed(note),
               'check': ({'py': 'Python syntax check passed.', 'json': 'JSON parsed successfully.',
-                         'tex': 'LaTeX compilation passed.'}.get(fmt) if ok is True else None),
+                         'ipynb': 'JSON parsed successfully.', 'tex': 'LaTeX compilation passed.'}.get(fmt) if ok is True else None),
               'pdf': pdf_path.relative_to(agent.workspace.root).as_posix() if pdf is not None else None,
               'before_pdf_sha': before_pdf_sha,
               'after_pdf_sha': revisions.sha256(pdf) if pdf is not None else None}
@@ -1985,6 +1986,8 @@ def _publish_revision(root, host, record, path, after, pdf, warnings, *, resume=
     current = revisions.sha256(revisions.revision_bytes(root, path)) if resume else None
     merged = source is not None or (current is not None and current == record.get('merged_sha'))
     side = 'merged' if merged else 'after'
+    if resume and merged:
+        warnings.extend(record.get('merge_notes', ()))
     if current != record[side + '_sha']:
         revisions.replace_source(root, path, after if source is None else source,
                                  record['before_sha'] if expected is None else expected)
@@ -2022,14 +2025,9 @@ MERGE_ATTEMPTS = 3  # the file saved again while a merge is written: merged agai
 
 def _save_revision(root, host, record, path, original, after, pdf, warnings, checker=None, passed=None, *,
                    resume=False, allow_merge=True):
-    """Publish a revision (_publish_revision). When the file changed after the worker read it: a revision of it
-    saved meanwhile (by another conversation or worker) means this one is not saved, as before; edits made by the
-    user or another program are merged into the revision line by line (revisions.merge: theirs that touch lines the
-    revision changed are dropped) and the result saved, always with a warning. The kept pair stays the worker's own
-    version, so those edits count as made since. The merge is checked like the revision (`checker`, `passed`: the
-    revision's own check passed): edits that break it are kept and reported, the PDF then shows the revision
-    without them. Generic sources and Document handoffs authorize only the selected bytes.
-    Returns (record, merged). ValueError when nothing was saved."""
+    """Publish the revision or raise ValueError on a refused save. Ordinary revisions can merge compatible
+    concurrent edits. Keep the worker's own version for the diff. Generic sources and Document handoffs
+    authorize only the selected bytes. Returns (record, merged)."""
     if not allow_merge and path.resolve() != path:
         raise ValueError('The saved document path has changed. The revision was not saved.')
     try:
@@ -2055,24 +2053,23 @@ def _save_revision(root, host, record, path, original, after, pdf, warnings, che
             raise ValueError(f'{target} was saved in another encoding while it was being revised, so the revision '
                              'could not be merged with those edits and was not saved.')
         text, dropped = revisions.merge(old_text.replace('\r\n', '\n'), ours, theirs.replace('\r\n', '\n'))
-        data = revisions.encode_as(revisions.mixed_endings(text, old_text), original, name)
+        if dropped:
+            raise ValueError(f'The revision conflicts with edits saved to {target} near line {dropped[0][0]}. '
+                             'Your file was left unchanged. Ask again to revise the current version.')
+        data = revisions.encode_as(revisions.mixed_endings(text, theirs), current, name)
+        if len(data) > revisions.MAX_BYTES:
+            raise ValueError(f'The combined edits to {target} exceed the file size limit. Your file was left unchanged.')
         notes = [f'{name} was edited while it was being revised: those edits were merged into the revision line by '
                  'line. Check the file where they meet it: a sentence or a formula may read wrongly.']
-        if dropped:
-            # Said on its own on the card (the last warning): it names what it drops without the note before it.
-            spans = ', '.join(f'{a}' if a == b else f'{a}-{b}' for a, b in dropped[:8]) + (', ...' if len(dropped) > 8 else '')
-            one = len(dropped) == 1
-            notes.append(f'{len(dropped)} {"edit" if one else "edits"} made to {name} meanwhile touched lines the '
-                         f'revision changed and {"was" if one else "were"} dropped '
-                         f'({"line" if one and dropped[0][0] == dropped[0][1] else "lines"} {spans} of the file as it '
-                         'was edited).')
         merged_pdf = None
         checker = checker or revisions.Checker(path, record.get('format', ''), encoding, cancel=host.cancel)
         if checker.applies(text):
             ok, message = checker(text)
+            if record['format'] in revisions.PARSED_FORMATS and ok is not True:
+                raise ValueError(f'The combined edits to {target} did not pass the syntax check. {message} '
+                                 'Your file was left unchanged. Ask again to revise the current version.')
             if ok is False and passed is True:
-                notes.append(f'With those edits {name} no longer '
-                             f'{"compiles" if record.get("format") == "tex" else "parses"}: '
+                notes.append(f'With those edits {name} no longer compiles: '
                              f'{message.splitlines()[0].rstrip(". ") if message else "see the check"}. They were kept: '
                              'correct them, or revert this change.')
             elif ok is True and pdf is not None:
@@ -2086,7 +2083,7 @@ def _save_revision(root, host, record, path, original, after, pdf, warnings, che
                                          revisions.sha256(merged_pdf), checker.synctex_result)
             revisions.save_build(root, host.chat_id, record['id'], 'merged', build, merged_pdf=merged_pdf)
         record = revisions.update(root, host.chat_id, record['id'], merged_sha=revisions.sha256(data),
-                                  merged_from_sha=revisions.sha256(current),
+                                  merged_from_sha=revisions.sha256(current), merge_notes=notes,
                                   merged_pdf_sha=revisions.sha256(final_pdf) if final_pdf is not None else None)
         combined = [*warnings, *notes]  # with what the PDF write adds
         try:

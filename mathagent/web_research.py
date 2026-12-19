@@ -51,15 +51,16 @@ a material question remains unanswered, hand in the report with report_findings 
 writing it. When report_findings is not offered, answer in Markdown."""
 
 
-def _hand_in_schema():
+def _hand_in_schema(require_coverage=False):
     strings = {'type': 'array', 'items': {'type': 'string'}}
+    gaps = ('Every requirement the evidence did not establish and why. Use [] only if all were met.'
+            if require_coverage else 'What remains unknown and why. Omit or leave empty when a qualified answer suffices.')
     return {'type': 'function', 'function': {'name': HAND_IN, 'description':
         'Hand in the report as findings and open questions, alone, after the last read. The findings are '
         'shown in order and each must be usable on its own.', 'parameters': {'type': 'object', 'properties': {
             'findings': {**strings, 'description': 'Each finding with its qualifications and its citation, e.g. [S1].'},
-            'unanswered': {**strings, 'description': 'What remains unknown and why. Omit or leave empty when a '
-                           'qualified answer suffices. A question may cite the pages it concerns.'}},
-            'required': ['findings'], 'additionalProperties': False}}}
+            'unanswered': {**strings, 'description': gaps + ' A question may cite the pages it concerns.'}},
+            'required': ['findings', 'unanswered'] if require_coverage else ['findings'], 'additionalProperties': False}}}
 
 
 def same_turn_leads(state):
@@ -247,11 +248,13 @@ def _observed_links(pages, rejected):
     return links
 
 
-def _hand_in(arguments):
+def _hand_in(arguments, *, require_coverage=False):
     """The findings and open questions of a report_findings call, or ValueError for any other shape."""
     data = loads_strict(arguments) if isinstance(arguments, str) else arguments
     if not isinstance(data, dict) or 'findings' not in data or set(data) - {'findings', 'unanswered'}:
         raise ValueError('Expected findings and unanswered questions')
+    if require_coverage and 'unanswered' not in data:
+        raise ValueError('Declare which requirements remain unverified')
     data = {'unanswered': [], **data}
     for field in data.values():
         if not isinstance(field, list) or not all(isinstance(item, str) and item.strip() for item in field):
@@ -336,7 +339,8 @@ class PublicWeb:
 class WebResearch(Orchestrator):
     project_scope = ''  # Public readers have no project context or notebook tools.
 
-    def __init__(self, agent, *, as_of, broad, actions, emit, checkpoint, previous_sources=None, leads=None):
+    def __init__(self, agent, *, as_of, broad, actions, emit, checkpoint, previous_sources=None, leads=None,
+                 require_coverage=False):
         # The parent's model/client and budget remain in effect. Its private material and tools
         # are deliberately absent from the source-reading agent, including frozen transport images.
         from .agent import Agent
@@ -354,6 +358,7 @@ class WebResearch(Orchestrator):
                       predict=agent.predict, think=agent.think, mode='web_research',
                       seed=agent.seed, temperature=agent.temperature, top_p=agent.top_p)
         self.as_of, self.broad = as_of, broad
+        self.require_coverage = require_coverage
         self.previous_sources = previous_sources
         self.leads = leads
         super().__init__(agent, None, emit=emit, checkpoint=checkpoint, max_actions=actions,
@@ -361,6 +366,8 @@ class WebResearch(Orchestrator):
 
     def _new_state(self, query, files, history):
         super()._new_state(query, files, history)
+        if self.require_coverage:
+            self.state['require_coverage'] = True
         if self.previous_sources:
             # Prior citations must be reopened for this request.
             self.state['previous_source_urls'] = [p['source_url'] for p in self.previous_sources]
@@ -375,6 +382,10 @@ class WebResearch(Orchestrator):
 
     def _policy(self, tools):
         remedy = self.state.get('web_correction', '')
+        if self.require_coverage and tools:
+            remedy += ('\nOther work requires successful verification. Use report_findings. In unanswered list '
+                       'every required fact or condition the sources did not establish, even when you can '
+                       'explain why. Give an empty list only when all requirements are met.')
         if self.agent.workspace.urls:
             remedy += '\nUse only the pages permitted by open_url. Report anything they leave unanswered.'
         return f'{POLICY}\nCurrent date for this request (UTC) is {self.as_of}.\n{remedy}'
@@ -383,7 +394,7 @@ class WebResearch(Orchestrator):
         opened = any(m.get('tool_name') == 'open_url' and json.loads(m['content']).get('source_url')
                      for m in self.state['messages'])
         reads = [tool for tool in self.agent.workspace.schemas() if opened or tool['function']['name'] not in PAGE_TOOLS]
-        return [*reads, _hand_in_schema()]
+        return [*reads, _hand_in_schema(self.require_coverage)]
 
     def _model_messages(self):
         """Keep passages; project older discovery and navigation replies before context allocation.
@@ -634,7 +645,7 @@ class WebResearch(Orchestrator):
         elif handed:
             # Each finding is one evidence unit. A failed one is withheld; the others stand on their own.
             try:
-                findings, notes = _hand_in(handed['arguments'])
+                findings, notes = _hand_in(handed['arguments'], require_coverage=self.require_coverage)
             except (ValueError, RecursionError):
                 problems['invalid_report'] = set()
                 interrupted = True
@@ -661,6 +672,8 @@ class WebResearch(Orchestrator):
                 problems.setdefault(code, set()).update(values)
             if not issues:
                 kept.append(part)
+            if self.require_coverage:
+                problems['coverage_undeclared'] = set()
         # Reference link definitions in one Markdown block can change a different
         # block's destinations when assembled. Never publish an unchecked join.
         if len(kept) + len(limitations) > 1:
@@ -729,15 +742,18 @@ class WebResearch(Orchestrator):
 
 
 def run_public_web(agent, request, *, as_of, broad, state, save, emit, previous_topic=None, previous_sources=None,
-                   leads=None):
+                   leads=None, require_coverage=False):
     """Save each accepted provider/tool step. The chat or child shows only the checked final answer."""
     if not allowed(agent.workspace, request):
         raise WorkerInputError('Public lookup is outside this task’s allowed source scope.')
     # New searches share the configured action, token, time and progress
     # guards. Resume keeps the original allowance, including legacy limits.
     actions = state['limits']['actions'] if state else agent.max_rounds
+    if state and require_coverage:
+        state = {**state, 'require_coverage': True}  # upgrade an in-progress reader before its next checkpoint
     runner = WebResearch(agent, as_of=as_of, broad=broad, actions=actions, checkpoint=save, emit=emit,
-                         previous_sources=previous_sources if previous_topic else None, leads=leads)
+                         previous_sources=previous_sources if previous_topic else None, leads=leads,
+                         require_coverage=require_coverage or (state or {}).get('require_coverage', False))
     if previous_topic:
         request = json.dumps({'current_public_question': request, 'previous_public_topic': previous_topic},
                              ensure_ascii=False)

@@ -233,7 +233,8 @@ List each preceding task whose result this task needs in "inputs". It will wait 
 Assume the input returns useful verified evidence with gaps. Choose assess_available_evidence to work
 on the supported subset and disclose gaps. Needing sourced data does not imply needing full coverage.
 Choose require_full_success only when even that subset is unusable or the user requires completeness,
-including a proof conditional on successful verification. Omit inputs for independent work.
+including a proof conditional on successful verification. State in the Web assignment what must be
+established for any conditional work to proceed. Omit inputs for independent work.
 When several outputs use one result, each must name it. They may start together
 once it finishes. A shared subject alone creates no dependency. Use "uses" only for past runs.
 A survey or report is a reply unless the user asks for a file. Set review_followup=false unless

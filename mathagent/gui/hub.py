@@ -5559,6 +5559,9 @@ class Hub:
             entry['inputs'] = [rid for rid in record.get('after') or ()
                                if rid != manuscript and rid not in (proof or {}).get('runs', ())]
             entry['requires'] = list(record.get('requires') or ())
+            if record.get('skill') == 'web_research':
+                # A start from the card can belong to a new turn without the original plan.
+                entry['require_coverage'] = any(record['id'] in (r.get('requires') or ()) for r in records.values())
         if scope in RESTRICTIONS:
             entry['web_restriction'] = scope
         return entry

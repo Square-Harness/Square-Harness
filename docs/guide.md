@@ -1808,11 +1808,12 @@ the Assistant can show the supported portion and say what is missing.
 If the report fails after a page opens, the saved data can still be used
 for a calculation that accepts partial results. A calculation that requires
 a successful report waits for one even if a partial report is available.
-If a document needs a successful Web result, it waits while the search is
-incomplete or partial. The Assistant can retry that assignment once.
-A complete or partial report from that retry lets the document proceed
-with the checked findings and any open questions once its other requirements
-are met. A separate lookup cannot clear the requirement.
+When work depends on a successful Web check, the reader must report
+whether the sources establish every required fact. If the report is
+incomplete or partial, the work waits. The Assistant can retry the
+original assignment once. Only a complete report from that retry clears
+the requirement. If gaps remain, the Assistant can explain what it found
+and what remains open. A separate lookup cannot clear the requirement.
 When browsing is disabled, a link alone may be insufficient. The Assistant
 can ask for the relevant text.
 If the saved page is unavailable and there is no other usable input,
@@ -3213,20 +3214,21 @@ file changes in the meantime, Revise stops and leaves your changes in
 place. For source formats that require **Attach as text**, Revise also
 stops if the file changes. Attach the updated version to revise it.
 
-In other cases, Revise merges changes saved during the revision line by
-line. Changes in different places are all kept, and lines you add at the place
-where the revision adds some go below them. A block of lines you changed that
-touches a line the revision changed (or inside which the revision inserted
-lines) is dropped whole, and the reply lists it. The reply always warns that
-a merge happened, since a sentence or a formula may read wrongly where the
-two meet. If your edits break the LaTeX compilation (or the Python or JSON
-syntax), they are kept and the reply says so; the PDF then shows the revision
-without them. A file deleted or renamed meanwhile, or saved in another
-encoding, is not revised. If another conversation's revision of the same file
-was saved first, this one is not saved: ask again. Only saved edits are
-merged: an editor tab of the file holding unsaved text is not saved over the
-revision, it tells you the file changed, and **Reload it** shows the new
-version.
+In other cases, Revise combines saved edits line by line. Changes in
+different places are kept. If both edits insert lines at the same place,
+your lines go below the revision's. The reply warns you to check where the
+edits meet. If the combined LaTeX source fails to compile, the PDF shows
+the revision without your edits.
+
+If combining the edits would discard one of yours, exceed the size limit
+or fail a required syntax check, Revise leaves your file as you saved it.
+This can happen even when you edit different cells of a notebook stored
+on one line. Ask again to revise the current file. Revise also stops if
+the file was deleted, renamed, saved in another encoding or revised by
+another conversation.
+
+Only saved edits can be combined. If you have unsaved edits in the viewer,
+it tells you the file changed. **Reload it** shows the saved version.
 
 Select **View changes** beside the revision to compare the file as it was
 before the revision with the file as it is now, including Markdown and plain

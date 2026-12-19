@@ -145,7 +145,9 @@ def evidence_ready(record):
     if not isinstance(value, dict):
         value = record.get('result') or {}
         if 'evidence_ready' in value:
-            return value['evidence_ready'] is True
+            # Older Web retries could certify a partial report. Recheck the retained status too.
+            return value['evidence_ready'] is True and (
+                record.get('skill') != 'web_research' or successful('web_research', value))
         if record.get('skill') == 'prove':
             return False  # A legacy summary alone cannot certify a Proof.
     return successful(record.get('skill'), value)
