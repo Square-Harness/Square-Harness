@@ -221,6 +221,9 @@ def _messages(messages):
                 pending.append({'id': call_id, 'name': name})
             if calls:
                 message['tool_calls'] = calls
+            elif not message['content'] or (isinstance(message['content'], str) and not message['content'].strip()):
+                # Older saved turns can contain an empty response before a recovery prompt.
+                continue
         elif role == 'tool':
             call_id, name = original.get('tool_call_id'), original.get('tool_name', original.get('name'))
             match = next((item for item in pending if
@@ -344,7 +347,7 @@ class OpenAICompatible:
         self._token_count_cache[key] = (count, getattr(self, 'observed_context_tokens', None))
 
     def _payload(self, payload):
-        if getattr(self, 'image_refs', None) and not images.supported(getattr(self, 'profile', None), payload.get('model')):
+        if getattr(self, 'image_refs', None) and not images.supported(self, payload.get('model')):
             raise AgentError(images.UNSUPPORTED)
         options = payload.get('options', {})
         data = {'model': payload['model'], 'messages': _messages(payload['messages']),
@@ -383,6 +386,7 @@ class OpenAICompatible:
     # local servers, whose scheduler may hold a started request for a long time; set by hosted profiles.
     stall_seconds = None
     detect_repetition = False
+    normalize_delta = None  # A provider may encode text and thinking as typed blocks.
 
     @staticmethod
     def _sse(response, deadline=None):
@@ -523,6 +527,8 @@ class OpenAICompatible:
                     # co-located deltas before an error in that same frame.
                     for choice in chunk.get('choices') or []:
                         delta = choice.get('delta') if isinstance(choice, dict) else None
+                        if self.normalize_delta and isinstance(delta, dict):
+                            self.normalize_delta(delta)
                         if _has_output(delta, calls):
                             now = time.monotonic()
                             if trace is not None:

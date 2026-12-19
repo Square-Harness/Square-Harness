@@ -18,6 +18,175 @@
 - The typo check's report no longer opens with "Typo check: N remark(s). The proofs were not checked.": the tables
   follow the manuscript's name, and "What was checked" says that the proofs were not.
 
+## 1.4.0 — 2026-12-19
+
+- Revise can fill in missing information in a file that Document just
+  created, even when the request started with a limited file selection.
+  If you edit the file in the meantime, your changes stay in place.
+- Revise keeps compatible edits saved while it works. If combining them
+  would lose a change, exceed the file size limit or fail a Python, JSON
+  or notebook syntax check, it leaves your saved file untouched.
+
+- Investigations identify the selected question and show the statement the
+  model proposed. Proof can use earlier findings to correct that formulation.
+  The report ties each review to the statement actually examined and opens
+  with a corrected statement when Proof examined it. If that decision fails,
+  Proof still examines the planned statement. Older reports also show their
+  saved evidence and the scope of each review.
+
+- Desktop packages now build automatically for Apple silicon and Linux x86_64.
+  Intel Mac test builds are available on request. Routine changes run the
+  sandbox checks without repackaging the app. Test builds reuse cached tools
+  and downloads.
+
+- Desktop can answer follow-ups while a command runs or waits for approval.
+  Checking progress leaves the original turn responsible for reporting the result.
+  Expand the command to see both its purpose and the permission decision.
+  Stopping after a command submission or a successful direct save keeps
+  the related question card answered.
+
+- Desktop checks which tasks need the main Assistant to act on the computer.
+  The destination check can recover a missing file format before writing.
+  Document can save new files in requested workspace or project subfolders
+  and verifies the published file before reporting success.
+
+- Desktop preview for macOS and Linux. Choose a work folder, connect through
+  OpenRouter or enter a direct Mistral key, or read saved work without a model.
+  The launcher bundles Python, offers TinyTeX and checks whether it can run
+  Python Lab in a local sandbox. Hosted instances with quota configuration
+  reject `--allow-python`.
+- Desktop uses system LaTeX by default. Setup says where it found LaTeX,
+  or recommends TinyTeX when there is none. Managed installs, updates and
+  missing-package downloads require consent, including on upgrade. Choose
+  the system keychain, a key until quit or a private unencrypted file.
+  Desktop feedback stays local with conversation traces off by default.
+  Setup and About identify the build and revision.
+- Desktop commands appear under the Assistant’s square. Expand a command
+  for output or choose **Stop**. Processes a script leaves running stop
+  when it ends. **Ask** is the default for new workspaces.
+  **Auto** is remembered for the workspace, home, provider and key.
+  Filtered reads and searches include hidden project files and visible
+  files elsewhere under your home folder. Auto also supports read-only
+  GitHub queries, local Git checks, isolated tests and public HTTPS
+  clones into new folders. Earlier saved choices require a fresh selection.
+  Git checks use a filtered view. **Full access** lets new eligible messages
+  run scripts as the user without individual approvals until a workspace
+  switch or quit. Commands can use files, the network, SSH agent and keyring.
+  The model provider may receive recent output in all modes.
+  Standalone server sessions have no desktop command tools.
+- Desktop chats can check local and signed-in information before delegating
+  research. GitHub reads show verified counts by state and identify partial
+  lists. Command review explains which restriction applies.
+- Pending and running commands protect their chat and project from deletion.
+  Malformed routing collections now produce a validation error before dispatch.
+- The preview uses the flat app icon and can be built with a separate
+  profile. Managed TeX waits for its own installation. Reinstallation
+  checks the tools even when the previous installation reported success.
+- The server keeps its Docker image and guide. The desktop launcher selects
+  its local Python Lab sandbox independently of the server.
+
+- In the web app the Assistant can put questions on a card under its reply
+  (`ask_user`). Each question is a choice of one option, of several, or an
+  answer to write, and every question has a field for your own words. The
+  card shows one question at a time and is sent from the last one, with
+  questions left unanswered if you wish; it closes when you write a
+  message instead. The routing
+  step's question and a missing proof statement can use it. When you ask
+  to be questioned (a test on a subject, an interview before a write-up),
+  the Assistant asks over several cards; on its own it asks only what
+  blocks the work. Shared pages show the card and the answers, and a
+  write-up or summary of the conversation reads them too. Stopping the
+  reply or encountering an error before work begins returns your answers
+  to the card for editing. Only your selections and your own words count
+  as answers when checking files and permissions. There is no maximum
+  number of questions or options.
+- Slides of a talk no longer assume an audience. In the web app the Assistant
+  takes the occasion, the audience and the length from the request, the
+  conversation and its notes, and asks on a card for what is missing before
+  the paper is read; the design says what it chose for what was left open.
+  A proof check that finds several matching proofs, or a check or review
+  planned on a file you never named, asks on a card first.
+- Before starting an investigation automatically, the Assistant checks that
+  the research subject is clear and asks for it if needed.
+- Write-ups and documents the Assistant starts now follow its notes about
+  you, as explanations already did: your conventions, your language, the readers of
+  your documents. Private notes stay out of saved request journals and
+  are checked again before each retry. Before starting a write-up in the
+  web app, the Assistant takes the audience and constraints (the course and
+  the students' level, an exam's duration, a page limit) from your request,
+  the conversation and its notes, and asks on a card only for what they leave
+  open. Explain writes at the level your request or the notes describe, and
+  otherwise, as before, for a mathematician from another field.
+
+- Web research can read just the public HTTPS pages you specify, without a
+  broader search. This includes pages that share a document identifier
+  with another format, and the sites' own redirects from those pages (such as
+  a DOI link to the publisher). It can explain conclusions supported by the
+  passages it read, even when the pages use different wording.
+- Web research adapts to the request and explains partial results. It keeps
+  findings with their qualifications and can show an address derived from
+  a cited example as text. The card distinguishes a useful partial report
+  from a search that yielded no verified report. A malformed address no
+  longer interrupts later findings. The reader checks links across open
+  questions and validates cached addresses on restricted reads. Citation
+  corrections distinguish a misplaced locator from a valid page label.
+- When work requires a successful Web result, only a complete retry of
+  the original assignment can unblock it. A partial report can still
+  inform tasks that accept partial evidence.
+  The Assistant also recovers when a model returns a standalone tool
+  invocation as its entire reply.
+- Save, attach, edit and download UTF-8 source files even when Square has
+  no language-specific support. A follow-up can reuse a filename from the
+  conversation. After editing a source elsewhere, attach its current version
+  from the workspace to keep working on the same file.
+- Long reading tasks can free room for the answer by keeping references to
+  cached pages. Literature Check can reopen individual saved results on Resume
+  when the whole collection would crowd out the answer.
+- Recovery after an empty generation preserves completed tool calls and
+  skips the empty assistant turn. Hosted calls use the measured cost of
+  unchanged prompt text when checking how much room remains.
+- Literature Check distinguishes rejected requests from temporary outages.
+  A confirmed refusal before generation releases that attempt’s token
+  reservation, including in the parent task.
+
+- Jupyter notebooks (`.ipynb`) can be attached, read, searched and revised. The
+  model sees a notebook as its JSON text, outputs included; a revision must
+  still parse as JSON before it is saved. Notebooks are never run. The file
+  viewer draws a notebook as its cells, with its mathematics typeset, its code
+  coloured and the outputs saved by its last run; **Edit** opens its text.
+- **Rebuild the sandbox image** after updating (`python -m mathagent.numerics
+  build`): the sandbox runner changed. Until then Python Lab reports that the
+  image is out of date, and automatic numerical checks are skipped.
+- Python Lab runs the script as the real `__main__` module, so `pickle`,
+  `multiprocessing.Pool` and `ProcessPoolExecutor` work with the script's own
+  functions and classes.
+- A run keeps its result and output when its scratch space fills up, when it
+  writes a file name that is not UTF-8 or raises an error with such text, and
+  when rendering its open figures reaches the time limit; a warning says what
+  was lost. `plt.savefig('name')` without an extension no longer returns the
+  figure twice.
+- When a Matplotlib PNG or SVG has a name or location the sandbox cannot
+  return, the sandbox copies the saved file as `figure-N.png` or `figure-N.svg`
+  within the output limits. Changing or closing the figure leaves that copy
+  intact. Deleting the temporary file frees its place for a later plot.
+- A malformed `--python-limits` file stops the start with a clear "Python
+  sandbox limits" error instead of a traceback, and a lowered `lab.ceiling`
+  also lowers the Python Lab defaults you did not set.
+- The interface asks for more sandbox resources in its own dialog, which says
+  the run stays in the sandbox, instead of the warning for unsandboxed Python.
+- A run's card lists every file the run returned (up to 20, not 16), a chart
+  title with mathematical letters is checked as the interface counts it, a
+  figure is never displayed taller than the window, and the Outputs failure
+  line no longer ends in ".." nor calls a run that stopped early an error.
+- A sandbox run that returns a file named `record.json` is now saved with its
+  output instead of being lost. The harness keeps its own record and code in
+  the run's `.run/` subfolder; earlier runs stay readable. A run that cannot be
+  saved no longer uses up one of the runs or shows a path on this computer.
+  Returned names that differ only in letter case keep the first file, with a
+  warning. `python -m mathagent.numerics show` and `rerun` report an unknown
+  id as "Unknown experiment id", and `list` shows control characters in a
+  purpose escaped.
+
 ## 1.3.2 — 2026-12-18
 
 - Literature Check now uses one reader to investigate a reference and write

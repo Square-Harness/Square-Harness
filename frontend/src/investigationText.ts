@@ -7,31 +7,62 @@ import type { RouteMode } from './api'
 
 const digestLine = /^SHA-256 [0-9a-f]{64}$/m
 const uuid = '[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}'
-const recordId = new RegExp('^([A-Z])-(' + uuid + '|exp-\\d{8}-\\d{6}-[a-z0-9]+)(?:\\.\\d+)? \\| (.+?) \\| (?:Task|Recorded task|Recorded request): (.*)$')
+const recordId = '([A-Z])-(' + uuid + '|exp-\\d{8}-\\d{6}-[a-z0-9]+)(?:\\.\\d+)?'
+const currentId = new RegExp(' \\| entry id \\(for read_index only\\): ' + recordId + '$')
+const legacyId = new RegExp('^' + recordId + ' \\| ')
 const jobEnd = new RegExp(' · job (' + uuid + ')$')
 const reportTask = /^- \*\*(t[1-9][0-9]*) · (explore|check|literature|prove|quick_review) · ([a-z_]+)\*\* — (.*)$/
 export type Finding = { kind: string; job: string; label: string; qualifiers: string[]; summary: string }
 export type ReportStep = { id: string; mode: RouteMode; state: string; objective: string; claim: string; job: string; evidence: Finding[]; notes: string[]; excerpt: string }
 
 function finding(line: string): Finding | null {
-  const parts = recordId.exec(line)
+  // project_index.line now starts with the record type and ends with the ID.
+  const tail = currentId.exec(line)
+  const id = tail || legacyId.exec(line)
+  if (!id) return null
+  const [, kind, job] = id
+  const body = tail ? line.slice(0, tail.index) : line.slice(id[0].length)
+  const parts = /^([^|]+) \| (?:Task|Recorded task|Recorded request): (.*)$/.exec(body)
   if (!parts) return null
-  const [, kind, job, qualification, content] = parts
-  const [label, ...qualifiers] = qualification.split(' · ')
+  const [, qualification, content] = parts
+  const [label, ...qualifiers] = qualification.split(' · ').slice(tail ? 1 : 0)
+  if (!label) return null
+  // A proof or review task and its assessment share an unescaped separator, which
+  // can also occur in formulas. Preserve the complete record together.
+  if (kind === 'P' || kind === 'R') return { kind, job, label, qualifiers, summary: content }
   const separator = content.lastIndexOf(' | ')
   const last = separator < 0 ? '' : content.slice(separator + 3)
   // 'Recorded request: … | Model brief: …' carries the brief, not a summary, in its last part.
   return { kind, job, label, qualifiers, summary: last.startsWith('Model brief: ') ? '' : last }
 }
 
-// Only the logged conclusion can attribute a proof or refutation to the approved statement.
+// A draft's footer can predate the latest review. When the reader has a separate
+// target status, keep only the related statements from this controller footer.
+export function answerProse(text: string | undefined, targetLogged: boolean) {
+  const prose = (text || '').trim().replace(/^#{1,2}\s+(?:Research answer|Working answer|Answer)\s*\n+/i, '')
+    .replace(/\s*\(`exact_target_review: true`\)/g, '')
+  const records = '\n\n**Saved Proof records**\n\n'
+  const disclaimer = 'Model review does not certify a formal proof.'
+  const start = prose.lastIndexOf(records)
+  if (start < 0 || !prose.endsWith('\n\n' + disclaimer)) return prose
+  const body = prose.slice(0, start)
+  const footer = prose.slice(start + records.length).replace(/^Research question — /, 'Proposed statement — ')
+  const target = /^Proposed statement — [^\n]+\.\n\n/.exec(footer)
+  if (!targetLogged || !target) return body + records + footer
+  const related = footer.slice(target[0].length)
+  return related === disclaimer ? body : body + records + related
+}
+
+// Only the logged conclusion can attribute a proof or refutation to the proposed statement.
 export function readInvestigationReport(content: string) {
   const head = '## Investigation report'
   if (!content.startsWith(head + '\n')) return null
   const sections = new Map<string, string>()
-  const names = /\n### (Research answer|Original request|Confirmed statement|Proposed statement|Related statements|Model-declared variants|Work and evidence|Status of the (?:confirmed|proposed) target)\n/g
+  const names = /\n### (Research answer|Original request|Selected question|Confirmed statement|Proposed statement|Corrected statement v\d+|Related statements|Model-declared variants|Work and evidence|Status of the (?:confirmed|proposed) target|Status of corrected statement v\d+)\n/g
   let start = head.length, section = 'reason'
   for (const m of content.matchAll(names)) {
+    // The controller places the selection before the answer and original request.
+    if (m[1] === 'Selected question' && section !== 'reason') continue
     sections.set(section, content.slice(start, m.index).trim())
     section = m[1]; start = m.index + m[0].length
   }
@@ -72,8 +103,27 @@ export function readInvestigationReport(content: string) {
   }
   const statement = (sections.get('Proposed statement') || sections.get('Confirmed statement') || '').replace(digestLine, '').trim()
   const verdict = sections.get('Status of the proposed target') || sections.get('Status of the confirmed target') || ''
-  const reviewed = verdict.split('\n').filter(line => line.startsWith('• ')).map(line => finding(line.slice(2))).filter(entry => entry !== null)
+  // A target Proof given a statement corrected before dispatch: its own statement, digest and status.
+  const corrected: Correction[] = [...sections].filter(([name]) => name.startsWith('Corrected statement v')).map(([name, text]) => {
+    const id = name.slice('Corrected statement '.length)
+    const status = sections.get('Status of corrected statement ' + id) || ''
+    const digest = digestLine.exec(text)
+    return { id, statement: (digest ? text.slice(0, digest.index) : text).trim(),
+      note: digest ? text.slice(digest.index + digest[0].length).trim() : '', reviewed: reviews(status), missingReview: noReview(status) }
+  })
   const variants = (sections.get('Related statements') || sections.get('Model-declared variants') || '').replace(/^\*\*v(\d+)\*\* \((.*?)\) · [0-9a-f]{64}$/gm, '**Related statement $1** ($2)\n')
-  return { statement, synthesis: sections.get('Research answer') || '', reason: sections.get('reason') || '', work, reviewed, variants,
-    missingReview: /^No (?:indexed )?model-reviewed proof/.test(verdict), original: sections.get('Original request') || '' }
+  return { statement, selected: sections.get('Selected question') || '', synthesis: sections.get('Research answer') || '',
+    reason: sections.get('reason') || '', work, reviewed: reviews(verdict), variants, corrected,
+    missingReview: noReview(verdict), original: sections.get('Original request') || '' }
+}
+
+export type Correction = { id: string; statement: string; note: string; reviewed: Finding[]; missingReview: boolean }
+
+function reviews(status: string) {
+  return status.split('\n').filter(line => line.startsWith('• ')).map(line => finding(line.slice(2)))
+    .filter((entry): entry is Finding => entry?.kind === 'P' && ['model-reviewed proof', 'model-reviewed refutation'].includes(entry.label))
+}
+
+function noReview(status: string) {
+  return /^No (?:indexed )?model-reviewed proof/.test(status)
 }

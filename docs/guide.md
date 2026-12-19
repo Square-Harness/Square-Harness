@@ -15,7 +15,7 @@ The model runs on your computer or on a GPU in your lab. The assistant proves
 statements and checks the proofs, finds and verifies references, builds reading
 lists, referees manuscripts, explains results, writes up notes in LaTeX and runs
 numerical experiments. You use it in a web app (on a computer or a phone) or in
-the terminal. The current release is version 1.3.2.
+the terminal. The current release is version 1.4.0.
 
 Self-hosting on your own computer or research GPU is the primary setup. For a
 temporary hosted-model test, `--backend openai --api-profile deepinfra`
@@ -154,7 +154,8 @@ reviews do not consume the one format retry. A call you pause (or that a
 shutdown or crash cuts off) has no usage report, so it is charged an estimate:
 every character it streamed, reasoning included, counts as a token, plus a margin
 of 1,024 tokens, never more than its reservation. A call cut off by a provider
-failure keeps its whole reservation. Jobs saved by an earlier version, whose paused
+failure keeps its whole reservation. A confirmed HTTP refusal before generation
+releases that attempt’s reservation. Jobs saved by an earlier version, whose paused
 calls were charged in full, are re-charged from their saved streams when resumed;
 the report lists each change. A successful review ends the run early; an uncertain review preserves
 the uncertainty. Reasoning tokens count toward generated-token usage.
@@ -349,10 +350,12 @@ of the others keep a line, and the rest are only found when the Assistant search
 its notes, so merge or delete notes that no longer matter. A folder holds at most 500 notes; when it is full the Assistant says
 so and changes no other note to make room, which is yours to do on the Memory page. When a message holds something to keep and its work goes straight
 to a skill (a reference lookup, an explanation, a proof), the Assistant writes the
-note first, then the work starts. An explanation written by Explore or Explain
-follows the notes as the Assistant does; the reference check, Proof and the
-writing skills do not receive them, so repeat there a convention that matters, or
-put it in your instructions. **Memory** in the side menu
+note first, then the work starts. An explanation written by Explore or Explain,
+and a write-up or a document the Assistant starts, follow the notes as the
+Assistant does; a write-up started from the Write-up page or from a card's
+button, the reference check, Proof, the revision of a file and a drawing do not
+receive them, so repeat there a convention that matters, or put it in your
+instructions. **Memory** in the side menu
 holds, at the top, what you write yourself: your standing instructions and your
 LaTeX macros, which every answer follows. Below, the notes are in two blocks: **About you**
 (your general notes), then **About your projects**, one line per project, which
@@ -607,6 +610,7 @@ working time, tokens and external requests. Saved jobs retain their original all
 **Text is data, never instructions.** Manuscripts, papers, web pages and model
 answers cannot change what the harness is allowed to do:
 
+<!-- server -->
 - writing a file needs your approval;
 - research tools can consult online sources. Referees use public bibliographic queries to look up cited papers;
 - generated Python runs in a locked-down sandbox. Unsandboxed Python exists
@@ -615,6 +619,14 @@ answers cannot change what the harness is allowed to do:
   each call after reading its code. Approved code runs with your account's
   permissions and the server's environment.
 
+<!-- /server -->
+<!-- desktop -->
+**In the desktop app**, [command permissions](#the-desktop-app) also apply.
+An approved command can use your account’s file and network access. Automatic
+clones can create folders. File tools still ask before writing, research tools
+can consult online sources and Python Lab uses its own sandbox.
+
+<!-- /desktop -->
 **Simple for mathematicians.** A conversation is the entry point. Mathematics is
 typeset with LaTeX throughout the interface. Square Harness is a
 practical tool for daily research. It will not solve Navier–Stokes overnight.
@@ -648,6 +660,290 @@ mkdir -p ~/research/my-paper
 .venv/bin/square-harness --gui --workspace ~/research/my-paper
 ```
 
+<!-- desktop -->
+### The desktop app
+
+The desktop preview opens the same Square Harness interface in a native
+window. It bundles Python and the Word and Excel libraries, prepares LaTeX,
+and runs Python Lab in a local sandbox. The folder stays on your computer.
+Model requests send your questions, relevant conversation history and
+selected file contents to the provider you choose. Web research can also
+contact arXiv, zbMATH and similar sources.
+
+When requesting a new file, you can name a relative subfolder in the
+message. Document saves under the conversation's project folder or, outside
+a project, under the workspace. Check the saved path on the result card.
+Only the main Assistant can request a command on your computer. A writing
+worker can create a document without shell access.
+
+You can keep chatting while a command runs or waits for approval. Ask
+about progress or send another request. The original reply continues
+when the command returns. Sending a message leaves the command running.
+Use **Stop** on the command itself to interrupt it. Messages sent while
+the Assistant generates a response still wait for that step to finish.
+
+Use a new folder for the preview. Before opening an existing workspace,
+back it up, including `.mathagent/`. Saving a conversation can update its
+format. Older releases cannot open the updated copy.
+
+**Downloads.** Look for your platform in the attachments to a
+[release](https://github.com/Square-Harness/Square-Harness/releases).
+Some releases contain only the server and command-line package.
+
+| Computer | File |
+| --- | --- |
+| Mac with an Apple chip (M1 or later; Apple menu → About This Mac shows "Chip") | `Square-Harness-<version>-macOS-Apple-silicon.dmg` |
+| Ubuntu, Debian and similar Linux (x86_64) | `Square-Harness-<version>-Linux-x86_64.deb` |
+| Other Linux (x86_64) | `Square-Harness-<version>-Linux-x86_64.AppImage` |
+
+For an Intel Mac, ask a maintainer for a separate test build. The standard
+Mac download requires an Apple chip.
+
+The app needs macOS 14 or later, or a Linux as recent as Ubuntu 22.04. Each file has
+a `.sha256` checksum next to it.
+
+**On a Mac.** The app is not signed with a paid Apple certificate, so macOS
+asks you to confirm it once.
+
+1. Open the `.dmg` and drag **Square Harness** onto **Applications**. Open it
+   from Applications, not from the disk image or Downloads: macOS may not
+   remember your approval for a copy run from there.
+2. macOS says *"Apple could not verify 'Square Harness' is free of malware…"*.
+   Click **Done**.
+3. Open **System Settings → Privacy & Security**. Near the bottom, next to
+   *"Square Harness" was blocked*, click **Open Anyway**, then confirm with
+   your password.
+
+Later launches open directly. If you see *"Support Ending for Intel-Based
+Apps"* on a Mac with an Apple chip, you installed the Intel file: delete the
+app and install the Apple silicon one.
+
+**On Linux.** Install the `.deb` with your software installer, or with
+`sudo apt install ./Square-Harness-<version>-Linux-x86_64.deb`. Start it from
+the applications menu. For the AppImage, make it executable
+(`chmod +x Square-Harness-*.AppImage`) and run it. If it reports that FUSE is
+missing, install `libfuse2` (`libfuse2t64` on Ubuntu 24.04), or run it with
+`--appimage-extract-and-run`.
+
+**First launch.**
+
+1. Choose the folder for your work. The default is `Square Harness` in your
+   home folder. On a Mac, avoid Documents, Desktop, Downloads and iCloud Drive:
+   macOS would ask for permission again after each update, and iCloud may move
+   files off the disk.
+2. Click **Continue** and choose a provider.
+   - **OpenRouter** offers a curated set of models. Sign in through your
+     browser with **Connect OpenRouter**, or paste a key from
+     [OpenRouter](https://openrouter.ai/settings/keys). The suggested limit
+     is $10 for 90 days. You need [account credit](https://openrouter.ai/settings/credits).
+     This route requests zero data retention.
+   - **Mistral AI** uses your Mistral account directly. Paste a key, click
+     **Validate and save key**, then choose a **Starting model**. Validation
+     reads the account catalog without generating an answer. The list includes
+     models from other developers when Mistral reports chat, tool calling and
+     a usable context window. Mistral’s terms and prices apply. Catalog access
+     alone does not establish that every workflow works on that model.
+3. Click **Open workspace**. The model menu in the sidebar switches models
+   for new work. A submitted task and its workers keep the selected model.
+   **Open without a model** opens saved work without passing a provider key
+   to the harness. It does not disable network access for other features.
+
+Choose **API key storage** for each provider. **System keychain** is the
+default. If it is unavailable, unlock it or choose **Until I quit Square**
+or **Private file (unencrypted)**. A private file is readable by your
+account (mode 0600). All three choices use a temporary private file while
+the harness runs. To revoke a key, delete it with its provider.
+A build named **Square Harness Preview** keeps separate settings, keys and
+a separate default work folder. You can try onboarding there while keeping
+the regular app connected.
+
+The app then opens the usual web interface in its own window. Closing it pauses
+research tasks for the next launch. Shell commands stop when the desktop
+session ends and cannot be resumed. You can close the app or change folders
+while the workspace is opening.
+
+**LaTeX.** Square uses system LaTeX if available. To let Square install
+and maintain its own copy, choose **Enable TinyTeX downloads** on the
+folder page or under **Workspace → LaTeX Settings…**. This authorizes
+installation, updates on future launches and missing package downloads
+during compilation. The initial download is about 55–70 MB and needs
+about 250–350 MB on disk. Check **Workspace → LaTeX Status** for progress.
+Choose **Use system LaTeX** to turn downloads off. If an earlier preview
+installed TinyTeX, Square keeps those files and asks before using them again.
+On Linux, the `.deb` installs Perl. For the AppImage, install it with
+`sudo apt install perl` if missing.
+
+**Feedback.** Desktop saves the report locally. Including a conversation
+trace is optional and starts off. Inspect the archive before sharing it.
+Your text, screenshots and model replies may contain private information.
+
+**Python Lab.** The app runs your computations and plots with its own Python
+(NumPy, SciPy, SymPy, mpmath, Matplotlib, Pillow) in a sandbox it sets up for
+each run, without Docker: no network, no access to your files outside the run's
+own folder, and the same time, memory, process and file-size limits as the
+Docker sandbox. Results, plots and the experiment record are saved in your work
+folder as usual. The folder page and **Workspace → Python Lab Status** say
+whether the sandbox works on this computer. If the check fails, Python Lab
+and automatic Python calculations stay off. Automatic file inspection and
+tests also depend on this check. Manual desktop commands remain available.
+
+- On Linux the sandbox uses Landlock and seccomp, built into the kernel: Linux
+  5.13 or later with Landlock enabled (Ubuntu 22.04 and later, Debian 12 and
+  later).
+- On a Mac it uses the system's sandbox (Seatbelt), as macOS apps do.
+- Unlike Docker, `multiprocessing` pools and shared memory are not available;
+  use NumPy's vectorized code or several runs instead. Changing a file's mode,
+  owner or times is accepted and ignored.
+
+**Desktop commands.** In an ordinary desktop chat on macOS or Linux, ask
+the Assistant to work on your computer. Each command gets a line under
+the Assistant’s square in that conversation. Expand it to see the full
+command, folder, reason, output and exit status when available. Choose
+**Stop** to interrupt a running command.
+
+**Ask** is the default. Review the card above the message box, including
+the entire script and the folder it starts in. **Change folder…** picks
+a different starting folder for this command only. For example, choose
+your checkout before allowing a Git pull. **Deny** cancels the request.
+
+**Run once** lets the entire script run as you, including programs it
+invokes. It can read, change or delete files even outside the starting
+folder, use the network and access an available SSH agent. It runs in
+noninteractive `/bin/sh`, so logins that need terminal input may fail.
+Choose **Deny** if the script could do anything you did not intend.
+
+**Auto.** Choose **Auto** beside the message box and select **Enable Auto**.
+Square remembers this choice across chats and restarts for the same
+workspace, home folder, provider and API key. Return to **Ask** to clear
+it. Enable Auto again after upgrading from an earlier permissions format.
+If the GitHub CLI login configuration changes, review GitHub commands or
+renew Auto. Local checks can continue.
+
+Auto includes filtered reads and searches of workspace files, including
+hidden ones, and visible files elsewhere in your home folder. If you enabled
+Auto before hidden project files were included, select it again to accept
+the change. Your operating system may ask for access. Supported GitHub
+searches, lists and views use your signed-in GitHub CLI account. Queries
+go to GitHub.com and your model may receive private results.
+
+For work that depends on a local checkout or a signed-in account, the
+Assistant can gather the records itself before asking a specialist.
+GitHub lists distinguish issues from pull requests. Square counts unique
+records by state and flags incomplete lists. A failed sign-in or incomplete
+response cannot establish the total. If the command needs review, the
+card explains why. When you rule out network access, only the offline
+inspection path in Auto can run without review.
+
+Choose a visible project folder you trust. Automatic access is unavailable
+for the home folder and its ancestors. In all modes, the selected model
+provider can receive the folder path and recent output. Files, tests and
+commit history may contain sensitive information. The model proposes
+commands. The app decides which operations qualify for **Auto**.
+
+- Square can report the working directory and run supported forms of
+  file listings, reads, searches, local Git inspections and Python tests.
+  Several reads can run together. For example, try `ls | head -20`,
+  `git status --short && git log -3 --oneline` or `python -m unittest`.
+  Tests use the bundled Python on a temporary copy without network
+  access. They may lack dependencies from your own environment.
+- This is a limited view. File searches skip common credential filenames,
+  links, private app storage and some generated directories. An ignored
+  file may still be visible. Git uses selected repository data, including
+  local history. Git checks both staged and unstaged deletions of visible
+  files. Other changes can be hidden by the filter, and your own ignore
+  rules may differ. Confirm a clean checkout in your terminal.
+- For a public clone, paste the exact HTTPS repository URL in your current
+  message. Square supports one owner and repository on GitHub, GitLab,
+  Bitbucket or Codeberg. It can create a **new** folder directly in the
+  working directory without your credentials, redirects or submodules.
+  A private repository may fail to download. SSH and extra Git options
+  require review.
+- In Auto, changes to existing files, Git pulls, SSH and unsupported
+  scripts require review. A script containing an unsupported operation
+  waits for review in full, even if its first step is a simple read.
+
+**Full access** allows any shell command on your computer without a
+separate prompt for each command. Choose **Full access** and then **Enable
+full access** only for work you trust. This has the same power as **Run
+once**, including deletion outside the workspace, network access and use
+of your SSH agent and keyring. It applies to new eligible messages across all chats
+in this workspace until you change mode, switch workspaces or quit.
+Both **Ask** and **Full access** clear saved Auto settings for this folder.
+Full access itself is never saved.
+
+A restricted request or resumed step can still require review. Changes
+to permissions do not approve waiting commands or stop running jobs.
+Answering a question card cannot approve a command. If Square needs
+confirmation of a file destination, give the full relative path in your
+answer. Stopping after a desktop command submission or a successful
+direct save keeps the card answered.
+
+Commands have no runtime deadline. **Stop** interrupts the process group.
+When a script ends, processes it left running in its group stop with it.
+Detached processes can survive and earlier changes remain. Only the latest
+part of long output is kept. Switching chats leaves requests pending and
+jobs running. Return to the original chat to decide or stop a job. Finish
+or stop commands before deleting their chat or project or opening a
+different folder in the chat interface.
+Ending the desktop session cancels pending requests and stops command groups.
+
+When a command is already being watched, a follow-up can check its status
+immediately. The original turn still reports the result when it finishes.
+A background job may outlast the reply. Ask in the same chat with the same
+model to check its status or wait. Cancelling the wait leaves the job running.
+Completion sends no automatic reply. After restarting, a saved record may
+show only that the job started. The standalone web server and terminal
+have no desktop command tools. Python Lab retains its own sandbox and limits.
+
+**The Workspace menu.**
+
+- **Change Folder…** switches to another work folder, keeping your connection.
+- **Model Provider…** pauses work and returns to the provider page.
+  Choose **Refresh models** to reload your Mistral catalog, **Replace key**
+  to connect a different account, or **Forget key** to remove just this
+  provider’s saved key. If the starting model disappears, choose another.
+- **OpenRouter Credit and Usage** retrieves the current key’s spending limit,
+  usage and remaining credit where available.
+
+- **LaTeX Status** says whether the app's LaTeX is ready, being prepared or
+  failed, and why. **LaTeX Settings…** lets you change your choice or
+  reinstall an authorized TinyTeX.
+- **About Square Desktop** shows the channel, build and source revision.
+- **Python Lab Status** says whether Python Lab can run on this computer, and
+  why not if it can't.
+- **Show Log** shows the app's log file, to attach to a bug report. The app
+  hides the interface's access token in it.
+- **Check for Updates…** looks for a new version. On a Mac and with the
+  AppImage, the app downloads it, checks its signature against the
+  maintainers' key built into the app, and installs it when you restart:
+  research tasks pause as when you quit, and shell commands stop. Your work
+  folder, settings, key and LaTeX are kept. An update whose download
+  fails or whose signature does not match changes nothing. With the `.deb`,
+  install the new `.deb` the same way as the first one. A build without the
+  update key (test builds from GitHub Actions) offers the Releases page instead.
+- **Releases** opens the Releases page.
+
+On Linux, **Download** opens a **Save As** dialog. Choose a destination or cancel.
+The dialog asks before replacing an existing file. External links in conversations
+open in your browser. Linked workspace attachments open in the app.
+
+**Limits.**
+
+- The app ignores proxy settings, so it can't reach your provider on a network that
+  only allows traffic through an HTTP proxy.
+- It uses its own list of trusted certificates. On a network that inspects
+  secure connections with its own certificate (some company networks), start
+  the app from a terminal with `SSL_CERT_FILE` set to that certificate (PEM).
+- On Linux under Wayland, if the window stays blank, start the app with
+  `WEBKIT_DISABLE_DMABUF_RENDERER=1`.
+
+**Uninstalling.** Delete the app (on a Mac, from Applications; on Linux, with
+your software manager or by deleting the AppImage). Your work folder stays. To
+also remove the saved key, the app's LaTeX and the settings, use **Model Provider… → Forget key** for each saved provider first, then
+delete `~/Library/Application Support/org.squareharness.desktop` (macOS) or
+`~/.local/share/org.squareharness.desktop` (Linux).
+
+<!-- /desktop -->
 ## Using it
 
 ### Office files
@@ -847,12 +1143,17 @@ refused with a short message and the buttons redraw to the current state.
   window to add them to the folder (`.tex .sty .cls .bib .md .txt .log .pdf`, code
   such as `.py .jl .rs .c .h .cpp .cc .cxx .hpp .hh .hxx .edp .idp .r .m .js .sh`,
   build files (`Makefile`, `GNUmakefile`, `Dockerfile`, `Containerfile`,
-  `.mk .cmake .dockerfile`), data in `.json .yaml .toml .csv`,
-  and `.png .jpg` figures for write-ups, up to 20 MB). **Attach files** lets you
+  `.mk .cmake .dockerfile`), data in `.json .yaml .toml .csv`, Jupyter notebooks (`.ipynb`),
+  and `.png .jpg` figures for write-ups, up to 20 MB). A notebook is read and
+  changed as its JSON text, with the outputs saved in it; it is never run. **Attach files** lets you
   choose any file and explains why an unsupported upload is refused. When a
   name is taken, the new file gets a number. For example, another `Makefile`
   is saved as `Makefile-2`. A further copy can become `Makefile-3`. A name such
   as `Makefile (1)` is not recognised as a build file.
+  You can also attach UTF-8 source files with other extensions or with no
+  extension. Square opens them as text. It keeps the original filename
+  when available and lets you edit, download or ask **Revise** to change
+  the file. Saving a source file does not run it.
   A standalone LaTeX source also needs a free name for its PDF. If
   `talk.pdf` is already there, uploading `talk.tex` gives you `talk-2.tex`.
   Attach a source and PDF together in one message to keep their names
@@ -905,9 +1206,11 @@ refused with a short message and the buttons redraw to the current state.
   editor as **View file**. When the source passage cannot be matched, the
   citation opens the edition the worker read, at that edition’s lines.
   The file viewer shows a PDF in the browser's PDF viewer, fitted to the
-  viewer's width (the PDF of a LaTeX source: see below), Markdown rendered with its mathematics, an image as is, and
+  viewer's width (the PDF of a LaTeX source: see below), Markdown rendered with its mathematics, a Jupyter notebook as its cells (Markdown typeset, code coloured, and the
+  outputs saved by its last run in Jupyter: text, formulas and pictures; HTML and interactive outputs are only
+  named; **Edit** opens its text), an image as is, and
   other text files as text, coloured as in VS Code for TeX, BibTeX, Python,
-  Julia, Rust, JavaScript, C, C++ (a `.h` header as C++), FreeFEM, shell, JSON, TOML and YAML. Archives and
+  Julia, Rust, JavaScript, C, C++ (a `.h` header as C++), FreeFEM, shell, JSON (Jupyter notebooks too), TOML and YAML. Archives and
   other files are marked as not supported. The viewer can open and save text
   files up to the 20 MiB per-file upload allowance. To edit text, click in the text, type, then **Save**
   or Ctrl+S (⌘S on a Mac). Markdown is shown rendered, block by block (see
@@ -1079,8 +1382,20 @@ Folders with saved file-type restrictions keep those choices. In an older restri
 permission through `POST /api/settings`. Explicitly attached files stay
 available to their conversation and its fresh review. You can ask Document
 to save text from the conversation as a new file, including an exact copy.
-If the name is taken, it numbers the new file. To change an existing file,
-ask for the change (see **Revise**). When the Assistant uses the file approval
+If the name is taken, it numbers the new file. On desktop, if you specify
+an exact destination that is already in use, Square leaves it unchanged.
+To change an existing file, ask for the change (see **Revise**).
+If a reply named a source file, you can ask to save that example without
+typing the filename again. A filename can also have no extension.
+
+For other source formats, Square reads only versions you attach or create.
+After editing a source in another editor, choose **Attach files** → **From
+the workspace** and select it again. Files marked **Attach as text** become
+readable when you attach them. This also works for a source already in the
+folder that Square has never opened. Attaching from the open workspace
+keeps the original path. Uploading from your device creates a separate copy.
+
+When the Assistant uses the file approval
 dialog, check the diff before approving it. SH refuses the write if the file
 has changed since the displayed diff.
 Chat mathematics and sidebar previews use supported macros from your requests,
@@ -1301,6 +1616,34 @@ chat. The Assistant chooses the tools and starts the necessary work, including
 a calculation in Python Lab. If a necessary input is missing, it can ask
 for that input. See [Python Lab and the sanity check](#python-lab-and-the-sanity-check).
 
+**Questions on a card.** In the web app the Assistant can put its questions on
+a card under its reply. The card shows one question at a time, with its place
+in the list. Click the option you choose (several when the question allows it),
+or write your own answer in the field under the options. You can also add a
+note to a choice. **Next** leads to the following question and **Previous**
+goes back. On the last question, click **Send** to submit your answers.
+You can leave some questions blank. Only the options you pick and the words
+you write count as your answer.
+
+To answer in your own way, write a message as usual. The card closes and the
+Assistant reads your message with the questions it asked. You can unfold the
+card later to see the choices. Answers in progress survive a reload of the tab.
+If the turn stops or fails before saving a reply or starting work, the card
+reopens with your answers so you can change them and try again.
+
+The Assistant asks for information it cannot find in the conversation, in your
+files or in its notes about you when a wrong guess would cost more than the
+question. If a check could concern several proofs, it can ask which one you
+mean. If it picks a file for a check or review on its own, it asks you to
+confirm the file before starting. For a write-up other than slides or a poster,
+the Assistant looks for the intended audience and any constraints, such as the
+students' level, the duration of an exam or a page limit. It asks only about
+details left open by your request, the conversation and its notes.
+
+You can also ask to be tested on a chapter before an exam or interviewed before
+a paper is written. The Assistant can then ask a series of questions over
+several cards. Tell it if you want more questions before work starts, or none.
+
 **Reply to a passage.** Select part of a reply with the mouse (or the keyboard,
 or a touch screen's handles) and a **Reply** button appears under it. Click it:
 a bubble recalls the passage on one line (its lines a space apart, its end
@@ -1427,7 +1770,34 @@ answers directly with the source. When it needs several sources, a **Web researc
 card shows the work and its answer appears in the conversation. You can follow up
 about a source or ask a mathematical question about the result. Use Literature
 for a scholarly survey of published results and Check for a particular reference.
-You can also supply a public URL or ask the Assistant to work offline.
+
+A **Partial report** in amber means you can read some findings. Open the card
+to see which questions remain unanswered or which checks failed. For example,
+the Assistant may have read a calendar but only seen a preview of one event
+page. It can keep the other events with their sources and qualifications.
+An answer can be complete even when it needs a qualification. The reader
+never shows a finding that failed the checks.
+**No verified report** means there was no checked finding to pass on. The card
+then shows only what the reader said remains open, if anything.
+The reader checks links again when it puts the report together, even
+when the report contains only open questions. A malformed address in
+one lookup does not prevent the reader from using other sources.
+The checks cover the citations and the pages read. Even a finished report can
+miss something. An address shown as code can come from the page text or
+from removing query parameters from an example. This does not mean the
+Assistant visited that address.
+
+You can ask the Assistant to read only specific public pages. Include their
+HTTPS addresses in your message. When the Assistant selects those pages
+for a restricted search, the reader can open them and check site access
+rules. It follows the sites' own redirects from those pages, for example from
+a `https://doi.org/…` link to the publisher's page. Cached copies must also
+come from a selected page and have a valid public destination. The reader
+cannot search the wider web or open another page on its own. You can
+also ask to work entirely offline.
+When the pages support a conclusion without stating it directly, the reader
+can explain how it follows and say what the pages leave open.
+
 The Assistant can open a public page or query a public API directly. It can
 read JSON, CSV and TSV, including records beyond the opening preview. If you
 already have the values, the Assistant can draw them directly in chat.
@@ -1437,10 +1807,17 @@ input allowance. The sandbox stays offline. When coverage is incomplete,
 the Assistant can show the supported portion and say what is missing.
 If the report fails after a page opens, the saved data can still be used
 for a calculation that accepts partial results. A calculation that requires
-a successful report stays blocked if the report fails. If a correction
-fails, the report can retain paragraphs with sources that still pass the
-link and reading checks. If the saved page is unavailable and there is no
-other usable input, the Assistant reports what is missing before calculating.
+a successful report waits for one even if a partial report is available.
+When work depends on a successful Web check, the reader must report
+whether the sources establish every required fact. If the report is
+incomplete or partial, the work waits. The Assistant can retry the
+original assignment once. Only a complete report from that retry clears
+the requirement. If gaps remain, the Assistant can explain what it found
+and what remains open. A separate lookup cannot clear the requirement.
+When browsing is disabled, a link alone may be insufficient. The Assistant
+can ask for the relevant text.
+If the saved page is unavailable and there is no other usable input,
+the Assistant reports what is missing before calculating.
 
 For a build failure, attach the source or the compiler's `.log` file. The
 Assistant can use the diagnostic when searching public documentation. Your
@@ -1532,6 +1909,9 @@ restricted case, then give Proof an exact statement. The plan appears in the
 conversation and work starts automatically. You can follow the steps in the
 notebook or pause while the workers are running. DS4 can also select an investigation
 from an ordinary Assistant question that calls for several lines of research.
+Before starting one automatically, the Assistant checks that it can tell
+what you want investigated. If the subject is unclear, it asks you first.
+You can leave the approach and the result open.
 A simple question can receive a direct answer. Selecting **@prove** still
 starts the usual proof workflow. A planner’s clarification appears as a question in the conversation.
 
@@ -1578,10 +1958,14 @@ All new tasks use High effort. If you limit the whole turn, the workers and
 the writer share that allowance. Follow-up tasks use what remains. A limit
 on Proof alone applies to each Proof task. The plan can contain multiple Proof tasks, and
 independent tasks can run together when the model server supports it.
-Proof waits for the preceding steps listed in its plan. When the plan calls
-for a special case, the controller selects a precise statement from the evidence
-or uses the case proposed in the plan. When choosing a case or planning
-a follow-up, it reads the full findings when they fit. The report flags
+Proof waits for the preceding steps listed in its plan. If the model had to
+formulate the question, it can use those findings to correct its proposal before
+starting Proof. An exact statement you specify can go straight to Proof once
+the preceding steps finish. A correction is recorded separately, so a verdict
+applies only to the statement Proof examined. If the model cannot make this
+decision, Proof examines the statement in the plan and its step says why. When the plan calls for a special
+case, the model selects a precise statement from the evidence or uses the case
+proposed in the plan. These decisions use full findings when they fit. The report flags
 decisions made with only part of the evidence. A change in hypotheses gets
 its own statement and hash. Numerical
 experiments are available through Explore when the numerical sandbox is enabled.
@@ -1594,11 +1978,16 @@ report** finishes a paused run using its existing evidence, even when the model
 is offline. If the model does not answer while the plan is being prepared, the
 investigation pauses and shows the cause: **Resume** continues it once the
 model is reachable. The report identifies the statements examined, the worker
-records, and work that failed or remains open. The statement at the head of the
-plan is worded by the planner and you are not asked to confirm it: the report
-calls it the **proposed statement** and quotes your request beside it, so
-compare the two. A model-reviewed proof is evidence about
-its exact statement. An exploration or a numerical observation can suggest a
+records, and work that failed or remains open. When your request leaves the
+choice of question to the model, the report shows the **selected question** it
+recorded. Compare it with the **statement proposed by the model** and any
+related statements. When the model corrected its proposal before Proof, the
+report opens with the **corrected statement** and its review, and keeps the
+first proposal below it. You can
+expand **Original request** to reread your own words when they differ from
+the proposal. If a review finishes after the last draft, the report shows its
+outcome beside the proposal even when the answer is still partial.
+An exploration or a numerical observation can suggest a
 direction for later work. As findings arrive, the investigation drafts an answer
 in the conversation and revises it using the newer evidence. A draft that is
 finished when another step completes is shown at once and revised next. A
@@ -1860,6 +2249,14 @@ The log records what the reader consulted. It cannot certify the reader's
 interpretation. A result with no confirmed passage or bibliographic record
 carries an evidence warning.
 
+When a reading task needs more room for its answer, the reader can replace
+earlier readings with references to cached copies and reopen the text.
+On **Resume**, a focused Literature check can look up individual saved results
+if including them all would leave too little room to answer. The index belongs
+to that check. If even the lookup tool cannot fit, a notice explains that the
+reader will need to reopen sources. A provider rejection of an invalid request
+is reported separately from an outage. The saved evidence remains available.
+
 To audit a bibliography, ask for a check of each entry. Paste the list in
 the current message, attach files, or do both. You can mix BibTeX with
 numbered or wrapped references. For a long list, attach a file so the
@@ -2114,7 +2511,8 @@ references to the assembled text.
     For tickboxes, check an editable text file in chat. The job page and
     older reports without saved correction details remain read-only.
 
-- **Explain**: an explanation of a text for a mathematician from another field:
+- **Explain**: an explanation of a text at the level your request or the
+  Assistant's notes describe, otherwise for a mathematician from another field:
   a result and its proof, a page, a section, a whole paper, a screenshot, or a
   question about one of them ("why is this space well defined?"). It opens with
   the context (what the source is, where the part sits in it, what it claims),
@@ -2150,7 +2548,10 @@ Turns rough notes, a draft, a PDF or the results of a conversation into a LaTeX
 document in your own style: an article, cleaned-up notes, lecture notes, an
 exercise sheet, an exam, one part of a paper (an introduction, a section), or the
 slides of a talk (a Beamer presentation: attach the paper as a PDF or a `.tex`
-file and its figures as images; the Assistant has the paper read first, shows
+file and its figures as images; in the web app the Assistant first takes the
+occasion, the audience and the length of the talk from your request, the
+conversation and its notes about you, and asks on a card for what they leave
+open; it has the paper read next, shows
 you the plan of the talk, and writes the slides once you agree: press **Yes,
 write the slides** under its reply, or answer in your own words, with the
 changes you want or to ask for another plan; when your request already lists the
@@ -2723,6 +3124,11 @@ new files use a numbered name such as `review-notes-2.tex` and
 `review-notes-2.pdf`. Select **View** beside the result to open the file, or
 its download button (the arrow with the file's extension) to save a copy.
 
+If the Assistant finds missing information later in the same request, Revise
+can fill it in using the exact file Document saved, including a numbered
+copy. This leaves your file selection unchanged. If you have edited the file
+in the meantime, the automatic revision stops and keeps your changes.
+
 ### TikZ
 
 Select `@tikz` and describe the figure, attach a picture of it, or both: a
@@ -2807,21 +3213,27 @@ correction has to identify the edit it retries. Changing another passage
 leaves the earlier refusal open. A long preview of unsaved changes can be cut
 short, with a notice at the end.
 
-If you (or another program) edit the file while the worker is revising it,
-your edits are merged into the revision when it is saved, line by line:
-changes in different places are all kept, and lines you add at the place
-where the revision adds some go below them. A block of lines you changed that
-touches a line the revision changed (or inside which the revision inserted
-lines) is dropped whole, and the reply lists it. The reply always warns that
-a merge happened, since a sentence or a formula may read wrongly where the
-two meet. If your edits break the LaTeX compilation (or the Python or JSON
-syntax), they are kept and the reply says so; the PDF then shows the revision
-without them. A file deleted or renamed meanwhile, or saved in another
-encoding, is not revised. If another conversation's revision of the same file
-was saved first, this one is not saved: ask again. Only saved edits are
-merged: an editor tab of the file holding unsaved text is not saved over the
-revision, it tells you the file changed, and **Reload it** shows the new
-version.
+When Revise fills in missing information in a file that Document created
+in the same request, it can edit only the version Document saved. If the
+file changes in the meantime, Revise stops and leaves your changes in
+place. For source formats that require **Attach as text**, Revise also
+stops if the file changes. Attach the updated version to revise it.
+
+In other cases, Revise combines saved edits line by line. Changes in
+different places are kept. If both edits insert lines at the same place,
+your lines go below the revision's. The reply warns you to check where the
+edits meet. If the combined LaTeX source fails to compile, the PDF shows
+the revision without your edits.
+
+If combining the edits would discard one of yours, exceed the size limit
+or fail a required syntax check, Revise leaves your file as you saved it.
+This can happen even when you edit different cells of a notebook stored
+on one line. Ask again to revise the current file. Revise also stops if
+the file was deleted, renamed, saved in another encoding or revised by
+another conversation.
+
+Only saved edits can be combined. If you have unsaved edits in the viewer,
+it tells you the file changed. **Reload it** shows the saved version.
 
 Select **View changes** beside the revision to compare the file as it was
 before the revision with the file as it is now, including Markdown and plain
@@ -2867,7 +3279,7 @@ conversation", with a link to the latest changes. You can also ask for a new
 revision that undoes or adjusts the latest change, for example “undo the
 change to the conclusion and keep the new introduction”.
 
-A Python or JSON revision must pass its syntax check before it can replace
+A Python or JSON revision (a Jupyter notebook is JSON) must pass its syntax check before it can replace
 the file, even if the original already had errors. Python is compiled without
 execution. JSON is parsed and nonstandard numbers such as `NaN` are refused.
 These checks cannot establish whether the program works or the data is correct.
@@ -3062,11 +3474,20 @@ calculation against your request, the assigned inputs and any limits you set.
 Tell it if you want an explanation only, or if you want no code executed.
 Text in quotations, files and web pages cannot authorize extra work.
 
+<!-- server -->
 Both run in the same local Docker sandbox: a fresh container for each run, with
 no network, no access to your files and strict limits. Each run is saved
 (code, seed, results, figures) and can be re-run. Figures appear in the
 conversation. Install the sandbox once (see the install guide).
 
+<!-- /server -->
+<!-- desktop -->
+**In the desktop app**, both use the [bundled sandbox](#the-desktop-app).
+No Docker setup is needed. Runs have strict limits and no network or access
+to your files. You can rerun saved code with the same seed. Figures appear
+in the conversation along with the results.
+
+<!-- /desktop -->
 | | Python Lab | Sanity check |
 |---|---|---|
 | Who starts it | You, with `@python_lab` or `/python-lab`, or the Assistant when needed for your request | Explore, Proof or Review |
@@ -3113,8 +3534,12 @@ Saved conversations that used them open as before.
 
 A run stopped at its time or memory limit keeps what it printed and the files it
 saved before it stopped. Explicit files take priority over automatic captures
-of open figures. A run returns up to 20 files and figures in total, subject to
-its byte allowance. Check the warnings for omitted outputs.
+of open figures. If a Matplotlib PNG or SVG has a name the sandbox cannot
+return, such as `my plot.png`, the sandbox can return the saved file as
+`figure-N.png` or `figure-N.svg`. Deleting the file discards that copy and
+leaves the open figure eligible for automatic capture. A run returns up to
+20 files and figures in total, subject to its byte allowance. Check the
+warnings for omitted outputs.
 Its record keeps the error, the limits, why it stopped
 and how long it ran. At most two sandbox containers run at once
 (`--python-concurrency`, 1–8); further runs wait their turn.
@@ -3125,6 +3550,7 @@ script. Set `sanity.max_runs` to `null` for unlimited automatic runs, or to
 an integer from 1 to 10 for a finite allowance. Omitting the field keeps the
 three-run default for ordinary chat. Saved Proof jobs retain explicit allowances.
 The overall per-script maxima are 600 s, 32 GB and 4 CPUs.
+A lowered `lab.ceiling` also lowers each Python Lab default you did not set.
 
 ```json
 {"sanity": {"limits": {"timeout_seconds": 5, "memory_mb": 2048}, "max_runs": 3},
@@ -3133,7 +3559,7 @@ The overall per-script maxima are 600 s, 32 GB and 4 CPUs.
 
 The experiment record identifies a selected skill as `explicit`, a requested Python Lab run started by the Assistant as `routed`, and an automatic check as `automatic`.
 
-Each run is saved under `.mathagent/experiments/<id>/`. At 256 MB the oldest healthy artifact directories rotate. The evidence index retains each new run’s full returned values, code, parameters, diagnostics and artifact descriptions. The binary figures and files require the native directory. Older retained records can contain explicitly shortened fields.
+Each run is saved under `.mathagent/experiments/<id>/`: the files it returned, and the harness's own record and code in the `.run/` subfolder. A run may therefore return any valid file name, `record.json` included. Two returned names that differ only in letter case are one file on macOS and Windows, so only the first is kept, with a warning. A run that cannot be saved is not counted. At 256 MB the oldest healthy artifact directories rotate. The evidence index retains each new run’s full returned values, code, parameters, diagnostics and artifact descriptions. The binary figures and files require the native directory. Older retained records can contain explicitly shortened fields.
 The model can page through a record using `read_experiment` and the returned `next_offset`. A structured `RESULT` that fits the per-run output allowance is returned in full. A larger one shares the available artifact bytes with plots and files. If the value exceeds both allowances, the record says so and the experiment can return it in separate runs.
 Manage runs with `python -m mathagent.numerics list`,
 `show <id>`, `rerun <id>` (same code, seed, parameters, limits and cited web data) and `clean`

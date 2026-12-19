@@ -33,7 +33,7 @@ import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import texcheck, texfiles
+from . import texcheck, texfiles, tools
 from .ledger import _ID, _atomic_write, _directory, _read, _regular
 from .tools import (FALLBACK, SKIP, TEXT, _WRITE_LOCK, _declared_encoding, decode_text, is_source_archive, schema,
                     source_suffix, unicode_source)
@@ -68,7 +68,7 @@ def keep_versions():
 
 def shows_diff(path):
     """Every revisable text format, including plain text and Markdown, has a line-by-line view."""
-    return source_suffix(Path(path)) in TEXT and not is_source_archive(Path(path))
+    return not is_source_archive(path) and (source_suffix(path) in TEXT or tools.generic_source_name(path))
 
 
 def _now():
@@ -153,7 +153,7 @@ def encode_as(text, original, name):
 # -- the working copy and its tools -------------------------------------------------------------------------------
 
 # Formats checked without running the code. A change that breaks a passing check is refused.
-PARSED_FORMATS = ('py', 'json')
+PARSED_FORMATS = ('py', 'json', 'ipynb')  # a notebook is JSON
 
 
 class Draft:
@@ -849,7 +849,7 @@ class Checker:
             except (RecursionError, MemoryError):
                 return None, nested
             return True, ''
-        if self.fmt == 'json':
+        if self.fmt in ('json', 'ipynb'):
             try:
                 json.loads(text, parse_constant=_invalid_constant)
             except json.JSONDecodeError as exc:
@@ -1574,9 +1574,8 @@ def keep_attached(root, chat_id, paths):
     of the file sees the edits the user made since (changes_since), as for a file a worker wrote, and the main agent
     can show them (Versions). A later version of the file replaces it (prune). Returns the paths kept; a file that is
     not a revisable text file, or cannot be read, is skipped."""
-    from .tools import Workspace
     try:
-        workspace = Workspace(root)
+        workspace = tools.Workspace(root)
         known = {record['path'] for record in records(root, chat_id)}
     except (OSError, ValueError):
         return []
@@ -1587,9 +1586,7 @@ def keep_attached(root, chat_id, paths):
             relative = path.relative_to(workspace.root).as_posix()
             if relative in known or not is_revisable(path):
                 continue
-            data = path.read_bytes()
-            if len(data) > MAX_BYTES:
-                continue
+            data = revision_bytes(root, path)
             save_version(root, chat_id, {'id': new_id(), 'kind': ATTACHED, 'chat_id': chat_id, 'path': relative,
                                          'format': path.suffix.lower().lstrip('.'), 'created': _now(),
                                          'after_sha': sha256(data)}, after=data)
@@ -1714,18 +1711,64 @@ def replace_file(path, data, expected):
 
 
 def _workspace_file(root, relative, pdf=False):
-    from .tools import Workspace
-    return Workspace(root).path(relative, pdf=pdf)
+    return tools.Workspace(root).path(relative, pdf=pdf)
+
+
+def revision_bytes(root, path):
+    """Recheck the bytes used for a revision even if the file changed after path resolution."""
+    data = tools.source_bytes(path, limit=MAX_BYTES)
+    if tools.generic_source_name(path) and not tools.admitted_source(root, path, data=data):
+        raise ValueError(f'{path.name} changed. Attach its current version before editing it.')
+    return data
+
+
+def replace_source(root, path, data, expected):
+    """A revision or undo places a new version of the selected source under the same name."""
+    if not tools.generic_source_name(path):
+        return replace_file(path, data, expected)
+    tools.generic_source_text(data)
+    owner = tools.source_owner(root, path)
+    if owner is None:
+        raise ValueError(f'{path.name} changed. Attach its current version before editing it.')
+    replace_file(path, data, expected)
+    try:
+        tools.register_source(owner, path, data)
+    except ValueError as exc:
+        # A refusal before replacement discards the pending record. Keep it after a successful write.
+        raise OSError(f'{path.name} was saved but could not be registered. Attach the saved file again if it is missing.') from exc
+
+
+def recover_source(root, chat_id, child):
+    """Recover a revision interrupted between replacing a source and registering its new bytes."""
+    action = child.get('action') or {}
+    target = action.get('target')
+    if (action.get('mode') != 'revise' or not child.get('revision') or child.get('revision_result')
+            or not isinstance(target, str) or not tools.generic_source_name(target)):
+        return
+    workspace = tools.Workspace(root)
+    path = workspace.path(target, publish=True)
+    if tools.admitted_source(root, path):
+        return
+    record = load(root, chat_id, child['revision']['id'])
+    if (record.get('kind') != 'revising' or record.get('child_id') != child['id']
+            or record.get('chat_id') != chat_id or record['path'] != target):
+        return
+    before = blob(root, chat_id, record['id'], 'before')
+    after = blob(root, chat_id, record['id'], 'after')
+    if (before is None or after is None or sha256(before) != record['before_sha']
+            or sha256(after) != record['after_sha']):
+        return
+    owner = tools.source_owner(root, path, data=before)
+    if owner is not None and tools.source_bytes(path) == after:
+        tools.register_source(owner, path, after)
 
 
 def _now_of(root, record):
     """The file as it is now (bytes), or None when it is gone or too large to compare."""
     try:
-        with _workspace_file(root, record['path']).open('rb') as stream:
-            data = stream.read(MAX_BYTES + 1)
+        return revision_bytes(root, _workspace_file(root, record['path']))
     except (OSError, ValueError):
         return None
-    return data if len(data) <= MAX_BYTES else None
 
 
 def view(root, chat_id, rev_id):
@@ -1773,14 +1816,14 @@ def revert(root, chat_id, rev_id, *, force=False):
     path = _workspace_file(root, record['path'])
     if not path.is_file():
         raise ValueError(f'{path.name} no longer exists in the folder: nothing was reverted')
-    current = sha256(path.read_bytes())
+    current = sha256(revision_bytes(root, path) if tools.generic_source_name(path) else path.read_bytes())
     if current not in (record['after_sha'], record['before_sha']) and not force:
         raise FileExistsError(f'{path.name} {CHANGED_SINCE}: reverting would also discard those later changes')
     before = blob(root, chat_id, rev_id, 'before')
     if before is None or sha256(before) != record['before_sha']:
         raise ValueError('The version before these changes is missing')
     if current != record['before_sha']:
-        replace_file(path, before, current)
+        replace_source(root, path, before, current)
     if record.get('pdf'):
         pdf = _workspace_file(root, record['pdf'], pdf=True)
         now = sha256(pdf.read_bytes()) if pdf.is_file() else None
@@ -1828,7 +1871,7 @@ def revert_block(root, chat_id, rev_id, block, expected):
         # The last difference: the file is the version before again, and so is its PDF.
         return revert(root, chat_id, rev_id, force=True), before
     written = encode_as(text, original, name)
-    replace_file(_workspace_file(root, record['path']), written, current)
+    replace_source(root, _workspace_file(root, record['path']), written, current)
     return update(root, chat_id, rev_id, partial_sha=sha256(written)), text
 
 
@@ -1858,9 +1901,19 @@ class Versions:
         reverted = record.get('kind') == 'revise' and record.get('reverted')
         return ('before' if reverted else 'after'), record['before_sha' if reverted else 'after_sha']
 
+    def saved_format(self, path, digest):
+        """Recover an extensionless document's format only for this chat's matching version."""
+        record = next((r for r in reversed(records(self.root, self.chat_id)) if r['path'] == path), None)
+        if record and record.get('format') and self._baseline(record)[1] == digest:
+            return record['format']
+        return ''
+
     def _current(self, record):
         try:
-            with _workspace_file(self.root, record['path']).open('rb') as stream:
+            path = _workspace_file(self.root, record['path'])
+            if tools.generic_source_name(path):
+                return revision_bytes(self.root, path)
+            with path.open('rb') as stream:
                 return stream.read(MAX_BYTES + 1)
         except (OSError, ValueError):
             return None
@@ -1938,7 +1991,6 @@ def named_target(query, files, workspace, *, explicit=False):
 def is_revisable(path):
     """A file the Revise worker can modify: a text file of the folder (not a source archive), of bounded size."""
     try:
-        return (path.is_file() and source_suffix(path) in TEXT and not is_source_archive(path)
-                and path.stat().st_size <= MAX_BYTES)
+        return path.is_file() and shows_diff(path) and path.stat().st_size <= MAX_BYTES
     except OSError:  # a name the file system cannot hold names no file
         return False

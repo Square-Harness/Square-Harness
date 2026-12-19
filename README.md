@@ -10,7 +10,7 @@ inspection. Around it, the same principles serve literature checks, literature
 reviews, manuscript reviews, explanations, LaTeX write-ups, the slides of a
 talk, figures and numerical experiments.
 
-**Version 1.3.2. Self-host first.** Run the model, harness and workspace on your own
+**Version 1.4.0. Self-host first.** Run the model, harness and workspace on your own
 computer or research server. This setup needs no model-provider API key.
 
 <img alt="A request typed on the start page of the Square Harness web app, the proof at work in the notebook, then the reviewed proof in the conversation" src="https://raw.githubusercontent.com/Square-Harness/Square-Harness/main/docs/images/demo.gif">
@@ -21,18 +21,18 @@ the reviewed proof in the conversation. The model here is DeepSeek V4.1 Flash,
 through the API trial route.* More at
 [squareharness.org](https://squareharness.org/).
 
-## What’s new in 1.3.2
+## What’s new in 1.4.0
 
-- **Literature Check.** Check a quotation against the passage it comes from,
-  or audit a bibliography using pasted references and attached files together.
-  The report shows the evidence and flags entries that remain unresolved.
-- **Research posters.** Ask for a poster from a paper, review the plan and
-  approve it before Write-Up lays out the page and checks the compiled PDF.
-- **Safer LaTeX previews.** The viewer checks which source produced a PDF.
-  Use **Compile a copy** to keep an existing PDF intact.
+- **Question cards.** Choose an answer or write your own. The Assistant
+  can ask about the audience and length before starting a talk or a write-up.
+- **Notebooks and source files.** Open a Jupyter notebook to see its cells,
+  equations and saved outputs. Attach and revise UTF-8 source files in more
+  languages.
+- **Research on selected pages.** Give the Assistant the pages you want it
+  to use. See which findings they support and which questions remain open.
 
-Back up your workspace before upgrading. Earlier versions cannot open
-conversations saved in the new storage format.
+Back up your workspace before upgrading. Keep a copy of new work before
+downgrading. Older versions may be unable to open new Python Lab runs.
 
 See the [changelog](CHANGELOG.md) for all changes and compatibility notes.
 
@@ -45,6 +45,7 @@ Choose where your model runs:
 | **1. Local self-hosting** | Run the model on your computer with Ollama, or another local model server. | [Plan A](docs/llm-install.md#plan-a-local-model) |
 | **2. Remote GPU or cluster** | Self-host the model on a lab/remote GPU and connect SH through SSH. | [Plan B](docs/llm-install.md#plan-b-model-on-a-cluster-gpu-reached-by-ssh) |
 | **3. API trial only** | Test SH without a GPU using OpenRouter or DeepInfra and a provider API key; selected inputs are sent to the provider. | [Plan C](docs/llm-install.md#plan-c-hosted-ds4-with-a-local-interface) |
+| **4. Desktop preview (in development)** | Test the packaged interface for Linux or macOS with a hosted model. | [Desktop guide](docs/guide.md#the-desktop-app) |
 
 **The API route is an optional testing setup.** Local and remote self-hosting
 remain the intended ways to run SH with control over the model and research data.
@@ -102,8 +103,9 @@ Mac. For smaller machines and other model servers, see the
   line and reversible, and a figure drawn as a standalone TikZ file.
 - **Investigate**: a research plan, several lines of work, and a report linked
   to its evidence.
-- **Python Lab**: your computations and plots, run in a Docker sandbox. Explore,
-  Proof and Review use the same sandbox for short numerical checks of their own.
+- **Python Lab**: your computations and plots, run in a Docker sandbox (in the
+  desktop app, its own sandbox, no Docker needed). Explore, Proof and Review use
+  the same sandbox for short numerical checks of their own.
 - **Projects**: private saved conversations, project notes and research files.
 
 Every job has a bounded budget, can be paused and resumed, and saves what the

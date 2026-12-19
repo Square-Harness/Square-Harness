@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "Only bundled launcher pages. No launcher access from the chat.",
+  "webviews": ["main"],
+  "permissions": ["core:default", "launcher"]
+}

@@ -27,6 +27,33 @@ class ModelNotDispatched(AgentError):
     """The local admission check refused the request before any generation was sent."""
 
 
+def with_worker_notes(agent, send):
+    """Use the worker's private context for this attempt only, including tokenization.
+
+    A request may wait for a slot or retry at the provider. If permission changed
+    before dispatch, retry without notes and leave them out of subsequent calls.
+    """
+    notes = getattr(agent, 'notes_context', '')
+    if notes:
+        from .deepinfra import ContextWithdrawn, check_dispatch, dispatch_guard
+        gate = getattr(agent, 'notes_gate', None)
+        if gate is not None:
+            try:
+                with dispatch_guard(lambda: agent.notes_context == notes and not gate()):
+                    check_dispatch()
+                    return send(notes)
+            except ContextWithdrawn:
+                pass
+        agent.notes_context = ''
+    return send('')
+
+
+def worker_messages(messages, notes, index=1):
+    if not notes:
+        return messages
+    return [*messages[:index], {'role': 'user', 'content': notes}, *messages[index:]]
+
+
 class _NoModelRedirects(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         # Never forward a manuscript or local-only request to a redirect target.
@@ -95,41 +122,85 @@ RESULTS_ONLY = ('No further tools are available. Write your final answer now fro
                 'announce further checks, runs or reading.')
 
 
-_PAGED_READS = {'read_file', 'search_text', 'list_files', 'read_page', 'read_index', 'list_index', 'read_experiment',
-                'read_skill_reference', 'execute_python'}
+_PAGED_READS = {'read_file', 'search_text', 'list_files', 'read_page', 'search_page', 'open_url', 'read_references',
+                'read_index', 'list_index', 'read_experiment', 'read_skill_reference', 'execute_python',
+                'read_research_evidence'}
+_CACHED_SOURCES = {'open_url', 'open_paper', 'read_page', 'read_paper', 'search_page', 'search_paper', 'read_references'}
 
 
-def _fit_read_history(messages, projected, seen, *, literature=False):
-    """Release already delivered reads first. Raw results remain in history and the original request stays exact."""
+def _reading_marker(name, content, available):
+    """Keep the handle returned by the tool. A URL may resolve to a different edition later."""
+    if name in _CACHED_SOURCES or name == 'execute_python':
+        try:
+            row = json.loads(content)
+        except (ValueError, RecursionError):
+            return
+        if not isinstance(row, dict) or row.get('error'):
+            return
+        if name == 'execute_python':
+            if row.get('experiment_id'):
+                return f"Experiment {row['experiment_id']} was delivered earlier. Use read_experiment to reopen its record."
+            return
+        key, tool = ('page_id', 'read_page') if row.get('page_id') else ('document_id', 'read_paper')
+        if not row.get(key) or tool not in available:
+            return
+        saved = {k: row[k] for k in (key, 'source_url', 'text_sha256', 'start_line', 'start_column', 'end_line',
+                                     'next_line', 'next_column', 'total_lines') if k in row}
+        saved['message'] = f'Cached source. Use {tool} for the exact text or repeat the lookup for its index.'
+        return json.dumps(saved, ensure_ascii=False, separators=(',', ':'))
+    if name in ('record_audit', 'lookup_identifiers'):
+        return '[Earlier audit data saved. Use read_audit to review the records and decisions.]'
+    return '[Earlier reading omitted for context. Reopen the source using the preceding tool arguments.]'
+
+
+def _fit_read_history(messages, projected, seen, tools, *, literature=False, shortfall=0, refit=False):
+    """Release delivered reads first. To improve a valid fit, use only reopenable results."""
+    from .call_policy import text_token_estimate
+    available = {t['function']['name'] for t in tools}
     reads = _PAGED_READS
     if literature:
-        reads = reads | {'read_audit', 'record_audit', 'lookup_identifiers', 'lookup_identifier',
-                         'review_sources', 'inspect_passage', 'read_work', 'search_paper', 'read_paper', 'trace_citations', 'search_papers', 'search_web'}
-    for i, content in seen.items():
-        item = messages[i]
-        if item.get('content') == content and item.get('tool_name') in reads:
-            marker = '[Earlier reading omitted for context. Reopen the source using the preceding tool arguments.]'
-            if len(projected.get(i, item.get('content', ''))) > len(marker):
-                if item.get('tool_name') in ('record_audit', 'lookup_identifiers'):
-                    marker = '[Earlier audit data saved. Use read_audit to review the records and decisions.]'
-                if item.get('tool_name') == 'execute_python':
-                    # A sandbox run has side effects. Preserve the experiment ID for reading without a rerun.
-                    try:
-                        experiment = json.loads(item['content'])['experiment_id']
-                    except (ValueError, KeyError, TypeError):
-                        continue
-                    marker = f'Experiment {experiment} was delivered earlier. Use read_experiment to reopen its record.'
-                if projected.get(i) != marker:
-                    projected[i] = marker
-                    return True
+        reads = reads | {'read_audit', 'record_audit', 'lookup_identifiers', 'lookup_identifier', 'open_paper',
+                         'review_sources', 'inspect_passage', 'read_work', 'search_paper', 'read_paper',
+                         'trace_citations', 'search_papers', 'search_web'}
+    # A mutable file or a live search might have changed. Only trade cached data
+    # for extra room, and only while a tool can still retrieve it.
+    if shortfall or refit:
+        reads = reads & (_CACHED_SOURCES | {'read_research_evidence'}) & available
+    # Prefer large indexes over passages. Never discard an unseen or updated result for extra room.
+    candidates = [(i, projected.get(i, content)) for i, content in seen.items()
+                  if messages[i].get('content') == content and messages[i].get('tool_name') in reads]
+
+    def priority(entry):
+        index, text = entry
+        return messages[index]['tool_name'] not in ('open_url', 'open_paper'), -len(text)
+
+    changed = False
+    for i, content in sorted(candidates, key=priority):
+        name = messages[i]['tool_name']
+        marker = _reading_marker(name, seen[i], available)
+        if marker and len(marker) < len(content):
+            projected[i] = marker
+            changed = True
+            shortfall -= max(0, text_token_estimate(content) - text_token_estimate(marker))
+            if shortfall <= 0:
+                return True
+    if shortfall:
+        return changed
     # Even one fresh reply can exceed the space left by other turns or a tool batch. Retain a
     # prefix with a cursor into the saved original. A new execution can be reopened by ID.
-    names = {'read_file', 'read_experiment', 'execute_python', 'read_skill_reference'}
+    names = {'read_file', 'read_experiment', 'execute_python', 'read_skill_reference', 'read_research_evidence',
+             'open_url', 'open_paper'}
+    if refit:
+        names &= reads
     candidates = [(len(projected.get(i, m.get('content', ''))), i) for i, m in enumerate(messages)
                   if m.get('role') == 'tool' and seen.get(i) != m.get('content') and m.get('tool_name') in names]
     for size, i in sorted(candidates, reverse=True):
         source = messages[i]['content']
-        if messages[i]['tool_name'] == 'read_file':
+        if messages[i]['tool_name'] in ('open_url', 'open_paper'):
+            fitted = _reading_marker(messages[i]['tool_name'], source, available)
+            if not fitted:
+                continue
+        elif messages[i]['tool_name'] == 'read_file':
             excerpt = source[:size // 2]
             pos = excerpt.rfind('\n') + 1
             match = re.match(r'(?:\[PDF page \d+\] )?(\d+)(?: \(from column (\d+)\))?: ', excerpt[pos:])
@@ -177,6 +248,7 @@ class Agent:
                  predict=4096, think=True, mode='prove', max_rounds=None,
                  seed=None, temperature=DEFAULT_TEMPERATURE, top_p=0.95):
         self.client, self.workspace = client, workspace
+        self.handoff_schema = None
         self.model, self.ctx, self.predict = model, ctx, predict
         self.think, self.mode, self.max_rounds = think, mode, max_rounds
         self.seed, self.temperature, self.top_p = seed, temperature, top_p
@@ -213,26 +285,29 @@ class Agent:
         base = getattr(self, 'system_prompt', SYSTEM)
         system = {'role': 'system', 'content': base + '\n' + PROJECT_SCOPE + ('\nMODE: ' + instruction if instruction else '')}
         context = [{'role': 'user', 'content': value} for value in
-                   (getattr(self, 'personal_context', ''), getattr(self, 'project_context', ''),
-                    getattr(self, 'notes_context', '')) if value]
+                   (getattr(self, 'personal_context', ''), getattr(self, 'project_context', '')) if value]
         return system, context, message
+
+    def _schemas(self):
+        schemas = self.workspace.schemas()
+        return [*schemas, self.handoff_schema] if self.handoff_schema else schemas
 
     def source_fits(self, query, *, tools, minimum=MIN_CALL_OUTPUT, history=()):
         """Fit the actual fresh-turn request, including schemas, images and the current shared input allowance."""
-        from .call_policy import allocate_call, CallContextError
+        from .call_policy import CallContextError
         system, context, message = self._turn_messages(query, None)
         desired = int(min(self.predict, getattr(self.client, 'remaining_tokens', self.predict)))
         if desired < minimum:
             return False
         prior = [{key: value for key, value in row.items() if key not in ('thinking', 'reasoning', 'reasoning_content')} for row in history]
         turn = with_notebook_evidence([*prior, message], getattr(self, 'notebook_source', ''), len(prior))
-        schemas = self.workspace.schemas() if tools else []
+        schemas = self._schemas() if tools else []
         if tools and self.mode == 'explore':
             from .explore_tasks import ExploreTasks
             schemas = ExploreTasks.schemas(schemas, compact=getattr(self.workspace, 'compact_background', False))
         payload = self._payload([system, *context, *turn], schemas, self.think, desired, 0)
         try:
-            _, fit = allocate_call(self.client, payload, desired, minimum=minimum)
+            _, fit = self._allocate(payload, desired, context, minimum=minimum)
         except CallContextError:
             return False
         return fit['input_tokens'] <= getattr(self.client, 'remaining_input_tokens', float('inf'))
@@ -247,16 +322,19 @@ class Agent:
             payload['tools'] = tools
         return payload
 
-    def _drop_disabled_notes(self, context, payload=None):
-        gate = getattr(self, 'notes_gate', None)
-        if gate is not None and getattr(self, 'notes_context', '') and gate():
-            # _turn_messages puts notes last in the standing context. Only an optional lead can
-            # precede that context after the system message. Never remove an identical user message.
-            if payload is not None:
-                index = len(context) + int(bool(getattr(self, 'optional_leads', '')))
-                del payload['messages'][index]
-            context.pop()
-            self.notes_context = ''
+    def _allocate(self, payload, predict, context, *, lead=False, **limits):
+        """Count private notes, but keep every reusable fitted prompt free of them."""
+        from .call_policy import allocate_call
+
+        def fit(notes):
+            index = 1 + len(context) + int(lead)
+            messages = worker_messages(payload['messages'], notes, index)
+            fitted, allocation = allocate_call(self.client, dict(payload, messages=messages), predict, **limits)
+            if notes:
+                del fitted['messages'][index]
+            return fitted, allocation
+
+        return with_worker_notes(self, fit)
 
     def _generate(self, payload, emit, buffer_text, replay_private, context):
         """Retry one unpublished response. Tool execution and history changes belong to the caller."""
@@ -266,14 +344,16 @@ class Agent:
         def before_retry(_error):
             return fit_replay(self.client, payload, self.last_allocation)
 
+        def generate(notes):
+            index = 1 + len(context) + int(bool(getattr(self, 'optional_leads', '')))
+            request = dict(payload, messages=worker_messages(payload['messages'], notes, index))
+            return self._generate_once(request, emit, buffer_text)
+
         with generation_attempts(self.client, emit, replay=replay_private,
                                  before_retry=before_retry if replay_private else None) as attempts:
             for attempt in attempts:
                 with attempt:
-                    # Notes can be turned off during the retry delay. Drop them from the pending
-                    # request and from later tool rounds, keeping the conservative input reservation.
-                    self._drop_disabled_notes(context, payload)
-                    return self._generate_once(payload, emit, buffer_text)
+                    return with_worker_notes(self, generate)
 
     def _generate_once(self, payload, emit, buffer_text):
         assistant = {'role': 'assistant', 'content': ''}
@@ -328,7 +408,7 @@ class Agent:
         def publish(name, args, result):
             return discovery.observe(role, name, args, result)
 
-        schemas = self.workspace.schemas()
+        schemas = self._schemas()
         if tasks is not None:
             schemas = tasks.schemas(schemas, compact=getattr(self.workspace, 'compact_background', False))
         seen_tools, stalled_rounds = set(), 0
@@ -341,39 +421,42 @@ class Agent:
         tool_reasoning = {}
         round_no, answer_now, forced_final = -1, False, False
         continued = 0
+        context_cap = None
         repetition_retry = False
         repeated_provider = None
         while True:
             round_no += 1
             open_ended = self.max_rounds is None
             tools = schemas if (open_ended or round_no < self.max_rounds) and not (answer_now or forced_final) else []
-            if tasks:
+            if tasks and context_cap is None:
                 tasks.deliver(messages, final=not tools, can_revise=False)
                 for i in list(projected):
                     if i in seen_messages and seen_messages[i] != messages[i]['content']:
                         del projected[i]
             # Switch only between completed requests. Keep the live task pool, tool results
             # and question. A frozen draft is required context, never a compactable notice.
-            if handoff and round_no and tools and not repetition_retry:
+            if handoff and round_no and tools and not repetition_retry and context_cap is None:
                 update = handoff()
                 if update:
                     instruction, draft = update
                     system = self._turn_messages(query, instruction)[0]
                     messages.append({'role': 'user', 'content': draft})
-                    schemas = self.workspace.schemas()
+                    schemas = self._schemas()
                     if tasks is not None:
                         schemas = tasks.schemas(schemas, compact=getattr(self.workspace, 'compact_background', False))
                     tools = schemas
                     # The new assignment is progress. Keep tool history and all hard limits.
                     stalled_rounds = 0
                     handoff = None
-            pending_notice = []
-            if discovery is not None:
-                findings, pending_notice = discovery.prepare(role) if tools else ('', [])
-            else:
-                findings = exchange.receive() if exchange is not None else ''
-            if findings:
-                messages.append({'role': 'user', 'content': findings})
+            # A context refit is still the same round. Keep outstanding findings exactly once.
+            if context_cap is None:
+                pending_notice = []
+                if discovery is not None:
+                    findings, pending_notice = discovery.prepare(role) if tools else ('', [])
+                else:
+                    findings = exchange.receive() if exchange is not None else ''
+                if findings:
+                    messages.append({'role': 'user', 'content': findings})
             # A shared budget (an Assistant worker) shrinks every round's output to what is left of it.
             left = getattr(self.client, 'remaining_tokens', None)
             predict = self.predict if not isinstance(left, (int, float)) else int(min(self.predict, left))
@@ -389,9 +472,12 @@ class Agent:
             payload = self._payload([system, *context, *messages], tools, self.think and not answer_now, predict, round_no)
             # The complete native request is counted, including tool schemas.
             # Context fitting adjusts output room, never mathematical premises.
-            from .call_policy import allocate_call, CallContextError, prefer_different_upstream, REPETITION_RECOVERY
+            from .call_policy import (CallContextError, prefer_different_upstream, REPETITION_RECOVERY,
+                                      wire_output_cap)
             final_request = None
             excerpts_only = False
+            can_page = self.mode in ('free', 'explore', 'document', 'revise', 'tikz', 'python_lab', 'sanity_check')
+            original_fit = None
             while True:
                 if not tools and inline_query is not None:
                     # Every route to a tool-free answer loses access to the index and to read cursors.
@@ -412,7 +498,6 @@ class Agent:
                                for i, item in enumerate(visible)]
                 # `notebook_source`: the notebook of another project that the request of a skill names (a worker
                 # cannot read notebooks itself), given as a tool result after the request.
-                self._drop_disabled_notes(context)
                 payload['messages'] = [system, *context,
                                        *with_notebook_evidence(visible, getattr(self, 'notebook_source', ''), user_index)]
                 if repetition_retry:
@@ -423,12 +508,29 @@ class Agent:
                     payload['messages'][-1]['content'] += ('\n\nUNVERIFIED WORKING NOTES (final excerpt of generated reasoning):\n'
                                                           + recovery_notes)
                 try:
-                    payload, allocation = allocate_call(self.client, payload, predict)
+                    payload, allocation = self._allocate(payload, predict, context, explicit_cap=context_cap)
                     if allocation['input_tokens'] > getattr(self.client, 'remaining_input_tokens', float('inf')):
                         raise CallContextError('The remaining input allowance does not cover this request.',
                                                dict(allocation, budget_resource='input_tokens'))
+                    # A valid request can still leave almost no room to generate. Try to
+                    # recover the requested output before reducing it. Editing history may
+                    # lose a measured prefix, so keep the original fit until proven better.
+                    if original_fit:
+                        if allocation['output_tokens'] <= original_fit[1]['output_tokens']:
+                            payload, allocation, projected, visible = original_fit
+                    elif context_cap is None and tools and can_page and allocation['available_output_tokens'] < predict:
+                        trial = projected.copy()
+                        if _fit_read_history(messages, trial, seen_messages, tools, literature=compact_literature,
+                                             shortfall=predict - allocation['available_output_tokens']):
+                            original_fit = payload, allocation, projected, visible
+                            projected = trial
+                            payload = payload.copy()
+                            continue
                     break
                 except CallContextError:
+                    if original_fit:
+                        payload, allocation, projected, visible = original_fit
+                        break
                     if notice_indexes:
                         projected[notice_indexes.pop(0)] = '[Shared records available through review_sources.]'
                         continue
@@ -459,8 +561,8 @@ class Agent:
                             final_request[user_index] = dict(message, content=reduced)
                             emit('notice', 'Only retrieved excerpts of the indexed conversation fit with the findings.')
                             continue
-                        if (self.mode in ('free', 'explore', 'document', 'revise', 'tikz', 'python_lab', 'sanity_check') and
-                                _fit_read_history(messages, projected, seen_messages, literature=compact_literature)):
+                        if can_page and _fit_read_history(messages, projected, seen_messages, tools,
+                                                          literature=compact_literature):
                             continue
                         if tools and round_no and inline_query is not None:
                             # A lookup may leave too little room for further tools. Collect pending checks first.
@@ -479,7 +581,7 @@ class Agent:
                 extra = dict(payload, messages=[payload['messages'][0], {'role': 'user', 'content': optional},
                                                 *payload['messages'][1:]])
                 try:
-                    extra, fit = allocate_call(self.client, extra, predict)
+                    extra, fit = self._allocate(extra, predict, context, lead=True, explicit_cap=context_cap)
                     if (extra['options']['num_predict'] >= payload['options']['num_predict']
                             and fit['input_tokens'] <= getattr(self.client, 'remaining_input_tokens', float('inf'))):
                         payload, allocation = extra, fit
@@ -492,11 +594,24 @@ class Agent:
             # A spontaneous final can race a result. Publish it only when all requested evidence has been seen.
             buffer_text = bool(tools and tasks and tasks.pending_receipts(messages))
             from .backends import RepetitionLoop
+            from .deepinfra import DeepInfraRefusal
             try:
                 assistant, calls, thinking, stats = self._generate(payload, emit, buffer_text, replay_private, context)
                 done = stats is not None
                 if done:
                     self.last_stats = stats
+            except DeepInfraRefusal as exc:
+                # A provider may count more tokens than our estimate. Refit once,
+                # only for a proven pre-stream overflow and a strictly smaller history.
+                if (exc.category != 'context_overflow' or not exc.completion_rejected or context_cap is not None
+                        or not tools or not can_page or not _fit_read_history(
+                            messages, projected, seen_messages, tools, literature=compact_literature, refit=True)):
+                    raise
+                emit('notice', 'The provider could not fit the request. Reopening earlier readings as needed.')
+                # Give freed space to the input discrepancy, not back to a larger output request.
+                context_cap = wire_output_cap(self.client, payload)
+                round_no -= 1
+                continue
             except RepetitionLoop as exc:
                 self.last_stats = dict(exc.stats)
                 emit('discard', '')
@@ -507,12 +622,16 @@ class Agent:
                 repeated_provider = exc.provider
                 round_no -= 1
                 continue
+            context_cap = None
             repetition_retry = False
+            recovery_notes = ''
             if done:
                 capture = getattr(self.workspace, 'capture_evidence', None)
                 if capture is not None:
                     # Use the visible tool projection, without recovery notes or private reasoning.
-                    capture(visible[user_index+1:])
+                    # A marker for an earlier result is not a new evidence record.
+                    capture([dict(row, content=None) if i in projected and i in seen_messages else row
+                             for i, row in enumerate(visible) if i > user_index])
                 if pending_notice:
                     discovery.acknowledge(role, pending_notice)
                     notice_indexes.append(len(messages) - 1)
@@ -532,13 +651,27 @@ class Agent:
             if on_first_response is not None:
                 on_first_response()
                 on_first_response = None
+            if (self.handoff_schema and self.handoff_schema in tools and len(calls) == 1
+                    and self.last_stats.get('done_reason') in ('stop', 'tool_calls')):
+                fn = calls[0].get('function', {})
+                args = fn.get('arguments')
+                if (fn.get('name') == 'return_to_assistant' and isinstance(args, dict)
+                        and set(args) == {'missing'} and isinstance(args['missing'], str) and args['missing'].strip()):
+                    # An incomplete result goes to the parent for synthesis. It never authorizes an action.
+                    self.last_stop_reason = 'The Assistant needs to check an unavailable source.'
+                    # Commit the ordinary answer path with the completed evidence trail and no dangling tool.
+                    calls = []
+                    assistant['content'] = 'Missing evidence: ' + args['missing'].strip()
             if calls:
                 assistant['tool_calls'] = calls
                 # Hosted DeepSeek consumes the preceding reasoning when continuing
                 # an accepted tool call. It belongs to this active task only.
                 if thinking and is_ds4(self) and self.last_stats.get('done_reason') in ('tool_calls', 'stop'):
                     tool_reasoning[len(messages)] = thinking
-            messages.append(assistant)
+            # A reasoning-only or interrupted response has no assistant turn to replay.
+            # A tool call, even with no prose, must stay paired with its results.
+            if calls or assistant['content'].strip():
+                messages.append(assistant)
             if self.last_stats.get('done_reason') == 'length':
                 emit('notice', 'Generation hit its output limit; any displayed argument may be incomplete.')
             if calls:
@@ -599,8 +732,8 @@ class Agent:
                 # with its tools, given the end of that reasoning, instead of stopping with a final answer.
                 continued += 1
                 emit('notice', 'Output limit reached while reasoning; continuing with the tools.')
-                messages.append({'role': 'user', 'content': note + '\n\nTHE END OF YOUR REASONING SO FAR (not kept '
-                                 'otherwise):\n' + thinking[-getattr(self, 'continue_tail', input_limit(self, 'recovery_note', 4000)):]})
+                recovery_notes = thinking[-getattr(self, 'continue_tail', input_limit(self, 'recovery_note', 4000)):]
+                messages.append({'role': 'user', 'content': note})
                 continue
             if not assistant['content'].strip() and not answer_now and (exhausted or retry_empty):
                 # The reasoning (or an unfinished tool call) used the whole allowance, or a worker wrote

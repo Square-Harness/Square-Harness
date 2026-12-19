@@ -83,6 +83,7 @@ def stopped_view(child):
 
 
 def _lane(child, card, index, turn, batch, parent_status=None, run=None):
+    from ..orchestrator import web_report_fields
     action = child.get('action') or {}
     result = child.get('result') or {}
     error = _error(result.get('error')) or _error(card.get('agent_error'))
@@ -107,6 +108,7 @@ def _lane(child, card, index, turn, batch, parent_status=None, run=None):
             'ended_at': card.get('ended_at'), 'progress': _progress(child.get('progress') or card.get('agent_progress')),
             'allowance': child.get('allocation', card.get('agent_allowance')), 'usage': _usage(child, card), 'error': error,
             'outcome': _short(card.get('outcome') or '', 1000),
+            **(web_report_fields(card) if mode == 'web_research' else {}),
             'timeline': child.get('agent_timeline') or card.get('agent_timeline') or [],
             # The model its run was started with (each tab of the page chooses its own): shown on the job.
             'model': (run or {}).get('model') or None,

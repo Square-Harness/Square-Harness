@@ -82,8 +82,9 @@ MODES = {
     "quick_review": "Check whether the given proof is correct. Locate each issue in the proof lines; do not rewrite the proof.",
     "explain": (
         "Explain what the user asks about (a result and its proof, a passage, a section, a whole paper, or a question "
-        "about one of them) to a research mathematician from another field. Be precise and assume only a general "
-        "graduate background. Read the source yourself: decide where the statement, the proof or the passage begins "
+        "about one of them) to the user. When the request or the Assistant's notes say who they are and what they "
+        "know, explain at that level; otherwise write for a research mathematician from another field, assuming only "
+        "a general graduate background. Be precise. Read the source yourself: decide where the statement, the proof or the passage begins "
         "and ends, and use the rest of the text for its definitions, its notation and the results it relies on.\n"
         "Begin with the context, before any explanation: what the source is and what it is about, where the part in "
         "question sits in it and what role it plays there, and what the reader needs from earlier in the text to "

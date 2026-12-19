@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { startTransition, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactElement, type ReactNode } from 'react'
-import { api, ApiError, isFileQuote, type CardRunState, type RunAction, type Chat, type ConversationState, type LiveTurn, type OfficeOutput, type ReplyQuote, type RouteMode, type TranscriptItem, type TurnButton } from '../api'
-import { activeTasks, assistantStep, capacityFull, chatWork, taskById } from '../concurrency'
+import { createElement, startTransition, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactElement, type ReactNode } from 'react'
+import { api, ApiError, isFileQuote, type AskedQuestion, type CardAnswers, type CardRunState, type RunAction, type Chat, type ConversationState, type LiveTurn, type OfficeOutput, type ReplyQuote, type RouteMode, type TranscriptItem, type TurnButton } from '../api'
+import { activeTasks, assistantStep, capacityFull, chatWork, commandActivity, taskById } from '../concurrency'
 import { assistantResumable, routeActivity } from '../assistant'
 import { Collapse, CopyButton, ErrorNote, Loading, ModelWaitNote, Toggle, WorkProgressNote, useLoad } from '../components/common'
 import { ScrollThumb } from '../components/ScrollThumb'
@@ -49,6 +49,7 @@ import { BusyNote, QUIET_TOOLS, Thinking, toolLine } from './shared'
 
 import { activeAgent, deriveAgents, groupsOf, type AgentLane } from '../agents'
 import { AgentGroup, FirstReading, ReviewOffer, SlidesAnswer, WaitingForResults } from '../components/AgentGroup'
+import { AskedQuestions, GivenAnswers, QuestionCard } from '../components/QuestionCard'
 import { DocumentActions, JobDownloads } from '../components/JobDownloads'
 import { LaterRevisions, RevisionActions } from '../components/Changes'
 import { laterRevisions } from '../revisions'
@@ -535,6 +536,18 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   const stepPausing = step?.status === 'pausing'
   const pausingAll = stepPausing && !own?.task.killed || !!conversation?.runs.some((run) => run.state === 'pausing' && !run.stop_requested)
   const stoppingAll = stepPausing && !!own?.task.killed || !!conversation?.runs.some((run) => run.state === 'pausing' && run.stop_requested)
+  /** Sends what the user gave on the open card of questions (QuestionCard): it is the whole message. Resolves to an
+   * error to show on the card, or to null once the message is saved. */
+  const answerCard = async (answers: CardAnswers) => {
+    if (!id) return 'This conversation is not saved yet.'
+    try {
+      await api.answer(id, answers, { model: app.selectedModel?.id, reasoning_effort: thinking ?? undefined })
+      pinned.current = true
+      return null
+    } catch (reason) {
+      return (reason as Error).message
+    }
+  }
   /** Sends the message box, or `text` for the user (a button's answer; with `reply`, the reply typed under a passage
    * of a reply, sent with that passage). */
   const send = async (text?: string, button?: TurnButton, reply?: ReplyQuote) => {
@@ -570,6 +583,11 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     if (!body.trim() || sending || resuming || projectSaving || uploading || workBlocks || (hasImages && !app.status?.image_support)) return false
     // A message written for the user by a button (text given, no reply) leaves what is typed in the box and its attachments.
     const fromBox = text === undefined
+    // Capture only direct composer submissions while the trusted event is still active.
+    // The launcher signs one submission before the server can start its first tool call.
+    const registerTurn = free && fromBox && !modeCall
+      ? (window as Window & { squareDesktopTurn?: (body: string) => ((id: string, message: object) => Promise<string | undefined>) | undefined }).squareDesktopTurn?.(body)
+      : undefined
     const submitted = new Set(fromBox || reply ? attachments : [])
     // A reply typed under a passage takes the box's quotes and attachments with it, but leaves the text typed there.
     const sent = fromBox ? draft : ''
@@ -593,8 +611,11 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       const message = { content: body, files: [...new Set([...submitted, ...quotedFiles])], upload_ids: uploads, reasoning_effort: thinking ?? undefined, model, button,
         ...(quotedFiles.length ? { quote_only: quotedFiles.filter(path => !submitted.has(path)) } : {}),
         ...(quoted.length ? { quotes: quoted } : {}) }
-      if (free) await api.route(chatId, message, modeCall)
-      else await api.send(chatId, message)
+      if (free) {
+        // An unavailable launcher falls back to manual review. Send the message only once.
+        const submission = registerTurn ? await registerTurn(chatId, message).catch(() => undefined) : undefined
+        await api.route(chatId, message, modeCall, submission)
+      } else await api.send(chatId, message)
       if ((text === undefined || reply) && typed.trim()) rememberMessage(typed)
       if (sentQuotes.length) setQuotes((now) => now.filter((quote) => !sentQuotes.includes(quote)))
       // Text typed while the message was being sent stays. At once: a first message's view leaves the start page
@@ -673,7 +694,8 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       const result = await conversationAction(id, action, conversation?.version)
       if (stopped?.kind === 'first' && stopped.chain && !result.state.chains?.some((chain) => chain.id === stopped.chain && chain.runs.length)) {
         const message = transcript.find((item) => item.role === 'user' && !item.starts && item.chain === stopped.chain)
-        if (message?.content) setDraft((now) => now.trim() ? now : message.content)
+        // The answers to a card of questions go back on the card, which is open again (Transcript), not here.
+        if (message?.content && !message.answers) setDraft((now) => now.trim() ? now : message.content)
       }
     } catch (reason) { setSendError((reason as Error).message) } finally { setActing(null) }
   }
@@ -746,6 +768,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   }, [])
 
   const title = (data?.id === id && data?.title) || app.chats?.find((chat) => chat.id === id)?.title || ''
+  const commands = free && (start || (data?.id === id && !data?.notes)) && globalThis.customElements?.get('square-commands')
   // The chips: above the field in a conversation; below it on the start page, with Send at the end of the line.
   const chips = <div key="chips" className="composer-top" ref={chipsRow}>
     <WorkspaceSwitch />
@@ -755,6 +778,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       startFolder={app.projects?.find((item) => item.id === currentProject)?.folder} projectId={currentProject} />
     {!free && <Toggle label="Thinking" checked={think} onChange={changeThink} />}
     <span className="composer-top-space" />
+    {commands && createElement('square-command-mode', { key: 'mode', chat: id || '' })}
     {thinking && <ReasoningMenu level={thinking} allowed={app.selectedModel?.reasoning_efforts} />}
     {start && <button type="submit" className="btn btn-primary composer-send composer-send-start"
       disabled={blocked || sending || projectSaving || !!uploading || (!draft.trim() && !hasImages) || (hasImages && !app.status?.image_support)}>
@@ -781,7 +805,8 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       <header key="title" className="chat-titlebar">
         {onMenu && <button type="button" className="icon-btn chat-menu" aria-label="Open navigation" onClick={onMenu}><MenuIcon /></button>}
         {!start && <h1 className={'chat-title' + (firstMessage ? ' chat-title-arrive' : '')} title={title}>{title && <Inline mathProse limit={200}>{title}</Inline>}</h1>}
-        {!start && (free ? <StatusPill {...assistantPill(conversation, routing ? own?.task.started ?? null : undefined, paused)} />
+        {!start && (free ? <StatusPill {...assistantPill(conversation, routing ? own?.task.started ?? null : undefined,
+          paused, commandActivity(own?.live)?.text)} />
           : <StatusPill started={ours || routing ? task?.started ?? null : undefined} paused={paused && !ours}
             queued={!!work.queued && !ours && !routing} />)}
         <span className="chat-titlebar-space" />
@@ -808,6 +833,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
           {id && <Transcript items={transcript} from={from} mode={mode} chatId={id} lanes={agentLanes} plan={data?.investigation} runStates={data?.run_states}
             waiting={data?.waiting_for_results} hiddenPause={pauseNotice} running={ours} office={data?.office_outputs}
             onAnswer={free && !sending ? async (text, button) => { await send(text, button) } : undefined}
+            onCard={free ? answerCard : undefined}
             onOffer={free && !sending ? startOffer : undefined} liveChain={liveChain}
             onSend={free && !sending ? (text) => send(text) : undefined} />}
           {/* While a message is saved, the Assistant reads it (beside what its jobs write here). */}
@@ -821,6 +847,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
             shows only while no agent works). */}
           {lives.map((turn) => <LiveTurnView key={turn.id} live={turn.live} mode={mode} investigating={!turn.own && !!data?.investigation?.current}
             agentsWorking={!turn.own && agentLanes.some(activeAgent)} waitingForOutput={turn.waiting} running={turn.running} started={turn.started} />)}
+          {commands && createElement('square-command-trace', { key: 'unclaimed', chat: id })}
           {free && data?.assistant_progress && !agentLanes.some(activeAgent) && <div className="entry">
             <span className="in-margin" />
             <WorkProgressNote progress={data.assistant_progress} status={data.assistant_status || ''} running={ours} />
@@ -846,6 +873,8 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
           </div>)}
         </div>}
       </div>
+      {/* Only the desktop shell defines this element and handles command decisions. */}
+      {commands && createElement('square-commands', { key: 'commands', chat: id || '' })}
       <form key="composer" className="composer" ref={composer} onSubmit={submit}>
         {missingProject && <p className="warning-note composer-notice" role="status">The project this address names is not in this workspace.</p>}
         {deletedNotice && !id && <p className="warning-note composer-notice" role="status">
@@ -929,7 +958,8 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
 
 /** An Assistant conversation's title-bar state (7.5): "Answering" while a reply is being written, "Running" while
  * its runs work, else "Paused", else "Scheduled". `routed`: the start of a message being saved, before any state. */
-function assistantPill(state: ConversationState | undefined, routed: number | null | undefined, paused: boolean) {
+function assistantPill(state: ConversationState | undefined, routed: number | null | undefined, paused: boolean, command?: string) {
+  if (command) return { started: null, word: command, paused: false, queued: false }
   const at = (stamp?: string | null) => stamp ? Date.parse(stamp) / 1000 : null
   if (state?.step?.live) return { started: at(state.step.started_at) ?? routed ?? null, word: 'Answering', paused: false, queued: false }
   if (state?.busy) return { started: at(state.busy_since), word: 'Running', paused: false, queued: false }
@@ -1039,8 +1069,10 @@ function tailStart(items: TranscriptItem[]) {
   return turn
 }
 
-function Transcript({ items, from = 0, mode, chatId, lanes, plan, runStates, waiting, hiddenPause, running, office, onAnswer, onOffer, liveChain, onSend }: {
+function Transcript({ items, from = 0, mode, chatId, lanes, plan, runStates, waiting, hiddenPause, running, office, onAnswer, onCard, onOffer, liveChain, onSend }: {
   items: TranscriptItem[]; from?: number; mode: ChatMode; chatId: string; lanes: AgentLane[]; plan?: Chat['investigation']
+  /** Sends what the user gave on the open card of questions; resolves to an error to show, or to null. */
+  onCard?: (answers: CardAnswers) => Promise<string | null>
   runStates?: Chat['run_states']
   waiting?: Chat['waiting_for_results']; hiddenPause: number; running: boolean; office?: OfficeOutput[]
   /** Sends a message for the user: the answer of a button under the last reply. Absent while a turn runs. */
@@ -1053,6 +1085,9 @@ function Transcript({ items, from = 0, mode, chatId, lanes, plan, runStates, wai
   onSend?: (text: string) => Promise<boolean>
 }) {
   const turns = group(displayOrder(items, liveChain))
+  const open = openCard(items)
+  // The last discarded send returns its answers to the open card.
+  const returned = open === undefined ? undefined : items.filter((item) => item.role === 'user' && item.discarded && item.answers?.reply === open).at(-1)
   // A write-up's verification offer goes under the last reply of the chain that started it: its result comes back in
   // a later step (a wake-up), often after other messages, so not in the turn of its route item. Route items saved
   // without a chain (before chains) keep the offer under their own turn's reply (ModelSteps).
@@ -1063,7 +1098,7 @@ function Transcript({ items, from = 0, mode, chatId, lanes, plan, runStates, wai
     items.forEach((item, index) => {
       if (!item.chain) return
       if (item.role === 'route' && item.mode === 'writeup' && item.job_id) writeups.set(item.chain, [...(writeups.get(item.chain) || []), item.job_id])
-      if (item.role === 'assistant' && !item.tool_calls?.length && item.content && !item.discarded) lastReply.set(item.chain, index)
+      if (isReply(item) && item.content && !item.discarded) lastReply.set(item.chain, index)
     })
     for (const [chain, jobs] of writeups) {
       const at = lastReply.get(chain)
@@ -1124,12 +1159,14 @@ function Transcript({ items, from = 0, mode, chatId, lanes, plan, runStates, wai
       {turns.map((turn, index) => index < from ? null : (
         <div key={index} className="turn">
           {turn.user && (turn.user.starts ? <StartLine item={turn.user} />
-            : <UserMessage item={turn.user} call={turn.steps.find(({ item }) => item.role === 'route' && !!item.reason?.startsWith(EXPLICIT_CALL))?.item} />)}
+            : <UserMessage item={turn.user} card={turn.user.answers ? items[turn.user.answers.reply]?.questions : undefined}
+                call={turn.steps.find(({ item }) => item.role === 'route' && !!item.reason?.startsWith(EXPLICIT_CALL))?.item} />)}
           {plan && index === planTurn && <ConversationPlan key={plan.id} plan={plan} finished={finalTurn >= 0} />}
           <ModelSteps steps={turn.steps} mode={mode} chatId={chatId} groups={byCard} runStates={runStates}
             turnChain={turn.user?.chain} forMessage={mode === 'free' ? forMessage : undefined} reviewOffers={reviewOffers}
             hiddenPause={hiddenPause} running={running && index === turns.length - 1} office={officeByTurn.get(turn.start)}
-            onAnswer={index === turns.length - 1 ? onAnswer : undefined} onOffer={onOffer} onSend={onSend} />
+            onAnswer={index === turns.length - 1 ? onAnswer : undefined} onOffer={onOffer} onSend={onSend}
+            openCard={open} returned={returned} onCard={onCard} />
           {unstarted.get(index)?.map(batch => <AgentGroup key={batch[0].id} lanes={batch} chatId={chatId} />)}
           {index === turns.length - 1 && <WaitingForResults tasks={waiting} />}
           {plan && index === planTurn && finalTurn < 0 && <WorkingAnswer plan={plan} chatId={chatId} />}
@@ -1186,7 +1223,7 @@ function StartLine({ item }: { item: TranscriptItem }) {
   </div>
 }
 
-function UserMessage({ item, call }: { item: TranscriptItem; call?: TranscriptItem }) {
+function UserMessage({ item, call, card }: { item: TranscriptItem; call?: TranscriptItem; card?: AskedQuestion[] }) {
   const files = (item.files || []).filter(path => !item.images?.length || !isImagePath(path))
   const attached = files.filter(path => item.attached_files?.includes(path))
   const available = files.filter(path => !item.attached_files?.includes(path))
@@ -1202,7 +1239,8 @@ function UserMessage({ item, call }: { item: TranscriptItem; call?: TranscriptIt
           <strong>@{callName(picked)}</strong>{call?.effort && effortKind(picked as RouteMode) ? <span> · {effortLabel(call.effort)} effort</span> : null}
         </p>}
         {!!item.quotes?.length && <QuotedPassages quotes={item.quotes} />}
-        <Markdown quiet>{literalUnderscores(item.content)}</Markdown>
+        {item.answers && card ? <GivenAnswers questions={card} answers={item.answers} />
+          : <Markdown quiet>{literalUnderscores(item.content)}</Markdown>}
         {item.notes && <NotesPlace notes={item.notes} />}
         {attached.length > 0 && (
           <div className="attachments" role="group" aria-label="Attached to this message">{attached.map(path =>
@@ -1244,6 +1282,21 @@ function uniqueBy<T>(items: T[], key: (item: T) => string | undefined) {
   return index
 }
 
+/** A reply of the Assistant: a message that calls no tool, or the one that put questions on a card. */
+const isReply = (item: TranscriptItem) => item.role === 'assistant' && (!item.tool_calls?.length || !!item.questions)
+
+/** The transcript index of the reply whose card of questions is open (questions.open_card on the server): the last
+ * reply with questions, with no message of the user after it. A start message is not the user's words. */
+function openCard(items: TranscriptItem[]) {
+  for (let index = items.length - 1; index >= 0; index--) {
+    const item = items[index]
+    if (item.discarded) continue
+    if (item.role === 'user' && !item.starts) return undefined
+    if (item.role === 'assistant' && item.questions) return index
+  }
+  return undefined
+}
+
 // Planned tools may finish after later reads. Match within one batch only. Older saved
 // results lack IDs; a name alone is useful only when unique on both sides.
 function pairTools(calls: NonNullable<TranscriptItem['tool_calls']>, results: TranscriptItem[], update?: string) {
@@ -1271,8 +1324,57 @@ function pairTools(calls: NonNullable<TranscriptItem['tool_calls']>, results: Tr
   return { paired, unused }
 }
 
-function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, running, office, onAnswer, onOffer, onSend, turnChain, forMessage, reviewOffers }: {
+// Saved tool results are display-only. A current native job takes the place of this
+// fallback, including when a background process outlives the reply that started it.
+function DesktopCommand({ chat, turn, call, result }: {
+  chat: string; turn?: string; call: NonNullable<TranscriptItem['tool_calls']>[number]; result?: TranscriptItem
+}) {
+  const record = (input: unknown): Record<string, unknown> => {
+    try {
+      const value = typeof input === 'string' ? JSON.parse(input) : input
+      return value && typeof value === 'object' && !Array.isArray(value) ? value : {}
+    } catch { return {} }
+  }
+  const args = record(call.function.arguments)
+  const job = record(record(result?.content).output)
+  const github = call.function.name === 'github_read'
+  const text = github ? toolLine(call) : typeof args.command === 'string' ? args.command : 'Desktop command'
+  const filter = typeof job.state_filter === 'string' && job.state_filter !== 'all' ? job.state_filter : ''
+  const scope = job.complete && typeof job.total === 'number' ? job.total + (filter ? ' matching' : ' total')
+    : job.complete === false && typeof job.returned_count === 'number' ? job.returned_count + ' returned · Partial results' : ''
+  const counts = github ? Object.entries(record(job.state_counts))
+    .filter(([, count]) => typeof count === 'number' && (count > 0 || (job.complete && !filter)))
+    .map(([state, count]) => count + ' ' + state.toLowerCase()) : []
+  const output = typeof job.output === 'string' ? job.output || 'No output.'
+    : github && typeof job.complete === 'boolean' ? [
+      [scope, filter && 'Filtered to ' + filter].filter(Boolean).join(' · '),
+      counts.join(' · '), typeof job.message === 'string' ? job.message : '',
+      JSON.stringify(job.items ?? job.item, null, 2),
+    ].filter(Boolean).join('\n') || 'No output.'
+    : result?.content || 'No matching result was recorded.'
+  const label = job.status === 'finished' ? 'Finished' : job.status === 'failed' ? 'Failed'
+    : job.status === 'denied' ? 'Denied' : job.status === 'cancelled' ? 'Stopped'
+    : job.status === 'running' && job.background ? 'Started in background · Final status unavailable' : 'No final status'
+  const elapsed = typeof job.elapsed_ms === 'number' && job.elapsed_ms >= 0 ? ' · ' + (job.elapsed_ms / 1000).toFixed(1) + ' s' : ''
+  return createElement('square-command-trace', {
+    chat, turn, call: call.id || '', job: typeof job.job_id === 'string' ? job.job_id : '',
+  }, <Collapse className="tool-step command-record" summary={<>
+    <span className="tool-line" dir="ltr">{text}</span>
+    <span className="muted">{label}{elapsed}</span>
+  </>}>
+    <pre className="plain" dir="ltr">{text}</pre>
+    {typeof job.workdir === 'string' && <p className="notice">{job.workdir}</p>}
+    {typeof job.policy_reason === 'string' && <p className="notice">{job.policy_reason}</p>}
+    {typeof job.exit_code === 'number' && <p className="notice">Exit code {job.exit_code}</p>}
+    {job.truncated === true && <p className="notice">Earlier output was truncated.</p>}
+    <pre className="plain">{output}</pre>
+  </Collapse>)
+}
+
+function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, running, office, onAnswer, onOffer, onSend, turnChain, forMessage, reviewOffers, openCard, returned, onCard }: {
   steps: Step[]; mode: ChatMode; chatId: string; groups: Map<number, AgentLane[]>; runStates?: Chat['run_states']; hiddenPause: number; running: boolean; office?: OfficeOutput[]
+  /** The transcript index of the reply whose card of questions is open, if any, and what sends its answers. */
+  openCard?: number; returned?: TranscriptItem; onCard?: (answers: CardAnswers) => Promise<string | null>
   onAnswer?: (text: string, button: TurnButton) => Promise<void>; onOffer?: (run: string) => Promise<boolean>
   onSend?: (text: string) => Promise<boolean>
   /** The chain of the turn's user message, and the label naming another message a card or reply answers. */
@@ -1286,12 +1388,15 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
   const design = routes.find(item => item.talk_design && item.status === 'done')
   const designed = !!design && !routes.some(item => item.mode === 'writeup')
   const designKind = design?.talk_kind === 'poster' ? 'poster' : 'slides'
-  const lastReply = steps.filter(({ item }) => item.role === 'assistant' && !item.tool_calls?.length && !!item.content && !item.discarded).at(-1)?.index
+  const lastReply = steps.filter(({ item }) => isReply(item) && !!item.content && !item.discarded).at(-1)?.index
+  // A fast failure can reopen the card before the browser ever draws it closed. Give the retry its own
+  // component and draft, so a late acknowledgement of the first send cannot erase the new answers.
+  const cardDraft = chatId + ':' + openCard + (returned?.chain ? ':' + returned.chain : '')
   const out: ReactElement[] = []
   let blocks: ReactElement[] = []
   const placed = placedArtifacts(steps.map(({ item }) => item.role === 'assistant' ? item.content || '' : '').join('\n'))
   const officeCard = office?.length ? <OfficeOutputCards key="office" outputs={office} /> : null
-  const officeIndex = officeCard ? steps.filter(({ item }) => item.role === 'assistant' && !item.tool_calls?.length && !item.discarded).at(-1)?.index : undefined
+  const officeIndex = officeCard ? steps.filter(({ item }) => isReply(item) && !item.discarded).at(-1)?.index : undefined
   // An Assistant conversation answers with one voice, whichever engine mode wrote it, except
   // a literature check, which keeps its citation mark; older critique and exploration chats
   // keep their own mark.
@@ -1338,15 +1443,21 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
       while (steps[i + 1]?.item.role === 'tool' && steps[i + 1].item.chain === item.chain) batch.push(steps[++i].item)
       const { paired: results, unused } = pairTools(calls, batch, item.work_update)
       // A step that only started work draws nothing (its card says it): no empty Assistant mark under the card.
+      // The call that put questions under this reply is drawn as its card, below. One the harness refused (the
+      // Assistant corrects it in its next step) draws nothing: its questions were never put to the user.
       const hidden = (call: NonNullable<TranscriptItem['tool_calls']>[number]) => groups.size > 0 && call.function?.name === 'delegate'
-      if (!item.thinking && !item.content && calls.length && calls.every(hidden) && !unused.size
+        || call.function?.name === 'ask_user'
+      if (!item.thinking && !item.content && !item.questions && calls.length && calls.every(hidden) && !unused.size
           && !(item.run && runStates?.[item.run]?.offer)) continue
-      const final = !calls.length
+      const final = isReply(item)
       blocks.push(
         <div key={index} className="step">
           <Thinking text={item.thinking || ''} />
           {calls.map((call, n) => hidden(call) ? null :
-            QUIET_TOOLS.has(call.function?.name || '') ? <p key={n} className="tool-step tool-line">{results[n]
+            mode === 'free' && (call.function?.name === 'run_shell' || call.function?.name === 'github_read')
+              && globalThis.customElements?.get('square-command-trace')
+              ? <DesktopCommand key={n} chat={chatId} turn={item.chain} call={call} result={results[n]} />
+            : QUIET_TOOLS.has(call.function?.name || '') ? <p key={n} className="tool-step tool-line">{results[n]
               ? toolLine(call, results[n]?.content) : (call.function.name + ' · No matching result')}</p> : (
             <Collapse key={n} className="tool-step" summary={<span className="tool-line">{toolLine(call)}</span>}>
               <pre className="plain">{results[n]?.content ?? 'No matching result was recorded.'}</pre>
@@ -1361,6 +1472,9 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
               : <Markdown className={final ? 'answer' : 'interim'} fromEnd ticks={!!item.typo_rows} tickRows={item.typo_rows} onSendTicked={final && !item.discarded ? onSend : undefined}>{item.content}</Markdown>
             return final && mode === 'free' ? <div className="reply-quotable" data-reply={index}>{body}</div> : body
           })()}
+          {item.questions && (index === openCard && onCard && !item.discarded
+            ? <QuestionCard key={cardDraft} draft={cardDraft} reply={index} questions={item.questions} returned={returned?.answers?.items} onSend={onCard} />
+            : <AskedQuestions questions={item.questions} />)}
           {index === officeIndex && officeCard}
           {final && item.content && [...new Set([...steps.filter(step => step.item.role === 'route' && step.item.mode === 'writeup'
             && step.item.job_id && !step.item.chain).map(step => step.item.job_id!), ...(reviewOffers?.get(index) || [])])]
@@ -1688,9 +1802,10 @@ function LiveTurnView({ live, mode, investigating, agentsWorking, waitingForOutp
   if (agentsWorking && !steps.length && !live.user && live.kind !== 'review') return null
   const last = steps.at(-1)
   const writing = last?.type === 'call' && !!last.text
-  const thinking = running && !agentsWorking && !writing
+  const thinking = running && !agentsWorking && !writing && !commandActivity(live)
   // The thinking line stands alone when nothing else says what is happening (no visible thoughts streaming).
   const quiet = thinking && !(last?.type === 'call' && last.thinking)
+  const trace = mode === 'free' && live.chain && globalThis.customElements?.get('square-command-trace')
   return (
     <div className="turn turn-live">
       {live.kind === 'message' && live.user && <UserMessage item={{ role: 'user', content: live.user, time: '' }} />}
@@ -1712,9 +1827,10 @@ function LiveTurnView({ live, mode, investigating, agentsWorking, waitingForOutp
           ) : step.type === 'experiment' ? (
             <ExperimentFigures key={index} item={step.item} />
           ) : (
-            <p key={index} className="notice">{step.text}</p>
+            trace && step.command_phase ? null : <p key={index} className="notice">{step.text}</p>
           ))}
           {quiet && <ThinkingLine word={waitingForOutput && !steps.length ? 'Waiting for the model' : 'Thinking'} since={started} />}
+          {trace && createElement('square-command-trace', { chat: live.chat, turn: live.chain })}
         </div>
       </div>
     </div>

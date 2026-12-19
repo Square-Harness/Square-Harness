@@ -32,6 +32,20 @@ export function saveDraftQuotes(chat: string | null, quotes: unknown[]) {
   } catch { /* private mode or a full store: the quotes live only on the page */ }
 }
 
+/** The current attempt at a card of questions, keyed by ChatView like the card itself. */
+const answersKey = (draft: string) => PREFIX + 'answers:' + draft
+
+export function loadDraftAnswers(draft: string): unknown {
+  try { return JSON.parse(sessionStorage.getItem(answersKey(draft)) || 'null') } catch { return null }
+}
+
+export function saveDraftAnswers(draft: string, answers: unknown[] | null) {
+  try {
+    if (answers) sessionStorage.setItem(answersKey(draft), JSON.stringify(answers))
+    else sessionStorage.removeItem(answersKey(draft))
+  } catch { /* private mode or a full store: the answers live only on the page */ }
+}
+
 /** Said when the drafts are cleared: what the page holds of them (quoteDrafts.ts) goes too. */
 export const DRAFTS_CLEARED = 'square-drafts-cleared'
 

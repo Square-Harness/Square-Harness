@@ -4,6 +4,10 @@ description: >
   Execute Python code, scientific calculations, simulations, numerical experiments
   and plots in an isolated local Docker sandbox when selected or needed for
   the user's requested result.
+desktop_description: >
+  Execute Python code, scientific calculations, simulations, numerical experiments
+  and plots in an isolated local sandbox when selected or needed for
+  the user's requested result.
 metadata:
   invocation: explicit
 ---
@@ -48,8 +52,20 @@ nothing persists between calls, so every script must be complete.
 Assign the main numbers to `RESULT` (a dict, list or number) so they come back
 structured. Open Matplotlib figures are saved automatically and summarised in
 text (axes, labels, ranges); save extra `.png/.csv/.txt/.json` files in
-`OUTPUT_DIR` (the working directory). `PARAMS` holds the `parameters` object,
-`SEED` the seed.
+`OUTPUT_DIR` (the working directory); name them with at most 64 letters,
+digits and `. _ -` (no spaces or accents). `PARAMS` holds the `parameters` object,
+`SEED` the seed. Rendering the open figures counts towards the time limit: save
+or close large figures yourself. If rendering runs out of time, `RESULT` and the
+output are kept and `warnings` says which figures are missing.
+<!-- server -->
+The script runs as `__main__`, so `multiprocessing` and `concurrent.futures`
+work with the default start method for functions defined in the script; a
+`spawn` pool cannot reload them.
+<!-- /server -->
+<!-- desktop -->
+On desktop, the script runs as `__main__`. A `spawn` pool cannot reload functions
+defined in it. Process pools may lack shared memory in the desktop sandbox.
+<!-- /desktop -->
 
 A file named `<name>.chart.json` is drawn by the interface as an interactive
 chart (hover values, a data table, both themes). It is one JSON object:

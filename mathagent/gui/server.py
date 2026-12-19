@@ -45,8 +45,8 @@ from ..explore_samples import MAX_EXPLORE_SAMPLES
 from ..ledger import _directory
 from ..proof import MAX_ADD_ROUNDS, MAX_ADD_TOKENS
 from ..model_limits import HOSTED_DS4, UNLIMITED_SECONDS
-from ..openrouter import MODEL_CHOICES, model_choices
-from .. import images, memory, notes, quotes, revisions
+from ..tools import generic_source_name
+from .. import images, memory, notes, questions, quotes, revisions, texlive
 from ..literature import DOC_ID, UNLIMITED_SOURCE
 from . import effort, personalization, projects, runs, store, texsync
 from .agent_views import RUN_STATUS
@@ -298,7 +298,11 @@ def _office_pages():
 @route('GET', '/api/status')
 def status(h, body):
     hub, args = h.server.hub, h.server.hub.args
-    api_profile = getattr(args, 'api_profile', 'default')
+    desktop = getattr(args, 'desktop_runtime', False)
+    # Ordinary servers advertise their launch limits. Each choice carries its own limits below.
+    scoped = desktop or getattr(args, 'api_profile', None) == 'mistral'
+    defaults = hub.model_args() if scoped and args.model else args
+    compiler = texlive.compiler() if desktop else shutil.which('latexmk')
     out = {'version': VERSION, 'build': build_id(), 'instance': hub.bus.instance, 'seq': hub.bus.seq,
            'workspace': str(hub.root), 'model': args.model, 'host': args.host, 'backend': args.backend,
            'model_default': bool(getattr(args, 'model_default', False)),
@@ -306,16 +310,18 @@ def status(h, body):
            # Whether Word and Excel files can be shown as pages (local isolated renderer).
            'office_pages': _office_pages(),
            # Each model carries the limits its forms start from: a job is then created with that model's figures.
-           'model_choices': ([{**choice, 'defaults': _defaults(hub.model_args(choice['id']))} for choice in model_choices()]
-                             if api_profile == 'openrouter' else []),
+           'model_choices': [{**choice, 'defaults': _defaults(hub.model_args(choice['id']))}
+                             for choice in hub.model_choices()],
            'allow_python': bool(args.allow_python), 'lan': not h.server.loopback,
            'concurrency': hub.limits(),
-           'thinking': hub.thinking if api_profile in HOSTED_DS4 else None,
-           'defaults': _defaults(args),
+           'thinking': hub.thinking,
+           'defaults': _defaults(defaults),
            'ollama': hub.models(), 'root': str(hub.base),
            'workspace_path': '' if hub.root == hub.base else hub.root.relative_to(hub.base).as_posix(),
-           'read': store.load_settings(hub.root)['read'], 'latex': shutil.which('latexmk') is not None,
+           'read': store.load_settings(hub.root)['read'], 'latex': compiler is not None,
            'recent': store.recent_folders(hub.base)}
+    if desktop:
+        out['python_lab'] = hub.sandbox.capability()
     if os.environ.get('SH_DEEPINFRA_QUOTA_FILE'):
         from ..hosted_quota import quota_status
         out['tester_allowance'] = quota_status()
@@ -328,7 +334,7 @@ def status(h, body):
 @route('POST', '/api/thinking')
 def thinking_save(h, body):
     hub = h.server.hub
-    if getattr(hub.args, 'api_profile', 'default') not in HOSTED_DS4:
+    if hub.thinking is None:
         raise ValueError('This API profile does not support selectable reasoning levels')
     return {'thinking': hub.set_thinking(body.get('level'))}
 
@@ -424,7 +430,7 @@ def files(h, body):
     hub = h.server.hub
     everywhere = (h.query.get('scope') or [''])[0] == 'root'
     with hub.uploads.publication:
-        records = store.list_files(hub.base if everywhere else hub.root)
+        records = store.list_files(hub.base if everywhere else hub.root, picker=everywhere and h.query.get('picker') == ['1'])
     return {'files': records, 'truncated': False}
 
 
@@ -434,7 +440,7 @@ def files_browse(h, body):
     # the explorer starts in the open folder and can go up to the root.
     hub = h.server.hub
     with hub.uploads.publication:
-        return store.browse_files(hub.base, (h.query.get('path') or [''])[0])
+        return store.browse_files(hub.base, (h.query.get('path') or [''])[0], picker=h.query.get('picker') == ['1'])
 
 
 @route('POST', '/api/images/preview')
@@ -907,6 +913,17 @@ def chat_message(h, body, id):
 
 @route('POST', '/api/chats/' + UUID + '/route')
 def chat_route(h, body, id):
+    answers = questions.checked(body.get('answers'))
+    if answers is not None:
+        # What the user gave on a card of questions (questions.py) is the whole message: the selected model goes with
+        # it, nothing else does.
+        if set(body) - {'answers', 'model', 'reasoning_effort'}:
+            raise ValueError('The answers to a card of questions are sent alone.')
+        store.admit(h.server.hub.root, id)
+        posted = h.server.hub.post_message(id, '', model=body.get('model'),
+                                           reasoning_effort=body.get('reasoning_effort'), answers=answers)
+        return {'ok': True, 'chain': posted['chain'], 'task': posted['task'].summary(),
+                'waiting_for_reply': posted['waiting_for_reply']}
     content, mode = validated_mode_call(_text(body, 'content'), body.get('mode_call'), _files(body, 'files'))
     # A button of the interface says which one it is as data, beside the text shown as the user's message.
     button = body.get('button')
@@ -919,7 +936,9 @@ def chat_route(h, body, id):
                                        reasoning_effort=body.get('reasoning_effort'), upload_ids=_files(body, 'upload_ids'),
                                        button=button, quotes=quotes.checked(body.get('quotes')),
                                        quote_only=_files(body, 'quote_only') if 'quote_only' in body else None,
-                                       notes_anchor=notes.checked_anchor(body.get('notes')))
+                                       notes_anchor=notes.checked_anchor(body.get('notes')),
+                                       **({'desktop_submission': body} if h.server.hub.desktop_command is not None
+                                          and body.get('desktop_submission') else {}))
     return {'ok': True, 'chain': posted['chain'], 'task': posted['task'].summary(),
             'waiting_for_reply': posted['waiting_for_reply']}
 
@@ -1287,7 +1306,7 @@ def upload(h, body):
         folder = projects.read_project(root, project_id)['folder'] if project_id else ''
     except FileNotFoundError:
         raise store.NotFound('Unknown project') from None
-    saved = store.save_upload(root / folder if folder else root, name, body)
+    saved = store.save_upload(root / folder if folder else root, name, body, root=root)
     if folder:
         saved = folder + '/' + saved
     result = {'path': saved}
@@ -1476,28 +1495,32 @@ def files_delete(h, body):
 
 @route('POST', '/api/files/copy')
 def files_copy(h, body):
-    """Copy files of other folders into the open folder (or a project's folder) to attach them."""
+    """Attach selected files in place, copying only those outside the open workspace."""
     hub = h.server.hub
+    workspace = hub.root
+    if 'workspace_path' in body and body['workspace_path'] != ('' if workspace == hub.base else workspace.relative_to(hub.base).as_posix()):
+        raise ValueError('The open workspace changed. Select the files again.')
     paths = body.get('paths')
     if not isinstance(paths, list) or not paths or len(paths) > 50 or any(not isinstance(p, str) for p in paths):
         raise ValueError('Give 1 to 50 file paths relative to the interface root')
     project_id = body.get('project_id') or ''
     try:
-        folder = projects.read_project(hub.root, project_id)['folder'] if project_id else ''
+        folder = projects.read_project(workspace, project_id)['folder'] if project_id else ''
     except FileNotFoundError:
         raise store.NotFound('Unknown project') from None
     results = []
     for path in paths:
         try:
-            saved, copied = store.copy_into(hub.base, hub.root, hub.root / folder if folder else hub.root, path)
+            with hub.uploads.publication:
+                saved, copied = store.copy_into(hub.base, workspace, workspace / folder, path)
             if copied and images.is_image(saved):
                 try:
-                    images.snapshot(hub.root, [saved])
+                    images.snapshot(workspace, [saved])
                 except (AgentError, ValueError, OSError):
-                    (hub.root / saved).unlink(missing_ok=True)  # an invalid image is not kept, as for an upload
+                    (workspace / saved).unlink(missing_ok=True)  # an invalid image is not kept, as for an upload
                     raise
-            if copied:
-                hub.bus.publish('files', path=saved)
+            if copied or generic_source_name(saved):
+                hub.bus.publish('files', path=(workspace / saved).relative_to(hub.base).as_posix())
             results.append({'source': path, 'path': saved, 'copied': copied})
         except (OSError, ValueError, LookupError, AgentError) as exc:
             message = str(exc) if isinstance(exc, (ValueError, LookupError, AgentError)) else _os_message(exc)
@@ -1768,13 +1791,14 @@ def chat_review(h, body, id):
 def _investigation_view(record, can_stop=False, *, current=False, usage=None):
     if not record:
         return None
-    from ..investigation import TERMINAL
-    from ..investigation_writing import exact_review
+    from ..investigation import TERMINAL, corrected_statements
+    from ..investigation_writing import exact_review, proof_scope
     tasks = []
     for task in (record.get('plan') or {}).get('tasks', []):
         result = record.get('tasks', {}).get(task['id'], {})
         tasks.append({'id': task['id'], 'mode': task['mode'], 'objective': task['objective'],
-                      'after': task['after'], 'claim': task.get('claim'), 'status': result.get('status', 'pending'), 'effort': task.get('effort'),
+                      'after': task['after'], 'claim': result.get('claim_id', task.get('claim')),
+                      'status': result.get('status', 'pending'), 'effort': task.get('effort'),
                       'job_id': result.get('job_id'), 'child_id': result.get('child_id'), 'reason': result.get('reason')})
     budget = usage if current else record.get('usage')
     totals = store.budget_view(budget or {}, current and record['phase'] == 'running')
@@ -1784,6 +1808,9 @@ def _investigation_view(record, can_stop=False, *, current=False, usage=None):
                                       if record.get('target') and (v := exact_review(s, record['target']))}),
             'current': current, 'usage': totals, 'reading': (record.get('plan') or {}).get('reading', ''),
             'statement': (record.get('target') or {}).get('statement', ''),
+            'corrections': [{'id': v['id'], 'statement': v['statement'],
+                             'review': proof_scope(record['tasks'][v['task']], record['target'], v)['review']}
+                            for v in corrected_statements(record)] if record.get('plan') else [],
             'ceiling': {k: v for k, v in (record.get('ceiling') or {}).items()
                         if v is not None and not (k == 'seconds' and v == UNLIMITED_SECONDS)},
             'can_stop': bool(can_stop and record['phase'] not in TERMINAL)}
@@ -1968,9 +1995,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.error(400, 'Invalid JSON body' if isinstance(exc, (json.JSONDecodeError, RecursionError)) else str(exc))
         try:
             # Only saved jobs may restore a model retired from the picker.
-            if isinstance(body, dict) and body.get('model') is not None and self.server.hub.args.api_profile == 'openrouter':
-                if not isinstance(body['model'], str) or body['model'] not in MODEL_CHOICES:
-                    raise ValueError('This model is unavailable. Choose a model from the current menu.')
+            if isinstance(body, dict) and body.get('model') is not None:
+                self.server.hub.validate_new_model(body['model'])
             if isinstance(body, dict) and path.startswith(('/api/chats', '/api/proofs', '/api/research')):
                 keys = ('online', 'literature') if path == '/api/proofs' else ('online',)
                 if any(_flag(body, key) is False for key in keys):
@@ -2187,7 +2213,7 @@ def bind(host, port, hub, token):
     raise OSError(f'Cannot listen on {host} ports {port}–{port + 9}: {error}. Choose another --gui-port.')
 
 
-def serve(args):
+def serve(args, *, desktop_command=None):
     root = Path(args.workspace).expanduser().resolve(strict=True)
     if not root.is_dir():
         raise ValueError('Workspace must be a directory')
@@ -2200,8 +2226,10 @@ def serve(args):
     if not base.is_dir() or not root.is_relative_to(base):
         raise ValueError('--gui-root must be a folder that contains the --workspace folder')
     args.workspace, args.gui_root = root, base
+    if getattr(args, 'desktop_runtime', False) and args.gui_host != '127.0.0.1':
+        raise ValueError('The desktop app requires loopback.')
     token = workspace_token(base)
-    hub = Hub(args)
+    hub = Hub(args, desktop_command=desktop_command)
     hub.folder_lock = folder_lock(root)
     hub.start_memory()
     server = bind(args.gui_host, args.gui_port, hub, token)

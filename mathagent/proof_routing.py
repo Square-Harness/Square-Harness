@@ -19,12 +19,13 @@ from .agent import AgentError
 from .call_policy import allocate_call, CallContextError, fit_replay
 from .model_limits import DEFAULT_TEMPERATURE, MODEL_OUTPUT_TOKENS
 from .jsonutil import loads_single, loads_strict
-from .documents import FORMATS, valid_format
-from . import notes
+from .documents import output_basename, planned_format, requested_name
+from . import notes, questions
 from .router import CODE_SCOPE, DELIVERABLE_SCOPE, JOB_MODES, PUBLIC_WEB_SCOPE, WRITING_SCOPE, previous_web_objective
 from .tools import source_suffix
 from .source_tasks import (RESTRICTIONS, SOURCE_POLICY, SOURCE_SCHEMA,
-                           named_attachments, paper_candidates, plan_inspection, restrict, source_flags, source_identities, stricter)
+                           named_attachments, page_candidates, paper_candidates, plan_inspection, restrict,
+                           source_flags, source_identities, stricter)
 
 
 REPLY_SCOPE = """On route workers, set each reply's producer to one task ID. Assign one owner for
@@ -96,7 +97,7 @@ SCHEMA = {
                 'mode': {'type': 'string', 'enum': [*JOB_MODES,
                                                     'web_research', 'python_lab', 'clarify']},
                 'request': {'type': 'string'},
-                'format': {'type': 'string', 'enum': list(FORMATS)},
+                'format': {'type': 'string', 'description': 'Document only. File extension for text or source code.'},
                 'target': {'type': 'string'},
                 'files': {'type': 'array', 'items': {'type': 'string'}},
                 # Given only when the material holds earlier_results: the run ids of those this task works from.
@@ -223,15 +224,17 @@ proof, or call tools directly. Use the inspect decision below to identify a file
 This decision selects a software workflow;
 it is not a judgment that a mathematical statement is true.
 
-Choose the workflow before splitting the work. If the research itself will determine the mathematical
-target, use route=investigate with no tasks. A graph is for objectives that can already be specified,
+Choose the workflow before splitting the work. Use route=investigate with no tasks when research on
+an identified subject will determine the result. If the subject itself is missing, ask the user.
+A graph is for objectives that can already be specified,
 even if their execution depends on earlier results. For a single stand-alone proof in chat use route=prove.
 Use route=workers for multiple independent outputs or a fixed sequence. Give each task a short unique "id".
 List each preceding task whose result this task needs in "inputs". It will wait for that task.
 Assume the input returns useful verified evidence with gaps. Choose assess_available_evidence to work
 on the supported subset and disclose gaps. Needing sourced data does not imply needing full coverage.
 Choose require_full_success only when even that subset is unusable or the user requires completeness,
-including a proof conditional on successful verification. Omit inputs for independent work.
+including a proof conditional on successful verification. State in the Web assignment what must be
+established for any conditional work to proceed. Omit inputs for independent work.
 When several outputs use one result, each must name it. They may start together
 once it finishes. A shared subject alone creates no dependency. Use "uses" only for past runs.
 A survey or report is a reply unless the user asks for a file. Set review_followup=false unless
@@ -283,8 +286,8 @@ even when the answer concerns one result.
 A compound request uses route=workers,
 including a web_research task for each independent public-information deliverable.
 Web research returns sourced text and cached data. Incomplete coverage can still support analysis.
-Python Lab is offline. When calculations need public data, assign retrieval to web_research and
-give that task as an input to python_lab. A writer can report a result only after it is computed.
+Give each web_research task as an input to any worker that needs its findings.
+Python Lab is offline. A writer can report a result only after it is computed.
 When previous_public_objective is present, set continues_web_topic=true on a web task
 that continues or narrows that subject. The caller transmits the prior public objective
 separately to preserve its field. Leave it false for a different or self-contained new topic.
@@ -397,7 +400,9 @@ A request for the scholarly source of a mathematical result is a check even if a
 is a single citation or page number. For check, give evidence: standard, precise (exact attribution/location), statement (verify the exact
 statement), or bibliography (audit a list). For reading and review give coverage full or targeted and
 the exact locator for a particular unit. Always state format for a document (including tex for nonmathematical LaTeX). Use output_name
-only for a user-specified basename. When an edit requires discovering errors, first assign the relevant
+for the new file's basename, including a name established in the conversation. Omit directories.
+Ask if the intended file is unclear.
+When an edit requires discovering errors, first assign the relevant
 check, then have revise apply its results. For a numerical dataset requested as a separate document,
 the producing computation and that document are separate tasks. Keep only the edges each file needs.
 Special writeup operations apply only to existing material. The files of a writeup task are what the
@@ -542,12 +547,12 @@ def _routing_completion(client, payload):
     return text, stats
 
 
-def _permission(client, model, ctx, temperature, policy, schema, material, *, careful=False):
+def _permission(client, model, ctx, temperature, policy, schema, material, *, careful=False, images=None):
     """Use one preflighted call. Never read a partial answer or explanatory prose as permission."""
     payload = {'model': model, 'stream': True, 'think': careful or getattr(client, 'always_reasons', lambda model: True)(model),
                'format': schema, '_sh_bounded_routing': True,
                'messages': [{'role': 'system', 'content': policy},
-                            {'role': 'user', 'images': [], 'content': json.dumps(material, ensure_ascii=False)}],
+                            {'role': 'user', 'images': images or [], 'content': json.dumps(material, ensure_ascii=False)}],
                'options': {'num_ctx': ctx, 'num_predict': OUTPUT_TOKENS, 'temperature': temperature}}
     try:
         remaining = getattr(client, 'remaining_tokens', None)
@@ -1039,7 +1044,8 @@ def _authorize_computations(tasks, query, allowed, check, roles=()):
     return blocked
 
 
-def _validated_tasks(decision, query, files=(), reading=(), known=(), results=(), notes_path=None, *, check=None, scope=None, edit_targets=()):
+def _validated_tasks(decision, query, files=(), reading=(), known=(), results=(), notes_path=None, *, check=None,
+                     scope=None, edit_targets=(), check_document_targets=False):
     """`known`: the workspace paths the routing step was shown; a task may name them like attachments. `results`:
     the run ids of the earlier results it was shown; a task may name those it works from (`uses`). `notes_path`:
     the notes of a notes conversation, which its writing tasks change (notes.py)."""
@@ -1152,9 +1158,11 @@ def _validated_tasks(decision, query, files=(), reading=(), known=(), results=()
             if not isinstance(value, str) or not value.strip() or ('enum' in spec and value not in spec['enum']):
                 raise InvalidPlan(f'Invalid task option {field}.')
             if field == 'output_name':
-                from .documents import requested_name
-                if task['mode'] not in ('document', 'tikz') or not requested_name(query, value):
-                    continue  # An invented basename is never a user instruction.
+                if task['mode'] == 'document':
+                    if not output_basename(value):
+                        raise AmbiguousAssignment('Use a single supported basename for output_name, without a folder.')
+                elif task['mode'] != 'tikz' or not requested_name(query, value):
+                    continue
             if field in ('operation', 'package') and task['mode'] != 'writeup':
                 if task['mode'] == 'document' and any(
                         isinstance(d, dict) and d.get('kind') == 'new_file' and d.get('producer') == task.get('id')
@@ -1184,10 +1192,14 @@ def _validated_tasks(decision, query, files=(), reading=(), known=(), results=()
             if op != 'remove_package':
                 assignment.pop('package', None)
         if assignment['mode'] in ('document', 'tikz'):
-            from .documents import requested_name
             item = next((d for d in decision.get('deliverables', ()) if isinstance(d, dict)
                          and d.get('producer') == task.get('id') and d.get('kind') == 'new_file'), {})
-            if name := requested_name(query, item.get('file')):
+            name = requested_name(query, item.get('file'))
+            # A deliverable may describe a file rather than name it. An extensionless
+            # word alone requires an explicit output_name on the task.
+            if name and source_suffix(name):
+                if assignment.get('output_name') and assignment['output_name'] != name:
+                    raise AmbiguousAssignment('Use the same requested filename for the document and its deliverable.')
                 assignment['output_name'] = name
         if assignment['mode'] == 'web_research' and task.get('continues_web_topic') is True:
             assignment['continues_web_topic'] = True
@@ -1209,12 +1221,13 @@ def _validated_tasks(decision, query, files=(), reading=(), known=(), results=()
             if named:
                 assignment['templates'] = list(dict.fromkeys(named))
                 refs = list(dict.fromkeys([*refs, *named]))
-        if task['mode'] == 'document' and assignment.get('output_name'):
-            task = {**task, 'format': source_suffix(assignment['output_name'])}
-        if task['mode'] == 'document' and valid_format(task.get('format')):
-            assignment['format'] = valid_format(task['format'])
-        if task['mode'] == 'document' and not assignment.get('format') and not isinstance(decision.get('file_needs_proof'), bool):
-            raise InvalidPlan('Provide the format of each document using its file extension.')
+        if task['mode'] == 'document':
+            fmt = planned_format(assignment.get('output_name'), task.get('format'))
+            if fmt:
+                assignment['format'] = fmt
+            elif task.get('format') or not (check_document_targets or isinstance(decision.get('file_needs_proof'), bool)):
+                raise AmbiguousAssignment('Give each text file one extension consistent with its basename. '
+                                          'Use the appropriate specialist for other formats or clarify the request.')
         if task['mode'] == 'revise':
             # The one file to modify: named by the decision, or the only file the task or the message gives.
             target = task.get('target')
@@ -1331,7 +1344,7 @@ def _reference_history(history):
         role = message.get('role')
         if role not in ('user', 'assistant'):
             continue
-        content = message.get('content', '')
+        content = questions.for_model(message).get('content', '')
         if not isinstance(content, str):
             raise AgentError('Proof routing received nontext conversation history')
         if content.strip():
@@ -1379,7 +1392,7 @@ def _inspection(inspect, request):
 def route_request(client, model, query, history=(), files=(), ctx=1_048_576, current_images=None, suggested_mode=None,
                   overview='', known_files=(), inspect=None, notebook_inspection=False, *,
                   temperature=DEFAULT_TEMPERATURE, web_context=None, office_context=False, keeps_notes=False,
-                  draws_charts=False,
+                  draws_charts=False, question_cards=False, card_context=None, desktop_command=None,
                   notebooks=False, other_projects=(), earlier_conversations=False, proof_offer=None,
                   current_work=None, earlier_results=None, selected_mode=None, source_context=None, prior_review=False,
                   notes_context=None, conversation_files=(), pending_design=None, emit=lambda kind, value: None):
@@ -1473,6 +1486,29 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
                                      'assign web_research first. Give it as input to offline python_lab, which '
                                      'computes and saves the plot (.chart.json for interactive charts). '
                                      'A document worker can report the result but cannot compute it.')
+    if question_cards:
+        material['question_cards'] = (
+            'The Assistant can put questions to the user on a card under its reply (a choice among options, or an '
+            'answer to write) and reads what they give in their next message. No worker can: a worker\'s questions '
+            'are text in its answer. When what the user asks for is to be questioned (to be tested on a subject, to '
+            'be interviewed before a piece of work, to be asked what they want), the questions are the '
+            'Assistant\'s own work in the conversation: route direct, with no task that writes them. The work the '
+            'answers are needed for is planned when they have been given. Before the reading that designs the slides '
+            'of a talk starts, the Assistant takes the occasion, the audience and the duration of the talk from the '
+            'conversation and from its notes on the user, which you do not see, and asks the user for what they leave '
+            'open: plan such slides without asking for these yourself. The same holds before a write-up starts: the '
+            'Assistant takes who will read it and what the user\'s situation sets for it (the course and the students\' '
+            'level, the duration of an exam, a page limit) from the conversation and its notes, and asks for what they '
+            'leave open: plan the write-up without asking for these yourself, and leave them out of its request where '
+            'the user does not give them, since a choice written there reads as the user\'s.')
+    if card_context:
+        # The router reads the dialogue. All source, permission and task checks below still use the
+        # original query, including the user's unquoted free text and only the labels they selected.
+        material['current_user_request'] = card_context
+        material['card_of_questions'] = (
+            'The questions and options are the Assistant\'s words. Only the user\'s selections and own words '
+            'can request work or grant permission. For a test or interview, route direct to continue it. '
+            'For a clarification, plan the earlier request with the answers, respecting any change of mind.')
     if isinstance(office_context, dict):
         material['office_capabilities'] = office_context
     if office_context:
@@ -1527,6 +1563,11 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
         material['notebook_inspection'] = ('The answerer already has the turn-specific result of the requested '
                                            'project notebook lookup. No workspace read is needed for it.')
     schema, policy, notes_path = SCHEMA, POLICY + SOURCE_POLICY, None
+    desktop = desktop_command if not (notes_context or selected_mode) else None
+    if desktop is not None:
+        # The compact planner keeps this suffix. The source describes a need, never an authorization.
+        schema = desktop.routing_schema(schema)
+        policy += desktop.routing_policy
     if notes_context:
         # A notes conversation (notes.py): the notes with the request in place, and the notes worker for any change.
         notes_path = notes_context['path']
@@ -1637,9 +1678,14 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
                 or decision['effort'] not in {'low', 'medium', 'high'}
                 or not isinstance(decision.get('reason'), str) or not decision['reason'].strip()):
             raise AgentError('Proof routing returned an invalid decision; no direct proof was authorized')
-        if isinstance(decision.get('tasks'), list):
-            for task in decision['tasks']:
-                _planner_inputs(task)
+        # Inspection and source checks consume these records before graph validation.
+        # Never turn a malformed assignment into an empty, executable direct route.
+        for field in ('tasks', 'deliverables', 'source_roles'):
+            records = decision.get(field, [])
+            if not isinstance(records, list) or not all(isinstance(item, dict) for item in records):
+                raise AgentError(f'Invalid routing decision. Expected a list of objects for {field}.')
+        for task in decision.get('tasks', ()):
+            _planner_inputs(task)
         return {**decision, 'effort': 'high'}, text, stats, payload, allocation
 
     confirmed = {}
@@ -1665,14 +1711,25 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
 
     inspected, seen, told = [], set(), False
     restrictions = []
+    web_limits = []
     exclusions = set()
     eligible_sources = source_identities(query, files, known_files) | set(edit_targets)
 
     def retain_limits(draft):
         if candidates:
             candidates[:] = _paper_grant(draft, candidates)
+        # A correction can replace or drop a malformed assignment. Remember
+        # its Web limit without changing independent non-Web assignments.
+        tasks = draft.get('tasks', [])
+        if isinstance(tasks, list):
+            web_limits.extend(t.get('web_restriction') for t in tasks
+                              if isinstance(t, dict) and t.get('mode') == 'web_research')
         level = draft.get('web_restriction')
-        restrictions.append(level if level in RESTRICTIONS else 'given_sources_only')
+        if level in RESTRICTIONS:
+            restrictions.append(level)
+        else:
+            # An invalid decision grants neither network access nor additional files.
+            restrictions.extend(('no_web', 'given_sources_only'))
         roles = draft.get('source_roles', [])
         if isinstance(roles, list):
             exclusions.update(row['source'] for row in roles if isinstance(row, dict)
@@ -1796,6 +1853,7 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
     prior_runs = {item['run']: item.get('mode') or item.get('skill') for item in earlier_results or ()
                   if isinstance(item, dict) and isinstance(item.get('run'), str)}
     flag_only = None
+    checked_source = None
     for attempt in range(2):
         retain_limits(decision)
         if (flag_only and not decision.get('about_current_work') and decision.get('route') == 'workers'
@@ -1834,10 +1892,42 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
                                       source_context, query, files, [*known_files, *edit_targets])
             except ValueError as exc:
                 raise InvalidPlan(str(exc)) from exc
+            if desktop is not None:
+                if checked_source is None and desktop.needs_source_check(decision, suggested_mode):
+                    field = schema['properties']['desktop_source']
+                    check = _permission(client, model, ctx, temperature, desktop.source_policy,
+                                        {'type': 'object', 'properties': {'desktop_source': field},
+                                         'required': ['desktop_source'], 'additionalProperties': False},
+                                        {'current_user_request': query, 'attachment_references': list(files),
+                                         'prior_reference_excerpts': prior})
+                    checked_source = (check or {}).get('desktop_source')
+                    if checked_source not in field['enum']:
+                        raise AgentError('The desktop source check could not finish. No worker was started.')
+                required = checked_source if checked_source in ('account', 'computer') else None
+                try:
+                    if problem := desktop.check_route(decision, required, query=query):
+                        raise InvalidPlan(problem)
+                    desktop.check_writers(tasks, decision.get('deliverables', []))
+                except InvalidPlan:
+                    # Moving work to the Assistant must preserve its source restrictions.
+                    if isinstance(tasks, list):
+                        restrictions.extend(t['web_restriction'] for t in tasks
+                                            if isinstance(t, dict) and t.get('web_restriction') in RESTRICTIONS)
+                    raise
             _preserve_proof_requirements(inspected_draft, decision, prior_runs)
             plan = _validated_tasks(decision, query, files, reading, known_files, prior_runs, notes_path,
-                                    check=confirm_run, scope=scoped.get('web_restriction'), edit_targets=edit_targets)
+                                    check=confirm_run, scope=scoped.get('web_restriction'), edit_targets=edit_targets,
+                                    check_document_targets=desktop is not None)
             batch = plan.get('tasks', []) + plan.get('later', [])
+            if desktop is not None:
+                try:
+                    desktop.document_targets(query, batch, lambda policy, schema, data:
+                                             _permission(client, model, ctx, temperature, policy, schema, data, careful=True),
+                                             decision.get('deliverables', []), history=history)
+                except InvalidPlan:
+                    restrictions.extend(t['web_restriction'] for t in tasks or ()
+                                        if t.get('web_restriction') in RESTRICTIONS)
+                    raise
             # Match file changes to the resolved target, regardless of the order of the inputs.
             assigned = {**decision, 'tasks': batch} if any(t['mode'] == 'revise' for t in batch) else decision
             missing = undelivered(assigned, known_files)
@@ -1923,23 +2013,47 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
     stated = scoped.get('web_restriction') or stricter(*restrictions)
     if decision['route'] in ('prove', 'web_lookup') and decision.get('tasks'):
         stated = stricter(stated, decision['tasks'][0].get('web_restriction'))
-    for task in plan.get('tasks', []) + plan.get('later', []):
+    assignments = plan.get('tasks', []) + plan.get('later', [])
+    for task in assignments:
         if 'web_restriction' in task:
             task['web_restriction'] = stricter(stated, task['web_restriction'])
-    if any(t.get('mode') == 'web_research' and t.get('web_restriction') not in (None, 'none')
-           for t in plan.get('tasks', []) + plan.get('later', [])):
+    needs_web = decision['route'] == 'web_lookup' or any(
+        isinstance(t, dict) and t.get('mode') == 'web_research'
+        for t in [*assignments, *(decision.get('tasks') or ())])
+    # Ask only when a planned Web read would otherwise be blocked. Keep normal
+    # planning independent of the list of addresses and never reopen a network ban.
+    if (needs_web and stated == 'given_sources_only' and 'no_web' not in restrictions + web_limits
+            and web_context and web_context.get('online_sources_allowed')
+            and not (source_context or {}).get('standing_restriction')):
+        pages = [u for u in page_candidates(query) if u not in exclusions]
+        if pages:
+            field = {'type': 'array', 'items': {'type': 'string', 'enum': pages}}
+            schema = {'type': 'object', 'properties': {'retrieve_urls': field},
+                      'required': ['retrieve_urls'], 'additionalProperties': False}
+            permission = _permission(client, model, ctx, temperature,
+                'Select only the listed public URLs the user directs you to read online, even if they are the '
+                'only permitted sources. Return [] for a network ban, supplied text alone, mere mentions, '
+                'quoted examples, excluded links or uncertainty.', schema, {'user_request': query})
+            selected = (permission or {}).get('retrieve_urls')
+            if isinstance(selected, list) and all(u in pages for u in selected):
+                scoped['retrieve_urls'] = sorted(set(selected))
+    blocked = needs_web and (stated not in (None, 'none') and not scoped.get('retrieve_urls')
+                             or web_context and not web_context.get('online_sources_allowed'))
+    # A blocked plan returns to the parent as a whole. Never lose a stricter
+    # limit on any of its tasks, including independent or scheduled work.
+    if stricter(stated, *web_limits) != stated or any(
+            t.get('web_restriction') not in (None, 'none', stated) for t in assignments if blocked):
         raise AgentError('A public lookup cannot run under the assigned source restriction.')
-    if ((web_context and not web_context.get('online_sources_allowed') or stated not in (None, 'none')) and (
-            decision['route'] == 'web_lookup' or any(isinstance(t, dict) and t.get('mode') == 'web_research'
-                                                      for t in decision.get('tasks') or ()))):
+    if blocked:
         # A model routing error cannot lift source restrictions. The Assistant can still address the
         # request with its permitted tools, including independently requested mathematical work.
-        plan = {}
+        plan = {'web_blocked': True}
         decision = {'route': 'other', 'effort': decision['effort'], 'tasks': [],
                     **({'web_restriction': stated} if stated else {}),
                     'reason': 'Public web retrieval is unavailable under the source settings for this request.'}
     if decision['route'] == 'suggested' and suggested_mode not in JOB_MODES:
         raise AgentError('The router selected an unavailable suggested specialist')
+    desktop_source = decision.get('desktop_source') if desktop is not None else None
     if 'current_work' in material and decision.get('about_current_work') is True:
         # The message is about work already started or planned: no task is started for it; the Assistant's own call
         # (with cancel_run, stop_run, pause_run, resume_run and delegate) handles the whole message. What the routing
@@ -1949,12 +2063,32 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
                     'reason': decision['reason'],
                     **({'file_needs_proof': decision['file_needs_proof']}
                        if isinstance(decision.get('file_needs_proof'), bool) else {})}
+    if decision['route'] == 'investigate' and decision.get('missing_statement') is not True:
+        # A handoff can spend a whole research budget without another Assistant turn. Check the
+        # user's evidence independently, without the planner's guess or the workspace listing.
+        subject = _permission(
+            client, model, ctx, temperature,
+            'Return only a JSON object with one boolean field "identified". Set it to true if the '
+            'request, conversation or material the user points to identifies a research subject. '
+            'The approach and result may be open. Set it to false if the subject itself is unclear. '
+            'An option the Assistant offered counts only when the user chooses it.',
+            {'type': 'object', 'properties': {'identified': {'type': 'boolean'}},
+             'required': ['identified'], 'additionalProperties': False},
+            {'request': card_context or query, 'conversation': prior, 'attachments': list(files)},
+            images=current_images)
+        if not subject or subject['identified'] is not True:
+            decision = {**decision, 'route': 'workers', 'tasks': [], 'deliverables': []}
+            plan = {'tasks': [], 'question': 'Ask which mathematical question the user wants investigated.'}
     if plan.get('later'):  # Independent branches can run even when another branch needs clarification.
         plan = _bind_manuscripts(plan, query, prior, client, model, ctx, temperature)
     flags = {'open_problem': True} if decision['route'] == 'prove' and decision.get('open_problem') is True else {}
     if flags.get('open_problem') and decision.get('requests_attempt') is True:
         flags['requests_attempt'] = True
     flags.update(scoped)
+    if desktop_source in ('computer', 'account'):
+        flags['desktop_source'] = desktop_source
+    if desktop is not None and decision.get('desktop_action') in ('host', 'publish'):
+        flags['desktop_action'] = decision['desktop_action']
     if pending_design:
         response = decision.get('design_response')
         flags['design_response'] = response if response in ('write', 'redesign') else 'new'

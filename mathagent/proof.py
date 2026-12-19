@@ -388,7 +388,8 @@ class ProofRunner:
         if profile != 'default':
             value['api_profile'] = profile
             # The hosted transport (deepinfra.py), plus the provider's own module for another hosted profile.
-            modules = {'deepinfra': ('deepinfra.py',), 'openrouter': ('deepinfra.py', 'openrouter.py')}.get(profile, ('api_profiles.py',))
+            modules = {'deepinfra': ('deepinfra.py',), 'openrouter': ('deepinfra.py', 'openrouter.py'),
+                       'mistral': ('deepinfra.py', 'mistral.py')}.get(profile, ('api_profiles.py',))
             value['profile_transport_sha256'] = hashlib.sha256(b''.join(Path(__file__).with_name(m).read_bytes()
                                                                          for m in modules)).hexdigest()
             if routing_for := getattr(self.agent.client, 'routing_for', None):

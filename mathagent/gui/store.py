@@ -44,14 +44,15 @@ from ..research import PINNED_SOURCE_BYTES, _job_directory, _read_state as _read
 from ..review import READINGS_PIPELINE, variant_for_state
 from ..review_position import manuscript_has_title
 from ..review_export import review_bibtex, review_markdown
-from ..tools import (ATTACHMENT_TEXT, FALLBACK, OFFICE_SUFFIXES, READ_GROUPS, SKIP, Workspace, decode_text, is_project_notebook,
-                     is_source_archive, numbered_name, numbered_names, publish_new,
-                     source_suffix, unlink_if_unchanged as unlink_upload)
+from ..tools import (ATTACHMENT_TEXT, FALLBACK, OFFICE_SUFFIXES, READ_GROUPS, SKIP, Workspace, admitted_source,
+                     decode_text, generic_source_name, generic_source_text, is_project_notebook, is_source_archive,
+                     numbered_name, numbered_names, publish_new, register_source, source_bytes, source_candidate,
+                     source_suffix, unlink_if_unchanged as unlink_upload, unregister_source)
 from ..style import (delete_profile, edit_profile, list_profiles, load_choice, macro_definitions, public_profile, read_template,
                      rename_profile, save_choice, scan, set_template)
 from ..writeup import (SOURCE_BUNDLE_BYTES, TEMPLATE_SUFFIXES, before_review, delivered_bundle, delivery_folder,
                        download_name, entry_identifiers, record_identifiers, review_pending, unverified_figures)
-from .. import images, memory
+from .. import images, memory, questions
 from .source_lines import PaperSourceLines
 from . import agent_views, chat_format, personalization, projects, runs
 
@@ -92,8 +93,9 @@ def experiment_item(experiment_id, status, artifacts, purpose=''):
                       'height': artifact.get('height'), 'bytes': artifact.get('bytes')})
     if not shown:
         return None
+    from ..numerics.executor import MAX_ARTIFACTS  # the run's own file cap: the card shows every file it returned
     return {'role': 'experiment', 'content': '', 'experiment': experiment_id, 'run_status': str(status or ''),
-            'purpose': str(purpose or '')[:300], 'artifacts': shown[:16], 'time': _now()}
+            'purpose': str(purpose or '')[:300], 'artifacts': shown[:MAX_ARTIFACTS], 'time': _now()}
 
 
 def _tool_experiment(message):
@@ -920,48 +922,58 @@ def research_artifact(root, job_id, name, stream_from=None):
 
 # -- workspace files that can be pinned ------------------------------------
 
-def _listable(path):
-    """A file the model can be given: text (code included), Office, PDF or an image."""
-    suffix = source_suffix(path)
-    return suffix in ATTACHMENT_TEXT or suffix in OFFICE_SUFFIXES or suffix == '.pdf' or images.is_image(path)
+def _listable(root, path, *, data=None, index=None):
+    """Include other text only for the exact file admitted to this workspace."""
+    if source_suffix(path) in UPLOAD_SUFFIXES:
+        return True
+    return (index is None or source_candidate(root, path, index)) and admitted_source(root, path, data=data)
 
 
-def _file_record(path, root, info):
+def _file_record(path, root, index, picker):
+    """Only the human attachment picker may show names that still need a user selection."""
+    try:
+        info = path.lstat()
+    except OSError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or is_project_notebook(path):
+        return None
+    needs_attachment = not _listable(root, path, index=index)
+    if needs_attachment and not (picker and info.st_size <= UPLOAD_BYTES and generic_source_name(path)):
+        return None
     suffix = source_suffix(path)
     kind = suffix[1:] if suffix in OFFICE_SUFFIXES or suffix == '.pdf' else 'image' if images.is_image(path) else 'text'
     return {'path': path.relative_to(root).as_posix(), 'size': info.st_size,
-            'kind': kind,
+            'kind': kind, **({'needs_attachment': True} if needs_attachment else {}),
             'updated_at': datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat()}
 
 
-def list_files(root, limit=None):
-    root = Path(root)
+def list_files(root, limit=None, *, picker=False):
+    root = Path(root).resolve()
+    index = {}
     found = []
     for folder, dirs, files in os.walk(root, followlinks=False):
         dirs[:] = sorted(d for d in dirs if not d.startswith('.') and d not in SKIP
                          and not (Path(folder) / d).is_symlink())
         for name in sorted(files):
-            path = Path(folder) / name
-            if name.startswith('.') or path.is_symlink() or not _listable(path):
+            if name.startswith('.') or not (record := _file_record(Path(folder) / name, root, index, picker)):
                 continue
-            try:
-                info = path.stat()
-            except OSError:
-                continue
-            found.append(_file_record(path, root, info))
+            found.append(record)
             if limit is not None and len(found) >= limit:
                 return found
     return found
 
 
-def browse_files(root, relative='', limit=None):
+def browse_files(root, relative='', limit=None, *, picker=False):
     """One folder at or below `root` (the interface root), for the file explorer: its subfolders (empty ones
     too) and the files the model can be given, with size and modification time. A project's folder carries the project's name and
     hides its notebook. Hidden entries and symlinks are left out, as in list_files."""
     root = Path(root).resolve(strict=True)
     target = resolve_folder(root, relative)
+    if target != root / relative or SKIP.intersection(target.relative_to(root).parts):
+        raise ValueError('Choose a visible folder without links.')
     label = lambda path: (projects.folder_label(path) or {}).get('name')
     notebook = {'PROJECT.md', projects.DELETED} if label(target) else set()
+    index = {}
     folders, files, truncated = [], [], False
     try:
         entries = sorted(os.scandir(target), key=lambda entry: entry.name.casefold())
@@ -981,17 +993,14 @@ def browse_files(root, relative='', limit=None):
             try:
                 inside = sum(1 for child in os.scandir(path) if not child.name.startswith('.')
                              and not child.is_symlink() and (child.is_dir(follow_symlinks=False) and child.name not in SKIP
-                                                             or child.is_file(follow_symlinks=False) and _listable(child.name)
-                                                             and child.name not in hidden))
+                                                             or child.is_file(follow_symlinks=False) and child.name not in hidden
+                                                             and _file_record(Path(child.path), root, index, picker)))
             except OSError:
                 inside = 0
             folders.append({'name': label(path) or entry.name, 'path': path.relative_to(root).as_posix(),
                             'project': bool(label(path)), 'items': inside})
-        elif entry.is_file(follow_symlinks=False) and entry.name not in notebook and _listable(path):
-            try:
-                files.append(_file_record(path, root, entry.stat(follow_symlinks=False)))
-            except OSError:
-                continue
+        elif entry.name not in notebook and (record := _file_record(path, root, index, picker)):
+            files.append(record)
     folders.sort(key=lambda folder: folder['name'].casefold())
     parts = target.relative_to(root).parts
     crumbs = [{'name': label(root.joinpath(*parts[:i + 1])) or part, 'path': '/'.join(parts[:i + 1])}
@@ -1607,6 +1616,15 @@ def load_chat(root, chat_id):
         # Older start messages mislabeled the job's input files as explicit user selections.
         if isinstance(item, dict) and item.get('role') == 'user' and item.get('starts'):
             item['attached_files'] = []
+    # A saved plan could have become due on a partial Web retry. Recheck before showing or waking it.
+    records = chat.get('runs')
+    if isinstance(records, dict):
+        held = {rid for rid, r in records.items() if r.get('state') == 'scheduled' and r.get('reason') == 'due'
+                and r.get('plan_id') and runs.failed_requirements(r, records)}
+        if held:
+            for rid in held:
+                records[rid]['reason'] = 'prerequisite_failed'
+            chat['inbox'] = [e for e in inbox(chat) if not (e.get('kind') == 'due' and e.get('run') in held)]
     # Before any release, a conversation could be bound to any text file of the folder. Only Markdown notes have a
     # conversation of their own: another file's conversation is read as an ordinary one, with all its messages.
     from .. import notes
@@ -1826,10 +1844,11 @@ _LISTED_RUN = ('id', 'skill', 'state', 'reason', 'boot', 'stop_requested', 'orig
 
 def _list_row(chat):
     """A conversation's row in the list, apart from what depends on the moment (`work`) or on a search (`match`)."""
-    last = next((item['content'] if item.get('role') != 'route' else
+    # A reply that is only a card of questions (questions.py) is previewed by its first question.
+    last = next((item.get('content') or item['questions'][0]['question'] if item.get('role') != 'route' else
                  f"{ROUTE_NAMES.get(item.get('mode'), 'Suggestion')}: {item.get('request', '')}"
                  for item in reversed(chat['transcript'])
-                 if (item.get('role') in ('assistant', 'review') and item.get('content'))
+                 if (item.get('role') in ('assistant', 'review') and (item.get('content') or item.get('questions')))
                  or (item.get('role') == 'route' and item.get('status') not in ('dismissed',))), '')
     return {'id': chat['id'], 'kind': chat['mode'], 'title': chat['title'] or 'New conversation',
             'project_id': chat.get('project_id'),
@@ -2061,6 +2080,8 @@ def _turn_items(messages, calls, stamp, *, echo_user=True, mode=None, files=(), 
             item['mode'] = mode  # which workflow answered (Default mode mixes them)
         if message.get('work_update'):
             item['work_update'] = message['work_update']
+        if message.get('questions'):
+            item['questions'] = message['questions']  # the card of a reply that called ask_user (questions.py)
         if message['role'] == 'assistant':
             if display_answer is not None and message is last:
                 item['content'] = display_answer
@@ -2250,6 +2271,8 @@ def commit_step(root, chat_id, state, calls, notices, *, commit=True, items=(), 
     if commit:
         _commit_proposals(chat, state, expire_before, live)
     state['seen_history'] = len(chat['history'])
+    state.pop('desktop_calls', None)
+    state.pop('desktop_notices', None)
     take_events(chat, taking)
     _step_status(chat, state)
     _set_chain(chat, state)
@@ -2346,7 +2369,7 @@ def record_discarded(root, chat_id, content, reason, *, files=(), attached_files
 
 @_locked_chat
 def append_items(root, chat_id, items, *, images=None, assistant_state=None, touch=True, review_from=False, expire=False,
-                 live=None, events=(), user_fields=None, starts=None, take=()):
+                 live=None, events=(), user_fields=None, starts=None, take=(), check=None):
     """Append display items (Default mode messages and route cards); returns the first index. `review_from`: a
     conversation the memory review has never followed is followed from these items on (memory_review). `expire`:
     with a user message, the Python computations still proposed expire (a card is a permission for the message it
@@ -2355,8 +2378,12 @@ def append_items(root, chat_id, items, *, images=None, assistant_state=None, tou
     `events`: (kind, chain, fields) added to the inbox in the same write (W1). `user_fields`:
     (chain id, fields) set on that chain's user item. `starts`: (run id, chain id, settings) of the record the user item
     starts (a start message, W11): the record becomes due for that chain (a proposal is scheduled first, and the
-    other proposals expire), `take` events leave the inbox; raises runs.Refused when it is no longer planned."""
+    other proposals expire), `take` events leave the inbox; raises runs.Refused when it is no longer planned.
+    `check(chat)`: called on the conversation as this write loaded it, before anything changes; what it raises
+    refuses the write (answers to a card of questions: the card must still be the open one, questions.resolved)."""
     chat = load_chat(root, chat_id)
+    if check is not None:
+        check(chat)
     if starts is not None:
         rid, chain, settings = starts
         records = _ensure_runs(chat, live)
@@ -2696,6 +2723,8 @@ def start_worker_card(root, chat_id, item, index):
                    outcome='', error=None, error_code=None, agent_error=None, native_status=None,
                    child_id=item['child_id'], turn_id=item['turn_id'], batch_id=item['batch_id'],
                    **({'run': item['run']} if item.get('run') else {}))
+        old.pop('web_diagnostics', None)
+        old.pop('web_sources_only', None)
     _save_chat(root, chat)
     return index, items[index].get('job_id')
 
@@ -2923,6 +2952,9 @@ def _wake_event(chat, before, record, event=None):
         return
     if record.get('state') in ('finished', 'failed'):
         push_event(chat, 'run_end', origin['chain'], run=record['id'])
+        retry = (record.get('checkpoint') or {}).get('web_retry_of')
+        if retry and record['skill'] == 'web_research' and not record.get('stop_requested') and runs.evidence_ready(record):
+            _accept_web_retry(chat, origin['chain'], retry, record)
     elif record.get('state') == 'paused' and record.get('reason') == 'retryable_error':
         push_event(chat, 'run_paused', origin['chain'], run=record['id'])
 
@@ -3026,6 +3058,33 @@ def _rid_number(rid):
         return int(str(rid)[1:])
     except ValueError:
         return 0
+
+
+def _accept_web_retry(chat, chain, child, replacement):
+    """Rebind only strict inputs of this plan, in the same write as the retry's successful end."""
+    records = chat['runs']
+    original = next((r for r in records.values() if (r.get('origin') or {}).get('child') == child
+                     and r['origin'].get('chain') == chain), None)
+    # An incomplete attempt failed; a partial one finished with open questions. Both hold strict dependents.
+    ended = (original or {}).get('state'), ((original or {}).get('result') or {}).get('status')
+    if (not original or original['skill'] != 'web_research'
+            or ended not in (('failed', 'incomplete'), ('finished', 'partial'))
+            or original['request'] != replacement['request']):
+        return
+    old, new = original['id'], replacement['id']
+    held = {rid: r for rid, r in records.items() if r.get('plan_id') and r.get('state') == 'scheduled'
+            and r.get('reason') == 'prerequisite_failed' and (r.get('origin') or {}).get('chain') == chain}
+    for r in held.values():
+        if old in (r.get('requires') or ()) and not (r.get('action') or {}).get('execution_grant'):
+            for key in ('after', 'requires'):
+                r[key] = [new if rid == old else rid for rid in r[key]]
+    # A hold can propagate through several later tasks. Normal settling checks all other inputs again.
+    changed = {new}
+    while changed:
+        changed = {rid for rid, r in held.items() if changed.intersection(r['after'])}
+        for rid in changed:
+            held.pop(rid)
+            _apply(chat, rid, 'recheck_inputs', {})
 
 
 def _settle_scheduled(chat):
@@ -3476,13 +3535,14 @@ def save_assistant(root, chat_id, state, *, taking=(), ending=False):
     this step took, removed by this write (W3). `ending`: the step ends with this write (its status is mapped as in
     commit_step)."""
     chat = load_chat(root, chat_id)
+    if taking:
+        # A first checkpoint can also end the step. It must not wait on its own message.
+        take_events(chat, taking)
+        _bump(chat)
     if ending:
         state = copy.deepcopy(state)
         _step_status(chat, state)
     _set_chain(chat, state)
-    if taking:
-        take_events(chat, taking)
-        _bump(chat)
     _save_chat(root, chat)
 
 
@@ -3502,6 +3562,17 @@ def drop_message(root, chat_id, chain_id, event_ids, reason=None):
     _bump(chat)
     _save_chat(root, chat)
     return chat
+
+
+def _return_answers(chat, chain_id):
+    """Return a stopped or failed chain's answers to the card if the chain committed nothing and started no work.
+    As in drop_message, the message stays in the private transcript as a discarded draft, out of shared pages."""
+    index = chain_user_index(chat, chain_id)
+    item = chat['transcript'][index] if index < len(chat['transcript']) else {}
+    if (item.get('chain') == chain_id and item.get('answers') and not item.get('discarded')
+            and not any(message.get('chain') == chain_id for message in chat.get('history') or [])
+            and not any(record.get('for') == chain_id for record in run_records(chat).values())):
+        item['discarded'] = True
 
 
 @_locked_chat
@@ -3704,6 +3775,7 @@ def foreign_messages(chat, chain_id, seen):
         content = message.get('content') if isinstance(message.get('content'), str) else ''
         if message.get('role') == 'user':
             found.append({'role': 'user', 'content': content, 'foreign': tag or 'earlier',
+                          **({'card_context': message['card_context']} if message.get('card_context') else {}),
                           **({'images': copy.deepcopy(message['images'])} if message.get('images') else {})})
         elif message.get('role') == 'assistant' and content.strip():
             found.append({'role': 'assistant', 'content': content, 'foreign': tag or 'earlier'})
@@ -3780,18 +3852,23 @@ def _set_chain(chat, state):
 
 
 def _settle_chains(chat):
-    """Close the waiting chains that have nothing left (no open run, no pending event): `complete` when they
-    committed a reply, else `stopped`. A closed chain in `chains` is archived and leaves it (W6). Scheduled runs whose
+    """Close waiting chains with no open run or pending event as complete, failed, out of budget or stopped.
+    A closed chain in `chains` is archived and leaves it (W6). Scheduled runs whose
     predecessors have ended become due first, in the same write (W9, `_settle_scheduled`)."""
     _settle_scheduled(chat)
     chains = _chain_map(chat)
     for state in [chat.get('assistant_state') or {}, *list(chains.values())]:
-        if not isinstance(state, dict) or state.get('status') != 'waiting' or chain_open(chat, {**state, 'status': 'complete'}):
+        if not isinstance(state, dict):
             continue
-        ended = state.pop('ended_as', None)
-        state['status'] = ('complete' if state.get('replied') or state.get('answer') else
-                           ended if ended in ('failed', 'budget_exhausted') else 'stopped')
-        _bump(chat)
+        if state.get('status') == 'waiting' and not chain_open(chat, {**state, 'status': 'complete'}):
+            ended = state.pop('ended_as', None)
+            state['status'] = ('complete' if state.get('replied') or state.get('answer') else
+                               ended if ended in ('failed', 'budget_exhausted') else 'stopped')
+            _bump(chat)
+        # Stops and terminal step failures settle here. A pause can still resume.
+        if (state.get('id') and state.get('status') in ('stopped', 'failed', 'budget_exhausted')
+                and not state.get('desktop_submission_started')):
+            _return_answers(chat, state['id'])
     for ident, state in list(chains.items()):
         if not chain_open(chat, state):
             del chains[ident]
@@ -4160,7 +4237,7 @@ def upload_name(name, data):
     base = re.sub(r'[^\w.\- ()+]', '_', str(name).replace('\\', '/').split('/')[-1]).strip()
     archive = is_source_archive(base)
     suffix = next((ext for ext in ('.tar.gz', '.tgz', '.tar', '.gz') if base.lower().endswith(ext)), '') if archive else source_suffix(base)
-    if not base or base.startswith('.') or not archive and suffix not in UPLOAD_SUFFIXES:
+    if not base or base.startswith('.') or not (archive or suffix in UPLOAD_SUFFIXES or generic_source_name(base)):
         raise ValueError('Drop text, LaTeX, Markdown or code files, a TeX source archive (.tar.gz/.tgz/.tar/.gz), '
                          'PDF, DOCX or XLSX documents, or PNG/JPEG/WebP images')
     if len(data) > UPLOAD_BYTES:
@@ -4175,6 +4252,8 @@ def upload_name(name, data):
     if archive:
         from ..arxiv_source import extract_source
         extract_source(data, deadline=time.monotonic() + 10)  # Validate before publishing any workspace file.
+    elif suffix not in UPLOAD_SUFFIXES:
+        generic_source_text(data)
     if not archive and suffix not in BINARY_UPLOADS and b'\x00' in data:
         if not upload_encoding(data):
             raise ValueError('That file is not text: it contains NUL bytes. Save it as UTF-8 text and drop it again')
@@ -4185,6 +4264,8 @@ def upload_name(name, data):
                              'text and drop it again') from None
     if len(base.encode()) > 200:  # File systems limit a name to 255 bytes; keep room for a "-N" suffix.
         kept = suffix if archive else Path(base).suffix  # the name's own extension (none for a Makefile)
+        if len(kept.encode()) + len('upload') > 200:
+            raise ValueError('The file extension is too long. Give it a shorter name.')
         stem = (base[:-len(kept)] if kept else base).encode()[:200 - len(kept.encode())].decode('utf-8', 'ignore').rstrip() or 'upload'
         base = stem + kept
     return base
@@ -4224,22 +4305,30 @@ def upload_names(workspace, base, data, *, reserved=None, published=(), exact=Fa
 _UPLOAD_PAIR_LOCK = threading.Lock()
 
 
-def publish_upload(workspace, base, data, *, exact=False, published=()):
+def publish_upload(workspace, base, data, *, exact=False, published=(), root=None, sync=False):
     """Recheck both names at admission, serialized with immediate imports and copies."""
     if Path(base).suffix.lower() not in ('.tex', '.pdf'):
-        return publish_new(workspace, base, data, exact=exact)
+        name, identity = publish_new(workspace, base, data, exact=exact, sync=sync)
+        if generic_source_name(name):
+            path = Path(workspace).resolve() / name
+            try:
+                register_source(root or workspace, path, data)
+            except BaseException:
+                unlink_upload(path, identity)
+                raise
+        return name, identity
     with _UPLOAD_PAIR_LOCK:
         for name in upload_names(Path(workspace), base, data, published=published, exact=exact):
             try:
-                return publish_new(workspace, name, data, exact=True)
+                return publish_new(workspace, name, data, exact=True, sync=sync)
             except FileExistsError:
                 continue
         raise FileExistsError(base)
 
 
-def save_upload(workspace, name, data):
+def save_upload(workspace, name, data, *, root=None):
     """Save a dropped file in the workspace; never replaces an existing file."""
-    return publish_upload(workspace, upload_name(name, data), data)[0]
+    return publish_upload(workspace, upload_name(name, data), data, root=root)[0]
 
 
 # -- the file viewer and editor -------------------------------------------------------------------------
@@ -4270,7 +4359,7 @@ def root_file(base, relative):
     return path
 
 
-def view_kind(path):
+def view_kind(path, *, base=None):
     """How the viewer shows a file: PDF, Office, Markdown, plain text, or image."""
     suffix = source_suffix(path)
     if suffix in OFFICE_SUFFIXES or suffix == '.pdf':
@@ -4281,7 +4370,17 @@ def view_kind(path):
         return 'markdown'
     if suffix in ATTACHMENT_TEXT and not is_source_archive(path):
         return 'text'
+    if base is not None and admitted_source(base, path):
+        return 'text'
     return 'unsupported'
+
+
+def _file_bytes(base, path, limit, *, viewer=False):
+    """Recheck the bytes actually delivered if this is a registered text source."""
+    data = source_bytes(path, limit)
+    if not (viewer and path.suffix.lower() in MARKDOWN) and not _listable(base, path, data=data):
+        raise FileExistsError('The source has changed. Attach it again before continuing.')
+    return data
 
 
 def office_snapshot(path):
@@ -4303,11 +4402,11 @@ def view_file(base, relative, *, sheet=None, offset=0, column_offset=0, publicat
     with publication:
         path = root_file(base, relative)
         info = path.stat()
-        kind = view_kind(path)
+        kind = view_kind(path, base=base)
         result = {'path': relative.strip('/'), 'name': path.name, 'kind': kind, 'size': info.st_size,
                   'updated_at': datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat()}
         if path.suffix.lower() not in OFFICE_SUFFIXES:
-            return _ordinary_view(path, kind, info.st_size, result)
+            return _ordinary_view(base, path, kind, info.st_size, result)
         try:
             _, snapshot = office_snapshot(path)
         except (OSError, ValueError):
@@ -4321,7 +4420,7 @@ def view_file(base, relative, *, sheet=None, offset=0, column_offset=0, publicat
     return {**result, 'office': preview}
 
 
-def _ordinary_view(path, kind, size, result):
+def _ordinary_view(base, path, kind, size, result):
     """Pin text edits and PDF fetches to the content the viewer inspected."""
     if kind == 'pdf' and size <= VIEW_RAW_BYTES:
         return {**result, 'sha256': file_sha(path)}
@@ -4329,7 +4428,7 @@ def _ordinary_view(path, kind, size, result):
         return result
     if size > VIEW_TEXT_BYTES:
         return {**result, 'kind': 'too_large', 'note': f'Text files up to {VIEW_TEXT_BYTES // (1024 * 1024)} MiB can be opened here.'}
-    data = path.read_bytes()
+    data = _file_bytes(base, path, VIEW_TEXT_BYTES, viewer=True)
     try:
         text, encoding = decode_text(data, path.name)
     except ValueError as exc:  # a file named .txt that holds binary data
@@ -4465,14 +4564,14 @@ def raw_file(base, relative, download=False):
     file the file explorer lists, to save as it is on disk."""
     path = root_file(base, relative)
     kind = view_kind(path)
-    if download and not _listable(path):
+    if download and not _listable(base, path):
         raise ValueError('Only the files the file explorer lists can be downloaded')
     if not download and kind not in ('pdf', 'image'):
         raise ValueError('Only PDFs and images are sent as files; other files are shown as text')
     if path.stat().st_size > VIEW_RAW_BYTES:
         raise ValueError(f'That file is larger than {VIEW_RAW_BYTES // (1024 * 1024)} MB')
     if download:
-        return path.read_bytes(), 'application/octet-stream', path.name
+        return _file_bytes(base, path, VIEW_RAW_BYTES), 'application/octet-stream', path.name
     types = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp'}
     return path.read_bytes(), 'application/pdf' if kind == 'pdf' else types.get(path.suffix.lower(), 'application/octet-stream'), path.name
 
@@ -4481,15 +4580,14 @@ def save_text(base, relative, content, sha256, *, root=None):
     """Save the viewer's edit of a text file, in the encoding it was read in, if nobody changed it since
     (`sha256` is the digest the viewer read). The replacement is atomic and keeps the file's permissions."""
     path = root_file(base, relative)
-    if view_kind(path) not in ('text', 'markdown'):
+    if view_kind(path, base=base) not in ('text', 'markdown'):
+        if generic_source_name(path):
+            raise FileExistsError('Attach this source again before editing it. The saved version no longer matches.')
         raise ValueError('Only text files can be edited here')
     too_large = f'The text file must be at most {VIEW_TEXT_BYTES // (1024 * 1024)} MiB in its saved encoding'
     if not isinstance(content, str) or len(content) > VIEW_TEXT_BYTES:
         raise ValueError(too_large)
-    with path.open('rb') as stream:
-        current = stream.read(VIEW_TEXT_BYTES + 1)
-    if len(current) > VIEW_TEXT_BYTES:
-        raise ValueError(too_large)
+    current = _file_bytes(base, path, VIEW_TEXT_BYTES, viewer=True)
     if not isinstance(sha256, str) or hashlib.sha256(current).hexdigest() != sha256:
         raise FileExistsError('The file changed since it was opened; reload it before saving')
     old, encoding = decode_text(current, path.name)
@@ -4509,9 +4607,13 @@ def save_text(base, relative, content, sha256, *, root=None):
                          'remove them or save the file as UTF-8 elsewhere') from None
     if len(data) > VIEW_TEXT_BYTES:
         raise ValueError(too_large)
-    from ..revisions import replace_file
+    from ..revisions import replace_file, replace_source
     try:
-        replace_file(path, data, sha256)
+        if path.suffix.lower() in MARKDOWN and not admitted_source(base, path, data=current):
+            # The viewer already edits .markdown even when it is outside the planner's text types.
+            replace_file(path, data, sha256)
+        else:
+            replace_source(base, path, data, sha256)
     except FileExistsError:
         raise FileExistsError('The file changed since it was opened; reload it before saving') from None
     digest = hashlib.sha256(data).hexdigest()
@@ -4527,56 +4629,58 @@ def delete_file(base, relative):
     path = root_file(base, relative)
     root = Path(base).resolve(strict=True)
     parts = path.relative_to(root).parts
-    if not _listable(path) or any(part in SKIP for part in parts[:-1]):
+    if not _listable(root, path) or any(part in SKIP for part in parts[:-1]):
         raise ValueError('Only the files the file explorer lists can be deleted')
     # By folded name: a file system that ignores case opens the notebook under any spelling.
     if path.name.casefold() in ('project.md', projects.DELETED.casefold()) and projects.folder_label(path.parent):
         raise ValueError("A project's notes are deleted with the project")
+    data = _file_bytes(root, path, VIEW_TEXT_BYTES) if generic_source_name(path) else None
     path.unlink()
+    if data is not None:
+        unregister_source(root, path, data)
     _forget_cached_file(path)
     return path.relative_to(root).as_posix()
 
 
 def copy_into(base, workspace, destination, relative):
-    """A file of another folder below the interface root, copied into `destination` (the open folder, or a
-    project's folder in it) so that it can be attached: the model reads only the open folder, and that limit
-    stays. Returns (path relative to the workspace, copied). The copy follows the upload rules (types, size,
-    never replaces a file); a file already in the open folder is used as it is, and an identical copy made
-    earlier is reused instead of a second one."""
+    """Attach the user's explicit selection. Use the current bytes in place inside the open folder.
+    Outside it, admit only a collision-safe copy in the workspace or project, reusing an identical one.
+    Returns (path relative to the workspace, copied)."""
     base, workspace = Path(base).resolve(strict=True), Path(workspace).resolve(strict=True)
     destination = Path(destination).resolve(strict=True)
-    if not isinstance(relative, str) or not relative.strip('/') or len(relative) > 1000:
-        raise ValueError('Give the file path relative to the interface root')
-    parts = Path(relative.strip('/')).parts
-    if Path(relative).is_absolute() or any(part in ('', '.', '..') or part.startswith('.') for part in parts):
-        raise ValueError('Files are relative to the interface root; hidden files and folders are excluded')
-    source = base.joinpath(*parts)
-    folder = source.parent.resolve(strict=True)
-    if not folder.is_relative_to(base) or any(part.startswith('.') for part in folder.relative_to(base).parts):
-        raise ValueError('That file is outside the interface root')
-    source = folder / source.name
-    info = source.lstat()
-    if not stat.S_ISREG(info.st_mode):
-        raise ValueError('Only regular files can be attached')
-    if not _listable(source):
+    if not workspace.is_relative_to(base) or not destination.is_relative_to(workspace):
+        raise ValueError('Choose a destination inside the open workspace.')
+    source = root_file(base, relative)
+    if (source != base / relative or SKIP.intersection(source.relative_to(base).parts[:-1])
+            or is_project_notebook(source)):
+        raise ValueError('Choose a visible file without links, outside the project notebook.')
+    generic = generic_source_name(source)
+    if not generic and not _listable(base, source):
         raise ValueError('Only text, PDF, DOCX, XLSX and image files can be attached')
-    if source.is_relative_to(workspace):
+    if not generic and source.is_relative_to(workspace):
         return source.relative_to(workspace).as_posix(), False
-    if not is_source_archive(source.name) and source_suffix(source) not in UPLOAD_SUFFIXES:
-        raise ValueError('Only supported upload formats can be copied into the open folder')
-    if info.st_size > UPLOAD_BYTES:
-        raise ValueError('Files are limited to 20 MB')
-    data = source.read_bytes()
+    # Anchor every directory so a link substituted during selection cannot redirect the read.
+    parent = images._directory(base, source.relative_to(base).parts[:-1])
+    try:
+        data = source_bytes(source.name, UPLOAD_BYTES, dir_fd=parent)
+    finally:
+        os.close(parent)
+    if source.is_relative_to(workspace):
+        if not admitted_source(workspace, source, data=data):
+            register_source(workspace, source, data)
+        return source.relative_to(workspace).as_posix(), False
+    if generic:
+        generic_source_text(data)
     office_name = upload_name(source.name, data) if source.suffix.lower() in OFFICE_SUFFIXES else None
     for name in [source.name] + [numbered_name(source.name, number) for number in range(2, 21)]:
         earlier = destination / name
         try:
             if earlier.is_file() and not earlier.is_symlink() and earlier.stat().st_size == len(data) \
-                    and earlier.read_bytes() == data:
+                    and _listable(workspace, earlier) and source_bytes(earlier, UPLOAD_BYTES) == data:
                 return earlier.relative_to(workspace).as_posix(), False
-        except OSError:
+        except (OSError, ValueError):
             continue
-    saved = publish_upload(destination, office_name or upload_name(source.name, data), data)[0]
+    saved = publish_upload(destination, office_name or upload_name(source.name, data), data, root=workspace)[0]
     return (destination / saved).relative_to(workspace).as_posix(), True
 
 
@@ -4727,8 +4831,10 @@ def previous_writeup_source(root, chat, *, before=None, transcript=None):
     turn = list(enumerate(transcript[start + 1:], start + 1))
     if start < 0 or any(item.get('discarded') for _, item in turn):
         return None
+    # A validated ask_user call ends the turn. Its accompanying text is a final answer, its questions are not.
     answers = [(i, item['content']) for i, item in turn if item.get('role') == 'assistant'
-               and not item.get('tool_calls') and isinstance(item.get('content'), str) and item['content'].strip()]
+               and (not item.get('tool_calls') or item.get('questions'))
+               and isinstance(item.get('content'), str) and item['content'].strip()]
     routes = [(i, item) for i, item in turn if item.get('role') == 'route']
     if len(answers) > 1:
         return None
@@ -4920,6 +5026,7 @@ def conversation_references(root, chat, before=None):
 
 
 def _card_answer(root, chat, card, *, include_measurements=False, include_web_sources=False):
+    from ..orchestrator import web_report_fields
     from ..workers import _answer_path
     if card.get('mode') not in runs.ANSWER_MODES:
         raise NotFound('No small worker answer for this card')
@@ -4943,13 +5050,12 @@ def _card_answer(root, chat, card, *, include_measurements=False, include_web_so
     fields = record.get('result_fields')
     if include_measurements and isinstance(fields, dict) and isinstance(fields.get('recorded_measurements'), str):
         found['recorded_measurements'] = fields['recorded_measurements']
-    if (include_web_sources and record['mode'] == 'web_research' and isinstance(fields, dict)
-            and isinstance(fields.get('web_sources'), list)):
-        if card.get('child_id') and record.get('child_id') != card['child_id']:
-            raise ValueError('Saved source records differ from the selected worker')
-        found['web_sources'] = fields['web_sources']
-        if fields.get('web_sources_only'):
-            found['web_sources_only'] = True
+    if record['mode'] == 'web_research' and isinstance(fields, dict):
+        found.update(web_report_fields(fields))
+        if include_web_sources and isinstance(fields.get('web_sources'), list):
+            if card.get('child_id') and record.get('child_id') != card['child_id']:
+                raise ValueError('Saved source records differ from the selected worker')
+            found['web_sources'] = fields['web_sources']
     return found
 
 
@@ -5023,6 +5129,7 @@ def conversation_record(root, chat, before=None):
 
     In the order the user saw it: their messages, the answers, and the full final
     text of each finished job, and sandbox code, output and figure names.
+    A card of questions is part of the reply that put it, and the user's answers are read with it (questions.py).
     Reading and web tools are left out: their output is source material, not a result.
     An answer that repeats a job's result verbatim (a literature review) appears once, as that result.
     `before` stops at the card's transcript index when starting a job from a card.
@@ -5045,13 +5152,21 @@ def conversation_record(root, chat, before=None):
                 arguments = {}
         if isinstance(value, dict) and isinstance(value.get('result'), dict):
             delegated.setdefault(value.get('mode') or arguments.get('mode'), []).append(value)
-    parts, results = [], set()
+    parts, results, card = [], set(), None
     for item in chat['transcript'][:before]:
-        if item.get('notebook_display'):
+        if item.get('notebook_display') or item.get('discarded'):
             continue
         role, content = item.get('role'), (item.get('content') or '').strip()
-        if role == 'user' and content:
+        if role == 'assistant' and item.get('questions'):
+            # The card the next answers are for: the transcript given here can be a view, whose indices are not
+            # those the answers name.
+            card = item['questions']
+            parts.append('## Assistant\n\n' + questions.asked(content, card))
+        elif role == 'user' and content:
             files = item.get('files') or []
+            answers = (item.get('answers') or {}).get('items')
+            if answers and card is not None and len(answers) == len(card):
+                content = questions.answered(card, answers)
             parts.append('## User' + (f' (attached: {", ".join(files)})' if files else '') + '\n\n' + content)
         elif role == 'assistant' and content and content.strip() not in results:
             parts.append('## Assistant\n\n' + content)

@@ -3,8 +3,8 @@
 
 """Manage the Python sandbox: ``python -m mathagent.numerics <command>``.
 
-  build              Build the pinned sandbox image
-  doctor             Check Docker, the image and a test run
+  build              Build the pinned sandbox image (Docker)
+  doctor             Check the sandbox (Docker and its image, or the desktop helper) and a test run
   list / show ID     Inspect the saved experiments of a workspace
   rerun ID           Re-execute a saved experiment with its code, seed, parameters and limits
   clean              Remove leftover sandbox containers (stopped, or left by a server that is gone;
@@ -20,12 +20,15 @@ import sys
 from .artifacts import ExperimentStore
 from .executor import CONTENT_LABEL, DOCKER_DIR, IMAGE, DockerExecutor, SandboxUnavailable, content_digest, docker_environment
 from .policy import SANITY_DEFAULTS, Limits
+from .session import BACKENDS, make_executor
 
 
 def main(argv=None):
     p = argparse.ArgumentParser(prog='python -m mathagent.numerics', description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--image', default=IMAGE, help='Sandbox image (default: %(default)s)')
+    p.add_argument('--backend', choices=BACKENDS, help='docker (default) or local (the desktop sandbox helper); '
+                   'default: SQUARE_NUMERICS_BACKEND, else docker')
     sub = p.add_subparsers(dest='command', required=True)
     build = sub.add_parser('build')
     build.add_argument('--platform', help='e.g. linux/amd64 or linux/arm64 (default: this machine)')
@@ -37,7 +40,7 @@ def main(argv=None):
         command.add_argument('--workspace', type=Path, default=Path('.'))
     sub.add_parser('clean')
     args = p.parse_args(argv)
-    executor = DockerExecutor(args.image)
+    executor = DockerExecutor(args.image) if args.command == 'build' else make_executor(args.image, backend=args.backend)
     try:
         if args.command == 'build':
             command = [executor._cli(), 'build', '--tag', args.image, '--label', f'{CONTENT_LABEL}={content_digest()}',
@@ -54,7 +57,8 @@ def main(argv=None):
         experiments = ExperimentStore(getattr(args, 'workspace', '.'))
         if args.command == 'list':
             for item in experiments.list():
-                print(f'{item["id"]}  {item["skill"]:<24} {item["status"]:<12} {item.get("purpose") or ""}')
+                item = {key: _shown(item.get(key)) for key in ('id', 'skill', 'status', 'purpose')}
+                print(f'{item["id"]}  {item["skill"]:<24} {item["status"]:<12} {item["purpose"]}')
         elif args.command == 'show':
             print(json.dumps(experiments.read_saved(args.experiment_id), indent=1, ensure_ascii=False))
         elif args.command == 'rerun':
@@ -84,6 +88,12 @@ def main(argv=None):
     except (SandboxUnavailable, ValueError, OSError) as exc:
         print(f'Error: {exc}', file=sys.stderr)
         return 2
+
+
+def _shown(value):
+    """A saved field as one terminal-safe line: control and other nonprinting characters (a model writes the
+    purpose) are shown escaped, so they cannot move the cursor, erase rows or set the window title."""
+    return ''.join(c if c.isprintable() else repr(c)[1:-1] for c in str(value or ''))
 
 
 def _web_data(workspace, inputs):

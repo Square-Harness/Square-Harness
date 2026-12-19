@@ -21,14 +21,16 @@ import unicodedata
 from pathlib import Path
 
 from . import notes, texcheck
-from .tools import CODE, TEXT, numbered_name, schema, source_suffix
+from .tools import CODE, TEXT, generic_source_name, numbered_name, schema, source_suffix
 from .writeup import compile_latex, renewing
 
-# The formats a document can have: the text kinds the workspace reads (style and class files apart).
-FORMATS = tuple(sorted(suffix.lstrip('.') for suffix in TEXT if suffix not in ('.sty', '.cls')))
+# Formats with existing workspace support. Other text sources are admitted per file, never per extension.
+FORMATS = frozenset(suffix.lstrip('.') for suffix in TEXT if suffix not in ('.sty', '.cls'))
+FORMAT_LABELS = {'latex': 'tex', 'markdown': 'md', 'python': 'py'}
+TITLE_BYTES = 60  # The generated filename stem uses only ASCII.
 REPAIR_ROUNDS = 3
 COMPILE_SECONDS = 60
-_FORMAT_LINE = re.compile(r'\A\s*FORMAT:\s*\.?([A-Za-z0-9]+)\s*\n')
+_FORMAT_LINE = re.compile(r'\A\s*FORMAT:[ \t]*(\S+)[ \t]*\n')
 _FENCE = re.compile(r'\A\s*```[^\n`]*\n(?P<body>.*)\n```\s*\Z', re.S)
 
 FORMAT_RULE = ('Choose the format that best suits what the user asked for: md (Markdown) for notes, drafts and reports, '
@@ -38,16 +40,43 @@ FORMAT_RULE = ('Choose the format that best suits what the user asked for: md (M
 
 
 def valid_format(value):
-    """The format a delegation names (an extension such as md or .tex), or None when it names none or another."""
+    """Canonicalize format fields only. An explicit filename keeps its own suffix."""
+    fmt = _extension(value)
+    return FORMAT_LABELS.get(fmt, fmt)
+
+
+def _extension(value):
     if not isinstance(value, str):
         return None
-    value = value.strip().lstrip('.').lower()
-    return value if value in FORMATS else None
+    value = value.strip().removeprefix('.').lower()
+    if not re.fullmatch(r'\w[\w+-]*', value) or len(value.encode('utf-8')) > 255 - 1 - TITLE_BYTES:
+        return None  # one suffix, leaving room for the generated title
+    return value if value in FORMATS or generic_source_name('source.' + value) else None
+
+
+def source_format(fmt):
+    """Unrecognized source formats use the same verbatim output contract as known code."""
+    return bool(fmt and ('.' + fmt in CODE | {'.py'} or fmt not in FORMATS))
+
+
+def output_format(name, declared):
+    """An explicit suffix selects its handler. Extensionless sources keep the requested format."""
+    if name and (suffix := Path(name).suffix or source_suffix(name)):
+        return _extension(suffix)
+    return valid_format(declared)
+
+
+def planned_format(name, declared):
+    """A suggested filename must not silently change the writer or enable a build."""
+    fmt = output_format(name, declared)
+    if declared and valid_format(declared) != valid_format(fmt):
+        return None
+    return fmt
 
 
 def instructions(fmt):
     """What the Document worker is asked to produce, appended to its goal."""
-    if fmt and '.' + fmt in CODE | {'.py'}:
+    if source_format(fmt):
         return (f'\n\nWrite the actual source file (format .{fmt}). The entire response will be saved verbatim. '
                 'Output only its raw contents, with the exact whitespace required by the format. '
                 'Omit Markdown fences, titles, walkthroughs and usage notes. Follow the requested scope. '
@@ -109,7 +138,7 @@ def report_missing(needs, arguments):
     return 'Recorded. Write the document with a TODO where this material belongs.'
 
 
-def take_document(answer, fmt):
+def take_document(answer, fmt, *, warnings=None):
     """The file in the worker's answer, and its format: a FORMAT line (chosen by the worker) is removed, and so is
     a single code fence around the whole file."""
     text = answer.replace('\r\n', '\n')
@@ -123,6 +152,8 @@ def take_document(answer, fmt):
     text = text.strip('\n') + '\n'
     if not fmt:
         fmt = 'tex' if re.search(r'\\documentclass\b', text[:2000]) else 'md'
+        if declared and warnings is not None:
+            warnings.append(f'The writer declared an unsupported format. The draft was saved as .{fmt}.')
     return text, fmt
 
 
@@ -148,23 +179,69 @@ def title_of(text, fmt):
 def file_name(text, fmt):
     """A file name from the document's title: ASCII letters, digits and dashes, at most 60 characters."""
     title = unicodedata.normalize('NFKD', title_of(text, fmt)).encode('ascii', 'ignore').decode()
-    slug = re.sub(r'[^a-z0-9]+', '-', title.lower()).strip('-')[:60].rstrip('-')
+    slug = re.sub(r'[^a-z0-9]+', '-', title.lower()).strip('-')[:TITLE_BYTES].rstrip('-')
     return (slug or 'document') + '.' + fmt
 
 
-def requested_name(query, candidate=None):
-    """Validate a planner-selected output basename against the current user's message.
-
-    A task's paraphrase cannot designate a filename. The publication step still
-    resolves collisions in the destination folder without overwriting a source.
-    """
-    if (not isinstance(candidate, str) or not isinstance(query, str)
-            or not re.fullmatch(r'\w[\w .()-]*\.\w+|[\w-]+', candidate)
-            or not valid_format(Path(candidate).suffix or source_suffix(candidate)) or len(candidate.encode('utf-8')) > 225):
+def output_basename(candidate):
+    """A safe name for a new file. This never selects a directory or an existing file."""
+    if (not isinstance(candidate, str)
+            or not re.fullmatch(r'[\w-][\w .()+-]*\.\w[\w+-]*|[\w-]+', candidate)
+            or len(candidate.encode('utf-8')) > 225):
         return None
-    if re.search(r'(?<![\w./\\-])' + re.escape(candidate) + r'(?![\w/\\-]|\.\w)', query):
-        return candidate
-    return None
+    return candidate if output_format(candidate, 'txt') else None
+
+
+def document_name(action):
+    """Revalidate the selected basename before use, including on resumed actions."""
+    name = action.get('output_name', action.get('suggested_name'))
+    if name is not None and not output_basename(name):
+        raise ValueError('Use a single supported basename without a folder, or omit output_name.')
+    return name
+
+
+def requested_name(query, candidate=None):
+    """A literal name for an explicit target, distinct from a writer's suggested basename."""
+    return candidate if output_basename(candidate) and _literal_path(query, candidate) else None
+
+
+def _literal_path(query, path, *, leaf=False):
+    start = r'(?<![\w.~:-])' if leaf else r'(?<![\w./\\~:-])(?:\./)?'
+    return re.search(start + re.escape(path) + r'(?![\w/\\-]|\.\w)', query)
+
+
+def mentions_basename(query, name):
+    """Detect a dropped destination, including a basename stripped from its folder. Grants no path."""
+    return isinstance(query, str) and name in query and _literal_path(query, name, leaf=True) is not None
+
+
+def destination(query, folder, name):
+    """Bind the desktop publisher to literal user-specified relative path components."""
+    from . import runtime
+    if not runtime.desktop or not all(isinstance(s, str) for s in (query, folder, name)):
+        raise ValueError('This destination requires a desktop request.')
+    combined = folder and name and _literal_path(query, folder + '/' + name)
+    if folder:
+        # Match complete path tokens, never a suffix of an absolute path or a parent traversal.
+        if (any(not part or part.startswith('.') or part != part.strip() for part in folder.split('/'))
+                or any(c in '\\:~' or not c.isprintable() for c in folder)
+                or not (combined or _literal_path(query, folder) or _literal_path(query, folder + '/'))):
+            raise ValueError('Use the exact visible relative directory from this message.')
+    if name and not (output_basename(name) and (combined or _literal_path(query, name))):
+        raise ValueError('Use the exact supported filename from this message.')
+    return folder, name
+
+
+def direct_target(query, path):
+    """A direct write needs the entire path in one piece, including its basename."""
+    if not isinstance(path, str) or not path or path not in query or Path(path).is_absolute():
+        return False
+    folder, _, name = path.removeprefix('./').rpartition('/')
+    try:
+        destination(query, folder, name)
+    except ValueError:
+        return False
+    return bool(name and _literal_path(query, path))
 
 
 def available_path(folder, name, with_pdf, *, extra_suffixes=()):

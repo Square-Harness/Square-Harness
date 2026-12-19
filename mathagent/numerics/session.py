@@ -9,6 +9,7 @@ but cannot choose a skill, policy, image or container flag. ``python-lab`` is a
 user-requested skill, bound by a selected command or a validated routing decision.
 """
 import json
+import os
 import sys
 import threading
 import time
@@ -16,12 +17,29 @@ import warnings
 
 from .. import __version__
 from .. import skill_catalog
-from ..tools import result_budget, schema
+from ..tools import result_budget, schema, text_page
 from .admission import AdmissionCancelled
 from .. import charts
 from .artifacts import ExperimentStore
 from .executor import DEFAULT_CONCURRENCY, IMAGE, PROTOCOL_BYTES, DockerExecutor, SandboxAdmissionUnavailable, SandboxUnavailable
 from .policy import LAB, REVIEW, SANITY, PolicyError, load_policies, resolve, review_policy
+
+BACKEND_ENV = 'SQUARE_NUMERICS_BACKEND'
+BACKENDS = ('docker', 'local')
+
+
+def make_executor(image=IMAGE, concurrency=DEFAULT_CONCURRENCY, backend=None):
+    """The executor of this process: Docker unless the desktop app (SQUARE_NUMERICS_BACKEND=local) or
+    --python-backend local chose the local sandbox helper. An explicit local choice never falls back to
+    Docker or to unconfined Python: without the helper the sandbox is unavailable."""
+    backend = backend or os.environ.get(BACKEND_ENV) or 'docker'
+    if backend == 'local':
+        from .local import LocalExecutor
+        return LocalExecutor(concurrency=concurrency)
+    if backend == 'docker':
+        return DockerExecutor(image, concurrency=concurrency)
+    raise ValueError(f'Unknown Python sandbox backend {backend!r}; use ' + ' or '.join(BACKENDS))
+
 
 TOOL_NAMES = ('execute_python', 'read_experiment', 'read_skill_reference')
 NOTES = {
@@ -71,30 +89,6 @@ def _syntax_error(code):
 
 def _json(value):
     return json.dumps(value, ensure_ascii=False, default=str, separators=(',', ':'))
-
-
-def _page(text, offset, budget, **fields):
-    """A legal JSON response with a cursor into the original string, accounting for escaped characters."""
-    if type(offset) is not int or offset < 0:
-        raise ValueError('offset must be a nonnegative integer')
-    def page(count):
-        end = offset + count
-        value = {**fields, 'offset': offset, 'length': len(text), 'text': text[offset:end]}
-        if end < len(text):
-            value['next_offset'] = end
-        return value
-    low, high = 0, min(max(0, len(text) - offset), budget)
-    if len(_json(page(high))) > budget:
-        while low < high:
-            mid = (low + high + 1) // 2
-            if len(_json(page(mid))) <= budget:
-                low = mid
-            else:
-                high = mid - 1
-        high = low
-    if not high and offset < len(text):
-        raise ValueError('The context cannot hold this result page and its cursor')
-    return page(high)
 
 
 class NumericsSession:
@@ -246,20 +240,25 @@ class NumericsSession:
             image = self.executor.probe(cancel=cancel)
             result = self.executor.run(code, limits, seed=seed, parameters=parameters, cancel=cancel)
         except (AdmissionCancelled, SandboxUnavailable, OSError, ValueError) as exc:
-            with self._lock:
-                self.runs -= 1
-                if self.on_run_change:
-                    self.on_run_change(self.runs)
+            self._give_back_run()
             if isinstance(exc, ValueError):
                 raise
             if isinstance(exc, AdmissionCancelled):
                 return {'status': 'cancelled', 'message': 'Cancelled before the numerical check started.'}
             return {'status': 'sandbox_unavailable',
                     'message': f'{exc} Continue without numerical evidence and say that no computation was run.'}
-        record = self.store.save(code=code, result=result, limits=limits, policy=self.policy.name, image=image,
-                                 seed=seed, parameters=recorded, purpose=purpose, invocation=self.invocation,
-                                 harness_version=__version__, experiment_id=_experiment_id,
-                                 web_inputs=self.web_inputs if self.web_data is not None else None)
+        try:
+            record = self.store.save(code=code, result=result, limits=limits, policy=self.policy.name, image=image,
+                                     seed=seed, parameters=recorded, purpose=purpose, invocation=self.invocation,
+                                     harness_version=__version__, experiment_id=_experiment_id,
+                                     web_inputs=self.web_inputs if self.web_data is not None else None)
+        except (OSError, ValueError) as exc:
+            # Unsaved, the run is no evidence: it is not counted, and the host path in the error stays here.
+            self._give_back_run()
+            reason = getattr(exc, 'strerror', None) or type(exc).__name__
+            return {'status': 'not_saved', 'runs_left': self.runs_left,
+                    'message': f'The run could not be saved ({reason}), so it is not counted and verified nothing. '
+                               'Run it again; if this repeats, say that no computation could be recorded.'}
         hit = {'timeout': 'timeout_seconds', 'memory': 'memory_mb'}.get(result.status)
         if hit:
             with self._lock:
@@ -272,6 +271,12 @@ class NumericsSession:
             except Exception:  # Display is best effort; the run and its record stand.
                 pass
         return self._summary(record, limits)
+
+    def _give_back_run(self):
+        with self._lock:
+            self.runs -= 1
+            if self.on_run_change:
+                self.on_run_change(self.runs)
 
     def _summary(self, record, limits):
         value = {'experiment_id': record['id'], 'status': record['status'], 'elapsed_seconds': record['elapsed_seconds'],
@@ -322,11 +327,11 @@ class NumericsSession:
             text = text if isinstance(text, str) else _json(text)
         else:
             raise ValueError('part must be summary, code, stdout, stderr, result or record')
-        return _page(text, offset, self.result_chars, experiment_id=experiment_id, part=part,
+        return text_page(text, offset, self.result_chars, experiment_id=experiment_id, part=part,
                      **({'record_truncated': True} if record.get('truncated') else {}))
 
     def read_skill_reference(self, name, offset=0):
-        return _page(self.skill.reference(name), offset, self.result_chars, skill=self.skill.name, reference=name)
+        return text_page(self.skill.reference(name), offset, self.result_chars, skill=self.skill.name, reference=name)
 
     def _render(self, value):
         text = _json(value)
@@ -343,20 +348,24 @@ class PythonSandbox:
     """Process-wide sandbox configuration: one executor, the policies and availability."""
 
     def __init__(self, *, enabled=True, automatic=True, image=IMAGE, limits_file=None, executor=None, policies=None,
-                 concurrency=DEFAULT_CONCURRENCY):
+                 concurrency=DEFAULT_CONCURRENCY, backend=None):
         self.enabled, self.automatic = enabled, automatic
         self.policies = policies or load_policies(limits_file)
-        self.executor = executor or DockerExecutor(image, concurrency=concurrency)
+        self.executor = executor or make_executor(image, concurrency, backend)
         self._failure = None
         self._lock = threading.Lock()
+        self._capability = {'state': 'checking', 'reason': None}
+        self._checked_at = None
+        self._checker = None
 
     @classmethod
-    def from_args(cls, args):
+    def from_args(cls, args, *, backend=None):
         return cls(enabled=not getattr(args, 'no_python_sandbox', False),
                    automatic=not getattr(args, 'no_numerical_checks', False),
                    image=getattr(args, 'python_image', None) or IMAGE,
                    limits_file=getattr(args, 'python_limits', None),
-                   concurrency=getattr(args, 'python_concurrency', DEFAULT_CONCURRENCY))
+                   concurrency=getattr(args, 'python_concurrency', DEFAULT_CONCURRENCY),
+                   backend=backend or getattr(args, 'python_backend', None))
 
     def unavailable(self, cancel=None):
         """None when the sandbox can run, else why (a failure is rechecked after 30 s)."""
@@ -378,6 +387,26 @@ class PythonSandbox:
             self._failure = failure
         return failure and failure[1]
 
+    def capability(self):
+        """Python Lab's state for the interface, without waiting for Docker or the helper: off, checking,
+        available or unavailable (with the reason). An unavailable sandbox is checked again after 30 s."""
+        backend = getattr(self.executor, 'backend', 'docker')
+        if not self.enabled:
+            return {'backend': backend, 'state': 'off', 'reason': 'The Python sandbox is disabled (--no-python-sandbox).'}
+        with self._lock:
+            stale = self._checked_at is None or (self._capability['state'] == 'unavailable'
+                                                 and time.monotonic() - self._checked_at >= 30)
+            if stale and (self._checker is None or not self._checker.is_alive()):
+                self._checker = threading.Thread(target=self._check, name='python-lab-check', daemon=True)
+                self._checker.start()
+            return {'backend': backend, **self._capability}
+
+    def _check(self):
+        reason = self.unavailable()
+        with self._lock:
+            self._capability = {'state': 'unavailable' if reason else 'available', 'reason': reason}
+            self._checked_at = time.monotonic()
+
     def bind(self, skill_name, workspace_root, *, explicit, routed=False, approve=None, cancel=None):
         """A session for ``skill_name``; only code reacting to the user's own command passes explicit=True."""
         skill = skill_catalog.load(skill_name)
@@ -394,7 +423,7 @@ class PythonSandbox:
 
     def review_session(self, workspace_root, role, cancel=None):
         """The binding of one referee or judge of a paper review (policy "review": its own run count, 30 s a run),
-        or None when the sandbox is off, automatic checks are off (--no-numerical-checks) or Docker is unavailable.
+        or None when the sandbox is off, automatic checks are off (--no-numerical-checks) or the sandbox is unavailable.
         The review's controller binds it; the model cannot choose another skill or policy."""
         if not (self.enabled and self.automatic):
             return None

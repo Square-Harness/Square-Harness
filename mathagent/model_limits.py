@@ -119,9 +119,8 @@ def effort_presets(args):
                      'proof_call_seconds': getattr(args, 'proof_call_seconds', PROOF_CALL_SECONDS)}}
 
 
-# The hosted API profiles that serve DS4.1 Flash with the robust transport (mathagent.deepinfra.DeepInfra and its
-# subclasses): every DS4 limit, preset and hosted behaviour keys on this set, never on one provider's name.
-HOSTED_DS4 = frozenset({'deepinfra', 'openrouter'})
+# Profiles using the shared hosted transport and DS4 budget policy. Each model supplies its own capacity.
+HOSTED_DS4 = frozenset({'deepinfra', 'openrouter', 'mistral'})
 
 
 class ProviderChanged(ValueError):

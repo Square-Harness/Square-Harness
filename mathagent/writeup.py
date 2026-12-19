@@ -19,6 +19,7 @@ import copy
 from difflib import SequenceMatcher
 from functools import cache
 from . import images
+from . import texlive
 import hashlib
 from html import unescape
 from importlib.resources import files
@@ -38,6 +39,7 @@ import unicodedata
 import zlib
 import zipfile
 
+from .agent import with_worker_notes, worker_messages
 from .author_names import bibtex_name, latin_key, surname
 from .call_policy import CONTEXT_MARGIN, count_input
 from .jsonutil import loads as json_loads, loads_single
@@ -1283,8 +1285,34 @@ def compile_latex(tex, files=(), timeout=60, assets=(), cancel=None, synctex=Fal
 
     `files` are template texts, written under their base names; `assets` are (relative path, bytes)
     pairs such as figures, written at that path so that \\includegraphics{figures/x} finds them.
-    With `synctex`, the result also has the SyncTeX data ('synctex', a file-backed gzip map) of a successful compile."""
-    exe = shutil.which('latexmk')
+    With `synctex`, the result also has the SyncTeX data ('synctex', a file-backed gzip map) of a successful compile.
+    In the desktop app's own TinyTeX (texlive.py), a package the log says is missing is installed
+    and the compile starts again in a new scratch folder, within the same `timeout`."""
+    deadline = time.monotonic() + max(0.1, timeout)
+    tried, installed, notes = set(), [], []
+    while True:
+        result = _compile_once(tex, files, max(0.1, deadline - time.monotonic()), assets, cancel, synctex)
+        bibliography_log = result.pop('bibliography_log', '')
+        if result['ok'] or not result['available']:
+            break
+        step = texlive.install_missing(result['log'], tried, deadline, cancel, bibliography_log)
+        if step is None:
+            break
+        package, note = step
+        notes.append(note)
+        if package is None:
+            break
+        installed.append(package)
+    if installed:
+        result['tex_installed'] = installed
+    if notes and not result['ok']:
+        result['errors'] = [*result['errors'], *({'file': None, 'line': None, 'message': n} for n in notes)][-20:]
+    return result
+
+
+def _compile_once(tex, files, timeout, assets, cancel, synctex):
+    """One latexmk run of compile_latex in a new scratch folder."""
+    exe = texlive.compiler()
     if exe is None:
         return {'available': False, 'ok': False, 'errors': [], 'log': '', 'pdf': None}
     with tempfile.TemporaryDirectory(prefix='square-writeup-', dir=texfiles.scratch()) as folder:
@@ -1353,6 +1381,10 @@ def compile_latex(tex, files=(), timeout=60, assets=(), cancel=None, synctex=Fal
         produced = process.returncode == 0 and not timed_out and pdf_path.exists()
         too_large = produced and pdf_path.stat().st_size >= PDF_LIMIT
         pdf = pdf_path.read_bytes() if produced and not too_large else None
+        bibliography_log = ''
+        if not produced and texlive.tlmgr() is not None:
+            for _, piece, _ in _compiler_text(Path(folder, 'document.blg')):
+                bibliography_log = (bibliography_log + piece)[-20000:]
         sync_path = Path(folder, 'document.synctex.gz')
         sync = texfiles.PinnedFile(sync_path) if synctex and pdf is not None and sync_path.is_file() else None
         # A large PDF can still have a deliverable source ZIP. SyncTeX is optional.
@@ -1380,6 +1412,7 @@ def compile_latex(tex, files=(), timeout=60, assets=(), cancel=None, synctex=Fal
         errors = [{'file': None, 'line': None, 'message': 'LaTeX produced no PDF; see the log'}]
     return {'available': True, 'ok': pdf is not None, 'errors': errors[:20], 'log': log, 'pdf': pdf,
             'pdf_too_large': too_large, 'figure_inputs': figures, 'printed_drawings': sorted(printed) if expected else None,
+            'bibliography_log': bibliography_log,
             'references': reference_diagnostics(log) if pdf else {}, 'hyperref': hyperref,
             **({'unprintable': list(substitutions)} if conversion else {}),
             'pages': pages, 'page_count': page_count,
@@ -1947,7 +1980,7 @@ kind: the document asked for: article, notes (cleaned-up notes), lecture_notes, 
 part of a paper, such as an introduction or a section), summary, slides (a talk or presentation: Beamer frames), poster (a
 research poster for a poster session: one large page). scope: document, or part when the text is to be pasted
 into an existing paper. language: the language the document must be written in (the request's, unless it asks for
-another). title, and short_title: the title in at most 40 characters, for running heads.
+another or the user's preferences or the Assistant's notes below set one). title, and short_title: the title in at most 40 characters, for running heads.
 instruction: the user's request without any notes pasted into it.
 requirements: each thing the request asks for explicitly, one per entry ("a line for the date", "no solutions",
 "points out of 20"). They are numbered R1, R2... in this order.
@@ -4048,6 +4081,10 @@ class WriteupRunner(ResearchRunner):
         server already configured with one (vLLM thinking budgets), and only for the duration of this call.
         Jobs cannot overlap on it: the hub builds a client per job and per Assistant worker (Hub._engine), and
         _transport unwraps only this job's budget wrappers."""
+        # Only the plan and the writing and review steps that use the author's priorities
+        # receive notes. Resolve them on each attempt, never in the reusable instruction.
+        kwargs.setdefault('worker_notes', role in ('plan', 'writing', 'abstract', 'style_check', 'reader_check',
+                                                   'revise_section', 'rewrite_section', 'judge_section', 'judge'))
         transport = self._transport() if thinking_budget and kwargs.get('think') and not is_ds4(self.agent) else None
         policy = getattr(transport, 'thinking_budget_policy', None)
         if not policy or 'ordinary' not in policy:
@@ -4266,9 +4303,11 @@ class WriteupRunner(ResearchRunner):
             system = self._system(role)
             def count(source):
                 messages = self._messages(system, fixed, optional, head + source + suffix, 'Answer with the JSON object only.')
-                payload = {'model': self.agent.model, 'messages': messages, 'format': schema, 'think': False,
-                           'options': {'num_predict': cap}, 'stream': True}
-                return count_input(self.agent.client, payload)[0]
+                def measure(notes):
+                    payload = {'model': self.agent.model, 'messages': worker_messages(messages, notes),
+                               'format': schema, 'think': False, 'options': {'num_predict': cap}, 'stream': True}
+                    return count_input(self.agent.client, payload)[0]
+                return with_worker_notes(self.agent, measure) if role == 'plan' else measure('')
 
             full = count(material)
             context = min(self.agent.ctx, getattr(self.agent.client, 'observed_context_tokens', None) or self.agent.ctx)
@@ -6070,7 +6109,7 @@ class WriteupRunner(ResearchRunner):
         cap = int(min(output_limit(self.agent, 'writeup', self.WRITE_TOKENS), remaining, max(2048, len(frozen) // 2 + 1024)))
         try:
             result = self._call('revise_section', instruction, cap=cap, think=False, minimum_output=min(cap, 256),
-                                top_p=self.WRITING_TOP_P, trailer='Output the edits now.')
+                                top_p=self.WRITING_TOP_P, trailer='Output the edits now.', worker_notes=False)
         except ResearchBudget:
             return text, 0, ['no budget left']
         edits = parse_edits(result['text'])
@@ -9615,7 +9654,7 @@ class WriteupRunner(ResearchRunner):
         from . import images, pdf_figures
         if not pdf_figures.available():
             return False
-        return images.supported(getattr(images._transport(self.agent.client), 'profile', None), self.agent.model)
+        return images.supported(self.agent.client, self.agent.model)
 
     def _seen(self, refs, role, instruction, **kwargs):
         """One call in which the model sees these images (and only them); the job's own images are bound again after."""
