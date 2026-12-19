@@ -121,7 +121,7 @@ _chat_lock = threading.RLock()
 # Two bounds on a conversation's file, with two jobs.
 # Highest tested admission range, also the fallback on a host without a memory controller.
 # MAX_FILE_BYTES separately bounds saved work, including work already in flight.
-CHAT_BYTES = 16 * 1024 * 1024
+CHAT_BYTES = 32 * 1024 * 1024
 STREAM_BYTES = 4 * 1024 * 1024
 _RESEARCH_ARTIFACT = re.compile(r'[0-9]{4,}-[A-Za-z0-9_-]+\.md\Z')
 _cache_lock = threading.RLock()
