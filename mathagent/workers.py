@@ -657,7 +657,7 @@ def run_worker(host, parent, budget, action, child, save):
         gate = getattr(parent.agent, 'notes_gate', None)
         if kept is not None and kept.notes:
             gate = lambda base=kept.base, project=kept.project_id: memory.switched_off(base, project)
-        if REVIEW_MODES.get(kind) == 'typos':
+        if kind in ('writeup', 'document') or REVIEW_MODES.get(kind) == 'typos':
             # A user can also edit or forget a note while a job runs. Compare with the revisions of
             # this copy, including when a delegated run rebuilt the notes on resume.
             changed = getattr(parent.agent, 'notes_changed', None)
@@ -667,7 +667,7 @@ def run_worker(host, parent, budget, action, child, save):
             agent.notes_gate = lambda: gate is None or changed is None or gate() or changed()
         else:
             agent.notes_gate = gate
-        agent.notes_context = '' if gate is not None and gate() else getattr(parent.agent, 'notes_context', '')
+        agent.notes_context = '' if agent.notes_gate is None or agent.notes_gate() else getattr(parent.agent, 'notes_context', '')
     images.bind(agent, image_refs)
     local_files = [f for f in files if f not in docs]
     selected_only = numerical_assignment or workspace.selected_files_only or bool(local_files) or scope == 'given_sources_only'

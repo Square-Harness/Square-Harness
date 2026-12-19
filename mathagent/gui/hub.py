@@ -4176,15 +4176,14 @@ class Hub:
         # checked when the message was saved; a file's passage with its lines in the file as saved now. The checks on the
         # user's own words below read `content`; a resumed step's saved query already holds the quotes.
         query = content if resume else reply_quotes.request(content, quotes, read=self._quoted_file)
-        # A message that answers a card of questions, or was typed while one was open, is read with that card
-        # (questions.py). The routing step is told which case it reads. A message addressed to a skill is that
-        # skill's request as the user wrote it: the card was the Assistant's, and the skill is given the conversation.
-        card_read = None
+        # A card is context for the model. Never add its options to the query that binds sources, permissions
+        # and worker inputs. An answer (even a label spelling a command) is data, not a composer command.
+        card_context, answering = None, False
         if chain_id and not required_mode:
             user_at = store.chain_user_index(chat, chain_id)
-            card_read = questions.read_with(chat['transcript'], user_at)
             if not resume:
-                query = questions.request(query, chat['transcript'], user_at)
+                card_context = questions.context(query, chat['transcript'], user_at)
+            answering = user_at < len(chat['transcript']) and bool(chat['transcript'][user_at].get('answers'))
         model = self.selected_model(task.model if task is not None else model)
         reasoning_effort = task.reasoning_effort if task is not None else self._reasoning_effort(reasoning_effort)
         if not isinstance(content, str) or not content.strip():
@@ -4227,7 +4226,8 @@ class Hub:
         selected_mode = required_mode or (saved.get('required_mode') if resume else None)
         investigating = carrier is not None or (not resume and selected_mode == 'investigate')
         compile_job = saved.get('compile_job') if resume else None
-        if not resume and not (files or upload_ids or queued_images) and selected_mode in (None, 'writeup'):
+        commands = not answering and selected_mode in (None, 'writeup')
+        if commands and not resume and not (files or upload_ids or queued_images):
             remove_package = package_removal_target(content)
             if compile_followup_request(content) or remove_package:
                 compile_job = store.previous_writeup_for_compile(self.root, material)
@@ -4237,7 +4237,7 @@ class Hub:
         initial_style = saved.get('conversion_style_mode') if resume else None
         initial_style = initial_style or load_choice(self.base)['mode']
         if (not previous_markdown and not previous_experiments and not (files or upload_ids or queued_images)
-                and selected_mode in (None, 'writeup') and previous_markdown_request(content, style_mode='auto' if resume else initial_style)):
+                and commands and previous_markdown_request(content, style_mode='auto' if resume else initial_style)):
             before = store.chain_user_index(chat, chain_id) if resume else None  # R1: the request being answered
             snapshot = store.previous_writeup_source(self.root, chat, before=before, transcript=material['transcript'])
             if snapshot and 'experiment_ids' in snapshot:
@@ -4266,9 +4266,9 @@ class Hub:
             if not files and not resume:
                 unavailable_sources = [name for name in selected if not (self.root / name).is_file()]
                 selected = [name for name in selected if name not in unavailable_sources]
-            local_conversion = bool(previous_markdown) or (selected_mode in (None, 'writeup')
+            local_conversion = bool(previous_markdown) or (commands
                                and markdown_conversion_request(content, selected, style_mode=initial_style))
-            if not resume and selected_mode in (None, 'writeup'):
+            if not resume and commands:
                 command = content.strip()
                 if command == '/compile' and not compile_job:
                     raise ValueError('Local compilation needs a single previous write-up and no new files.')
@@ -4807,7 +4807,7 @@ class Hub:
             if selected_mode != 'investigate':
                 parent.background_runs = True  # delegate returns at once (5.1)
                 parent.ask_questions = True  # this interface draws the card of ask_user (questions.py)
-                parent.card_read = card_read
+                parent.card_context = card_context
                 step_kind = getattr(task, 'step_kind', None)
                 if step_kind == 'first':
                     # pause_run / stop_run / resume_run only in a step that answers the user's message (7.3), never in

@@ -338,8 +338,9 @@ def _redact(value):
                 pass
         from ..briefs import LEAD_START, LEAD_END
         from ..memory import CONTEXT, STANDING, WORKER
-        if value.startswith((CONTEXT, STANDING, WORKER)):
-            # The standing context (the user's preferences and the list of notes), wherever a request carrying it was saved.
+        if value.startswith((CONTEXT, STANDING)) or WORKER in value:
+            # Early Write-up journals embedded the worker block inside a larger instruction
+            # with no closing delimiter. Omit that entire field from traces of older jobs.
             return '[Assistant notes omitted]'
         value = re.sub(re.escape(LEAD_START) + '.*?' + re.escape(LEAD_END), '[Prior research record omitted]', value, flags=re.S)
         return _text(value)

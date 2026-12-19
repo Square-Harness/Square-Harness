@@ -514,6 +514,7 @@ POSTER_ACCEPTED = '\n\nThe user was shown the plan of the poster and accepted it
 # `answer`, which is the turn's own final text in its state).
 WRITE_SLIDES, WRITE_POSTER = 'write_slides', 'write_poster'
 TURN_BUTTONS = (WRITE_SLIDES, WRITE_POSTER)
+CHECK_MODES = ('referee', 'detailed_review', 'quick_review', 'typo_check', 'check')
 
 
 class UndesignatedFile(ValueError):
@@ -1099,6 +1100,9 @@ class Orchestrator:
         unavailable = getattr(self.agent, 'unavailable_source_files', ())
         if unavailable:
             message['content'] += '\n\nReferenced files currently missing from the workspace:\n' + '\n'.join(unavailable)
+        if getattr(self, 'card_context', None):
+            # Only model-facing copies get the expanded text. Keep the same attachment annotations in both.
+            message['card_context'] = self.card_context + message['content'][len(query):]
         if hasattr(self.agent, 'turn_image_refs'):
             message['images'] = copy.deepcopy(self.agent.turn_image_refs)
         self.state = {
@@ -1209,7 +1213,7 @@ class Orchestrator:
                 # an archived copy would reach workers and feedback reports under another tool's name.
                 continue
             if item['role'] == 'tool' and item.get('tool_name') == 'ask_user':
-                # The card it showed is read in full with a message of the user (questions.request), never in the
+                # The card it showed is read in full with a message of the user (questions.context), never in the
                 # Assistant's own earlier reply: given its card there as text, the model wrote its next card as text
                 # too. Listed as an archived source, this one-line result sent it to read that instead of going on.
                 continue
@@ -1373,19 +1377,20 @@ class Orchestrator:
 
     def _designated(self, filename):
         """A file the user pointed to or was shown: attached or named in their own messages, written by this
-        conversation, or named in the Assistant's last reply (the question "is it X?" that this message answers).
-        A file the planners found on their own is not designated: no file is changed, and no proof is started on
-        a statement taken from a file, because a model picked that file."""
+        conversation, or named in the Assistant's last reply when it had no card. Finding a file during
+        planning does not designate it for revision, proof or review."""
         if self._from_user(filename):
             return True
         versions = getattr(self.agent, 'file_versions', None)
         if versions is not None and any(record['path'] == filename for record in versions.latest()):
             return True  # written or revised by this conversation
         from .source_tasks import named_attachments
-        last = next((m['content'] for m in reversed(self.state['history']) if m.get('role') == 'assistant'
-                     and isinstance(m.get('content'), str) and m['content'].strip()), '')
+        last = next((m for m in reversed(self.state['history']) if m.get('role') == 'assistant'
+                     and (m.get('questions') or isinstance(m.get('content'), str) and m['content'].strip())), {})
+        if last.get('questions'):
+            return False  # A card has explicit choices. Its accompanying prose cannot select one for the user.
         known = [*self.state.get('workspace_paths', ()), *self.state['files'], filename]
-        return filename in named_attachments(last, known)
+        return filename in named_attachments(last.get('content', ''), known)
 
     def _from_user(self, filename):
         """A file the user attached to this turn or named in their own messages."""
@@ -1883,7 +1888,7 @@ class Orchestrator:
     def _model_messages(self):
         # `notebook_source`: a turn saved before notebooks were read with the memory tool, which resumes with it, or
         # a skill the user selected whose request names another project (mode_calls).
-        messages = with_notebook_evidence([{key: value for key, value in message.items() if key not in LOOP_KEYS}
+        messages = with_notebook_evidence([{key: value for key, value in questions.for_model(message).items() if key not in LOOP_KEYS}
                                            for message in copy.deepcopy(self.state['messages'])],
                                           self.state.get('notebook_source'), self.state.get('history_prefix_count', 0))
         if self.state.get('dropped_notes'):
@@ -2101,11 +2106,14 @@ class Orchestrator:
                 'It writes with what there is and marks what is still missing.'}
             payload['messages'].append(waiting_notice)
         if self.state.get('tool_call_recovery_pending'):
+            rejected = self.state.get('rejected_tool_calls')
+            reason = rejected[-1].get('error') if rejected and last.get('status') == 'invalid_tool_call' else None
             payload['messages'].append({'role': 'user', 'content':
-                'CONTROLLER TOOL-CALL RECOVERY: the previous tool call contained malformed JSON '
-                'and was rejected before execution. No tools ran from that response. Choose the '
-                'next action again from the unchanged request and saved results. Use one short, '
-                'valid JSON object for each tool call; do not repeat phrases or guess missing arguments.'})
+                f'CONTROLLER TOOL-CALL RECOVERY: {reason or "The previous tool call was invalid"}. '
+                'No tools ran from that response. '
+                'Choose again from the unchanged request and saved results. '
+                + ('Use only the tools offered now, with one valid JSON object per call.'
+                   if tools else 'Answer directly without calling tools.')})
         if self.state.get('continuation_recovery_pending'):
             # End the stalled assistant turn explicitly. Some chat templates
             # otherwise continue/repeat its final planning sentence. This is a
@@ -2281,7 +2289,8 @@ class Orchestrator:
         retry = self._write_up_after_lookup(payload.get('tools')) if output_char_limit is None else None
         # A provider can send prose before the delegate call in the same response. Never publish
         # that provisional verdict, even briefly. Ordinary answer-only calls still stream normally.
-        hold = any(t['function']['name'] == 'delegate' for t in payload.get('tools') or ())
+        offered = {t['function']['name']: t['function'] for t in payload.get('tools') or ()}
+        hold = 'delegate' in offered
         previous = self.state.get('last_call') or {}
         recovering = ('tools' not in payload and ((previous.get('stats') or {}).get('done_reason') == 'length'
                                                  or previous.get('final_recovery') is True))
@@ -2333,11 +2342,16 @@ class Orchestrator:
                 warning = 'The model requested tools without providing an action; this response is unfinished.'
             else:
                 warning = ''
-                # Structured presentation marks contain controller-owned plan and child references. A model
-                # can choose an action from TALK_CHOICES, but cannot supply the internal record itself.
+                # Check the whole model batch against this call's menu before any sibling can be
+                # checkpointed for execution. The controller also schedules its own calls later.
                 for call in calls:
                     fn = call.get('function') if isinstance(call, dict) else None
-                    if not isinstance(fn, dict) or fn.get('name') != 'delegate':
+                    name = fn.get('name') if isinstance(fn, dict) else None
+                    if not isinstance(name, str) or name not in offered:
+                        raise ToolCallError('A requested tool was not offered in this round', calls, stats)
+                    if name in ('ask_user', 'missing_statement') and len(calls) != 1:
+                        raise ToolCallError(f'Call {name} alone, after any other work', calls, stats)
+                    if name != 'delegate':
                         continue
                     args = fn.get('arguments')
                     if isinstance(args, str):
@@ -2345,7 +2359,11 @@ class Orchestrator:
                             args = loads(args)
                         except ValueError:
                             raise ToolCallError('Invalid delegation arguments', calls, stats) from None
-                    if isinstance(args, dict) and isinstance(args.get('talk'), dict):
+                    modes = offered[name]['parameters']['properties']['mode']['enum']
+                    if not isinstance(args, dict) or args.get('mode') not in modes:
+                        raise ToolCallError('Choose a worker mode offered by delegate in this round', calls, stats)
+                    # The internal presentation record contains controller-owned plan and child references.
+                    if isinstance(args.get('talk'), dict):
                         raise ToolCallError('Choose a presentation action by name only', calls, stats)
         except ToolCallError as exc:
             self.agent.last_stats = copy.deepcopy(exc.stats)
@@ -2384,10 +2402,11 @@ class Orchestrator:
             if content != assistant['content']:
                 self.state['last_call']['ignored_packet'] = True
                 self._warning('The model wrote a tool call as text. It was ignored.')
-            if (len(assistant['content']) > shown
+            discard = self.state['last_call'].get('status') in ('repetition', 'invalid_tool_call')
+            if (not discard and len(assistant['content']) > shown
                     and (not (hold or retry) or done and warning is not None and (not retry or calls or warning))):
                 self.emit('text', assistant['content'][shown:])
-            self.emit('discard' if self.state['last_call'].get('status') == 'repetition' else 'end', '')
+            self.emit('discard' if discard else 'end', '')
         if calls:
             assistant['tool_calls'] = calls
         if warning:
@@ -2606,6 +2625,8 @@ class Orchestrator:
                 continue
             if args['mode'] == 'prove' and not self._designated(filename):
                 raise UndesignatedFile(f'Confirm that {filename} contains the intended statement before starting Proof.')
+            if args['mode'] in CHECK_MODES and not self._designated(filename):
+                raise UndesignatedFile(f'Confirm that {filename} is the document the user wants checked.')
             if source_suffix(filename) in OFFICE_SUFFIXES:
                 raise ValueError(f'{filename} is a Word or Excel file. Workers read text, LaTeX and PDF sources. The '
                                  'Assistant reads Office files itself, in an ordinary message without a selected worker.')
@@ -2614,7 +2635,7 @@ class Orchestrator:
                 workspace._readable(path)
                 if not path.is_file():
                     raise ValueError(filename + ' is not a file in this folder')
-                if args['mode'] in ('check', 'referee', 'detailed_review', 'typo_check', 'quick_review', 'explain', 'writeup'):
+                if args['mode'] in ('explain', 'writeup'):
                     if not self._from_user(filename) and not self._identified(filename):
                         raise ValueError('Use only attached files, files named by the user, or a file identified this '
                                          'turn with search_text or read_file: ' + filename)
@@ -4845,11 +4866,11 @@ class Orchestrator:
                 except ToolCallError:
                     if self.state['tool_call_retried']:
                         return self._finish('failed', warning=
-                            'The model returned invalid tool arguments again after one correction attempt. '
-                            'No calls from either rejected response were executed; saved work remains available.')
+                            'The model could not correct the invalid tool call. '
+                            'No calls from rejected responses ran. Saved work remains available.')
                     self.state['tool_call_retried'] = True
                     self.state['tool_call_recovery_pending'] = True
-                    self._warning('The model returned invalid tool arguments; retrying once before executing any action.')
+                    self._warning('The model returned an invalid tool call. No actions ran from that response.')
                     self._save()
                     continue
                 if (tools_enabled and not warning and not assistant.get('tool_calls')

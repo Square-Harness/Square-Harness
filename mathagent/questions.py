@@ -15,9 +15,10 @@ The saved user message keeps those answers beside it (the user item's `answers`)
 the user gave: the labels they chose and the words they wrote (`given`). No question is in it: whatever reads a
 user's `content` reads it as the user's own words (the memory review accepts a note whose words occur there).
 
-The routing step, the Assistant and its workers read the card with a message of the user (`request`): with the
+The routing step, the Assistant and its workers read the card with a message of the user (`context`): with the
 answers, with the message typed instead of them, or with a message written before the card appeared. That text is
-the turn's query, so it stays in the conversation's history, where later turns no longer see tool calls. It is
+kept separately as `card_context` on the native user message. The query and the user's own content stay free of
+the Assistant's suggestions, including unchosen filenames and permissions. The context is
 written about the Assistant and the user, never to a reader, because a worker reads it as its request. The card is
 never put in the Assistant's own earlier reply as text: shown its card that way, the model wrote its next card as
 text instead of calling the tool. A worker that is given the conversation as one text (store.conversation_record)
@@ -67,7 +68,8 @@ TOOL = {'type': 'function', 'function': {
                         'question, at least two; none for text. The card\'s own field under them is their "Other": '
                         'list only the choices themselves.', 'items': {
                 'type': 'object', 'properties': {
-                    'label': {'type': 'string', 'description': 'The choice, in a few words.'},
+                    'label': {'type': 'string', 'description': 'The choice as the user will send it. Include the '
+                              'exact filename or permission when asking them to confirm one.'},
                     'description': {'type': 'string', 'description': 'Shown under the label before the user '
                                     'answers: what choosing it means.'},
                     'recommended': {'type': 'boolean'}},
@@ -293,7 +295,7 @@ def shared(card, items=None):
         for index, option in enumerate(question['options']):
             if item is not None and index not in item['choices']:
                 continue
-            said = ': ' + option['description'] if item is None and option['description'] else ''
+            said = ': ' + option['description'] if option['description'] else ''
             mark = ' (recommended)' if item is None and option['recommended'] else ''
             rows.append('    - ' + _inside(f'**{option["label"]}**{mark}{said}', '      '))
         if item is not None and item['text']:
@@ -301,26 +303,14 @@ def shared(card, items=None):
     return '\n'.join(rows)
 
 
-def read_with(transcript, at):
-    """How the message at index `at` of the transcript stands to a card: 'answered' (it is the answers to one),
-    'passed' (it was typed while one was open, and closed it) or None. `request` puts that card in what the planners
-    read, and the routing step is told which case it reads (proof_routing.route_request)."""
-    item = transcript[at] if at < len(transcript) else {}
-    if item.get('starts'):
-        return None
-    if item.get('answers'):
-        return 'answered'
-    return None if open_card(transcript, at) is None else 'passed'
-
-
-def request(text, transcript, at):
+def context(text, transcript, at):
     """The message at index `at` of the transcript as the planners read it. A message that answers a card: the card,
     with what the user gave for each question. A message typed while a card was open: that card, then the message
     (`text`: the message with its quoted passages, quotes.request). A message written before the reply that put the
-    card now open: that card and that fact, then the message. Any other message: `text` itself."""
+    card now open: that card and that fact, then the message. Any other message: None."""
     item = transcript[at] if at < len(transcript) else {}
     if item.get('starts'):
-        return text
+        return None
     answers = item.get('answers')
     if answers:
         return answered(transcript[answers['reply']]['questions'], answers['items'])
@@ -336,4 +326,13 @@ def request(text, transcript, at):
         return ("The user wrote this message while the Assistant's reply before it was still being written. That "
                 f'reply then put a card with {_count(card)} under it with ask_user. The card is still open: the user '
                 'has not answered it and still can. The card:\n\n' + _card(card) + '\n\nTheir message:\n' + text)
-    return text
+    return None
+
+
+def for_model(message):
+    """Render a copy for a model. Keep the saved message usable as evidence on later turns."""
+    if 'card_context' not in message:
+        return message
+    shown = dict(message)
+    shown['content'] = shown.pop('card_context')
+    return shown

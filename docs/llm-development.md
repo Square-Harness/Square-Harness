@@ -751,10 +751,13 @@ interface and verify the version in the wheel, CLI, status API and start page.
   (`Memory.context(worker=True)`, heading `memory.WORKER`, frozen in the
   checkpoint like `personal_context`): a saved convention was ignored by a routed
   Explore, and a write-up needs what the notes say of the user and of the readers
-  of their documents. Document reads them as any agent does (`_turn_messages`);
-  Write-up adds them to its plan and writing calls beside Personalization
-  (`WriteupRunner._assistant_notes`), reading them from the agent at each call
-  and never keeping them in the job, which feedback reports carry.
+  of their documents. `with_worker_notes` checks permission for each attempt,
+  including token counting and dispatch. Document and Write-up also check for
+  edits to the notes. Count the private message when fitting the request and
+  leave it out of saved instructions and request journals. Write-up includes
+  it for planning, writing and review. A retry after withdrawal runs without it.
+  Older request journals containing an embedded worker block are omitted from
+  full feedback traces.
   Explain explains at the level the request or the notes describe, and otherwise
   for a research mathematician from another field (`prompts.MODES['explain']`).
   Revise, TikZ, the reference check and Proof build their own prompts and do not
@@ -4631,18 +4634,17 @@ questions to the user on a card under its reply. Read the module's docstring fir
   own words: the memory review accepts a note whose `user_words` occur there, and the
   request heuristics of `_assistant_turn` read it. A question's wording must never be saved
   there.
-- **What the model reads.** `questions.request`, called in `Hub._assistant_turn` beside
-  `quotes.request`, composes the turn's query: the card with what the user gave for each
-  question; for a message typed while a card was open, the card and then the message; for a
-  message written while the reply that put the card was still being written (the card comes
-  after it in the transcript and is still open), the card, that fact, and the message.
-  The query stays in the history, where later turns no longer see tool calls
-  (`_working_history`). The text is written about the Assistant and the user, never to a
-  reader, because it is also a worker's request (a lone Explore task, a Proof's goal); it
-  tells the model nothing to do. A message addressed to a skill with @ is that skill's
-  request as written: no card is added to it.
-  It lists every option offered, so `Orchestrator._from_user` counts a file named in an
-  option the user did not choose as named by the user, as it does for a quoted passage.
+- **What the model reads.** `Hub._assistant_turn` uses `questions.context` for the
+  answered card, a message typed instead of answering, or a message written before a
+  still-open card appeared. The last case records the order so the model knows the
+  message does not answer the card. A message addressed to a skill with @ goes as written.
+  Keep this rendered context on the native user message as `card_context`, including
+  across Resume. The router and the Assistant use it in model-facing copies
+  (`questions.for_model`). The workers have it in the conversation.
+  The query and the user's own message keep the original input. Use those for
+  file selection, URLs, source permissions and worker admission, including on later
+  turns. A suggested option alone designates no file and grants no permission.
+  A structured answer never invokes a composer command.
 - **Never put the card in the Assistant's own earlier reply as text.** `_working_history`
   drops the call and its result and adds nothing: with its card written under its earlier
   reply, the model wrote the next card as text in the same form instead of calling the tool
@@ -4657,31 +4659,29 @@ questions to the user on a card under its reply. Read the module's docstring fir
   start message closes nothing. It is decided by position in the append-only transcript,
   never by when a step runs and never from `store.turn_material`: a message typed while a
   reply is being written is saved before that reply and must not be attached to its card.
-- **Stop on the reply to the answers.** A message that was not added to the conversation
-  (`discarded`) answers nothing, so its card is open again. `store.drop_message` marks a
-  message stopped before its step saved anything; `store._return_answers` (in `apply_runs`,
-  where a chain is closed as stopped) marks an answers message whose chain has nothing in the
-  history and started no run, the common case of a Stop in the first seconds. The interface
-  puts what the user had given back on the card (`returned` in `QuestionCard`, read from the
-  discarded item) and leaves the message box alone. A stopped chain that had started a run
-  keeps its answers message, and the card stays closed.
+- **Returning answers.** A discarded message closes nothing. `store.drop_message` handles
+  a stop before the first checkpoint. When a chain stops, fails or exhausts its budget,
+  `_settle_chains` calls `_return_answers` before archiving it. If the chain committed
+  no history and started no run, the answers become a discarded draft. They stay out of
+  worker records and shared pages. A resumable interruption keeps the card closed.
+  The browser keys each retry by the discarded chain, so a late acknowledgement of
+  the first send cannot erase a second draft, even one the user has cleared.
 - **Routing.** A routing decision with a question keeps `ask_user` among its narrowed tools
   and is not forced to a final answer when nothing else can start (`mode_calls.py`); a
   missing proof statement offers only `ask_user`. `route_request` is told two facts, as
   material beside the request. `question_cards` (when the turn can ask on a card): the
   Assistant has the card and no worker does, so a request to be questioned is the Assistant's
   own work (route direct); without it, "test me on compactness" went to an Explore worker,
-  which wrote its questions as text. `card_of_questions` (`questions.read_with`, kept by the
-  hub on the parent as `card_read`): the request lists a card, whose questions are the
-  Assistant's words and ask for no work; without it, a quiz's unanswered "Prove that…"
-  questions were started as Proof runs when the answers arrived. Keep both when the query's
-  composition changes.
-- **Interface.** The card shows one question at a time with a count, whatever their number;
-  its labels are English, like the rest of the app. Its main button is **Next** until the
-  last question, where it is **Send**: with **Send** under the first question, a user sent
-  one answer of seven without seeing the other questions. Answers being given are kept per
-  card through `drafts.ts`, and the card opens on the first question still to answer (the
-  last one when all were answered: a reload, a stopped send). A closed card is a
+  which wrote its questions as text. `card_of_questions` distinguishes the Assistant's
+  options from the user's request. Otherwise a quiz question may be mistaken for work
+  to delegate. Before saving any model calls for execution, `Orchestrator._stream`
+  checks the entire batch against the tools and delegate modes offered on that call.
+  A question must come alone. A rejected batch gets one correction, including in
+  Proof preparation. Exhausting the correction cannot start a fallback Proof.
+- **Interface.** Show one question at a time with a count. Keep **Next** in place
+  and disable it on the last question. **Send** is separate so advancing twice cannot
+  submit the card. Keep answers per attempt in `drafts.ts`. After a reload, open
+  the first unanswered question or the last one if all are answered. A closed card is a
   `Collapse`; `GivenAnswers` draws the user's
   message from `answers` and the card. Shared pages get the card and the answers as Markdown
   (`questions.shared`). A reply that is only a card has empty `content`: `ModelSteps` must
@@ -4735,7 +4735,8 @@ questions to the user on a card under its reply. Read the module's docstring fir
   `_review_reply` sets `input_question`, and the Assistant gets `INPUT_QUESTION` with
   `ask_user` alone, so it cannot run a check of its own choosing. The terminal keeps the
   written refusal. A check or review planned on a file the user never named, attached or
-  had written (`_designated`) starts nothing, as for a proof: the Assistant asks first.
+  had written (`_designated`) waits for confirmation. Apply `CHECK_MODES` in both the
+  plan and delegate validation so reading a file cannot authorize a check of it.
 - **Questions written as text.** `questions.POLICY` opens with the fact that questions in
   the reply's text can only be answered by typing: without it, "ask me questions about me"
   got a numbered list in the reply (1 of 1, routed direct), and a card with it (2 of 2, one

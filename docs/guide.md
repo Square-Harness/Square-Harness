@@ -1310,29 +1310,30 @@ for that input. See [Python Lab and the sanity check](#python-lab-and-the-sanity
 **Questions on a card.** In the web app the Assistant can put its questions on
 a card under its reply. The card shows one question at a time, with its place
 in the list. Click the option you choose (several when the question allows it),
-or write your own answer in the field under the options; you can also add a
-note to a choice there. **Next** leads to the following question and
-**Previous** goes back. **Send** is on the last question: it sends what you
-gave, even when some questions are left unanswered.
-To answer in your own way, write a message as usual: the card closes and the
-Assistant reads your message with the questions it had asked. A closed card
-stays in the conversation as a line you can unfold, and your message shows each
-question you answered with your answer. Answers being given survive a reload
-of the tab. If you stop the reply right after sending your answers, the card
-opens again with what you had given, so that you can change it and send again.
+or write your own answer in the field under the options. You can also add a
+note to a choice. **Next** leads to the following question and **Previous**
+goes back. On the last question, click **Send** to submit your answers.
+You can leave some questions blank. Only the options you pick and the words
+you write count as your answer.
 
-The Assistant asks little on its own: only what it cannot find in the
-conversation, in your files or in its notes about you, when a wrong guess would
-cost you more than the question. When a proof check cannot tell which proof you
-mean (a paper with several), or the planned work would read a file you never
-named, the Assistant asks on a card before anything runs. Before a write-up
-starts (other than slides or a poster), it takes who will read it and what your
-situation sets for it (the course and the students' level for an exercise sheet,
-an exam's duration, a page limit) from your request, the conversation and its
-notes, and asks only for what they leave open. If you want questions, ask for them: to be tested on a chapter before
-an exam, or to be asked what you want before a paper is written. It then asks
-as many as that needs, over several cards, until you stop. Tell it if you want
-more questions before work starts, or none.
+To answer in your own way, write a message as usual. The card closes and the
+Assistant reads your message with the questions it asked. You can unfold the
+card later to see the choices. Answers in progress survive a reload of the tab.
+If the turn stops or fails before saving a reply or starting work, the card
+reopens with your answers so you can change them and try again.
+
+The Assistant asks for information it cannot find in the conversation, in your
+files or in its notes about you when a wrong guess would cost more than the
+question. If a check could concern several proofs, it can ask which one you
+mean. If it picks a file for a check or review on its own, it asks you to
+confirm the file before starting. For a write-up other than slides or a poster,
+the Assistant looks for the intended audience and any constraints, such as the
+students' level, the duration of an exam or a page limit. It asks only about
+details left open by your request, the conversation and its notes.
+
+You can also ask to be tested on a chapter before an exam or interviewed before
+a paper is written. The Assistant can then ask a series of questions over
+several cards. Tell it if you want more questions before work starts, or none.
 
 **Reply to a passage.** Select part of a reply with the mouse (or the keyboard,
 or a touch screen's handles) and a **Reply** button appears under it. Click it:

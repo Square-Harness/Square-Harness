@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 import { startTransition, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactElement, type ReactNode } from 'react'
-import { api, ApiError, isFileQuote, type AskedQuestion, type CardAnswers, type CardRunState, type QuestionAnswer, type RunAction, type Chat, type ConversationState, type LiveTurn, type OfficeOutput, type ReplyQuote, type RouteMode, type TranscriptItem, type TurnButton } from '../api'
+import { api, ApiError, isFileQuote, type AskedQuestion, type CardAnswers, type CardRunState, type RunAction, type Chat, type ConversationState, type LiveTurn, type OfficeOutput, type ReplyQuote, type RouteMode, type TranscriptItem, type TurnButton } from '../api'
 import { activeTasks, assistantStep, capacityFull, chatWork, taskById } from '../concurrency'
 import { assistantResumable, routeActivity } from '../assistant'
 import { Collapse, CopyButton, ErrorNote, Loading, ModelWaitNote, Toggle, WorkProgressNote, useLoad } from '../components/common'
@@ -1071,9 +1071,8 @@ function Transcript({ items, from = 0, mode, chatId, lanes, plan, runStates, wai
 }) {
   const turns = group(displayOrder(items, liveChain))
   const open = openCard(items)
-  // What the user had given on the open card when the reply to it was stopped before anything was saved: that
-  // message is kept, marked not added, and its answers go back on the card.
-  const returned = items.filter((item) => item.role === 'user' && item.discarded && !!item.answers && item.answers.reply === open).at(-1)?.answers?.items
+  // The last discarded send returns its answers to the open card.
+  const returned = open === undefined ? undefined : items.filter((item) => item.role === 'user' && item.discarded && item.answers?.reply === open).at(-1)
   // A write-up's verification offer goes under the last reply of the chain that started it: its result comes back in
   // a later step (a wake-up), often after other messages, so not in the turn of its route item. Route items saved
   // without a chain (before chains) keep the offer under their own turn's reply (ModelSteps).
@@ -1313,7 +1312,7 @@ function pairTools(calls: NonNullable<TranscriptItem['tool_calls']>, results: Tr
 function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, running, office, onAnswer, onOffer, onSend, turnChain, forMessage, reviewOffers, openCard, returned, onCard }: {
   steps: Step[]; mode: ChatMode; chatId: string; groups: Map<number, AgentLane[]>; runStates?: Chat['run_states']; hiddenPause: number; running: boolean; office?: OfficeOutput[]
   /** The transcript index of the reply whose card of questions is open, if any, and what sends its answers. */
-  openCard?: number; returned?: QuestionAnswer[]; onCard?: (answers: CardAnswers) => Promise<string | null>
+  openCard?: number; returned?: TranscriptItem; onCard?: (answers: CardAnswers) => Promise<string | null>
   onAnswer?: (text: string, button: TurnButton) => Promise<void>; onOffer?: (run: string) => Promise<boolean>
   onSend?: (text: string) => Promise<boolean>
   /** The chain of the turn's user message, and the label naming another message a card or reply answers. */
@@ -1328,6 +1327,9 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
   const designed = !!design && !routes.some(item => item.mode === 'writeup')
   const designKind = design?.talk_kind === 'poster' ? 'poster' : 'slides'
   const lastReply = steps.filter(({ item }) => isReply(item) && !!item.content && !item.discarded).at(-1)?.index
+  // A fast failure can reopen the card before the browser ever draws it closed. Give the retry its own
+  // component and draft, so a late acknowledgement of the first send cannot erase the new answers.
+  const cardDraft = chatId + ':' + openCard + (returned?.chain ? ':' + returned.chain : '')
   const out: ReactElement[] = []
   let blocks: ReactElement[] = []
   const placed = placedArtifacts(steps.map(({ item }) => item.role === 'assistant' ? item.content || '' : '').join('\n'))
@@ -1406,7 +1408,7 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
             return final && mode === 'free' ? <div className="reply-quotable" data-reply={index}>{body}</div> : body
           })()}
           {item.questions && (index === openCard && onCard && !item.discarded
-            ? <QuestionCard key={index} chat={chatId} reply={index} questions={item.questions} returned={returned} onSend={onCard} />
+            ? <QuestionCard key={cardDraft} draft={cardDraft} reply={index} questions={item.questions} returned={returned?.answers?.items} onSend={onCard} />
             : <AskedQuestions questions={item.questions} />)}
           {index === officeIndex && officeCard}
           {final && item.content && [...new Set([...steps.filter(step => step.item.role === 'route' && step.item.mode === 'writeup'

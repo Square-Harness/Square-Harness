@@ -20,7 +20,7 @@ from .call_policy import allocate_call, CallContextError, fit_replay
 from .model_limits import DEFAULT_TEMPERATURE, MODEL_OUTPUT_TOKENS
 from .jsonutil import loads_single, loads_strict
 from .documents import FORMATS, valid_format
-from . import notes
+from . import notes, questions
 from .router import CODE_SCOPE, DELIVERABLE_SCOPE, JOB_MODES, PUBLIC_WEB_SCOPE, WRITING_SCOPE, previous_web_objective
 from .tools import source_suffix
 from .source_tasks import (RESTRICTIONS, SOURCE_POLICY, SOURCE_SCHEMA,
@@ -1331,7 +1331,7 @@ def _reference_history(history):
         role = message.get('role')
         if role not in ('user', 'assistant'):
             continue
-        content = message.get('content', '')
+        content = questions.for_model(message).get('content', '')
         if not isinstance(content, str):
             raise AgentError('Proof routing received nontext conversation history')
         if content.strip():
@@ -1379,7 +1379,7 @@ def _inspection(inspect, request):
 def route_request(client, model, query, history=(), files=(), ctx=1_048_576, current_images=None, suggested_mode=None,
                   overview='', known_files=(), inspect=None, notebook_inspection=False, *,
                   temperature=DEFAULT_TEMPERATURE, web_context=None, office_context=False, keeps_notes=False,
-                  draws_charts=False, question_cards=False, card_read=None,
+                  draws_charts=False, question_cards=False, card_context=None,
                   notebooks=False, other_projects=(), earlier_conversations=False, proof_offer=None,
                   current_work=None, earlier_results=None, selected_mode=None, source_context=None, prior_review=False,
                   notes_context=None, conversation_files=(), pending_design=None, emit=lambda kind, value: None):
@@ -1488,19 +1488,14 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
             'level, the duration of an exam, a page limit) from the conversation and its notes, and asks for what they '
             'leave open: plan the write-up without asking for these yourself, and leave them out of its request where '
             'the user does not give them, since a choice written there reads as the user\'s.')
-    if card_read:
-        # questions.read_with: the request is not only the user's words (questions.request composed it).
+    if card_context:
+        # The router reads the dialogue. All source, permission and task checks below still use the
+        # original query, including the user's unquoted free text and only the labels they selected.
+        material['current_user_request'] = card_context
         material['card_of_questions'] = (
-            'current_user_request lists a card of questions that the Assistant had put under its reply, '
-            + ('each with what the user gave for it.' if card_read == 'answered' else
-               'then the message the user wrote instead of answering it.')
-            + ' The questions and their options are the Assistant\'s words, not the user\'s: none of them is a '
-            'request, whatever it says (a question that tells the user to prove or compute something asks the user, '
-            'not a worker), and a question left unanswered asks for no work. What the user wants is what they asked '
-            'for earlier in the conversation, with what they have now given. When the Assistant was questioning them '
-            'because they asked for it (a test, an interview), reading what they gave and going on is the '
-            'Assistant\'s own work: route direct. When the Assistant asked in order to do work they had requested, '
-            'plan that work now, with their answers.')
+            'The questions and options are the Assistant\'s words. Only the user\'s selections and own words '
+            'can request work or grant permission. For a test or interview, route direct to continue it. '
+            'For a clarification, plan the earlier request with the answers, respecting any change of mind.')
     if isinstance(office_context, dict):
         material['office_capabilities'] = office_context
     if office_context:

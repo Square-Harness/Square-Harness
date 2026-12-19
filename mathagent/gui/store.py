@@ -2813,8 +2813,6 @@ def apply_runs(root, chat_id, changes, *, live=None, touch=False, chains=None, e
                     state.pop(key, None)
                 else:
                     state[key] = value
-            if state.get('status') == 'stopped':
-                _return_answers(chat, ident)
     for kind, chain, fields in events:
         push_event(chat, kind, chain, **(fields or {}))
     take_events(chat, take)
@@ -3398,13 +3396,14 @@ def save_assistant(root, chat_id, state, *, taking=(), ending=False):
     this step took, removed by this write (W3). `ending`: the step ends with this write (its status is mapped as in
     commit_step)."""
     chat = load_chat(root, chat_id)
+    if taking:
+        # A first checkpoint can also end the step. It must not wait on its own message.
+        take_events(chat, taking)
+        _bump(chat)
     if ending:
         state = copy.deepcopy(state)
         _step_status(chat, state)
     _set_chain(chat, state)
-    if taking:
-        take_events(chat, taking)
-        _bump(chat)
     _save_chat(root, chat)
 
 
@@ -3427,13 +3426,11 @@ def drop_message(root, chat_id, chain_id, event_ids, reason=None):
 
 
 def _return_answers(chat, chain_id):
-    """A chain closed as stopped whose message answers a card of questions (questions.py), when nothing of the chain
-    is in the history and it started no work: the message is marked not added, as drop_message marks one stopped
-    before its first step saved anything. No later turn would read those answers, so the card is open again and the
-    user answers it afresh (the interface puts what they had given back on the card). Caller saves the chat."""
+    """Return a stopped or failed chain's answers to the card if the chain committed nothing and started no work.
+    As in drop_message, the message stays in the private transcript as a discarded draft, out of shared pages."""
     index = chain_user_index(chat, chain_id)
     item = chat['transcript'][index] if index < len(chat['transcript']) else {}
-    if (item.get('chain') == chain_id and item.get('answers')
+    if (item.get('chain') == chain_id and item.get('answers') and not item.get('discarded')
             and not any(message.get('chain') == chain_id for message in chat.get('history') or [])
             and not any(record.get('for') == chain_id for record in run_records(chat).values())):
         item['discarded'] = True
@@ -3639,6 +3636,7 @@ def foreign_messages(chat, chain_id, seen):
         content = message.get('content') if isinstance(message.get('content'), str) else ''
         if message.get('role') == 'user':
             found.append({'role': 'user', 'content': content, 'foreign': tag or 'earlier',
+                          **({'card_context': message['card_context']} if message.get('card_context') else {}),
                           **({'images': copy.deepcopy(message['images'])} if message.get('images') else {})})
         elif message.get('role') == 'assistant' and content.strip():
             found.append({'role': 'assistant', 'content': content, 'foreign': tag or 'earlier'})
@@ -3715,18 +3713,22 @@ def _set_chain(chat, state):
 
 
 def _settle_chains(chat):
-    """Close the waiting chains that have nothing left (no open run, no pending event): `complete` when they
-    committed a reply, else `stopped`. A closed chain in `chains` is archived and leaves it (W6). Scheduled runs whose
+    """Close waiting chains with no open run or pending event as complete, failed, out of budget or stopped.
+    A closed chain in `chains` is archived and leaves it (W6). Scheduled runs whose
     predecessors have ended become due first, in the same write (W9, `_settle_scheduled`)."""
     _settle_scheduled(chat)
     chains = _chain_map(chat)
     for state in [chat.get('assistant_state') or {}, *list(chains.values())]:
-        if not isinstance(state, dict) or state.get('status') != 'waiting' or chain_open(chat, {**state, 'status': 'complete'}):
+        if not isinstance(state, dict):
             continue
-        ended = state.pop('ended_as', None)
-        state['status'] = ('complete' if state.get('replied') or state.get('answer') else
-                           ended if ended in ('failed', 'budget_exhausted') else 'stopped')
-        _bump(chat)
+        if state.get('status') == 'waiting' and not chain_open(chat, {**state, 'status': 'complete'}):
+            ended = state.pop('ended_as', None)
+            state['status'] = ('complete' if state.get('replied') or state.get('answer') else
+                               ended if ended in ('failed', 'budget_exhausted') else 'stopped')
+            _bump(chat)
+        # Stops and terminal step failures settle here. A pause can still resume.
+        if state.get('id') and state.get('status') in ('stopped', 'failed', 'budget_exhausted'):
+            _return_answers(chat, state['id'])
     for ident, state in list(chains.items()):
         if not chain_open(chat, state):
             del chains[ident]
@@ -4662,8 +4664,10 @@ def previous_writeup_source(root, chat, *, before=None, transcript=None):
     turn = list(enumerate(transcript[start + 1:], start + 1))
     if start < 0 or any(item.get('discarded') for _, item in turn):
         return None
+    # A validated ask_user call ends the turn. Its accompanying text is a final answer, its questions are not.
     answers = [(i, item['content']) for i, item in turn if item.get('role') == 'assistant'
-               and not item.get('tool_calls') and isinstance(item.get('content'), str) and item['content'].strip()]
+               and (not item.get('tool_calls') or item.get('questions'))
+               and isinstance(item.get('content'), str) and item['content'].strip()]
     routes = [(i, item) for i, item in turn if item.get('role') == 'route']
     if len(answers) > 1:
         return None
@@ -4983,10 +4987,10 @@ def conversation_record(root, chat, before=None):
             delegated.setdefault(value.get('mode') or arguments.get('mode'), []).append(value)
     parts, results, card = [], set(), None
     for item in chat['transcript'][:before]:
-        if item.get('notebook_display'):
+        if item.get('notebook_display') or item.get('discarded'):
             continue
         role, content = item.get('role'), (item.get('content') or '').strip()
-        if role == 'assistant' and item.get('questions') and not item.get('discarded'):
+        if role == 'assistant' and item.get('questions'):
             # The card the next answers are for: the transcript given here can be a view, whose indices are not
             # those the answers name.
             card = item['questions']
@@ -4994,7 +4998,7 @@ def conversation_record(root, chat, before=None):
         elif role == 'user' and content:
             files = item.get('files') or []
             answers = (item.get('answers') or {}).get('items')
-            if answers and card is not None and len(answers) == len(card) and not item.get('discarded'):
+            if answers and card is not None and len(answers) == len(card):
                 content = questions.answered(card, answers)
             parts.append('## User' + (f' (attached: {", ".join(files)})' if files else '') + '\n\n' + content)
         elif role == 'assistant' and content and content.strip() not in results:

@@ -745,6 +745,7 @@ div.queued-note > span > span { margin-left: 0.3em; }
 .question-recommended { padding: 0 6px; border-radius: 999px; background: var(--green-soft); color: var(--green-text); font: var(--small); font-weight: 600; }
 .question-field { resize: vertical; font: var(--ui); }
 .question-send { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.question-send .small + .btn { margin-inline-start: auto; }
 .question-send .error-note { margin: 0; }
 .question-card-closed { color: var(--text-2); font: var(--ui); }
 .question-list { margin: 0; padding-left: 20px; }
@@ -755,4 +756,3 @@ div.queued-note > span > span { margin-left: 0.3em; }
 .given-answer dt > :first-child, .given-answer dd > :first-child { margin-top: 0; }
 .given-answer dt > :last-child, .given-answer dd > :last-child { margin-bottom: 0; }
 .given-answer dd { display: flex; flex-direction: column; gap: 2px; margin: 2px 0 0; }
-.given-choice { font-weight: 600; }

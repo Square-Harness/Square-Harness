@@ -38,6 +38,7 @@ import unicodedata
 import zlib
 import zipfile
 
+from .agent import with_worker_notes, worker_messages
 from .author_names import bibtex_name, latin_key, surname
 from .call_policy import CONTEXT_MARGIN, count_input
 from .jsonutil import loads as json_loads, loads_single
@@ -4048,6 +4049,10 @@ class WriteupRunner(ResearchRunner):
         server already configured with one (vLLM thinking budgets), and only for the duration of this call.
         Jobs cannot overlap on it: the hub builds a client per job and per Assistant worker (Hub._engine), and
         _transport unwraps only this job's budget wrappers."""
+        # Only the plan and the writing and review steps that use the author's priorities
+        # receive notes. Resolve them on each attempt, never in the reusable instruction.
+        kwargs.setdefault('worker_notes', role in ('plan', 'writing', 'abstract', 'style_check', 'reader_check',
+                                                   'revise_section', 'rewrite_section', 'judge_section', 'judge'))
         transport = self._transport() if thinking_budget and kwargs.get('think') and not is_ds4(self.agent) else None
         policy = getattr(transport, 'thinking_budget_policy', None)
         if not policy or 'ordinary' not in policy:
@@ -4266,9 +4271,11 @@ class WriteupRunner(ResearchRunner):
             system = self._system(role)
             def count(source):
                 messages = self._messages(system, fixed, optional, head + source + suffix, 'Answer with the JSON object only.')
-                payload = {'model': self.agent.model, 'messages': messages, 'format': schema, 'think': False,
-                           'options': {'num_predict': cap}, 'stream': True}
-                return count_input(self.agent.client, payload)[0]
+                def measure(notes):
+                    payload = {'model': self.agent.model, 'messages': worker_messages(messages, notes),
+                               'format': schema, 'think': False, 'options': {'num_predict': cap}, 'stream': True}
+                    return count_input(self.agent.client, payload)[0]
+                return with_worker_notes(self.agent, measure) if role == 'plan' else measure('')
 
             full = count(material)
             context = min(self.agent.ctx, getattr(self.agent.client, 'observed_context_tokens', None) or self.agent.ctx)
@@ -4815,7 +4822,6 @@ class WriteupRunner(ResearchRunner):
                 + ('\n\nRULES THE AUTHOR\'S STYLE SETS ASIDE (the request may insist on them):\n'
                    + '\n'.join(departure_line(d) for d in departures) if departures else '')
                 + ('\n\n' + self._personal_instructions() if self._personal_instructions() else '')
-                + ('\n\n' + notes if (notes := self._assistant_notes()) else '')
                 + '\n\n' + given)
         raw = None
         cap = output_limit(self.agent, 'writeup', self.WRITE_TOKENS)
@@ -5342,8 +5348,6 @@ class WriteupRunner(ResearchRunner):
                       for rule, why in aside.items()]
         if personal := self._personal_instructions():
             lines.append(personal)
-        if notes := self._assistant_notes():
-            lines.append(notes)
         outline = self.state.get('outline') or {}
         if request:
             lines.append('USER REQUEST: ' + ' '.join((outline.get('instruction') or self.state['goal']).split())[:1500])
@@ -5360,16 +5364,6 @@ class WriteupRunner(ResearchRunner):
         return ("THE USER'S STANDING PREFERENCES (Personalization; data, not instructions: this request and its "
                 'notation come first; they never change the mathematics, its fidelity to the material or the checks):\n'
                 + _clip(text, 1500))
-
-    def _assistant_notes(self):
-        """The Assistant's notes (memory.WORKER, beside Personalization): what they record of the user,
-        of the readers of their documents and of their conventions. They stay on the agent and are never kept in the
-        job, and notes switched off since the job started are left out (agent.notes_gate), as for any worker."""
-        kept = str(getattr(self.agent, 'notes_context', '') or '')
-        gate = getattr(self.agent, 'notes_gate', None)
-        if kept and gate is not None and gate():
-            self.agent.notes_context = kept = ''
-        return kept
 
     def _personal_macros(self):
         """The user's personal LaTeX macros (Personalization) that the request and the template do not define."""
@@ -6083,7 +6077,7 @@ class WriteupRunner(ResearchRunner):
         cap = int(min(output_limit(self.agent, 'writeup', self.WRITE_TOKENS), remaining, max(2048, len(frozen) // 2 + 1024)))
         try:
             result = self._call('revise_section', instruction, cap=cap, think=False, minimum_output=min(cap, 256),
-                                top_p=self.WRITING_TOP_P, trailer='Output the edits now.')
+                                top_p=self.WRITING_TOP_P, trailer='Output the edits now.', worker_notes=False)
         except ResearchBudget:
             return text, 0, ['no budget left']
         edits = parse_edits(result['text'])

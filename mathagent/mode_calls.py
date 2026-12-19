@@ -8,10 +8,10 @@ from pathlib import Path
 
 from .agent import AgentError
 from .call_policy import CallContextError
-from .backends import MeasuredStreamCancellation
+from .backends import MeasuredStreamCancellation, ToolCallError
 from .deepinfra import DeepInfraGenerationError, busy_patience, provider_busy, rejected_before_inference
 from . import memory
-from .orchestrator import (MAIN_PREDICT, POSTER, REVIEWED_PROOF, SLIDES, TALK_DESIGN, TALK_WORDS, TALK_WRITE,
+from .orchestrator import (CHECK_MODES, MAIN_PREDICT, POSTER, REVIEWED_PROOF, SLIDES, TALK_DESIGN, TALK_WORDS, TALK_WRITE,
                            TURN_BUTTONS, WORKER_SUCCESS, Orchestrator, UndesignatedFile, check_calculation_inputs,
                            talk_step)
 from .proof_routing import execution_matches, input_digest, route_request, ROUTING_PATIENCE, TASK_OPTIONS, WRITERS
@@ -497,8 +497,16 @@ class ModeOrchestrator(Orchestrator):
         question is written from the manuscript's title, abstract and introduction, in public words. Without
         online search, or when the request excludes it, the review starts alone and the reply says why no
         position follows. Decided once per turn, before the review starts: an interruption decides again."""
-        super()._plan_pending()
         state = self.state
+        if state.get('statement_missing') or state.get('input_question'):
+            # Resume can see a batch saved before the model's calls were checked against this round's tools.
+            batch = state['pending_calls']
+            if len(batch) != 1 or batch[0]['call']['function']['name'] != 'ask_user':
+                for item in batch:
+                    if item['status'] != 'complete' and not item.get('child_id'):
+                        self._append_result(item, {'status': 'invalid_action', 'error': 'Ask for the missing input first.'})
+            return
+        super()._plan_pending()
         delegates = [p for p in state['pending_calls'] if p['call']['function']['name'] == 'delegate'
                      and isinstance(p['call']['function']['arguments'], dict)]
         pending = next((p for p in delegates if p['status'] == 'pending'
@@ -515,7 +523,12 @@ class ModeOrchestrator(Orchestrator):
         elif self.web_restriction() != 'none':
             reason = 'the request excludes online search, so no literature review was started beside the report'
         else:
-            goal, reason = self._literature_goal(pending['call']['function']['arguments'], pending.get('manuscript'))
+            args = pending['call']['function']['arguments']
+            try:
+                self._validate_delegate(copy.deepcopy(args), preflight=True)
+            except (ValueError, TypeError, OSError):
+                return  # A refused review cannot start a literature search beside it.
+            goal, reason = self._literature_goal(args, pending.get('manuscript'))
         if goal is None:
             state['review_fanout'] = {'status': 'none', 'reason': reason}
             self._save()
@@ -691,6 +704,10 @@ class ModeOrchestrator(Orchestrator):
         if cancel is not None and cancel.is_set():
             raise KeyboardInterrupt
         prep = self._preparation()
+        if self.state.get('tool_call_recovery_pending'):
+            # A correction needs a real, valid choice. Running out of preparation room or
+            # failing again must not turn a rejected response into a synthetic delegation.
+            raise ToolCallError('Proof preparation could not correct the rejected tool call', [], {})
         prep.update(status='fallback', reason=reason)
         chosen = (self.required_effort or self.state.get('required_effort')
                   or self.state.get('proof_routing', {}).get('effort') or 'high')
@@ -1277,8 +1294,11 @@ class ModeOrchestrator(Orchestrator):
                 prep['tokens'] -= payload['options']['num_predict']
                 prep['input_tokens'] -= self.state['next_allocation']['input_tokens']
                 raise
-            if isinstance(exc, (DeepInfraGenerationError, MeasuredStreamCancellation)) and exc.stats:
+            if isinstance(exc, (DeepInfraGenerationError, MeasuredStreamCancellation, ToolCallError)) and exc.stats:
                 prep['tokens'] += exc.stats['eval_count'] - payload['options']['num_predict']
+            if isinstance(exc, ToolCallError):
+                self.state['tool_call_recovery_pending'] = True  # Saved below, even if interrupted before the retry.
+                raise
             if isinstance(exc, KeyboardInterrupt):
                 raise
             return self._handoff(str(exc))
@@ -1289,8 +1309,7 @@ class ModeOrchestrator(Orchestrator):
         if type(used) is int and 0 <= used <= payload['options']['num_predict']:
             prep['tokens'] -= payload['options']['num_predict'] - used
         calls = assistant.get('tool_calls') or []
-        allowed = {tool['function']['name'] for tool in payload.get('tools', [])}
-        if warning or len(calls) != 1 or calls[0].get('function', {}).get('name') not in allowed:
+        if warning or len(calls) != 1:
             return self._handoff(warning or 'Preparation did not return one usable context read or Proof task.')
         function = calls[0]['function']
         if function['name'] == 'missing_statement':
@@ -1794,7 +1813,9 @@ class ModeOrchestrator(Orchestrator):
             # agent.proof_offer_open; kept in the state for a resume): routing says whether this request accepts it.
             offer = state.setdefault('proof_offer', getattr(self.agent, 'proof_offer_open', None))
             try:
-                current = next(message for message in reversed(state['messages']) if message.get('role') == 'user')
+                # Another chain may have answered a card while this one was interrupted.
+                current = next(message for message in reversed(state['messages'])
+                               if message.get('role') == 'user' and not message.get('foreign'))
                 office = getattr(self.agent, 'office', None)
                 # Routing has a fallback (the answer call, which can still delegate), so it waits only briefly
                 # for a busy provider; the answer call then waits the full patience, visibly.
@@ -1803,7 +1824,7 @@ class ModeOrchestrator(Orchestrator):
                                              history=state['history'], files=state['files'], ctx=self.agent.ctx,
                                              current_images=current.get('images'), temperature=self.agent.temperature,
                                              draws_charts=getattr(self.agent, 'draws_charts', False),
-                                             question_cards=self._cards(), card_read=getattr(self, 'card_read', None),
+                                             question_cards=self._cards(), card_context=current.get('card_context'),
                                              source_context=source_context(self.agent, state),
                                              prior_review=bool(state.get('review_reference')),
                                              selected_mode=state.get('selected_plan'),
@@ -1910,7 +1931,7 @@ class ModeOrchestrator(Orchestrator):
                                       'conversation did not write it. Start no proof of a statement taken from it: '
                                       'ask the user to confirm that it holds the statement they mean, naming the file '
                                       'and the statement in the question.')
-                    elif task['mode'] in (*REVIEW_MODES, 'quick_review'):
+                    elif task['mode'] in CHECK_MODES:
                         guessed = [name for name in files if not self._designated(name)]
                         if guessed:
                             reason = (f'{", ".join(guessed)} is not a file the user named or attached, and this '

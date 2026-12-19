@@ -32,18 +32,17 @@ export function saveDraftQuotes(chat: string | null, quotes: unknown[]) {
   } catch { /* private mode or a full store: the quotes live only on the page */ }
 }
 
-/** The answers being given on a card of questions (components/QuestionCard.tsx), kept the same way, per card: the
- * conversation and the transcript index of the reply that asked. */
-const answersKey = (chat: string, reply: number) => PREFIX + 'answers:' + chat + ':' + reply
+/** The current attempt at a card of questions, keyed by ChatView like the card itself. */
+const answersKey = (draft: string) => PREFIX + 'answers:' + draft
 
-export function loadDraftAnswers(chat: string, reply: number): unknown {
-  try { return JSON.parse(sessionStorage.getItem(answersKey(chat, reply)) || 'null') } catch { return null }
+export function loadDraftAnswers(draft: string): unknown {
+  try { return JSON.parse(sessionStorage.getItem(answersKey(draft)) || 'null') } catch { return null }
 }
 
-export function saveDraftAnswers(chat: string, reply: number, answers: unknown[] | null) {
+export function saveDraftAnswers(draft: string, answers: unknown[] | null) {
   try {
-    if (answers) sessionStorage.setItem(answersKey(chat, reply), JSON.stringify(answers))
-    else sessionStorage.removeItem(answersKey(chat, reply))
+    if (answers) sessionStorage.setItem(answersKey(draft), JSON.stringify(answers))
+    else sessionStorage.removeItem(answersKey(draft))
   } catch { /* private mode or a full store: the answers live only on the page */ }
 }
 
