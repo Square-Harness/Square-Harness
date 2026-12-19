@@ -4737,11 +4737,11 @@ questions to the user on a card under its reply. Read the module's docstring fir
 - **Returning answers.** A discarded message closes nothing. `store.drop_message` handles
   a stop before the first checkpoint. When a chain stops, fails or exhausts its budget,
   `_settle_chains` calls `_return_answers` before archiving it. If the chain committed
-  no history and started no run or desktop submission, the answers become a discarded draft.
-  A desktop submission is recorded with its job ID before contacting the launcher, since
-  stopping the step cannot undo a host action. Card answers grant no automatic command
-  access. Discarded drafts stay out of
-  worker records and shared pages. A resumable interruption keeps the card closed.
+  no history, started no run or desktop command and made no approved desktop save,
+  the answers become a discarded draft. A desktop command is recorded with its job ID
+  before contacting the launcher. Stopping cannot undo an action on the computer.
+  Card answers grant no automatic command access. Discarded drafts stay out of worker
+  records and shared pages. A resumable interruption keeps the card closed.
   The browser keys each retry by the discarded chain, so a late acknowledgement of
   the first send cannot erase a second draft, even one the user has cleared.
 - **Routing.** A routing decision with a question keeps `ask_user` among its narrowed tools
@@ -5032,6 +5032,9 @@ Small explicit new files can use the Assistant's existing approved diff.
 The Assistant explains the delivered files using their receipt paths.
 Reject a Document task assigned only a reply during plan correction.
 Distinguish a new destination from evidence that requires inspection.
+If a plan retains an earlier user path that the current message cannot
+confirm, clarify the mismatch before saving. Only the current request
+can authorize that destination.
 The model identifies the need
 for computer or signed-in account evidence. Before dispatching a public
 lookup, public research or Explore when the planner identified no such

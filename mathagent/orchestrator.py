@@ -3627,6 +3627,8 @@ class Orchestrator:
                 if text.startswith('Wrote '):
                     result['output'] = 'The saved file could not be verified. Inspect it before continuing.'
         with self._state_lock:
+            if desktop is not None and text.startswith('Wrote '):
+                self.state['desktop_submission_started'] = True
             pending['result'] = copy.deepcopy(result)
             self._save()
         return result

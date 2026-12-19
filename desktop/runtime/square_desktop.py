@@ -189,7 +189,7 @@ Respect later instructions when the original result arrives.
                 'required': [*schema['required'], 'desktop_source', 'desktop_action']}
 
     @staticmethod
-    def document_targets(query, tasks, check, outputs=(), *, dynamic=False):
+    def document_targets(query, tasks, check, outputs=(), *, dynamic=False, history=()):
         """Check the original instruction before a reformulated writing assignment can start."""
         from mathagent import documents
         from mathagent.proof_routing import AmbiguousAssignment
@@ -256,6 +256,12 @@ Respect later instructions when the original result arrives.
                 parent, _, leaf = path.removeprefix('./').rpartition('/')
                 if (parent and parent in query and parent != folder) or (documents.direct_target(query, path) and leaf != name):
                     raise AmbiguousAssignment('The file path disagrees with the checked destination.')
+                # A clarification can answer a different part of the task. An earlier user path
+                # can expose a mismatch, but cannot authorize a destination on this turn.
+                if (leaf != name or (parent and parent != folder)) and any(
+                        m.get('role') == 'user' and isinstance(m.get('content'), str)
+                        and documents.direct_target(m['content'], path) for m in history):
+                    raise AmbiguousAssignment('Ask the user to confirm the earlier file path in their next message.')
             task['output_folder'] = folder
             if name:
                 from mathagent.tools import source_suffix

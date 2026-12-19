@@ -871,6 +871,10 @@ Full access itself is never saved.
 
 A restricted request or resumed step can still require review. Changes
 to permissions do not approve waiting commands or stop running jobs.
+Answering a question card cannot approve a command. If Square needs
+confirmation of a file destination, give the full relative path in your
+answer. Stopping after a desktop command submission or a successful
+direct save keeps the card answered.
 
 Commands have no runtime deadline. **Stop** interrupts the process group.
 When a script ends, processes it left running in its group stop with it.

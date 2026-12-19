@@ -956,7 +956,7 @@ class ModeOrchestrator(Orchestrator):
             desktop.document_targets(self.state['query'], [args], lambda policy, schema, data:
                                      _permission(agent.client, agent.model, agent.ctx, agent.temperature,
                                                  policy, schema, data, careful=True),
-                                     route.get('deliverables', []), dynamic=True)
+                                     route.get('deliverables', []), dynamic=True, history=self.state.get('history', ()))
             del args['id']
         target = None
         if args['mode'] == 'prove' and route.get('chat_recap') and not pending.get('child_id'):

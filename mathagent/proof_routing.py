@@ -1899,7 +1899,7 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
                 try:
                     desktop.document_targets(query, batch, lambda policy, schema, data:
                                              _permission(client, model, ctx, temperature, policy, schema, data, careful=True),
-                                             decision.get('deliverables', []))
+                                             decision.get('deliverables', []), history=history)
                 except InvalidPlan:
                     restrictions.extend(t['web_restriction'] for t in tasks or ()
                                         if t.get('web_restriction') in RESTRICTIONS)

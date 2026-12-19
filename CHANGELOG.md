@@ -4,6 +4,8 @@
 
 - Desktop can answer follow-ups while a command runs or waits for approval.
   Expand the command to see both its purpose and the permission decision.
+  Stopping after a command submission or a successful direct save keeps
+  the related question card answered.
 
 - Desktop checks which tasks need the main Assistant to act on the computer.
   Document can save new files in requested workspace or project subfolders
