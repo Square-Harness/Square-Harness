@@ -12,6 +12,8 @@ import hashlib
 import json
 import re
 
+from . import questions
+
 DOC_ID = re.compile(r'doc-[0-9a-f]{24}\Z')
 WORDS = re.compile(r'[^\W_]{3,}', re.UNICODE)
 STOP_WORDS = set('the and this that for with from prove proof show result using about theorem '
@@ -26,7 +28,7 @@ ASSISTANT_NOTE = ('Earlier records of this conversation or project, for referenc
 OBJECTIONS = '\n\nSelected review objections:\n'  # appended to a proof candidate by project_index.read_text
 # A reply written after one of these workers reports an attempt or a verdict. The solver
 # reads that record as a lead; a fresh reviewer never does.
-WITHHELD_REPLY_MODES = ('prove', 'quick_review', 'detailed_review')
+WITHHELD_REPLY_MODES = ('prove', 'quick_review', 'referee', 'detailed_review')
 
 
 _PAGE_BYTES = 512_000  # A storage page, never a limit on how many records the frozen view can discover.
@@ -241,6 +243,17 @@ def _turns(history):
 
 
 def _reports_verdict(turn):
+    # A previous run's result can arrive in a later turn, without its delegate call.
+    for message in turn:
+        if message.get('role') == 'route' and message.get('mode') in WITHHELD_REPLY_MODES:
+            return True
+        if message.get('role') == 'tool' and message.get('tool_name') in ('delegate', 'read_result'):
+            try:
+                receipt = json.loads(message.get('content', ''))
+            except (TypeError, ValueError):
+                continue
+            if isinstance(receipt, dict) and receipt.get('mode') in WITHHELD_REPLY_MODES:
+                return True
     return any(call.get('function', {}).get('name') == 'delegate'
                and isinstance(call['function'].get('arguments'), dict)
                and call['function']['arguments'].get('mode') in WITHHELD_REPLY_MODES
@@ -257,6 +270,25 @@ def _shared(messages, *, replies, current=False):
             yield {k: message[k] for k in ('role', 'tool_name', 'content') if k in message}
         elif role == 'assistant' and replies and (message.get('content') or '').strip():
             yield {'role': 'assistant', 'content': message['content']}
+
+
+def proof_history(history, indices, *, transcript=()):
+    """Keep prior verdicts out of selected dialogue, even when chains interleave."""
+    # Model history loses chain IDs and the distinction between an ordinary
+    # reply, a direct review and an Investigation. Match exact saved replies.
+    chains = {}
+    withheld = set()
+    for number, turn in enumerate(_turns(transcript or history)):
+        for item in turn:
+            if item.get('role') == 'review' or item.get('investigation_id'):
+                withheld.add(item.get('content'))
+            chain = item.get('chain') or item.get('turn_id') or number
+            chains.setdefault(chain, []).append(item)
+    for chain in chains.values():
+        if _reports_verdict(chain):
+            withheld.update(m.get('content') for m in chain if m.get('role') == 'assistant')
+    return [dict(role=m['role'], content=questions.for_model(m)['content']) for i, m in enumerate(history)
+            if i in indices and (m['role'] == 'user' or m['role'] == 'assistant' and m['content'] not in withheld)]
 
 
 def proof_reference(context):

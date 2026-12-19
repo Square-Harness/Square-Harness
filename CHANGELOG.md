@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Investigations identify the selected question and show the statement the
+  model proposed. Proof can use earlier findings to correct that formulation.
+  The report ties each review to the statement actually examined. Older
+  reports also show their saved evidence and the scope of each review.
+
 - Desktop packages now build automatically for Apple silicon and Linux x86_64.
   Intel Mac test builds are available on request. Routine changes run the
   sandbox checks without repackaging the app. Test builds reuse cached tools

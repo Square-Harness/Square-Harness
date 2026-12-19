@@ -2809,11 +2809,21 @@ statement is registered as a distinct variant. Always preserve the target
 hash when checking a Proof result against a claim. The stop route reads saved
 evidence and must work with the model offline.
 
-The framing model words the target and no user confirms it: the report labels
+The framing model words the target and no user confirms it. The report labels
 it "Proposed statement" (the saved field `approved` only records that the plan
-started). `frontend/src/investigationText.ts` reads the report's section
+started). The optional `selected_question` identifies the choice in the visible
+conversation. The model picks `context_messages` by index from the turn's
+saved user and assistant messages. Keep the request, those messages and the
+proposal distinct when passing them to research workers, decisions and synthesis.
+Render question cards in model-facing copies of the current request and selected
+dialogue. Keep the original query for source permissions and the saved report.
+Both Proof roles get the selected dialogue and any current request that
+qualifies it. Use the transcript to separate interleaved chains and withhold
+prior reviews, including Investigation reports and late run results.
+`frontend/src/investigationText.ts` reads the report's section
 headings, task rows and markers back, so reword them in both places and keep
-reading the headings of saved reports ("Confirmed statement"). A framing
+reading the headings of saved reports ("Confirmed statement") and evidence
+rows with the entry ID at either end. A framing
 request the model does not answer pauses the turn for Resume, as an ordinary
 turn does, after the replacements `generation_attempts` allows; only
 answered requests count against `FRAME_CALLS`. A rejected tool call spends one
@@ -2830,9 +2840,21 @@ conversation, and a replaced turn keeps them on its worker cards
 and kind ("step 2 (Exploration)"), never by plan ID.
 
 The dependency scheduler protects planned Proof slots and their prerequisites
-from discretionary skips. Select a restricted claim when its prerequisites have
-settled. Keep it distinct from the general target in the record and the worker.
-Case selection and follow-up planning first try complete scoped findings.
+from discretionary skips. A new target Proof with prerequisites reserves a
+statement decision unless the planner sets `resolve_target=false` for a
+user-prescribed statement. A saved task without this field keeps its original
+dispatch. Once the prerequisites settle, `select_case` can keep the target
+or record a correction as a distinct variant. Save the choice before dispatch.
+An interrupted decision resumes from its reservation. Keep a variant's identity
+and review separate from the proposed target even if the variant corrects it.
+Reserve each decision's share on the provider request, including reasoning.
+On Resume, account for outstanding worker and writer shares together before
+reusing unspent tokens. A local context failure cannot be retried unchanged.
+Different requested proofs can settle on the same corrected statement. Each
+still has its own job and review.
+Selection, follow-up planning and synthesis read the Check report through
+its owning chat and check its saved digest. Pass the exact statement of any
+Proof prerequisite with its findings, outside the excerpted text.
 On input or context overflow, `fit_excerpts` distributes space among findings,
 marks each omission and reruns allocation locally with the question, target
 and plan intact. The decision receipt flags `partial_evidence` for excerpts
