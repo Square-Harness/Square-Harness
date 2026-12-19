@@ -1912,7 +1912,8 @@ Proof waits for the preceding steps listed in its plan. If the model had to
 formulate the question, it can use those findings to correct its proposal before
 starting Proof. An exact statement you specify can go straight to Proof once
 the preceding steps finish. A correction is recorded separately, so a verdict
-applies only to the statement Proof examined. When the plan calls for a special
+applies only to the statement Proof examined. If the model cannot make this
+decision, Proof examines the statement in the plan and its step says why. When the plan calls for a special
 case, the model selects a precise statement from the evidence or uses the case
 proposed in the plan. These decisions use full findings when they fit. The report flags
 decisions made with only part of the evidence. A change in hypotheses gets
@@ -1927,9 +1928,12 @@ report** finishes a paused run using its existing evidence, even when the model
 is offline. If the model does not answer while the plan is being prepared, the
 investigation pauses and shows the cause: **Resume** continues it once the
 model is reachable. The report identifies the statements examined, the worker
-records, and work that failed or remains open. When you offer a choice, the
-report shows the **selected question** the model recorded. Compare it with
-the **statement proposed by the model** and any related statements. You can
+records, and work that failed or remains open. When your request leaves the
+choice of question to the model, the report shows the **selected question** it
+recorded. Compare it with the **statement proposed by the model** and any
+related statements. When the model corrected its proposal before Proof, the
+report opens with the **corrected statement** and its review, and keeps the
+first proposal below it. You can
 expand **Original request** to reread your own words when they differ from
 the proposal. If a review finishes after the last draft, the report shows its
 outcome beside the proposal even when the answer is still partial.

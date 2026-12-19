@@ -1786,8 +1786,8 @@ def chat_review(h, body, id):
 def _investigation_view(record, can_stop=False, *, current=False, usage=None):
     if not record:
         return None
-    from ..investigation import TERMINAL
-    from ..investigation_writing import exact_review
+    from ..investigation import TERMINAL, corrected_statements
+    from ..investigation_writing import exact_review, proof_scope
     tasks = []
     for task in (record.get('plan') or {}).get('tasks', []):
         result = record.get('tasks', {}).get(task['id'], {})
@@ -1803,6 +1803,9 @@ def _investigation_view(record, can_stop=False, *, current=False, usage=None):
                                       if record.get('target') and (v := exact_review(s, record['target']))}),
             'current': current, 'usage': totals, 'reading': (record.get('plan') or {}).get('reading', ''),
             'statement': (record.get('target') or {}).get('statement', ''),
+            'corrections': [{'id': v['id'], 'statement': v['statement'],
+                             'review': proof_scope(record['tasks'][v['task']], record['target'], v)['review']}
+                            for v in corrected_statements(record)] if record.get('plan') else [],
             'ceiling': {k: v for k, v in (record.get('ceiling') or {}).items()
                         if v is not None and not (k == 'seconds' and v == UNLIMITED_SECONDS)},
             'can_stop': bool(can_stop and record['phase'] not in TERMINAL)}

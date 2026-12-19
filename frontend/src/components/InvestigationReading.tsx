@@ -181,6 +181,34 @@ function ProposedStatement({ statement }: { statement: string }) {
     <Markdown mathProse className="investigation-report-statement">{statement}</Markdown></section>
 }
 
+function CorrectedStatement({ statement, note }: { statement: string; note?: string }) {
+  return <section className="investigation-first-reading"><h3>Corrected statement</h3>
+    <Markdown mathProse className="investigation-report-statement">{statement}</Markdown>
+    {note && <Markdown mathProse className="investigation-step-note">{note}</Markdown>}</section>
+}
+
+// A target Proof whose statement was corrected before dispatch examined the correction, not the proposal.
+function proposalExamined(tasks: { mode: string; claim?: string }[]) {
+  return tasks.some(task => task.mode === 'prove' && task.claim === 'target')
+}
+
+function Conclusion({ reviewed, missing, subject, progress }: { reviewed: Finding[]; missing: boolean; subject: string; progress: string }) {
+  if (!reviewed.length && !missing) return null
+  const labels = new Set(reviewed.map(e => e.label))
+  return <div className="investigation-conclusion">
+    <Square variant={missing || labels.size > 1 ? 'uncertain' : reviewed[0]?.label === 'model-reviewed refutation' ? 'refuted' : 'reviewed'} size={18} />
+    <div><strong>{[...labels].map(label => evidenceLabel[label] || label).join(' · ') || 'No model-reviewed proof or refutation of the ' + subject}</strong>
+      <p>{missing ? progress : 'The review applies only to the ' + subject + '. Formal verification is separate.'}</p></div>
+  </div>
+}
+
+function reviewLine(reviews: string[], subject: string) {
+  return reviews.length > 1 ? `The saved proof reviews disagree on the ${subject}.`
+    : reviews[0] === 'model-reviewed refutation' ? `Proof returned a model-reviewed refutation of the ${subject}.`
+    : reviews[0] === 'model-reviewed proof' ? `Proof returned a model-reviewed argument for the ${subject}.`
+    : `No model-reviewed proof or refutation of the ${subject} yet.`
+}
+
 function FindingLinks({ steps, chat, covered }: { steps: ReadingStep[]; chat: string; covered?: string[] }) {
   const results = steps.filter(step => step.job)
   if (!results.length) return null
@@ -196,10 +224,10 @@ function FindingLinks({ steps, chat, covered }: { steps: ReadingStep[]; chat: st
 export function WorkingAnswer({ plan, chatId }: { plan: Plan; chatId: string }) {
   const complete = plan.tasks.filter(task => task.status === 'complete')
   const reviews = plan.target_reviews
-  const reviewStatus = !reviews ? '' : reviews.length > 1 ? 'The saved proof reviews disagree on the proposed statement.'
-    : reviews[0] === 'model-reviewed refutation' ? 'Proof returned a model-reviewed refutation of the proposed statement.'
-    : reviews[0] === 'model-reviewed proof' ? 'Proof returned a model-reviewed argument for the proposed statement.'
-    : plan.tasks.some(task => task.mode === 'prove') ? 'No model-reviewed proof or refutation of the proposed statement yet.' : ''
+  const corrections = proposalExamined(plan.tasks) ? [] : plan.corrections || []
+  const reviewStatus = corrections.length ? corrections.map((c, i) => reviewLine(c.review ? [c.review] : [],
+      corrections.length > 1 ? 'corrected statement ' + (i + 1) : 'corrected statement')).join(' ')
+    : !reviews || !(reviews.length || plan.tasks.some(task => task.mode === 'prove')) ? '' : reviewLine(reviews, 'proposed statement')
   const text = answerProse(plan.synthesis, !!reviewStatus)
   if (!text && !complete.length) return null
   const covered = plan.synthesis_steps || []
@@ -211,7 +239,8 @@ export function WorkingAnswer({ plan, chatId }: { plan: Plan; chatId: string }) 
     <article className="message-body investigation-reading investigation-report" aria-label="Working answer">
       <div className="investigation-answer-head"><h2>Working answer</h2>
         <small role="status"><Square variant={plan.can_stop ? 'paused' : 'running'} size={13} />{plan.can_stop ? 'Paused' : 'In progress'}</small></div>
-      {plan.statement && <ProposedStatement statement={plan.statement} />}
+      {corrections.length ? corrections.map(c => <CorrectedStatement key={c.id} statement={c.statement} />)
+        : plan.statement && <ProposedStatement statement={plan.statement} />}
       {text && <Markdown className="investigation-synthesis" mathProse>{text}</Markdown>}
       {first && <section className="investigation-first-reading"><h3>From the {researchModeName(first.mode).toLowerCase()}</h3>
         <ResultExcerpt chatId={chatId} step={{ mode: first.mode as RouteMode, job: first.job_id! }} /></section>}
@@ -235,7 +264,7 @@ function Sources({ evidence, more }: { evidence: Finding[]; more?: string }) {
   </details>
 }
 
-function EvidenceStep({ step, chat, tasks, anchor }: { step: ReportStep; chat: string; tasks: ReportStep[]; anchor: string }) {
+function EvidenceStep({ step, chat, tasks, anchor, corrected }: { step: ReportStep; chat: string; tasks: ReportStep[]; anchor: string; corrected: string[] }) {
   const { research } = useApp()
   const partialReview = step.mode === 'literature' && research?.some(item => item.id === step.job && item.status === 'partial')
   const experiments = step.evidence.filter(e => e.kind === 'E')
@@ -248,7 +277,8 @@ function EvidenceStep({ step, chat, tasks, anchor }: { step: ReportStep; chat: s
     <div><header><strong>{researchModeName(step.mode)}</strong><span>{partialReview ? 'Partial review' : stateLabel[step.state] || step.state}</span>
       {step.job && <a className="investigation-result-link" href={linkedResult(chat, step.job)}>{step.mode === 'prove' ? 'Read proof attempt' :
         step.mode === 'literature' ? 'Read literature review' : step.mode === 'explore' ? 'Read exploration' : 'Read result'} <span aria-hidden="true">→</span></a>}</header>
-      {step.claim && step.claim !== 'target' && <small className="investigation-timing">Related statement{step.claim === 'variant' ? '' : ' ' + step.claim.slice(1)}</small>}
+      {step.claim && step.claim !== 'target' && <small className="investigation-timing">{corrected.includes(step.claim) ? 'Corrected statement'
+        : 'Related statement' + (step.claim === 'variant' ? '' : ' ' + step.claim.slice(1))}</small>}
 
       {main && <p className="investigation-evidence-label">{[evidenceLabel[main.label] || main.label, ...(scope || [])].join(' · ')}</p>}
       {step.job && ['explore', 'literature'].includes(step.mode) && <ResultExcerpt chatId={chat} step={step} />}
@@ -270,27 +300,33 @@ export function InvestigationReport({ content, chatId, synthesis, covered }: { c
   const reportKey = useId()
   const report = useMemo(() => readInvestigationReport(content), [content])
   if (!report) return <Markdown className="answer">{content}</Markdown>
-  const { reviewed, missingReview, statement, reason } = report
+  const { reviewed, missingReview, statement, reason, corrected } = report
   const finished = report.work.filter(step => step.state === 'complete').length
   const skipped = report.work.filter(step => step.state === 'skipped').length
+  const progress = [(finished === 1 ? '1 step finished' : finished + ' steps finished'), skipped ? skipped + ' skipped' : ''].filter(Boolean).join(' · ')
   const activeSteps = report.work.filter(step => step.job)
-  const outcome = [...new Set(reviewed.map(e => evidenceLabel[e.label] || e.label))].join(' · ')
-  const narrative = answerProse(synthesis || report.synthesis, !!outcome || missingReview)
+  const narrative = answerProse(synthesis || report.synthesis, !!reviewed.length || missingReview)
+  const allReviewed = [...reviewed, ...corrected.flatMap(c => c.reviewed)]
   const partial = !!covered && report.work.some(step => !covered.includes(step.id) &&
-    (step.state === 'complete' || reviewed.some(entry => entry.job === step.job)))
+    (step.state === 'complete' || allReviewed.some(entry => entry.job === step.job)))
+  const correctedIds = corrected.map(c => c.id)
   const evidence = <ul className="investigation-steps">{report.work.map(step => <EvidenceStep key={step.id} step={step} chat={chatId}
-    tasks={report.work} anchor={reportKey + step.id} />)}</ul>
+    tasks={report.work} anchor={reportKey + step.id} corrected={correctedIds} />)}</ul>
+  const corrections = corrected.map(c => <div key={c.id}><CorrectedStatement statement={c.statement} note={c.note} />
+    <Conclusion reviewed={c.reviewed} missing={c.missingReview} subject="corrected statement" progress={progress} /></div>)
   return <article className="investigation-reading investigation-report" aria-label="Investigation report">
     <h2>{narrative ? 'Research answer' : 'Investigation report'}</h2>
     {report.selected && <section className="investigation-first-reading"><h3>Selected question</h3>
       <Markdown mathProse>{report.selected}</Markdown></section>}
-    {statement && <ProposedStatement statement={statement} />}
-    {(outcome || missingReview) && <div className="investigation-conclusion">
-      <Square variant={missingReview || new Set(reviewed.map(e => e.label)).size > 1 ? 'uncertain'
-        : reviewed[0]?.label === 'model-reviewed refutation' ? 'refuted' : 'reviewed'} size={18} />
-      <div><strong>{outcome || 'No model-reviewed proof or refutation of the proposed statement'}</strong>
-        <p>{missingReview ? [(finished === 1 ? '1 step finished' : finished + ' steps finished'), skipped ? skipped + ' skipped' : ''].filter(Boolean).join(' · ') : 'The review applies only to the proposed statement. Formal verification is separate.'}</p></div>
-    </div>}
+    {corrected.length && !proposalExamined(report.work) ? <>
+      {corrections}
+      {statement && <details className="investigation-sources"><summary>Statement first proposed by the model</summary>
+        <Markdown mathProse className="investigation-report-statement">{statement}</Markdown></details>}
+    </> : <>
+      {statement && <ProposedStatement statement={statement} />}
+      <Conclusion reviewed={reviewed} missing={missingReview} subject="proposed statement" progress={progress} />
+      {corrections}
+    </>}
     {narrative && <>
       {partial && <p className="investigation-coverage">This answer covers part of the investigation. The other findings are available below.</p>}
       <Markdown className="investigation-synthesis" mathProse>{narrative}</Markdown>

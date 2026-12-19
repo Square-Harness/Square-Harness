@@ -2845,16 +2845,25 @@ statement decision unless the planner sets `resolve_target=false` for a
 user-prescribed statement. A saved task without this field keeps its original
 dispatch. Once the prerequisites settle, `select_case` can keep the target
 or record a correction as a distinct variant. Save the choice before dispatch.
-An interrupted decision resumes from its reservation. Keep a variant's identity
+An interrupted decision resumes from its reservation. Any other failed decision
+dispatches the planned statement, as a variant falls back to its planned case:
+the receipt keeps `used planned case` with the reason, and the report prints it
+under the step. Keep a variant's identity
 and review separate from the proposed target even if the variant corrects it.
+The report gives such a correction (`corrected_statements`) its own sections,
+"Corrected statement vN" and "Status of corrected statement vN", and the
+interface leads with it when no Proof examined the proposal.
 Reserve each decision's share on the provider request, including reasoning.
 On Resume, account for outstanding worker and writer shares together before
 reusing unspent tokens. A local context failure cannot be retried unchanged.
 Different requested proofs can settle on the same corrected statement. Each
 still has its own job and review.
 Selection, follow-up planning and synthesis read the Check report through
-its owning chat and check its saved digest. Pass the exact statement of any
-Proof prerequisite with its findings, outside the excerpted text.
+its owning chat and check its saved digest. Record a Check's index rows before
+reading that report. Pass the exact statement of any
+Proof prerequisite with its findings, outside the excerpted text. A Proof
+record whose claim or goal digest differs from the plan stays evidence, with
+no statement examined and no ruling (`proof_scope`).
 On input or context overflow, `fit_excerpts` distributes space among findings,
 marks each omission and reruns allocation locally with the question, target
 and plan intact. The decision receipt flags `partial_evidence` for excerpts

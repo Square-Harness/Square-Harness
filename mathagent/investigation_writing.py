@@ -65,7 +65,8 @@ def proof_scope(slot, target, variant):
     statement = variant or target
     claim = statement.get('id', 'target')
     if (slot.get('claim_id', claim) != claim or slot.get('goal_sha256', statement['sha256']) != statement['sha256']):
-        raise ValueError('The saved Proof does not match the planned statement.')
+        # The record examined another statement. Its text stays evidence, with no ruling on a planned one.
+        return {'scope': 'statement differs from the plan', 'review': None}
     return {'statement examined': statement['statement'], 'review': _review(slot, statement, claim),
             'scope': 'related statement' if variant else 'proposed statement',
             **({'relation': variant['relation'], 'reason': variant['reason']} if variant else {})}
@@ -422,10 +423,7 @@ class ProgressiveAnswer:
             if slot.get('evidence_status') and slot['mode'] not in ('literature', 'check', 'prove'):
                 finding['evidence'] = slot['evidence_status']
             if slot['mode'] == 'prove':
-                try:
-                    finding.update(proof_scope(slot, inv['target'], variants.get(key)))
-                except ValueError:
-                    continue
+                finding.update(proof_scope(slot, inv['target'], variants.get(key)))
             if body or finding.get('review'):
                 evidence.append((key, finding))
                 originals[key] = original

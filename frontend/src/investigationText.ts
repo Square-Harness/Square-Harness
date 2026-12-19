@@ -58,7 +58,7 @@ export function readInvestigationReport(content: string) {
   const head = '## Investigation report'
   if (!content.startsWith(head + '\n')) return null
   const sections = new Map<string, string>()
-  const names = /\n### (Research answer|Original request|Selected question|Confirmed statement|Proposed statement|Related statements|Model-declared variants|Work and evidence|Status of the (?:confirmed|proposed) target)\n/g
+  const names = /\n### (Research answer|Original request|Selected question|Confirmed statement|Proposed statement|Corrected statement v\d+|Related statements|Model-declared variants|Work and evidence|Status of the (?:confirmed|proposed) target|Status of corrected statement v\d+)\n/g
   let start = head.length, section = 'reason'
   for (const m of content.matchAll(names)) {
     // The controller places the selection before the answer and original request.
@@ -103,10 +103,27 @@ export function readInvestigationReport(content: string) {
   }
   const statement = (sections.get('Proposed statement') || sections.get('Confirmed statement') || '').replace(digestLine, '').trim()
   const verdict = sections.get('Status of the proposed target') || sections.get('Status of the confirmed target') || ''
-  const reviewed = verdict.split('\n').filter(line => line.startsWith('• ')).map(line => finding(line.slice(2)))
-    .filter((entry): entry is Finding => entry?.kind === 'P' && ['model-reviewed proof', 'model-reviewed refutation'].includes(entry.label))
+  // A target Proof given a statement corrected before dispatch: its own statement, digest and status.
+  const corrected: Correction[] = [...sections].filter(([name]) => name.startsWith('Corrected statement v')).map(([name, text]) => {
+    const id = name.slice('Corrected statement '.length)
+    const status = sections.get('Status of corrected statement ' + id) || ''
+    const digest = digestLine.exec(text)
+    return { id, statement: (digest ? text.slice(0, digest.index) : text).trim(),
+      note: digest ? text.slice(digest.index + digest[0].length).trim() : '', reviewed: reviews(status), missingReview: noReview(status) }
+  })
   const variants = (sections.get('Related statements') || sections.get('Model-declared variants') || '').replace(/^\*\*v(\d+)\*\* \((.*?)\) · [0-9a-f]{64}$/gm, '**Related statement $1** ($2)\n')
   return { statement, selected: sections.get('Selected question') || '', synthesis: sections.get('Research answer') || '',
-    reason: sections.get('reason') || '', work, reviewed, variants,
-    missingReview: /^No (?:indexed )?model-reviewed proof/.test(verdict), original: sections.get('Original request') || '' }
+    reason: sections.get('reason') || '', work, reviewed: reviews(verdict), variants, corrected,
+    missingReview: noReview(verdict), original: sections.get('Original request') || '' }
+}
+
+export type Correction = { id: string; statement: string; note: string; reviewed: Finding[]; missingReview: boolean }
+
+function reviews(status: string) {
+  return status.split('\n').filter(line => line.startsWith('• ')).map(line => finding(line.slice(2)))
+    .filter((entry): entry is Finding => entry?.kind === 'P' && ['model-reviewed proof', 'model-reviewed refutation'].includes(entry.label))
+}
+
+function noReview(status: string) {
+  return /^No (?:indexed )?model-reviewed proof/.test(status)
 }

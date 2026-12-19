@@ -400,6 +400,12 @@ def delete_records(root, chat_id):
             shutil.rmtree(_record_path(root, record['id']).parent)
 
 
+def corrected_statements(inv):
+    """Variants that replaced the proposal for a target Proof: that Proof examined the correction."""
+    plan = {t['id']: t for t in inv['plan']['tasks']}
+    return [v for v in inv.get('variants', ()) if plan[v['task']].get('claim') == 'target']
+
+
 def report(state):
     """Render from pinned entry labels. Only exact, independently indexed goals qualify for attribution.
 
@@ -433,11 +439,17 @@ def report(state):
         lines += ['', '### Original request', '', inv['query']]
     # The framing model worded this statement and no user confirmed it.
     lines += ['', '### Proposed statement', '', target['statement'], '', 'SHA-256 ' + target['sha256']]
-    if inv.get('variants'):
+    corrected = corrected_statements(inv)
+    for v in corrected:
+        lines += ['', f"### Corrected statement {v['id']}", '', v['statement'], '', 'SHA-256 ' + v['sha256'],
+                  '', 'Relation to the proposed statement: ' + v['relation'], '', v['reason']]
+    related = [v for v in inv.get('variants', ()) if v not in corrected]
+    if related:
         lines += ['', '### Related statements']
-        for v in inv['variants']:
+        for v in related:
             lines += ['', f"**{v['id']}** ({v['relation']}) · {v['sha256']}", v['statement'], v['reason']]
     lines += ['', '### Work and evidence', '']
+    receipts = {d['case_for']: d for d in inv.get('decisions', ()) if d.get('case_for')}
     exact_reviews = []
     for t in inv['plan']['tasks']:
         slot = inv['tasks'][t['id']]
@@ -457,6 +469,10 @@ def report(state):
             row += '\n  ' + entry
         if slot.get('entry_count', 0) > 12:
             row += f"\n  {slot['entry_count'] - 12} further entries in the native record."
+        receipt = receipts.get(t['id'])
+        if receipt and receipt['status'] == 'used planned case' and receipt.get('reason'):
+            row += ('\n  The statement decision failed, so Proof was given the statement in the plan. Reason: '
+                    + ' '.join(receipt['reason'].split()))
         if slot.get('reason'):
             row += '\n  ' + slot['reason']
         lines.append(row)
@@ -470,6 +486,14 @@ def report(state):
         lines.append('No model-reviewed proof or refutation of this exact statement is recorded.')
     else:
         lines.append('The plan was not started, so no work examined this statement.')
+    for v in corrected:
+        slot = inv['tasks'][v['task']]
+        lines += ['', f"### Status of corrected statement {v['id']}", '']
+        if proof_scope(slot, target, v)['review']:
+            lines += ['• ' + slot['entry_line'], 'This is the saved model review outcome for this exact statement. '
+                      'A formal certificate requires separate verification.']
+        else:
+            lines.append('No model-reviewed proof or refutation of this exact statement is recorded.')
     return '\n'.join(lines)
 
 
@@ -499,18 +523,11 @@ def _entry_for(root, chat_id, slot):
     view = index_view(root, chat=chat_id) if chat_id else index_view(root)
     entries = view['entries']
     matches = [e for e in entries if e['job_id'] == slot['job_id'] and e['mode'] == slot['mode']]
-    # A Check can have a substantive answer even without a single indexed citation.
-    check = saved_chat_check(root, chat_id, slot['job_id'])['answer'] if chat_id and slot['mode'] == 'check' else ''
-    if matches or check:
-        body = check or read_text(root, view, matches[0]['id'])
-        slot['finding_sha256'] = _digest(body)
-        if check:
-            # Older Check receipts hash the first index row instead of the report.
-            slot['check_sha256'] = slot['finding_sha256']
     if matches:
         entry = matches[0]
+        body = read_text(root, view, entry['id'])
         slot.update(entry_id=entry['id'], entry_line=line(entry), goal_sha256=entry['task']['goal_sha256'],
-                    evidence_status=entry['status'], direction=entry.get('direction'))
+                    finding_sha256=_digest(body), evidence_status=entry['status'], direction=entry.get('direction'))
         if entry['kind'] == 'lead':
             compact = ' '.join(body.split())
             slot['lead_excerpt'] = compact if len(compact) <= 800 else compact[:799] + '…'
@@ -523,6 +540,13 @@ def _entry_for(root, chat_id, slot):
         if len(matches) > 1:
             slot['other_entries'] = [line(e) for e in matches[1:12]]
             slot['entry_count'] = len(matches)
+    if chat_id and slot['mode'] == 'check':
+        # A Check's conclusion is its whole report, also without a single indexed citation.
+        # Read it after the index rows, so a report that cannot be read leaves them recorded.
+        check = saved_chat_check(root, chat_id, slot['job_id'])['answer']
+        if check:
+            # Older Check receipts hash the first index row instead of the report.
+            slot['finding_sha256'] = slot['check_sha256'] = _digest(check)
 
 
 def _link_runs(root, chat_id, slot, child):
@@ -1102,7 +1126,7 @@ class Investigation(Orchestrator):
         decisions = self.inv['decisions']
         receipt = next((r for r in decisions if r.get('case_for') == key), None)
         primary = task['claim'] == 'target'
-        if primary and receipt and receipt['status'] == 'kept target':
+        if primary and receipt and receipt['status'] in ('kept target', 'used planned case'):
             return True
         choice = task.get('candidate')
         used = {_normalized_statement(v['statement']) for v in self.inv['variants']}
@@ -1154,10 +1178,16 @@ class Investigation(Orchestrator):
                 self._check_cancel()
                 if primary and self._unanswered_call(exc):
                     raise WorkerInterrupted(str(exc)) from exc
-                selection_error = str(exc)
+                selection_error = str(exc) or type(exc).__name__
         with self._state_lock:
             if receipt and selection_error:
                 receipt['reason'] = selection_error
+            if primary and selection_error:
+                # A failed decision is no evidence against the proposal. As a variant keeps its
+                # planned case, Proof examines the statement in the plan and the report says why.
+                receipt['status'] = 'used planned case'
+                self._save()
+                return True
             # A correction may coincide with another task. Each planned Proof
             # still has its own objective, evidence and review.
             if choice is None:
