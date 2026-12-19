@@ -15,6 +15,8 @@ from importlib.resources import files
 from pathlib import Path
 import re
 
+from . import runtime
+
 # One part of a section returned to the model: a long section (Write-up) is read in several calls.
 PART_CHARS = 6000
 HEADING = re.compile(r'^(#{2,3}) +(.+?)\s*$')
@@ -35,7 +37,7 @@ def _guide():
             continue
         titles = {match[2] for match in map(HEADING.match, text.splitlines()) if match}
         if all(title in titles for title in REQUIRED):
-            return text
+            return runtime.instructions(text)
     return ''
 
 

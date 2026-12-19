@@ -33,9 +33,10 @@ from ..deepinfra import DeepInfraGenerationError, DeepInfraRefusal, TesterAllowa
 from ..format_request import (can_recover_previous_markdown, compile_followup_request, markdown_conversion_request,
                               package_removal_target, previous_markdown_request)
 from ..backends import LlamaCpp, MeasuredStreamCancellation, OpenAICompatible, RepetitionLoop, abort_response, create_client
-from ..api_profiles import MLX, DeepInfra, create_profile_client, resolve_api_profile
+from ..api_profiles import HOSTED_PROFILES, MLX, DeepInfra, Mistral, create_profile_client, resolve_api_profile
 from ..deepinfra import TITLE_OUTPUT_TOKENS, TITLE_SECONDS
-from ..openrouter import LEGACY_MODEL as LEGACY_OPENROUTER_MODEL, SUPPORTED_MODELS, OpenRouter
+from ..openrouter import (LEGACY_MODEL as LEGACY_OPENROUTER_MODEL, MODEL_CHOICES, SUPPORTED_MODELS, OpenRouter,
+                          model_choices as openrouter_choices)
 from ..model_limits import (MODEL_OUTPUT_TOKENS, substantive_output, output_limit, is_ds4, UNLIMITED_SECONDS, workflow_budget,
                             HOSTED_DS4, ProviderChanged, for_model, check_time_change)
 from ..ledger import LedgerError, ProofStore
@@ -61,7 +62,7 @@ from ..numerics import PythonSandbox
 from ..tools import Workspace, decode_text, is_project_notebook, source_suffix
 from ..writeup import WriteupRunner, requested_package_removal
 from ..worker_errors import WorkerInputError
-from .. import briefs, images, memory, notes, questions, quotes as reply_quotes, revisions
+from .. import briefs, images, memory, notes, questions, quotes as reply_quotes, revisions, runtime
 from . import effort, memory_review, office, personalization, projects, store, thinking
 from .uploads import PendingUploads
 from .inference import MAX_CAPACITY, InferencePool
@@ -88,6 +89,7 @@ class _ChatWorkerHost:
         # `restriction`: what the routing step read in the request (source_tasks.RESTRICTIONS). Missing decisions stay offline.
         self.restriction = restriction if restriction in RESTRICTIONS else None
         self.online = self.restriction == 'none'
+        self.handoff_schema = hub.desktop_command.handoff_schema() if hub.desktop_command is not None else None
         # With a run (runs.RunHandle) the worker stops on the run's own cancel; the turn stays its owner.
         self.run = run
         self.args, self.base, self.cancel = hub.model_args(task.model), hub.base, (run.cancel if run else task.cancel)
@@ -468,6 +470,10 @@ class InterruptibleOpenRouter(Interruptible, OpenRouter):
     pass
 
 
+class InterruptibleMistral(Interruptible, Mistral):
+    pass
+
+
 class InterruptibleLlamaCpp(Interruptible, LlamaCpp):
     pass
 
@@ -579,7 +585,7 @@ class ChatCapture:
             if kind == 'start':
                 steps.append({'type': 'call', 'thinking': '', 'text': ''})
             elif kind == 'progress' and data['text']:
-                steps.append({'type': 'notice', 'text': data['text'], 'progress': True})
+                steps.append({'type': 'notice', 'progress': True, **data})
             elif kind == 'discard':
                 for index in reversed(range(len(steps))):
                     if steps[index]['type'] == 'call':
@@ -600,6 +606,13 @@ class ChatCapture:
             self._publish('delta', **self._buffer)
             self._buffer = {'thinking': '', 'text': ''}
         self._flushed = time.monotonic()
+
+    def command_progress(self, phase):
+        # The launcher reports this transition after the job exists, including on resume.
+        self._flush()
+        text = {'pending': 'Review the command in this conversation…',
+                'running': 'Running the command…', None: ''}[phase]
+        self._publish('progress', text=text, command_phase=phase)
 
     def emit(self, kind, value):
         if kind == 'start':
@@ -640,15 +653,23 @@ class ChatCapture:
 
 
 class Hub:
-    def __init__(self, args, bus=None):
+    def __init__(self, args, bus=None, *, desktop_command=None):
+        native = getattr(args, 'desktop_runtime', False)
+        if desktop_command is not None and not native:
+            raise ValueError('Desktop commands require the native entry point.')
+        if 'SH_DEEPINFRA_QUOTA_FILE' in os.environ and (native or getattr(args, 'allow_python', False)):
+            raise ValueError('Hosted instances cannot enable the desktop runtime or unsandboxed Python.')
+        self.desktop_command = desktop_command
         self.args = args
-        # Shared Docker sandbox for automatic numerical sanity checks.
-        self.sandbox = PythonSandbox.from_args(args)
+        # Programmatic GUI callers may bypass the CLI. Never infer their sandbox from the environment.
+        self.sandbox = PythonSandbox.from_args(args, backend='local' if native else 'docker')
         self.root = Path(args.workspace).resolve(strict=True)
         # Folders can be browsed and opened at or below this root only.
         self.base = Path(getattr(args, 'gui_root', None) or self.root).resolve(strict=True)
         if not self.root.is_relative_to(self.base):
             raise ValueError('The workspace must be inside --gui-root')
+        if self.desktop_command is not None and self.root != self.base:
+            self.desktop_command.set_workspace(self.root)
         self.bus = bus or EventBus()
         self._lock = threading.Lock()
         self._copies_lock = threading.Lock()  # .mathagent/writeup-copies.json (writeup_to_folder)
@@ -672,7 +693,17 @@ class Hub:
         self._review_later = collections.OrderedDict()
         self.uploads = PendingUploads()
         # DS4 default reasoning effort for new work; the interface's Thinking picker sets it.
-        self.thinking = thinking.load(self.base)
+        provider = HOSTED_PROFILES.get(getattr(args, 'api_profile', None))
+        self.thinking = thinking.load(self.base) if provider and not provider.provider_reasoning else None
+        self._catalog = SUPPORTED_MODELS if provider is OpenRouter else None
+        if provider is Mistral:
+            try:
+                self._mistral = Mistral.start_session(args.host)
+                self._catalog = self._mistral.catalog
+                args.model = Mistral.initial_model(args.model, self._catalog) if self._catalog else ''
+                args.model_default = not self._catalog
+            except AgentError as error:
+                raise ValueError(str(error)) from None
         # Runs: delegated workers execute in threads of this executor; it knows which runs something carries.
         self.runs = RunExecutor(self)
         self.loop = ConversationLoop(self)
@@ -683,12 +714,25 @@ class Hub:
         # When this process started: an inbox event older than this waits for Resume all (nothing starts at boot).
         self.started_at = time.time()
 
+    def model_choices(self):
+        if getattr(self.args, 'api_profile', None) == 'openrouter':
+            return openrouter_choices()
+        return [{'id': key, 'name': key, 'image_support': choice.image_support,
+                 'note': f'{choice.context_tokens:,} context tokens' + (' · Images' if choice.image_support else ''),
+                 'reasoning_efforts': []} for key, choice in (self._catalog or {}).items()]
+
+    def validate_new_model(self, model):
+        """Only saved work can resume on a retired model."""
+        choices = MODEL_CHOICES if getattr(self.args, 'api_profile', None) == 'openrouter' else self._catalog
+        if choices is not None and (not isinstance(model, str) or model not in choices):
+            raise ValueError('This model is unavailable. Choose a model from the current menu.')
+
     def selected_model(self, model=None):
-        """Resolve the model at admission. Only the OpenRouter profile offers a choice."""
+        """Resolve the model at admission. Turns and their workers retain the same session catalog."""
         if model is None:
             model = self.args.model
-        if getattr(self.args, 'api_profile', None) == 'openrouter':
-            if isinstance(model, str) and model in SUPPORTED_MODELS:
+        if self._catalog is not None:
+            if isinstance(model, str) and model in self._catalog:
                 return model
         elif model == self.args.model:
             return model
@@ -697,9 +741,9 @@ class Hub:
     def model_args(self, model=None):
         """Fit per-call ceilings to the task's model and keep explicit cumulative allowances."""
         model = self.selected_model(model)
-        if getattr(self.args, 'api_profile', None) != 'openrouter':
+        if self._catalog is None:
             return self.args
-        choice = SUPPORTED_MODELS[model]
+        choice = self._catalog[model]
         return for_model(self.args, choice.context_tokens, choice.output_tokens)
 
     def _publish_uploads(self, chat, content, files, upload_ids, model):
@@ -724,7 +768,7 @@ class Hub:
 
     def _reasoning_effort(self, value):
         """Resolve the optional composer selection once when admitting the task."""
-        if getattr(self.args, 'api_profile', None) not in HOSTED_DS4:
+        if self.thinking is None:
             if value is not None:
                 raise ValueError('This API profile does not support selectable reasoning levels')
             return None
@@ -1880,13 +1924,23 @@ class Hub:
         self._run_actions(chat_id, [(rid, saved, actions)])
         return None
 
+    @staticmethod
+    def _command_ready(chat):
+        return {event.get('chain') for event in store.inbox(chat)
+                if event.get('kind') == 'resume' and event.get('command_ready') and not event.get('held')}
+
     def _controllable(self, chat_id, action):
-        """Whether 'all' has something to act on besides the calling step: a run to pause, or a run or chain to stop."""
+        """Whether 'all' has work to pause or stop besides the calling step."""
         chat, seen = self._seen_runs(chat_id)
-        if action == 'pause':
-            return any(r.get('state') in ('waiting', 'running') for r in seen.values())
         step = self.loop.step_task(chat_id)
         live_chain = getattr(step, 'chain', None) if step is not None else None
+        if action == 'pause':
+            # The command may have returned while the follow-up was deciding to pause.
+            ready = self._command_ready(chat)
+            return (bool(self.loop.commands(chat_id))
+                    or any(c['id'] != live_chain and c['id'] in ready and not c.get('held')
+                           for c in store.open_chains(chat))
+                    or any(r.get('state') in ('waiting', 'running') for r in seen.values()))
         return (any(r.get('state') not in (*runs.FINAL, 'proposed')
                     and not (r.get('state') == 'pausing' and r.get('stop_requested')) for r in seen.values())
                 or any(c.get('status') in store.PAUSED and c['id'] != live_chain for c in store.open_chains(chat)))
@@ -1930,6 +1984,7 @@ class Hub:
                    for rid, r in seen.items() if r.get('state') in ('waiting', 'running')]
         held = {chain['id']: {'held': True} for chain in store.open_chains(chat)}
         _, applied, _ = store.apply_runs(self.root, chat_id, changes, live=self.runs.live_check, chains=held)
+        self._stop_command_waits(chat_id)
         live = self.loop.step_task(chat_id) if step else None
         if live is not None and live.state in ('starting', 'running'):
             try:
@@ -1981,6 +2036,7 @@ class Hub:
         live_chain = getattr(step, 'chain', None) if step is not None else None
         chains = store.open_chains(chat)
         paused_chains = {c['id'] for c in chains if c.get('status') in store.PAUSED and c['id'] != live_chain}
+        paused_chains.difference_update(self.loop.commands(chat_id))
         # An investigation resumes through its run (5.10), never through a resume step; one paused before
         # investigations were runs gets its run now.
         investigations = {c['id'] for c in chains if c.get('investigation') or store.investigation_run(chat, c['id'])}
@@ -2067,6 +2123,9 @@ class Hub:
         # A finished worker can already have a result waiting behind another reply.
         # Stop it together with paused steps, even when its run is already terminal.
         pending = {e.get('chain') for e in store.inbox(chat) if e.get('kind') != 'message'}
+        # A deferred step may still be returning from its thread. It has already handed off its chain.
+        if getattr(step, 'command_deferred', False):
+            live, live_chain = False, None
         closing = [c for c in store.open_chains(chat) if c['id'] != live_chain and
                    (c.get('status') in store.PAUSED or (c.get('status') == 'waiting' and c['id'] in pending))]
         carried = self.runs.carriers(chat_id)
@@ -2086,6 +2145,7 @@ class Hub:
             take=[e['id'] for e in store.inbox(chat) if e.get('chain') in ids or e.get('chain') in held],
             items=[{'role': 'notice', 'discarded': True, 'time': store._now(), 'content': self.STOP_NOTICE,
                     'chain': ident} for ident in [*(c['id'] for c in closing), *held]], discard=held)
+        self._stop_command_waits(chat_id)
         for chain in investigations:
             self._stop_investigation(chat_id, chain)
         if live and not keep_step:
@@ -2196,6 +2256,9 @@ class Hub:
         with self._lock:
             self._closing = True
         self.runs.shutdown()  # every executing run pauses, reason interrupted
+        for chat_id in self.loop.observed_chats():
+            with self._control_lock(chat_id):
+                self._stop_command_waits(chat_id)
         with self._lock:
             self._title_queue.clear()
             self._review_queue.clear()
@@ -2243,7 +2306,11 @@ class Hub:
                    for record in store.run_records(chat).values() if isinstance(record, dict)]
         # A chain whose investigation run works is not paused, though its state says `running` (5.10).
         investigating = {r.get('for') for r in records if r.get('kind') == 'investigation' and r.get('state') in runs.ACTIVE}
-        paused = any(c.get('status') in store.PAUSED and c.get('id') not in (live_chain, *investigating) for c in chains)
+        observing = self.loop.commands(chat_id)
+        continuing = self._command_ready(chat)
+        paused = any(c.get('status') in store.PAUSED and c.get('id') not in (live_chain, *investigating, *observing)
+                     and (c.get('held') or c.get('id') not in continuing)
+                     for c in chains)
         # Resume all has something to do for the chains: one paused during a step, or one held with events waiting;
         # or, after a restart, an event this process has not delivered yet (nothing starts at boot, 3.8).
         booted = datetime.fromtimestamp(self.started_at, timezone.utc).isoformat()
@@ -2252,9 +2319,9 @@ class Hub:
                      or (not live and any(e.get('kind') in conversation.STARTABLE and str(e.get('time') or '') < booted
                                           for e in store.inbox(chat))))
         status = saved.get('status')
-        turn_status = ('pausing' if pausing else 'running' if live else 'paused' if paused
+        turn_status = ('pausing' if pausing else 'running' if live or observing else 'paused' if paused
                        else status or 'none')
-        turn = {'id': saved.get('id'), 'status': turn_status, 'resumable': resumable, 'live': live,
+        turn = {'id': saved.get('id'), 'status': turn_status, 'resumable': resumable, 'live': live or bool(observing),
                 'investigation': store.investigation_chain(chat) is not None}
         open_runs = sorted((r for r in records if r.get('state') not in runs.FINAL),
                            key=lambda r: int(str(r.get('id', 'r0'))[1:] or 0))
@@ -2267,7 +2334,7 @@ class Hub:
         held = {c.get('id') for c in chains if c.get('held')}
         listed_chains = [{'id': c.get('id'), 'status': c.get('status'), 'held': bool(c.get('held')),
                           'runs': [r['id'] for r in open_runs if r.get('for') == c.get('id')]} for c in chains]
-        busy = bool(live) or any(r.get('state') in runs.ACTIVE for r in open_runs)
+        busy = bool(live or observing) or any(r.get('state') in runs.ACTIVE for r in open_runs)
         since = [r.get('running_since') or r.get('started_at') for r in open_runs if r.get('state') in runs.ACTIVE]
         if live and getattr(step, 'started', None):
             since.append(datetime.fromtimestamp(step.started, timezone.utc).isoformat())
@@ -2324,10 +2391,21 @@ class Hub:
             return (getattr(task, 'origin_chat', None) == chat_id
                     or (task.kind == 'chat' and task.target == chat_id)
                     or (task.live or {}).get('chat') == chat_id or task.id in route_tasks)
-        busy = chat_id in self.routing or any(belongs(task) and (
+        busy = chat_id in self.routing or chat_id in self.loop.observed_chats() or any(belongs(task) and (
             task.state in RUNNING + ('queued',)
             or (task.thread is not None and task.thread.is_alive())) for task in tasks)
         return belongs, busy
+
+    def _check_commands_idle(self, chat_id):
+        """Background commands can outlive their Assistant task. Keep the controls until they stop."""
+        if self.desktop_command is None:
+            return
+        try:
+            busy = self.desktop_command.busy(chat_id)
+        except (OSError, ValueError):
+            raise Busy('Cannot check desktop commands. Restart the app before deleting this conversation.') from None
+        if busy:
+            raise Busy('Stop desktop commands in this conversation or wait for them before deleting it.')
 
     def delete_chat(self, chat_id):
         """Delete one idle conversation after excluding every possible writer."""
@@ -2336,6 +2414,7 @@ class Hub:
             belongs, busy = self._chat_tasks(chat_id, chat)
             if busy or self.runs.carriers(chat_id) or self.loop.step_task(chat_id) is not None:
                 raise Busy('This conversation is still running or queued. Pause it and wait for it to stop, or cancel its queued work before deleting it.')
+            self._check_commands_idle(chat_id)
             self._cancel_review(chat_id)
             self._remove_chat(chat, belongs)
         self.bus.publish('chat_deleted', chat=chat_id)
@@ -2383,6 +2462,7 @@ class Hub:
                     if busy or self.runs.carriers(chat['id']) or self.loop.step_task(chat['id']) is not None:
                         raise Busy('A conversation in this project is still running or queued. Pause it or wait for it '
                                    'to finish first.')
+                    self._check_commands_idle(chat['id'])
                     members.append((chat, belongs))
             for chat, _ in members:
                 self._cancel_review(chat['id'])
@@ -2410,6 +2490,12 @@ class Hub:
         self.bus.publish('projects')
         return {'ok': True, 'deleted': len(deleted), 'kept': len(kept)}
 
+    def _can_move_chat(self, chat_id):
+        """Under the hub lock. A yielded command still owns its conversation's destination."""
+        pending = list(self._tasks.values()) + list(self.queue)
+        return (chat_id not in self.routing and chat_id not in self.loop.observed_chats()
+                and not any(t.origin_chat == chat_id or t.target == chat_id for t in pending))
+
     def notes_chat(self, relative, placement=None, project=None):
         """The conversation of a notes file or a document (store.notes_chat), created on first use in the file's
         project, or where the user chose (`placement`, `project`) when no project settles it. Returns (conversation,
@@ -2417,8 +2503,7 @@ class Hub:
         or it was attached to it) joins a new project only while idle."""
         def join(chat_id, project_id):
             with self._lock:
-                pending = list(self._tasks.values()) + list(self.queue)
-                if chat_id in self.routing or any(t.origin_chat == chat_id or t.target == chat_id for t in pending):
+                if not self._can_move_chat(chat_id):
                     return False
                 store.set_chat_project(self.root, chat_id, project_id)
                 return True
@@ -2437,8 +2522,7 @@ class Hub:
 
     def set_chat_project(self, chat_id, project_id):
         with self._lock:
-            pending = list(self._tasks.values()) + list(self.queue)
-            if chat_id in self.routing or any(t.origin_chat == chat_id or t.target == chat_id for t in pending):
+            if not self._can_move_chat(chat_id):
                 raise Busy('Wait for this conversation to finish before moving it to a project.')
             result = store.set_chat_project(self.root, chat_id, project_id)
             self._cancel_review(chat_id)  # it read for the project the conversation leaves
@@ -2448,16 +2532,23 @@ class Hub:
     def set_workspace(self, relative):
         target = store.resolve_folder(self.base, relative)
         with self._lock:
-            if self._tasks or self.queue or self.routing:
+            if self._tasks or self.queue or self.routing or self.loop.observed_chats():
                 raise Busy('Pause all running jobs and clear the queue before opening another folder.')
-            # The review in the background belongs to the folder being left: it stops, and resumes with the next turn there.
-            self._review_queue.clear()
-            self._cancel_review()
-            if getattr(self, 'folder_lock', None) is not None and target != self.root:
-                from .server import folder_lock
-                lock = folder_lock(target)  # refuses a folder another interface serves
-                self.folder_lock.close()
-                self.folder_lock = lock
+            # Keep the original folder locked until the native runner revokes its grants.
+            with ExitStack() as switching:
+                old_lock = getattr(self, 'folder_lock', None) if target != self.root else None
+                if old_lock is not None:
+                    from .server import folder_lock
+                    lock = switching.enter_context(folder_lock(target))
+                if target != self.root and self.desktop_command is not None:
+                    self.desktop_command.set_workspace(target)
+                # The background review resumes with the next turn in the folder being left.
+                self._review_queue.clear()
+                self._cancel_review()
+                if old_lock is not None:
+                    old_lock.close()
+                    self.folder_lock = lock
+                    switching.pop_all()
             self.root = target
             self.args.workspace = target
         self.start_memory()
@@ -2469,7 +2560,11 @@ class Hub:
             return [f['path'] for f in store.list_files(self.root)]
 
     def image_support(self, model=None):
-        return self.args.backend == 'openai' and images.supported(getattr(self.args, 'api_profile', None), self.selected_model(model))
+        if self.args.backend != 'openai':
+            return False
+        if self._catalog is not None:
+            return bool(self._catalog and self._catalog[self.selected_model(model)].image_support)
+        return images.supported(getattr(self.args, 'api_profile', None), self.selected_model(model))
 
     @staticmethod
     def _combined_images(known, fresh):
@@ -2626,8 +2721,8 @@ class Hub:
         model = self.selected_model(task.model)
         args = self.model_args(model)
         context, predict = ctx or args.ctx, args.predict
-        if getattr(args, 'api_profile', None) == 'openrouter':
-            choice = SUPPORTED_MODELS[model]
+        if self._catalog is not None:
+            choice = self._catalog[model]
             context = min(context, choice.context_tokens)
             predict = min(predict, choice.output_tokens)
         library = LiteratureTools(self.root,
@@ -2650,12 +2745,15 @@ class Hub:
         if args.backend == 'openai':
             profile = resolve_api_profile(getattr(args, 'api_profile', None))
             client_class = {'default': InterruptibleOpenAI, 'mlx': InterruptibleMLX,
-                            'deepinfra': InterruptibleDeepInfra, 'openrouter': InterruptibleOpenRouter}[profile]
+                            'deepinfra': InterruptibleDeepInfra, 'openrouter': InterruptibleOpenRouter,
+                            'mistral': InterruptibleMistral}[profile]
         # A run's calls stop on the run's own cancel and count for its turn (the inference owner) as before runs.
         owner = runs.owner(task)
         client = client_class(args.host, task.cancel, timeout=args.request_timeout,
                               pool=self.inference, owner=owner.id)
-        if isinstance(client, DeepInfra) and task.reasoning_effort is not None:
+        if isinstance(client, Mistral):
+            client.use_session(self._mistral)
+        elif isinstance(client, DeepInfra) and task.reasoning_effort is not None:
             client.reasoning_effort = task.reasoning_effort
         if isinstance(client, DeepInfra) and task.kind not in ('title', 'memory'):  # not background tasks the hub does not list
             def update_wait(waiting):
@@ -2720,6 +2818,8 @@ class Hub:
         try:
             if self.args.backend == 'openai':
                 client = create_profile_client(getattr(self.args, 'api_profile', None), self.args.host, timeout=3)
+                if isinstance(client, Mistral):
+                    client.use_session(self._mistral)
             else:
                 client = create_client(self.args.backend, self.args.host, timeout=3)
             value = {'reachable': True, 'models': client.models()}
@@ -2755,10 +2855,10 @@ class Hub:
     def decide(self, approval_id, approved):
         with self.bus._cond:
             approval = self._approvals.get(approval_id)
-        if approval is None:
-            raise store.NotFound('This approval is no longer pending')
-        approval.approved = bool(approved)
-        approval.decided.set()
+            if approval is None or approval.decided.is_set() or approval.task.cancel.is_set():
+                raise store.NotFound('This approval is no longer pending')
+            approval.approved = bool(approved)
+            approval.decided.set()
 
     def _job_emit(self, task, runner, kind):
         def emit(event, value):
@@ -2847,8 +2947,11 @@ class Hub:
 
     def _saved_job_model(self, state):
         settings = state.get('settings') or {}
-        if settings.get('api_profile') == getattr(self.args, 'api_profile', None) == 'openrouter':
-            return settings.get('model')
+        if self._catalog is not None and settings.get('api_profile') == self.args.api_profile:
+            model = settings.get('model')
+            if self.args.api_profile == 'mistral' and (not isinstance(model, str) or model not in self._catalog):
+                raise ProviderChanged('The saved Mistral model is unavailable. Reconnect its account to resume.')
+            return model
         return None
 
     def resume_proof(self, proof_id, queue=False, *, add_tokens=0, add_seconds=0, add_rounds=0, on_update=None):
@@ -3689,7 +3792,7 @@ class Hub:
 
     def post_message(self, chat_id, content, files=(), *, required_mode=None, required_effort=None,
                      reasoning_effort=None, upload_ids=(), model=None, button=None, starts=None, taking=(), quotes=None,
-                     notes_anchor=None, quote_only=None, answers=None):
+                     notes_anchor=None, quote_only=None, answers=None, desktop_submission=None):
         """Save a user message and its `message` event in one write (W1) and poke the loop (3.2). Returns
         {'chain', 'task' (the Task of the step that will answer it), 'waiting_for_reply'}. `starts`: the planned run
         this message starts (a start message, stage 3 3.3: a card's Start, or due work with no open chain); its item
@@ -3740,6 +3843,13 @@ class Hub:
                     'images': [], 'project_snapshot': project_snapshot, 'time': store._now()}
             task = Task('chat', chat_id, 'Assistant', content, model=model, reasoning_effort=reasoning_effort)
             task.live = {'chat': chat_id, 'kind': 'message', 'user': '', 'steps': [], 'mode': 'free'}
+            if self.desktop_command is not None:
+                task.live['chain'] = chain_id
+                # Verify the exact composer submission with the native session before the
+                # first step can run. Neither the receipt nor this marker survives on disk.
+                if (desktop_submission and answers is None and not (starts or notes_anchor or required_mode or button)
+                        and self.desktop_command.admit(chat_id, chain_id, desktop_submission)):
+                    task.desktop_turn = chain_id
             task.chain = chain_id
             with self._lock:
                 self._message_tasks[chain_id] = task
@@ -3759,6 +3869,8 @@ class Hub:
                     # A card or schedule supplies job inputs, never a new user attachment.
                     item.update(files=accepted, attached_files=[] if starts else accepted,
                                 queued_images=frozen, during_step=during_step)
+                    if getattr(task, 'desktop_turn', None) == chain_id:
+                        task.desktop_message = copy.deepcopy(item)
                     settings = self._scheduled_settings(model, reasoning_effort) if starts else None
                     destination = settings['frozen']['transport'] if settings else assistant_transport(self.args)
                     store.append_items(self.root, chat_id, [item], review_from=True, expire=True,
@@ -3767,6 +3879,7 @@ class Hub:
                                        starts=(starts, chain_id, settings) if starts else None, take=taking,
                                        check=(lambda saved: questions.resolved(saved['transcript'], answers))
                                        if answers else None)
+                    self._signal_command_wait(chat_id, chain_id)
             except BaseException:
                 with self._lock:
                     self._message_tasks.pop(chain_id, None)
@@ -3875,6 +3988,47 @@ class Hub:
         # A new worker event might still be at the head. It belongs to the next step.
         self.loop.poke(chat_id)
 
+    def _signal_command_wait(self, chat_id, chain):
+        step = self.loop.step_task(chat_id)
+        if step is not None and step.chain != chain and hasattr(step, 'desktop_followup'):
+            step.desktop_followup.set()
+
+    def _stop_command_waits(self, chat_id):
+        """Under the control lock. Only live submissions own cancellation, never IDs read from a chat."""
+        self.loop.clear_command_resumes(chat_id)
+        for chain, job in self.loop.commands(chat_id).items():
+            if self.loop.release(chat_id, chain, job):
+                job.cancel()
+
+    def _watch_command(self, task, job):
+        """Observe outside the model slot. Only the original chain can consume the tool receipt."""
+        chat_id, chain = task.target, task.chain
+        try:
+            job.observe()
+        except (OSError, ValueError):
+            pass  # Resume observes the transport error through the ordinary tool path.
+        with self._control_lock(chat_id):
+            if self.loop.commands(chat_id).get(chain) is not job:
+                return
+            if self._closing:
+                self.loop.release(chat_id, chain, job)
+                return
+            resume = None
+            try:
+                chat = store.load_chat(self.root, chat_id)
+                state = store.chain_state(chat, chain) or {}
+                if state.get('status') != 'running' or state.get('held'):
+                    return
+                saved, _, _ = store.apply_runs(self.root, chat_id, [], live=self.runs.live_check,
+                                               events=[('resume', chain, {'command_ready': True})])
+                resume = next(e['id'] for e in reversed(store.inbox(saved))
+                              if e.get('chain') == chain and e.get('command_ready'))
+                self._signal_command_wait(chat_id, chain)
+            finally:
+                self.loop.release(chat_id, chain, job, resume=resume)
+                self._publish_runs(chat_id)
+                self.loop.poke(chat_id)
+
     def _start_step(self, chat_id, chain_id, events):
         """Start one step of a chain with the events it takes (called by the loop's decision thread): a first step
         of a message, a resume step of a paused chain, or a wake-up (3.3, 3.4). Due work of no chain gets a start
@@ -3906,6 +4060,12 @@ class Hub:
                 return None
             task = task or Task('chat', chat_id, 'Assistant', item.get('content', ''), model=item.get('model'),
                                 reasoning_effort=item.get('reasoning_effort'))
+            if getattr(task, 'desktop_turn', None) == chain_id:
+                # The queue is durable, the user's authorization is not. A changed
+                # message must go back to review even if its chain ID survived.
+                if item != task.desktop_message:
+                    task.desktop_turn = None
+                del task.desktop_message
             task.chain = chain_id
             try:
                 return self._assistant_turn(
@@ -4168,6 +4328,10 @@ class Hub:
             if current_transport['api_profile'] == 'openrouter':
                 # Before the picker this profile served a single model, even in migrated chats.
                 model = saved.get('model', LEGACY_OPENROUTER_MODEL)
+            elif current_transport['api_profile'] == 'mistral':
+                model = saved.get('model')
+                if not isinstance(model, str) or model not in self._catalog:
+                    raise ProviderChanged('The saved Mistral model is unavailable. Reconnect its account to resume.')
             if saved.get('images') and not self.image_support(model):
                 raise ProviderChanged(images.UNSUPPORTED)
             content, files = saved['query'], saved.get('files', ())
@@ -4200,6 +4364,9 @@ class Hub:
                 raise ValueError('This Assistant turn is no longer paused or recoverable.')
             if resume and latest.get('id') != saved.get('id'):
                 raise Busy('The paused Assistant turn changed before it could resume.')
+            if self.desktop_command is not None and resume and saved.get('desktop_calls') is not None and (
+                    latest.get('held') or not set(events).issubset(e['id'] for e in store.inbox(current))):
+                raise Busy('This desktop command continuation was paused or stopped.')
             return current
 
         # The Proof of a famous open problem offered under a reply (a proposed record with `offer`, 4.5 of the stage-3
@@ -4337,6 +4504,8 @@ class Hub:
                 task.state = 'starting'
                 task.chain, task.events = chain_id, list(events)
                 task.step_kind = 'wake' if wake else 'resume' if resume else 'first'
+                if self.desktop_command is not None:
+                    task.desktop_followup = threading.Event()
                 self._register(task)
                 if not investigating:
                     self.runs.register_step(task)
@@ -4577,6 +4746,10 @@ class Hub:
             main.proof_offer_open = proof_offer_open
             # What routing must know to leave a message about that work to the Assistant (first steps only).
             main.current_work = None if resume else self._routing_work(fresh)
+            if not resume and self.desktop_command is not None and not (selected_mode or starts or notes_turn):
+                commands = list(self._command_status(fresh, task.model))
+                if commands:
+                    main.current_work = [*(main.current_work or ()), *commands]
             # Its own finished work, and that of other conversations given a file of this message (_linked_results).
             main.earlier_results = None if resume else (
                 [*(self._routing_results(fresh, main.writeup_targets) or ()),
@@ -4739,6 +4912,10 @@ class Hub:
             library.deadline = time.monotonic() + budget.remaining_seconds
             library.on_budget_change = checkpoint
             capture = ChatCapture(self, task, chat_id, main)
+            if previous and self.desktop_command is not None and 'desktop_calls' in previous:
+                # Preserve the uncommitted call alignment through subsequent pauses, up to W5.
+                capture.calls.extend(previous['desktop_calls'])
+                capture.notices.extend(previous.get('desktop_notices', []))
             def capture_main(kind, value):
                 if kind == 'tool':
                     name = str(value).split(' ', 1)[0]
@@ -4751,6 +4928,8 @@ class Hub:
                                'Stopping work…' if name == 'stop_run' else
                                'Resuming work…' if name == 'resume_run' else
                                'Waiting for your approval to save a file…' if name == 'write_file' else
+                               'Preparing the command…' if name in ('run_shell', 'github_read') else
+                               'Checking a desktop command…' if name == 'shell_status' else
                                'Reading the selected Office file…' if name == 'inspect_office' else
                                'Reading the Square Harness guide…' if name == 'read_guide' else
                                'Preparing questions…' if name == 'ask_user' else
@@ -4809,6 +4988,18 @@ class Hub:
                 parent.ask_questions = True  # this interface draws the card of ask_user (questions.py)
                 parent.card_context = card_context
                 step_kind = getattr(task, 'step_kind', None)
+                if (self.desktop_command is not None and step_kind in ('first', 'resume')
+                        and not (selected_mode or starts or main.notes)):
+                    parent.desktop_command = self.desktop_command.bind(
+                        chat_id, f'{self.args.api_profile} · {task.model or self.args.model}', task.cancel,
+                        capture.command_progress, title=fresh.get('title'), turn_id=chain_id,
+                        fresh=(step_kind == 'first' and not button and bool(chain_id)
+                               and getattr(task, 'desktop_turn', None) == chain_id))
+                    parent.desktop_command.followup = task.desktop_followup
+                    if any((e.get('kind') == 'message' or e.get('command_ready'))
+                           and e.get('chain') != chain_id and not e.get('held')
+                           for e in store.inbox(fresh)):
+                        task.desktop_followup.set()
                 if step_kind == 'first':
                     # pause_run / stop_run / resume_run only in a step that answers the user's message (7.3), never in
                     # a wake-up
@@ -4853,7 +5044,7 @@ class Hub:
             wake_inputs = (self._wake_inputs(fresh, chain_id, previous, task.events)
                            if resume and previous is not None and chain_id else None)
             parent.wake_inputs = wake_inputs
-            parent.work_status = self._work_status(fresh, chain_id, woke=resume,
+            parent.work_status = self._work_status(fresh, chain_id, woke=resume, model=task.model,
                                                    updates=(wake_inputs or {}).get('updates') or ())
             checkpoint_lock = parent._state_lock
             # More messages may have arrived since file selection. The controller adds this request once.
@@ -4880,6 +5071,25 @@ class Hub:
                     parent._state_lock = checkpoint_lock
                     budget.allow_investigation_time(investigation_seconds)
                     result = parent.run_routed(routed)
+            except runtime.CommandDeferred as deferred:
+                # W4 keeps the incomplete tool batch private. W5 happens once after the receipt.
+                job, = deferred.args
+                with self._control_lock(chat_id):
+                    if self._closing or task.cancel.is_set():
+                        job.cancel()
+                        raise KeyboardInterrupt
+                    try:
+                        parent.state.update(desktop_calls=capture.calls, desktop_notices=capture.notices)
+                        checkpoint()
+                        self.loop.observe(chat_id, chain_id, job)
+                        threading.Thread(target=self._watch_command, args=(task, job),
+                                         name='square-command-wait', daemon=True).start()
+                        task.command_deferred = True
+                    except BaseException:
+                        self.loop.release(chat_id, chain_id, job)
+                        job.cancel()
+                        raise
+                return {'status': 'waiting', 'answer': ''}
             except KeyboardInterrupt:
                 checkpoint()
                 if not task.killed:  # a stopped turn gets its own notice when it is closed (Hub._run)
@@ -4962,6 +5172,8 @@ class Hub:
                 raise
 
         task.live = {'chat': chat_id, 'kind': 'message', 'user': '', 'steps': [], 'mode': 'free'}
+        if self.desktop_command is not None:
+            task.live['chain'] = chain_id
         task.work = work
         self._launch(task)
         return task
@@ -5186,6 +5398,16 @@ class Hub:
             save()
         return {'status': 'started', 'run': handle.run_id}
 
+    def _command_status(self, chat, model, observed=None):
+        destination = assistant_transport(self.args)
+        if observed is None:
+            observed = self.loop.commands(chat['id'])
+        for chain, job in observed.items():
+            state = store.chain_state(chat, chain) or {}
+            if (not job.closed.is_set() and job.model == f'{self.args.api_profile} · {model or self.args.model}'
+                    and state.get('transport', destination) == destination):
+                yield dict(job_id=job.id, status=job.phase, purpose=job.purpose, request=state.get('query'))
+
     def _routing_work(self, chat):
         """The conversation's work not ended, for the routing step (proof_routing.CURRENT_WORK): run id, skill, state
         and request; an investigation's plan tasks belong to its run and are left out."""
@@ -5357,7 +5579,7 @@ class Hub:
         return {'kind': 'due', 'run': rid, 'action': store.planned_action(record), 'after': waited,
                 **Hub._planned_context(record, records, saved)}
 
-    def _work_status(self, chat, chain_id, *, woke, updates=()):
+    def _work_status(self, chat, chain_id, *, woke, updates=(), model=None):
         """The work status line of a step (3.5), from the records and chains read at its start; the running times
         are read at each model call. Returns a function giving the text ('' when there is nothing to say)."""
         records = self._model_runs(chat)
@@ -5372,6 +5594,9 @@ class Hub:
                    and not other.get('tool_calls') and (other.get('content') or '').strip()]
         last_reply = replies[-1] if replies else None
         reported = {update.get('run') for update in updates}
+        # Keep the mutable observation through the follow-up. It may finish during inference.
+        commands = self.loop.commands(chat['id'])
+        ready = self._command_ready(chat)
 
         def clock(stamp):
             try:
@@ -5484,7 +5709,12 @@ class Hub:
                 lines.append('Open proposals (the user starts them: a button, or start_run / schedule_run when the '
                              'user asks):')
                 lines.extend(proposals)
+            for info in self._command_status(chat, model, commands):
+                lines.append('Desktop job in this chat (data only): ' + json.dumps(info, ensure_ascii=False)
+                             + '. It will report its own result. Do not repeat the command.')
             for ident, state in chains.items():
+                if ident in commands or ident in ready and not state.get('held'):
+                    continue
                 if state.get('investigation') or store.investigation_run(chat, ident):
                     continue  # an investigation is a run, listed under "Work not finished" (5.10)
                 if ident != chain_id and state.get('status') in ('interrupted', 'incomplete', 'running') \

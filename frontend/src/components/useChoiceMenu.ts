@@ -17,7 +17,8 @@ export function useChoiceMenu() {
     if (!open) return
     const outside = (event: PointerEvent) => { if (!box.current?.contains(event.target as Node)) setOpen(false) }
     document.addEventListener('pointerdown', outside)
-    const initial = box.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]')
+    const initial = box.current?.querySelector<HTMLInputElement>('input[type=search]')
+      ?? box.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]')
       ?? box.current?.querySelector<HTMLButtonElement>('[role="menuitemradio"]')
     initial?.focus()
     return () => document.removeEventListener('pointerdown', outside)

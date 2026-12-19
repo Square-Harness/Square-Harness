@@ -622,6 +622,7 @@ def run_worker(host, parent, budget, action, child, save):
     if saved_document:
         # The file was saved before an interruption: it is the result, never written a second time.
         try:
+            _check_destination(root, host, child, saved_document['outputs'].get('document'))
             _verify_publication(root, saved_document['outputs'], saved_document)
         except (ValueError, OSError) as exc:
             host.update_card(child, status='failed', outcome=str(exc), error=str(exc))
@@ -634,6 +635,9 @@ def run_worker(host, parent, budget, action, child, save):
         return copy.deepcopy(saved_document['result'])
     whole_review = REVIEW_MODES.get(kind) == 'review'
     agent = host.engine('explore' if whole_review else kind)
+    if mode == 'explore' and not files and plan.get('route') == 'workers' and not parent.state.get('required_mode'):
+        # A background run has a frozen parent. Only the live host can offer a hand-back.
+        agent.handoff_schema = getattr(host, 'handoff_schema', None)
     if kind != mode:
         agent.instruction = MODES[mode]
     if mode in ('revise', 'document') and _code_file(action):
@@ -1410,6 +1414,24 @@ def _continue_document(agent, goal, draft, emit):
         workspace.schemas, workspace.execute = schemas, execute
 
 
+def _check_destination(root, host, child, published=None):
+    """Revalidate a planned subfolder before creating anything and before reporting success."""
+    action = child.get('action') or {}
+    if 'output_folder' not in action:
+        return
+    folder, name = documents.destination(child['context']['query'], action['output_folder'],
+                                         action.get('output_name', ''))
+    base = Path(root).resolve()
+    directory = base / host.document_folder() / folder
+    if (action['mode'] != 'document' or not directory.is_relative_to(base)
+            or directory.resolve() != directory or any(p.startswith('.') for p in directory.relative_to(base).parts)
+            or (directory.exists() and not directory.is_dir())):
+        raise ValueError('The destination must be a visible directory inside this workspace without links.')
+    if published is not None and ((base / published).parent != directory or (name and Path(published).name != name)):
+        raise ValueError('The saved file does not match the requested destination. Check the file before retrying.')
+    return directory
+
+
 def _write_document(host, agent, action, goal, emit, child, state_lock, save, root):
     """The Document worker: the model writes the whole file as its answer (continued when it stops at its length
     limit), a LaTeX file is compiled and repaired, and the file is saved as a new file where the user's uploads go.
@@ -1419,6 +1441,9 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
         record = revisions.load(root, host.chat_id, child['creating_document'])
         return _publish_document(root, host, child, record, state_lock, save)
     requested = documents.requested_name(child['context']['query'], action.get('output_name'))
+    if 'output_folder' in action:
+        _check_destination(root, host, child)
+        requested = action.get('output_name')
     figure = action['mode'] == 'tikz'
     if figure and requested and Path(requested).suffix.lower() != '.tex':
         requested = None
@@ -1531,9 +1556,11 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
         warnings.append(documents.compile_note(compiled))
     if fmt in revisions.PARSED_FORMATS and original_draft is None and valid is not True:
         warnings.append(error if valid is None else f'The saved {fmt} draft failed its syntax check: {error}')
-    folder = Path(root) / host.document_folder()
     with _DOCUMENT_SAVE_LOCK:
+        folder = _check_destination(root, host, child) or Path(root) / host.document_folder()
         path = documents.available_path(folder, requested or documents.file_name(text, fmt), with_pdf=fmt == 'tex')
+        if 'output_folder' in action and requested and path.name != requested:
+            raise FileExistsError('The requested destination is already in use. No file was replaced.')
         record = {'id': str(uuid.UUID(child['id'].removeprefix('child_'))), 'kind': 'creating', 'chat_id': host.chat_id,
                   'child_id': child['id'], 'path': path.relative_to(root).as_posix(), 'format': fmt,
                   'created': _now(), 'request': action['request'], 'after_sha': revisions.sha256(data),
@@ -1568,6 +1595,7 @@ def _verify_publication(root, outputs, record):
 def _publish_document(root, host, child, record, state_lock, save):
     """Finish the durable create transaction. A restart can reuse either already-published file."""
     from .tools import Workspace
+    _check_destination(root, host, child, record['path'])
     path = Workspace(root).path(record['path'])
     if path != Path(root).resolve() / record['path']:
         raise ValueError('The destination of the saved document has changed.')
@@ -1606,6 +1634,9 @@ def _publish_document(root, host, child, record, state_lock, save):
         _verify_publication(root, outputs, record)
     else:
         raise ValueError('The saved version does not belong to a document creation.')
+    if 'output_folder' in (child.get('action') or {}):
+        _check_destination(root, host, child, outputs['document'])
+        _verify_publication(root, outputs, record)
     text, fmt = data.decode('utf-8'), record['format']
     lines = text.count('\n')
     saved = outputs['document'] + (' and ' + outputs['pdf'] if 'pdf' in outputs else '')
@@ -1709,7 +1740,7 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
     # The worker is shown pages of its working copy when they can be rendered and its model reads images; each look
     # leaves images in the conversation, beside those of the task.
     sees = (checks and checker.can_look(working)
-            and images.supported(getattr(images._transport(agent.client), 'profile', None), agent.model))
+            and images.supported(agent.client, agent.model))
     looks = checker.slots if sees else 0
     if not beamer:
         looks = min(revisions.LOOKS, looks // revisions.LOOK_IMAGES)

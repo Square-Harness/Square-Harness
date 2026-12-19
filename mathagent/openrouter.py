@@ -16,7 +16,6 @@ from dataclasses import dataclass
 from .agent import AgentError
 from .deepinfra import (DeepInfra, HINTS, _BUSY, _credit_limit, _generation_failure, _mentions,
                         _provider_signals, _rate_limit, _read_error_body, deferred_providers)
-from .call_policy import CONTEXT_MARGIN
 from .model_limits import MODEL_OUTPUT_TOKENS
 
 MODEL = 'deepseek/deepseek-v4.1-flash-1214'
@@ -282,10 +281,7 @@ class OpenRouter(DeepInfra):
             # (72 short calls), this reasoning took the same 35 to 3,243 tokens whether the cap was 4,096 or
             # 65,536, and cut the answer in half of the calls at 1,024. The guards of every reasoning call
             # apply: repetition, stalls, time and the job's allowance.
-            room = choice.context_tokens - self._byte_bound(payload, data) - CONTEXT_MARGIN
-            if room < choice.output_tokens and not getattr(self, 'image_refs', None):
-                room = choice.context_tokens - self._estimated_prompt(payload, data) - CONTEXT_MARGIN
-            data['max_tokens'] = max(data['max_tokens'], min(choice.output_tokens, room))
+            data['max_tokens'] = self._reasoning_room(payload, data, choice.context_tokens, choice.output_tokens)
         if '_sh_output_limit' in payload:
             data['max_tokens'] = min(data['max_tokens'], payload['_sh_output_limit'])
         data['plugins'] = [{'id': 'context-compression', 'enabled': False}]

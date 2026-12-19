@@ -296,9 +296,21 @@ function leaveWorkspace(path?: string) {
 // follows another tab's; the last choice made anywhere (localStorage) is only where a new tab starts.
 const MODEL_KEY = 'square-preferred-model'
 let preferredModel: string | null = null
-try { preferredModel = sessionStorage.getItem(MODEL_KEY) ?? localStorage.getItem(MODEL_KEY) } catch { /* private browsing */ }
+let modelScope = ''
+// A launcher-selected starting model takes precedence over any choice from an earlier process.
+function modelStorage(status: Status) {
+  return status.defaults.api_profile === 'mistral' ? MODEL_KEY + ':' + status.instance : MODEL_KEY
+}
 
 function modelState(status: Status) {
+  const scope = modelStorage(status)
+  if (scope !== modelScope) {
+    modelScope = scope
+    preferredModel = null
+    try {
+      preferredModel = sessionStorage.getItem(scope) ?? (scope === MODEL_KEY ? localStorage.getItem(scope) : null)
+    } catch { /* private browsing */ }
+  }
   const choices = status.model_choices
   const selectedModel = choices?.find(choice => choice.id === preferredModel)
     ?? choices?.find(choice => choice.id === status.model) ?? choices?.[0]
@@ -310,7 +322,10 @@ function modelState(status: Status) {
 export function selectModel(id: string) {
   if (!state.status?.model_choices?.some(choice => choice.id === id)) return
   preferredModel = id
-  try { sessionStorage.setItem(MODEL_KEY, id); localStorage.setItem(MODEL_KEY, id) } catch { /* still applies in this tab */ }
+  try {
+    sessionStorage.setItem(modelScope, id)
+    if (modelScope === MODEL_KEY) localStorage.setItem(modelScope, id)
+  } catch { /* still applies in this tab */ }
   set(modelState(state.status))
 }
 

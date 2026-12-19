@@ -91,7 +91,8 @@ def main():
     environment = os.environ.copy()
     environment['PYTHONPATH'] = str(ROOT)
     for name in ('DEEPINFRA_API_KEY', 'DEEPINFRA_API_KEY_FILE', 'DEEPINFRA_ALLOW_LOOPBACK', 'SH_DEEPINFRA_SERVICE_TIER',
-                 'OPENROUTER_API_KEY', 'OPENROUTER_API_KEY_FILE', 'OPENROUTER_ALLOW_LOOPBACK'):
+                 'OPENROUTER_API_KEY', 'OPENROUTER_API_KEY_FILE', 'OPENROUTER_ALLOW_LOOPBACK',
+                 'MISTRAL_API_KEY', 'MISTRAL_API_KEY_FILE', 'MISTRAL_ALLOW_LOOPBACK', 'MISTRAL_CATALOG_FILE'):
         environment.pop(name, None)
     if ds4:
         environment[key_env] = str(credential)

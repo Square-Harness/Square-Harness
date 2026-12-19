@@ -1,0 +1,177 @@
+name: Desktop app
+
+# Builds the desktop app (macOS .dmg, Linux .deb and .AppImage). Manual runs, pushes and pull
+# requests produce test artifacts. A server release alone must not publish the desktop app.
+# Enable individual targets with repository variables only after the installed package checks.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - 'desktop/**'
+      - 'mathagent/**'
+      - 'pyproject.toml'
+      - 'mathagent/numerics/docker/requirements.lock'
+      - '.github/workflows/desktop.yml'
+  pull_request:
+    paths:
+      - 'desktop/**'
+      - 'mathagent/**'
+      - 'pyproject.toml'
+      - 'mathagent/numerics/docker/requirements.lock'
+      - '.github/workflows/desktop.yml'
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # label names the downloads, in words a user recognises in About This Mac.
+          - name: macos-arm64
+            label: macOS-Apple-silicon
+            os: macos-latest
+            target: aarch64-apple-darwin
+            platform: macos
+          - name: macos-x64
+            label: macOS-Intel
+            os: macos-26-intel
+            target: x86_64-apple-darwin
+            platform: macos
+          - name: linux-x64
+            label: Linux-x86_64
+            # TODO: move to `container: ubuntu:22.04` on ubuntu-24.04 before the 22.04 runner is
+            # retired. Building on 22.04 keeps the glibc requirement low for older distributions.
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            platform: linux
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
+      RELEASE_TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Linux build dependencies
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
+            libayatana-appindicator3-dev librsvg2-dev file
+      - name: Install packaging tools
+        run: |
+          rustup toolchain install 1.93.1 --profile minimal
+          rustup override set 1.93.1
+          cargo install --locked tauri-cli@2.12.6
+          cargo install --locked cargo-about@0.9.3 --features cli
+      - name: Check the release inputs
+        working-directory: desktop
+        run: cargo test --locked -p xtask
+      - name: Build and verify the packages
+        working-directory: desktop
+        env:
+          TAURI_BUNDLER_DMG_IGNORE_CI: 'true'
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: cargo xtask package ${{ matrix.target }}
+      - name: Run the launcher's tests
+        working-directory: desktop
+        env:
+          SQH_REQUIRE_PYTHON: "1"
+        run: cargo test --workspace --locked
+      - name: Self-test the installed package
+        shell: bash
+        run: |
+          set -euo pipefail
+          dist="desktop/dist/${{ matrix.target }}"
+          if [ "${{ matrix.platform }}" = macos ]; then
+            mount="$RUNNER_TEMP/dmg"
+            hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dist"/*.dmg
+            app="$RUNNER_TEMP/Square Harness.app"
+            cp -R "$mount/Square Harness.app" "$app"
+            hdiutil detach "$mount"
+            codesign --verify --deep --strict "$app"
+            "$app/Contents/MacOS/square-harness-desktop" --self-test
+          else
+            root="$RUNNER_TEMP/deb"
+            dpkg-deb -x "$dist"/*.deb "$root"
+            "$root/usr/bin/square-harness-desktop" --self-test
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Square-Harness-${{ matrix.label }}
+          path: desktop/dist/${{ matrix.target }}/
+          if-no-files-found: error
+
+  # The sandbox helper on each system, with a plain Python 3.12 and the numerical packages: a
+  # quick check of the confinement itself, without building the packages.
+  sandbox:
+    name: sandbox-${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macos-arm64
+            os: macos-latest
+          - name: macos-x64
+            os: macos-26-intel
+          - name: ubuntu-22.04
+            os: ubuntu-22.04
+          - name: ubuntu-24.04
+            os: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Numerical packages
+        run: python -m pip install numpy scipy sympy mpmath matplotlib pillow
+      - name: Run the sandbox tests
+        working-directory: desktop
+        shell: bash
+        run: |
+          rustup toolchain install 1.93.1 --profile minimal
+          rustup override set 1.93.1
+          uname -a
+          export SQH_TEST_PYTHON="$(python -c 'import os, sys; print(os.path.realpath(sys.executable))')"
+          export SQH_REQUIRE_PYTHON=1
+          cargo build --locked -p sqh-sandbox
+          scratch="$RUNNER_TEMP/probe"; mkdir -m 700 "$scratch"
+          if ! target/debug/sqh-sandbox probe --scratch "$scratch" && [ "$RUNNER_OS" = macOS ]; then
+            # Which Seatbelt rule closes what the probe found open (see the script).
+            sandbox/ci/seatbelt-diagnose.sh target/debug/sqh-sandbox "$scratch" "$SQH_TEST_PYTHON" || true
+          fi
+          cargo test --locked -p sqh-sandbox -- --test-threads 2
+
+  release:
+    name: Attach ${{ matrix.label }} to the release
+    needs: [build, sandbox]
+    strategy:
+      matrix:
+        label: [macOS-Apple-silicon, macOS-Intel, Linux-x86_64]
+    if: github.event_name == 'release' && github.repository == 'Square-Harness/Square-Harness' && vars.SQH_DESKTOP_TARGETS != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: Square-Harness-${{ matrix.label }}
+          path: dist
+      - name: Upload the packages to the release
+        if: contains(fromJSON(vars.SQH_DESKTOP_TARGETS || '[]'), matrix.label)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$RELEASE_TAG" dist/* --repo "$GITHUB_REPOSITORY"
