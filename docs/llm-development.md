@@ -5144,8 +5144,9 @@ wall deadline for commands. Python Lab retains its separate policy.
 
 `restricted/projection.rs` opens visible paths relative to directory
 descriptors. Skip symlinks, multiply linked files, device crossings,
-dotfiles, project notebooks and common credential filenames in ordinary
-reads. Recursive searches and tests omit some build and dependency
+project notebooks and common credential filenames (also with a leading
+dot) in ordinary reads. Hidden entries are ordinary inputs; `.git` is read
+only by the Git scopes. Recursive searches and tests omit some build and dependency
 directories. These filename checks cannot identify all private content.
 An ignored file can still reach a search or test. Command output, paths
 and local Git history can reach the model provider.

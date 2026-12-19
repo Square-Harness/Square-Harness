@@ -121,7 +121,7 @@ impl Plan {
         if self.0.len() == 1 {
             self.0[0].1.scope_note()
         } else {
-            "Filtered folders. Hidden files, links and common credential filenames are omitted. Git results can be incomplete."
+            "Filtered folders. Links and common credential filenames are omitted. Git results can be incomplete."
         }
     }
 

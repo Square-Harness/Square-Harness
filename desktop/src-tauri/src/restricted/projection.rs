@@ -34,10 +34,11 @@ pub(super) struct Input {
 fn visible(name: &OsStr) -> bool {
     let Some(s) = name.to_str() else { return false };
     let n = s.to_ascii_lowercase();
-    !n.starts_with('.')
+    // Hidden files are ordinary inputs. `.git` is read only by the Git scopes.
+    n != ".git"
         && !n.chars().any(char::is_control)
         && !matches!(
-            n.split('.').next(),
+            n.trim_start_matches('.').split('.').next(),
             Some(
                 "id_rsa"
                     | "id_ed25519"

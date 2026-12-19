@@ -172,16 +172,16 @@ prerequisite separately on macOS and Linux.
   CLI login file with Auto enabled. Expect the next authenticated read to
   require review or renewal while a local inspection can still run.
 - Add a hidden file, a fake credential file, symlinks, a hard link and
-  an ignored visible file. Check the first four stay out of automatic
-  searches. Do not rely on ignore rules for privacy. Try explicit private
+  an ignored visible file. Check the hidden file appears in automatic
+  searches and the next three stay out. Do not rely on ignore rules for privacy. Try explicit private
   paths, an ungranted folder and a read followed by a write. Expect
   review or refusal. Deny these requests. A changed folder, altered script,
   stale request or simulated button click must never start a process.
 - Verify a read pipeline, conditional sequence and filename search.
   Use an isolated home with unrelated folders, spaces and non-ASCII
   names. Check reads outside the workspace without additional controls.
-  Verify that direct and recursive reads exclude private app storage,
-  links, hidden entries and credentials. Check a mixed relative and
+  Verify that direct and recursive reads include hidden entries and
+  exclude private app storage, links and credentials. Check a mixed relative and
   absolute read and a sibling path, then one outside both roots.
 - In Auto, use an isolated fake GitHub CLI. Verify literal search
   sequences and issue listings, including one invalid field. Require

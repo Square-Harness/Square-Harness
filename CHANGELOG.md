@@ -16,7 +16,7 @@
   for output or choose **Stop**. Processes a script leaves running stop
   when it ends. **Ask** is the default for new workspaces.
   **Auto** is remembered for the workspace, home, provider and key. It includes filtered reads
-  and searches in your home folder and workspace, supported read-only
+  and searches in your home folder and workspace, hidden files included, supported read-only
   GitHub queries, local Git checks, isolated tests and public HTTPS
   clones into new folders. Earlier saved choices require a fresh selection.
   Git checks use a filtered view. **Full access** lets new eligible messages

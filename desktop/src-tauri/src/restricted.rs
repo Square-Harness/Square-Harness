@@ -439,7 +439,7 @@ impl Plan {
         } else if self.program.as_os_str().is_empty() {
             "Reported the working directory without starting a shell."
         } else {
-            "Filtered folders. Hidden files, links and common credential filenames are omitted. File arguments may be folder-relative."
+            "Filtered folders. Links and common credential filenames are omitted. File arguments may be folder-relative."
         }
     }
 

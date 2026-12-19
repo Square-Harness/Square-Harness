@@ -830,9 +830,9 @@ commands. The app decides which operations qualify for **Auto**.
   `git status --short && git log -3 --oneline` or `python -m unittest`.
   Tests use the bundled Python on a temporary copy without network
   access. They may lack dependencies from your own environment.
-- This is a limited view. File searches skip hidden files, common
-  credential filenames, links, private app storage and some generated
-  directories. An ignored
+- This is a limited view. File searches include hidden files and skip
+  common credential filenames, links, private app storage and some
+  generated directories. An ignored
   file may still be visible. Git uses selected repository data, including
   local history. Git checks both staged and unstaged deletions of visible
   files. Other changes can be hidden by the filter, and your own ignore
