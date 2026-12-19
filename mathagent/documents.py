@@ -22,7 +22,7 @@ from pathlib import Path
 
 from . import notes, texcheck
 from .tools import CODE, TEXT, generic_source_name, numbered_name, schema, source_suffix
-from .writeup import compile_latex, renewing
+from .writeup import compile_latex, fenced_reply, renewing
 
 # Formats with existing workspace support. Other text sources are admitted per file, never per extension.
 FORMATS = frozenset(suffix.lstrip('.') for suffix in TEXT if suffix not in ('.sty', '.cls'))
@@ -317,16 +317,37 @@ def _renewed(text):
 
 
 def _parse_repair(reply):
-    """(preamble additions, passage) from a repair reply: "PREAMBLE:" ... "PASSAGE:" ..., or the passage alone."""
+    """(preamble additions, passage) from a repair reply: "PREAMBLE:" ... "PASSAGE:" ... (in any case), or the passage
+    alone. Each part is read without the Markdown fence around it (writeup.fenced_reply); a preamble part with no LaTeX
+    command in it adds nothing. The passage is None when it cannot be told apart (several fenced blocks)."""
     text = reply.replace('\r\n', '\n')
-    fenced = _FENCE.match(text)
-    if fenced:
-        text = fenced.group('body')
-    match = re.search(r'^PREAMBLE:\s*\n(?P<pre>.*?)^PASSAGE:\s*\n(?P<passage>.*)\Z', text, re.S | re.M)
+    marker = lambda name: rf'^[ \t]*(?:`{{3,}}[^\n`]*\n[ \t]*)?{name}:[ \t]*\n'
+    match = re.search(marker('PREAMBLE') + r'(?P<pre>.*?)' + marker('PASSAGE') + r'(?P<passage>.*)\Z', text, re.S | re.M | re.I)
     if match:
-        return match.group('pre').strip(), match.group('passage').rstrip('\n')
-    passage = re.sub(r'\A\s*PASSAGE:\s*\n', '', text)
-    return '', passage.rstrip('\n')
+        pre, passage = fenced_reply(match.group('pre')) or '', fenced_reply(match.group('passage'))
+    else:
+        alone = re.search(marker('PASSAGE') + r'(?P<passage>.*)\Z', text, re.S | re.M | re.I)
+        pre, passage = '', fenced_reply(alone.group('passage') if alone else text)
+    return (pre if '\\' in pre else ''), (passage.rstrip('\n') if passage is not None else None)
+
+
+def _whole_document(answer, text):
+    """The corrected document a reply gives in place of `text`: without a fence or the words around it, and from the
+    line the document begins with to its last \\end{document}. None when the reply is not a whole document, drops much
+    of it, or gives it back unchanged (compiling it again would give the same errors)."""
+    fixed = fenced_reply(answer.replace('\r\n', '\n'))
+    if fixed is None:
+        return None
+    lines = fixed.split('\n')
+    ends = [i for i, line in enumerate(lines) if line.strip() == '\\end{document}']
+    if not ends or not any(line.strip() == '\\begin{document}' for line in lines):
+        return None
+    opening = next((line.strip() for line in text.split('\n') if line.strip()), '')
+    start = next((i for i, line in enumerate(lines) if line.strip() == opening),
+                 next((i for i, line in enumerate(lines) if line.lstrip().startswith('\\documentclass')), 0))
+    fixed = '\n'.join(lines[start:ends[-1] + 1])
+    same = [line.rstrip() for line in fixed.strip().split('\n')] == [line.rstrip() for line in text.strip().split('\n')]
+    return None if same or len(fixed) < 0.8 * len(text) else fixed + '\n'
 
 
 def repair(text, errors, call):
@@ -355,7 +376,11 @@ def repair(text, errors, call):
         if not reply:
             return None
         additions, fixed = _parse_repair(reply)
-        if not fixed.strip() or len(fixed) < 0.5 * len(passage) or len(fixed) > 3 * len(passage) + 2000:
+        whole = lambda t: '\\begin{document}' in t and '\\end{document}' in t
+        if fixed is not None and whole(fixed) and not whole(passage):
+            # The whole document instead of the passage: it replaces the document, never the passage.
+            return _whole_document(fixed, text)
+        if not fixed or not fixed.strip() or len(fixed) < 0.5 * len(passage) or len(fixed) > 3 * len(passage) + 2000:
             return None
         lines[start:end] = fixed.split('\n')
         if additions and begin is not None:
@@ -366,12 +391,7 @@ def repair(text, errors, call):
     reply = call('This LaTeX document does not compile. Fix these errors and change nothing else: the same text, '
                  'mathematics and notation. Reply with the whole corrected document and no other text.\n\nERRORS:\n'
                  + messages + '\n\nDOCUMENT:\n' + text)
-    if not reply:
-        return None
-    fixed = _parse_repair(reply)[1]
-    if len(fixed) < 0.8 * len(text) or '\\begin{document}' not in fixed:
-        return None
-    return fixed + '\n'
+    return _whole_document(reply, text) if reply else None
 
 
 def compile_document(text, call, emit=lambda kind, value: None, cancel=None, deadline=None):

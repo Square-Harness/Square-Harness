@@ -2775,8 +2775,10 @@ How it works:
 4. The document is compiled with `latexmk` when it is installed, in a temporary
    folder, without shell escape and with restricted file access; your own
    `latexmkrc` is not read. If it does not
-   compile, one repair call fixes the reported errors (passage by passage for a
-   long document). A repair that changes more than LaTeX (a label, a citation,
+   compile, repair calls fix the reported errors: passage by passage, then, if
+   that does not help, one call that reads and corrects the whole document,
+   preamble included (a fix in the preamble is kept; your template and your own
+   notation are left as they are). A repair that changes more than LaTeX (a label, a citation,
    a figure, a listing, a theorem or a display) is refused, and the errors are
    left on the document's page.
    Missing supported commands are supplied within one bounded compile allowance;
