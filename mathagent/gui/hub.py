@@ -57,7 +57,7 @@ from ..proof_routing import resolve_source_scope
 from ..mode_calls import ModeOrchestrator
 from ..router import JOB_MODES, reviewed_proof
 from ..orchestrator import (DEFAULT_ACTIONS, MAIN_PREDICT, TALK_DESIGN, WRITEUP_NEEDS, WorkerInterrupted, assistant_transport,
-                            check_assistant_transport, talk_kind, talk_step)
+                            check_assistant_transport, talk_kind, talk_step, web_report_fields)
 from ..numerics import PythonSandbox
 from ..tools import Workspace, decode_text, is_project_notebook, source_suffix
 from ..writeup import WriteupRunner, requested_package_removal
@@ -4608,7 +4608,7 @@ class Hub:
                         room = main.workspace.result_chars
                         text = {key: saved[key] for key in ('answer', 'recorded_measurements') if key in saved}
                         cut = [key for key, value in text.items() if len(value) > room]
-                        return {**head, **{key: value[:room] for key, value in text.items()},
+                        return {**head, **web_report_fields(saved), **{key: value[:room] for key, value in text.items()},
                                 **({'cut': cut, 'note': 'The saved text is longer than one result.'} if cut else {})}
                     if (record.get('skill') == 'revise' and result.get('status') == 'complete'
                             and card and card.get('unchanged') is True):
@@ -4721,11 +4721,13 @@ class Hub:
                          'outcome': (record.get('result') or {}).get('outcome') or saved.get('status') or 'finished'}
                 if record.get('skill') == 'writeup':
                     found['status'] = saved.get('status') or (record.get('result') or {}).get('status')
-                if web and saved.get('web_sources'):
-                    if saved.get('web_sources_only') or not text:
-                        found['web_sources_only'] = True
-                    found.update(status=saved.get('status'), web_sources=saved['web_sources'],
-                                 text=text or 'The web worker returned source records without a written summary.')
+                if web:
+                    found.update(status=saved.get('status'), **web_report_fields(saved))
+                    if saved.get('web_sources'):
+                        found['web_sources'] = saved['web_sources']
+                        if not text:
+                            found.update(web_sources_only=True,
+                                         text='The web worker returned source records without a written summary.')
                 if record.get('skill') == 'prove':
                     proof = record.get('value') or self._saved_proof(record) or {}
                     accepted = reviewed_proof(proof)

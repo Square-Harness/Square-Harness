@@ -128,6 +128,10 @@ def _handed_back(decision, state):
             'again. Check subsequent results to avoid repeating work. Produce outstanding files with tools or by '
             'delegating, once the results they need exist, and say so if one cannot be done.\n'
             + json.dumps(missing, ensure_ascii=False))
+    if decision.get('web_blocked'):
+        left += ('\nPublic browsing is unavailable under the current source permissions, including for '
+                 'other workers. Use available material. If source text is missing, explain the restriction '
+                 'and request the material needed. No site failure was observed.')
     scheduled = state.get('later_runs') or []
     started = {c.get('run') or c.get('start') for c in state['children']}
     held = [t for i, t in enumerate(decision.get('later', ()))
@@ -197,6 +201,7 @@ def routed_attempts(state):
                 children[message.get('tool_call_id')] = receipt['child_id']
     key = lambda task: (task.get('mode'), task.get('request'))
     seen = {}  # Child id -> the result status in its receipt, once the Assistant has read it.
+    retries = {c['id']: c['web_retry_of'] for c in state.get('children', ()) if c.get('web_retry_of')}
     known = set()  # Children of earlier calls: a call answered with one of them ran nothing.
     for message in messages:
         if message.get('role') == 'tool' and message.get('tool_name') == 'delegate':
@@ -210,6 +215,12 @@ def routed_attempts(state):
             if not child or not isinstance(args, dict) or child in known:
                 continue
             known.add(child)
+            if child in retries:
+                for tried in attempts:
+                    if tried == [retries[child]]:
+                        tried.append(child)
+                        break
+                continue
             if call['function'].get('name') == 'start_run':
                 rid = args.get('run')
                 index = tasks + later_runs.index(rid) if rid in later_runs else None
@@ -397,6 +408,17 @@ class ModeOrchestrator(Orchestrator):
 
     def _validate_delegate(self, args, *, preflight=False):
         mode = args.get('mode') if isinstance(args, dict) else None
+        pending = next((p for p in (self.state or {}).get('pending_calls', ())
+                        if p['call']['function']['arguments'] is args), None) if mode == 'web_research' else None
+        if pending and 'retry_task' in args:
+            task_id = args['retry_task']
+            original = isinstance(task_id, str) and self._web_retries(routed_attempts(self.state)[0]).get(task_id)
+            if not original or args.get('files') != []:
+                raise ValueError('Only a pending Web prerequisite with one incomplete attempt can be retried.')
+            # Only the pending transaction changes. The model's native call remains in the transcript.
+            pending['web_retry_of'] = original['id']
+            args.clear()
+            args.update(copy.deepcopy(original['action']))
         if (mode == 'summarize' and not self.required_mode and self.state and not self.state.get('required_mode')
                 and self.state.get('proof_routing', {}).get('chat_recap')):
             raise ValueError('Give the requested recap in the conversation from its saved findings.')
@@ -420,7 +442,7 @@ class ModeOrchestrator(Orchestrator):
                     and task.get('target') == args.get('target')
                     and (route.get('policy_version', 0) < 23 or all(
                         args.get(k) == task.get(k) for k in ('files', 'format', 'templates', 'output_folder', *TASK_OPTIONS))))
-        planned = any(matches(t) for t in roots)
+        planned = bool(pending and pending.get('web_retry_of')) or any(matches(t) for t in roots)
         if deferred and not planned and not preflight:
             bound = any(p.get('manuscript') and p['call']['function']['arguments'] is args
                         for p in self.state.get('pending_calls', ()))
@@ -978,7 +1000,10 @@ class ModeOrchestrator(Orchestrator):
                     raise ValueError('The approved calculation inputs are not ready.')
                 results.extend({'mode': c['action']['mode'], 'result': copy.deepcopy(c.get('result'))} for c in ready)
                 check_calculation_inputs(args, results)
-        child = super()._child(pending, args, shared_proof_objective=target, fresh=fresh)
+        retry = pending.get('web_retry_of')
+        child = super()._child(pending, args, shared_proof_objective=target, fresh=fresh or bool(retry))
+        if retry:
+            child['web_retry_of'] = retry
         if results is not None:
             child['context']['execution_results'] = results
         brief = (self.state.get('proof_preparation') or {}).get('brief')
@@ -1075,6 +1100,27 @@ class ModeOrchestrator(Orchestrator):
         frames = self._presentation_frames(workspace, tool, arguments, excerpt, remember=False)
         return excerpt + ('\n\n' + frames if frames else '')
 
+    def _web_retries(self, attempts):
+        """Only a controller-bound assignment can replace a strict input. A reworded lookup is supplemental."""
+        state = self.state
+        route = state.get('proof_routing') or {}
+        scope = self.web_restriction()
+        if state.get('force_final') or scope == 'no_web' or (scope == 'given_sources_only' and not route.get('retrieve_urls')):
+            return {}
+        required = {key for t in route.get('later', ()) if not t.get('execution_grant') and not t.get('needs_consent')
+                    for key in t.get('requires', ())}
+        children = {c['id']: c for c in state['children']}
+        eligible = {}
+        for i, (task, tried) in enumerate(zip(_routed_tasks(route), attempts)):
+            if task.get('id') not in required or task['mode'] != 'web_research' or len(tried) != 1:
+                continue
+            child = children.get(tried[0]) or {}
+            if (child.get('call_id') == f"{state['id']}_routed_{i}" and child.get('status') == 'complete'
+                    and child.get('action') == self._task_action(task, route)
+                    and (child.get('result') or {}).get('status') == 'incomplete'):
+                eligible[task['id']] = child
+        return eligible
+
     def _mode_payload(self, tools):
         if not self._proof_pending():
             decision = self.state.get('proof_routing', {})
@@ -1095,9 +1141,8 @@ class ModeOrchestrator(Orchestrator):
                                'When a document could not be extracted, request a readable copy of that document. '
                                'Do not use another file as a substitute or infer pagination from extracted lines.')
                 if any(t['mode'] == 'web_research' for t in _routed_tasks(decision)):
-                    instruction += (' For the web branch, answer directly with its verified links, dates and limitations. '
-                                    'Use the supported subset when useful. State coverage and gaps explicitly. '
-                                    'Distinguish reported announcements from checked mathematical claims.')
+                    instruction += (' Keep sources and qualifications with web findings. Distinguish '
+                                    'deductions, unanswered questions and failed citation checks.')
                 instruction += ' ' + NAMING
                 if decision.get('inspected'):
                     # Why the routing step gave these tasks their files: what it saw, so that the answer does not
@@ -1185,12 +1230,15 @@ class ModeOrchestrator(Orchestrator):
                 # One retry for each planned web task whose attempt was incomplete. A failed task does not change
                 # on a retry; the final answer has no tools.
                 status = {c['id']: (c.get('result') or {}).get('status') for c in self.state['children']}
+                retries = self._web_retries(attempts) if can_start else {}
                 if (can_start
                         and any(t.get('mode') == 'web_research' and len(tried) == 1 and status.get(tried[0]) == 'incomplete'
                                 for t, tried in zip(_routed_tasks(decision), attempts))):
                     modes_to_start.append('web_research')
-                    instruction += (' An incomplete web task can be retried with a different approach before '
-                                    'starting work that needs its result. Reuse any verified material.')
+                    instruction += (' If another read could resolve a blocked requirement, retry the original '
+                                    'Web task with delegate.retry_task before giving up. A separate lookup '
+                                    'cannot satisfy that requirement.' if retries else
+                                    ' An incomplete web task can be retried with a different approach. Reuse verified material.')
                 if retry:
                     modes_to_start.append(retry['action']['mode'])
                 # While the scheduler owns outstanding work, do not launch a second copy.
@@ -1225,7 +1273,12 @@ class ModeOrchestrator(Orchestrator):
                     tools = [tool for tool in tools if tool['function']['name'] in allowed]
                 for tool in tools:
                     if tool['function']['name'] == 'delegate' and modes_to_start:
-                        modes = tool['function']['parameters']['properties']['mode']
+                        fields = tool['function']['parameters']['properties']
+                        if retries:
+                            fields['retry_task'] = {'type': 'string', 'enum': list(retries), 'description':
+                                'Web research only. Set request to "" and files to [] to reuse the saved assignment. '
+                                'Only this retry can satisfy its strict dependents. Omit for a separate lookup.'}
+                        modes = fields['mode']
                         modes['enum'] = list(dict.fromkeys([*([] if narrowed else modes['enum']), *modes_to_start]))
                 return super()._payload(tools, instruction=instruction)
             if self.state.get('access_check_source'):
@@ -1633,6 +1686,9 @@ class ModeOrchestrator(Orchestrator):
                 return None
             mode = child['action']['mode']
             required = key in task.get('requires', ()) or task['mode'] in WRITERS and mode == 'prove'
+            if required and mode == 'web_research' and not task.get('execution_grant') and child.get('id'):
+                child = inputs[key] = next((c for c in done.values() if c.get('web_retry_of') == child['id']
+                                            and c['action'] == child['action']), child)
             if required and not evidence_ready(mode, child.get('result')):
                 return None
         return [inputs[k] for k in task.get('after', ())]
@@ -1682,10 +1738,9 @@ class ModeOrchestrator(Orchestrator):
         attempts, waiting, _ = routed_attempts(state)
         if not tasks or later[0] not in waiting or any(c['status'] != 'complete' for c in children):
             return
-        # Every planned prerequisite needs a complete result: its own, or its retry's after an incomplete one.
-        # A retry that cannot be told apart, and partial results, stay with the parent.
+        # A legacy calculation has no task IDs to bind a replacement to. Supplemental work is not its input.
         status = {c['id']: (c.get('result') or {}).get('status') for c in children}
-        if not all(tried and status.get(tried[-1]) == 'complete' for tried in attempts[:len(tasks)]):
+        if not all(len(tried) == 1 and status.get(tried[0]) == 'complete' for tried in attempts[:len(tasks)]):
             return
         call_id = state['id'] + '_dependent'
         if any(call.get('id') == call_id for m in state['messages'] for call in m.get('tool_calls', ())):
@@ -1852,7 +1907,8 @@ class ModeOrchestrator(Orchestrator):
                                              web_context={'as_of_utc': state.get('as_of'),
                                                           'online_sources_allowed': bool(
                                                               getattr(self.agent.workspace, 'web', None)
-                                                              and getattr(self.agent.workspace, 'literature', None))},
+                                                              and (library := getattr(self.agent.workspace, 'literature', None))
+                                                              and getattr(library, 'network_available', library.online))},
                                              proof_offer=(offer or {}).get('request'),
                                              pending_design=self._slides_design(),
                                              current_work=getattr(self.agent, 'current_work', None),

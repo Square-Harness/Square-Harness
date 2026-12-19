@@ -373,6 +373,11 @@ export type Activity = AgentOrigin & {
   kind: 'notice' | 'tool' | 'result'; text: string; time: number; job?: string; id?: string | null
 }
 export type AgentStatus = 'scheduled' | 'waiting' | 'running' | 'finished' | 'failed' | 'stopped'
+export type WebDiagnostics = {
+  issues: { code: string; sources?: string[]; count?: number }[]
+  limitations?: string[]
+  retained?: number
+}
 export type Agent = {
   id: string; turn_id: string; batch_id: string; mode: string; objective: string; effort: string
   status: AgentStatus; card_index: number | null; job_id: string | null; answer_id: string | null
@@ -380,6 +385,7 @@ export type Agent = {
   allowance: number | null; usage: { input_tokens?: number; output_tokens?: number; seconds?: number; requests?: number }
   error: { code: string; scope?: string; retryable?: boolean; message?: string } | null
   outcome: string; timeline: Activity[]
+  web_diagnostics?: WebDiagnostics
   /** The skill working for this agent right now: a Proof's reference check. */
   using?: { mode: string; role?: string | null } | null
   /** The run behind this lane (its effective state), when the conversation has runs. */
@@ -774,6 +780,8 @@ export type TranscriptItem = AgentOrigin & {
   started_at?: string
   ended_at?: string
   error_code?: string
+  native_status?: string
+  web_diagnostics?: WebDiagnostics
   role: 'user' | 'assistant' | 'tool' | 'review' | 'notice' | 'route' | 'experiment'
   /** In an Assistant conversation: the chain (the message at work) this item belongs to. */
   chain?: string
@@ -1299,7 +1307,7 @@ export const api = {
   index: (scope: { chat?: string; project?: string }) => indexPage('/api/index?' + new URLSearchParams(scope).toString()),
   chatExperiment: (chat: string, job: string) => get<{ answer: string; status: string; run_status?: string; error?: unknown; stop_reason?: string; limits?: unknown; stdout_tail?: string; seconds?: number }>(`/api/chats/${chat}/experiments/${job}`),
   chatCheck: (chat: string, job: string) => get<{ answer: string; status: string }>(`/api/chats/${chat}/checks/${job}`),
-  savedChatAnswer: (chat: string, answer: string) => get<{ answer: string; status: string }>(`/api/chats/${chat}/answers/${answer}`),
+  savedChatAnswer: (chat: string, answer: string) => get<{ answer: string; status: string; web_diagnostics?: WebDiagnostics }>(`/api/chats/${chat}/answers/${answer}`),
   revision: (chat: string, revision: string) => get<Revision>(`/api/chats/${chat}/revisions/${revision}`),
   /** Refused (409, REVISION_CHANGED in the message) when the file changed since, unless `force`. With `block` and
    * `expected` (the Revision's digest), only that changed block is put back, refused (409) when the file changed since

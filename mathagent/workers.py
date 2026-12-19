@@ -30,7 +30,7 @@ from .model_limits import (input_limit as model_input_limit, output_limit, is_ds
 from .numerics import SandboxUnavailable
 from .numerics.executor import PROTOCOL_BYTES
 from .orchestrator import (CUT_MARK, FINAL_PREDICT, POSTER, PROOF_OUTCOMES, TALK_DRAW, TALK_WRITE,
-                           calculation_context, check_calculation_inputs, talk_kind, talk_step)
+                           calculation_context, check_calculation_inputs, talk_kind, talk_step, web_report_fields)
 from .proof import ProofRunner
 from .proof_support import complete_proof_evidence
 from .refcheck import CheckRunner, nested_checker
@@ -105,6 +105,23 @@ def _answer_tools(history, saved=None):
     return dict(experiments=experiments, checks=checks, trail=trail)
 
 
+def _web_outcome(result):
+    """Use the same description on first delivery and after a checkpoint restore."""
+    if result.get('stop_reason'):
+        return result['stop_reason']
+    if result.get('web_sources_only'):
+        return 'No verified web report.'
+    if result['status'] == 'complete':
+        return 'Web research finished.'
+    if result['status'] == 'partial':
+        return 'Web research finished with limitations.'
+    issues = (result.get('web_diagnostics') or {}).get('issues', ())
+    citation_issues = ('unknown_label', 'unverified_destination', 'passage_required', 'no_citation')
+    if any(item['code'] in citation_issues for item in issues):
+        return 'Some citations could not be verified.'
+    return 'Partial web report saved.'
+
+
 def _save_answer(root, chat_id, child, result, agent, ident):
     reading = child.get('literature_reading') or {}
     tools = reading.get('answer_tools') or _answer_tools(agent.history, reading.get('draft_tools'))
@@ -116,7 +133,8 @@ def _save_answer(root, chat_id, child, result, agent, ident):
                   experiments=list(dict.fromkeys(experiments)), checks=tools['checks'], trail=tools['trail'],
                   launch_project=(child['context'].get('project_snapshot') or {}).get('id'),
                   result_fields={k: result[k] for k in ('source_excerpt', 'source_coverage', 'shown_files', 'recorded_measurements',
-                                                        'experiments', 'web_sources', 'web_sources_only', 'stop_reason')
+                                                        'experiments', 'web_sources', 'web_sources_only',
+                                                        'web_diagnostics', 'stop_reason')
                                  if k in result})
     data = _bytes(json.dumps(record, ensure_ascii=False, allow_nan=False))
     _atomic_write(_answer_path(root, chat_id, ident, create=True), data)
@@ -599,12 +617,15 @@ def run_worker(host, parent, budget, action, child, save):
                 raise ValueError('Saved answer digest mismatch')
             incomplete = saved['status'] in ('incomplete', 'budget_exhausted')
             outcome = (saved.get('warnings') or ['The worker answer is incomplete.'])[-1] if incomplete else 'Worker answer restored.'
+            result = dict(job_id=answer_id, status=saved['status'], answer=saved['answer'],
+                          warnings=saved['warnings'], **saved.get('result_fields', {}))
+            if mode == 'web_research':
+                outcome = _web_outcome(result)
             host.update_card(child, status='failed' if incomplete else 'done', outcome=outcome,
                              native_status=saved['status'], error=outcome if incomplete else None,
-                             answer_id=answer_id, answer_sha256=answer_sha)
+                             answer_id=answer_id, answer_sha256=answer_sha, **web_report_fields(result))
             host.saved()
-            return dict(job_id=answer_id, status=saved['status'], answer=saved['answer'],
-                        warnings=saved['warnings'], **saved.get('result_fields', {}))
+            return result
     elif native and not child.get('job_id'):
         folder = 'proofs' if mode == 'prove' else 'checks' if mode == 'check' else 'research'
         directory = Path(root) / '.mathagent' / folder / native
@@ -684,6 +705,10 @@ def run_worker(host, parent, budget, action, child, save):
         if inherited is not None:
             library.assigned_sources.intersection_update(inherited)
         library.online = online and library.online
+        if (mode == 'web_research' and scope == 'given_sources_only'
+                and 'no_web' not in (action.get('web_restriction'), getattr(host, 'restriction', None))
+                and getattr(parent_library, 'network_available', False)):
+            library.retrieve_urls = getattr(parent_library, 'retrieve_urls', ())
         grants = plan.get('retrieve_papers') or parent.state.get('retrieve_papers')
         if (kind in ('explore', 'literature') and scope == 'given_sources_only' and isinstance(grants, list)
                 and grants and all(isinstance(item, str) for item in grants)
@@ -1060,7 +1085,7 @@ def run_worker(host, parent, budget, action, child, save):
                                     previous_sources=child['context'].get('previous_public_sources'),
                                     leads=child['context'].get('web_leads'))
             result['job_id'] = answer_id
-            outcome = result.get('stop_reason') or ('Web research finished.' if result['status'] == 'complete' else 'Web research has gaps.')
+            outcome = _web_outcome(result)
         elif kind in ('literature', 'writeup', 'summarize') or kind in REVIEW_MODES:
             # Literature writes a review from verified records; the exact conversation sets its scope.
             # Independent review calls use the same bounded global inference pool.
@@ -1355,6 +1380,7 @@ def run_worker(host, parent, budget, action, child, save):
                              if answered else {}), outcome=outcome,
                           error=(result.get('error') or {}).get('message') or (outcome if failed else None),
                           native_status=result['status'], error_code=(result.get('error') or {}).get('code'),
+                          **web_report_fields(result),
                           **({'unchanged': True} if mode == 'revise' and result.get('unchanged') is True else {}),
                           job_id=result['job_id'] if kind not in ANSWER_MODES + ('document', 'revise', 'tikz', notes.MODE) else None,
                           **({'outputs': runner.state.get('outputs') or {}}

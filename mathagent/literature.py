@@ -134,7 +134,8 @@ def registry_identifier(value, kind='', *, resolve_aliases=True):
 def question_urls(text):
     """Explicit URLs in a reference question, excluding surrounding prose and Markdown delimiters."""
     result = []
-    for match in re.findall(r'https?://[^\s<>"`\]]+', text, flags=re.I):
+    # Keep brackets inside query parameters. Stop at a Markdown label's closing ](.
+    for match in re.findall(r'https?://(?:[^\s<>"`\]]|\](?!\())+', text, flags=re.I):
         url = match.rstrip('.,;:\'”’')
         for left, right in [('(', ')'), ('[', ']')]:
             while url.endswith(right) and url.count(right) > url.count(left):
@@ -2056,15 +2057,28 @@ class LiteratureTools:
         key = canonical + ':' + representation if representation else canonical
         return 'doc-' + _digest(key)[:24]
 
-    def _check_source_urls(self, *urls):
-        # Cached documents bypass the transport guard. Check the original
-        # identifier and the final address under the current assignment.
+    def page_key(self, url):
+        """A fragment selects text within a page. A different path or query selects another page."""
+        parts = self._url(url)
+        return parts.hostname, parts.path or '/', parts.query
+
+    def _check_source_urls(self, *urls, identifier=None, robots=False):
+        # Permissions apply to actual addresses, including cached origins.
+        # Exclusions also apply to the document identity across aliases.
+        pages = getattr(self, 'permitted_pages', None)
+        if pages is not None:
+            for url in urls:
+                key = self.page_key(url)
+                if robots and key[1:] == ('/robots.txt', '') and any(p[0] == key[0] for p in pages):
+                    continue
+                if key not in pages:
+                    raise LiteratureError('Page or redirect outside the permitted sources.', code='source_access_denied')
         if getattr(self, 'excluded_url_keys', None):
             from .source_tasks import excluded_url
-            if any(excluded_url(self, url) for url in urls):
+            if any(excluded_url(self, url) for url in (*urls, identifier)):
                 raise LiteratureError('The user excluded this source from the current request.', code='source_access_denied')
 
-    def _cached_document(self, canonical, *, representation=None):
+    def _cached_document(self, canonical, *, representation=None, for_url=None):
         canonical_id = document_id = self._document_key(canonical, representation)
         index = self._read(('document-index', canonical_id + '.json'), 1000)
         if index is not None:
@@ -2076,7 +2090,13 @@ class LiteratureTools:
         if metadata is not None and (metadata.get('canonical_identifier') != canonical or metadata.get('document_id') != document_id):
             raise LiteratureError('Cached document does not match the requested identifier')
         if metadata:
-            self._check_source_urls(canonical, metadata.get('requested_url'), metadata.get('source_url'))
+            origin = metadata.get('requested_url')
+            # Two pages can share a document key. A cached sibling is a miss
+            # for an exact-page read, never permission to use its contents.
+            if (for_url and getattr(self, 'permitted_pages', None) is not None
+                    and origin != for_url and self._canonical(origin)[0] == canonical):
+                return canonical_id, canonical_id, None
+            self._check_source_urls(origin, metadata.get('source_url'), identifier=canonical)
         return canonical_id, document_id, metadata
 
     def _index_document(self, key, doc):
@@ -2196,7 +2216,7 @@ class LiteratureTools:
         if type(section_offset) is not int or section_offset < 0:
             raise LiteratureError('Give a nonnegative section offset', code='invalid_arguments')
         canonical, url, arxiv_id = self._canonical(identifier_or_url)
-        self._check_source_urls(identifier_or_url, canonical, url)
+        self._check_source_urls(identifier_or_url, url, identifier=canonical)
         if arxiv_id and url.startswith('https://arxiv.org/pdf/'):
             _arxiv_format = 'pdf'
         with self.paper_opening(self, canonical) if self.paper_opening else nullcontext():
@@ -2205,7 +2225,7 @@ class LiteratureTools:
     def _open_document(self, canonical, url, arxiv_id, cache_only, section_offset, _arxiv_format):
         source_request = canonical.startswith('arxiv-source:')
         versioned = bool(arxiv_id and re.search(r'v\d+$', arxiv_id))
-        canonical_id, document_id, generic = self._cached_document(canonical)
+        canonical_id, document_id, generic = self._cached_document(canonical, for_url=url)
         metadata = generic
         review_render = _arxiv_format is not None
         if review_render:
@@ -2598,7 +2618,8 @@ class LiteratureTools:
         if raw is None:
             raise LiteratureError('Document not found in this workspace cache; use open_paper first', code='document_not_found')
         metadata = json.loads(raw)
-        self._check_source_urls(metadata.get('canonical_identifier'), metadata.get('requested_url'), metadata.get('source_url'))
+        self._check_source_urls(metadata.get('requested_url'), metadata.get('source_url'),
+                                identifier=metadata.get('canonical_identifier'))
         if (self.allowed_local_sources is not None and str(metadata.get('source_url', '')).startswith('workspace:')
                 and document_id not in self.allowed_local_sources):
             raise LiteratureError('This local document is outside the selection. Read the pinned manuscript files.')
@@ -3002,7 +3023,7 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
             host = self._url(url).hostname
             if allowed_hosts is not None and host not in allowed_hosts:
                 raise LiteratureError('Source redirect left the permitted arXiv origins')
-            self._check_source_urls(url)
+            self._check_source_urls(url, robots=not _robots)
             if guard := getattr(self, 'outbound_guard', None):
                 guard(url)  # Includes redirects, before robots.txt, network access and HTTP budget reservation.
             self._remaining_timeout()

@@ -80,6 +80,19 @@
   the conversation and its notes, and asks on a card only for what they leave
   open. Explain writes at the level your request or the notes describe, and
   otherwise, as before, for a mathematician from another field.
+
+- Web research can read just the public HTTPS pages you specify, without a
+  broader search. This includes pages that share a document identifier
+  with another format. It can explain conclusions supported by the passages
+  it read, even when the pages use different wording.
+- Web research adapts to the request and explains partial results. It keeps
+  findings with their qualifications and can show an address derived from
+  a cited example as text. The card distinguishes a useful partial report
+  from a search that yielded no verified report.
+- A successful retry of the original Web assignment can unblock a waiting
+  document. A separate lookup leaves the original requirement in place.
+  The Assistant also recovers when a model returns a standalone tool
+  invocation as its entire reply.
 - Long reading tasks can free room for the answer by keeping references to
   cached pages. Literature Check can reopen individual saved results on Resume
   when the whole collection would crowd out the answer.

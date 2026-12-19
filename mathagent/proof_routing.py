@@ -24,7 +24,8 @@ from . import notes, questions
 from .router import CODE_SCOPE, DELIVERABLE_SCOPE, JOB_MODES, PUBLIC_WEB_SCOPE, WRITING_SCOPE, previous_web_objective
 from .tools import source_suffix
 from .source_tasks import (RESTRICTIONS, SOURCE_POLICY, SOURCE_SCHEMA,
-                           named_attachments, paper_candidates, plan_inspection, restrict, source_flags, source_identities, stricter)
+                           named_attachments, page_candidates, paper_candidates, plan_inspection, restrict,
+                           source_flags, source_identities, stricter)
 
 
 REPLY_SCOPE = """On route workers, set each reply's producer to one task ID. Assign one owner for
@@ -284,8 +285,8 @@ even when the answer concerns one result.
 A compound request uses route=workers,
 including a web_research task for each independent public-information deliverable.
 Web research returns sourced text and cached data. Incomplete coverage can still support analysis.
-Python Lab is offline. When calculations need public data, assign retrieval to web_research and
-give that task as an input to python_lab. A writer can report a result only after it is computed.
+Give each web_research task as an input to any worker that needs its findings.
+Python Lab is offline. A writer can report a result only after it is computed.
 When previous_public_objective is present, set continues_web_topic=true on a web task
 that continues or narrows that subject. The caller transmits the prior public objective
 separately to preserve its field. Leave it false for a different or self-contained new topic.
@@ -1702,14 +1703,25 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
 
     inspected, seen, told = [], set(), False
     restrictions = []
+    web_limits = []
     exclusions = set()
     eligible_sources = source_identities(query, files, known_files) | set(edit_targets)
 
     def retain_limits(draft):
         if candidates:
             candidates[:] = _paper_grant(draft, candidates)
+        # A correction can replace or drop a malformed assignment. Remember
+        # its Web limit without changing independent non-Web assignments.
+        tasks = draft.get('tasks', [])
+        if isinstance(tasks, list):
+            web_limits.extend(t.get('web_restriction') for t in tasks
+                              if isinstance(t, dict) and t.get('mode') == 'web_research')
         level = draft.get('web_restriction')
-        restrictions.append(level if level in RESTRICTIONS else 'given_sources_only')
+        if level in RESTRICTIONS:
+            restrictions.append(level)
+        else:
+            # An invalid decision grants neither network access nor additional files.
+            restrictions.extend(('no_web', 'given_sources_only'))
         roles = draft.get('source_roles', [])
         if isinstance(roles, list):
             exclusions.update(row['source'] for row in roles if isinstance(row, dict)
@@ -1993,18 +2005,41 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
     stated = scoped.get('web_restriction') or stricter(*restrictions)
     if decision['route'] in ('prove', 'web_lookup') and decision.get('tasks'):
         stated = stricter(stated, decision['tasks'][0].get('web_restriction'))
-    for task in plan.get('tasks', []) + plan.get('later', []):
+    assignments = plan.get('tasks', []) + plan.get('later', [])
+    for task in assignments:
         if 'web_restriction' in task:
             task['web_restriction'] = stricter(stated, task['web_restriction'])
-    if any(t.get('mode') == 'web_research' and t.get('web_restriction') not in (None, 'none')
-           for t in plan.get('tasks', []) + plan.get('later', [])):
+    needs_web = decision['route'] == 'web_lookup' or any(
+        isinstance(t, dict) and t.get('mode') == 'web_research'
+        for t in [*assignments, *(decision.get('tasks') or ())])
+    # Ask only when a planned Web read would otherwise be blocked. Keep normal
+    # planning independent of the list of addresses and never reopen a network ban.
+    if (needs_web and stated == 'given_sources_only' and 'no_web' not in restrictions + web_limits
+            and web_context and web_context.get('online_sources_allowed')
+            and not (source_context or {}).get('standing_restriction')):
+        pages = [u for u in page_candidates(query) if u not in exclusions]
+        if pages:
+            field = {'type': 'array', 'items': {'type': 'string', 'enum': pages}}
+            schema = {'type': 'object', 'properties': {'retrieve_urls': field},
+                      'required': ['retrieve_urls'], 'additionalProperties': False}
+            permission = _permission(client, model, ctx, temperature,
+                'Select only the listed public URLs the user directs you to read online, even if they are the '
+                'only permitted sources. Return [] for a network ban, supplied text alone, mere mentions, '
+                'quoted examples, excluded links or uncertainty.', schema, {'user_request': query})
+            selected = (permission or {}).get('retrieve_urls')
+            if isinstance(selected, list) and all(u in pages for u in selected):
+                scoped['retrieve_urls'] = sorted(set(selected))
+    blocked = needs_web and (stated not in (None, 'none') and not scoped.get('retrieve_urls')
+                             or web_context and not web_context.get('online_sources_allowed'))
+    # A blocked plan returns to the parent as a whole. Never lose a stricter
+    # limit on any of its tasks, including independent or scheduled work.
+    if stricter(stated, *web_limits) != stated or any(
+            t.get('web_restriction') not in (None, 'none', stated) for t in assignments if blocked):
         raise AgentError('A public lookup cannot run under the assigned source restriction.')
-    if ((web_context and not web_context.get('online_sources_allowed') or stated not in (None, 'none')) and (
-            decision['route'] == 'web_lookup' or any(isinstance(t, dict) and t.get('mode') == 'web_research'
-                                                      for t in decision.get('tasks') or ()))):
+    if blocked:
         # A model routing error cannot lift source restrictions. The Assistant can still address the
         # request with its permitted tools, including independently requested mathematical work.
-        plan = {}
+        plan = {'web_blocked': True}
         decision = {'route': 'other', 'effort': decision['effort'], 'tasks': [],
                     **({'web_restriction': stated} if stated else {}),
                     'reason': 'Public web retrieval is unavailable under the source settings for this request.'}

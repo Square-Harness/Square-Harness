@@ -2618,6 +2618,8 @@ def start_worker_card(root, chat_id, item, index):
                    outcome='', error=None, error_code=None, agent_error=None, native_status=None,
                    child_id=item['child_id'], turn_id=item['turn_id'], batch_id=item['batch_id'],
                    **({'run': item['run']} if item.get('run') else {}))
+        old.pop('web_diagnostics', None)
+        old.pop('web_sources_only', None)
     _save_chat(root, chat)
     return index, items[index].get('job_id')
 
@@ -2845,6 +2847,9 @@ def _wake_event(chat, before, record, event=None):
         return
     if record.get('state') in ('finished', 'failed'):
         push_event(chat, 'run_end', origin['chain'], run=record['id'])
+        retry = (record.get('checkpoint') or {}).get('web_retry_of')
+        if retry and record['skill'] == 'web_research' and not record.get('stop_requested') and runs.evidence_ready(record):
+            _accept_web_retry(chat, origin['chain'], retry, record)
     elif record.get('state') == 'paused' and record.get('reason') == 'retryable_error':
         push_event(chat, 'run_paused', origin['chain'], run=record['id'])
 
@@ -2948,6 +2953,31 @@ def _rid_number(rid):
         return int(str(rid)[1:])
     except ValueError:
         return 0
+
+
+def _accept_web_retry(chat, chain, child, replacement):
+    """Rebind only strict inputs of this plan, in the same write as the retry's successful end."""
+    records = chat['runs']
+    original = next((r for r in records.values() if (r.get('origin') or {}).get('child') == child
+                     and r['origin'].get('chain') == chain), None)
+    if (not original or original['skill'] != 'web_research' or original['state'] != 'failed'
+            or (original.get('result') or {}).get('status') != 'incomplete'
+            or original['request'] != replacement['request']):
+        return
+    old, new = original['id'], replacement['id']
+    held = {rid: r for rid, r in records.items() if r.get('plan_id') and r.get('state') == 'scheduled'
+            and r.get('reason') == 'prerequisite_failed' and (r.get('origin') or {}).get('chain') == chain}
+    for r in held.values():
+        if old in (r.get('requires') or ()) and not (r.get('action') or {}).get('execution_grant'):
+            for key in ('after', 'requires'):
+                r[key] = [new if rid == old else rid for rid in r[key]]
+    # A hold can propagate through several later tasks. Normal settling checks all other inputs again.
+    changed = {new}
+    while changed:
+        changed = {rid for rid, r in held.items() if changed.intersection(r['after'])}
+        for rid in changed:
+            held.pop(rid)
+            _apply(chat, rid, 'recheck_inputs', {})
 
 
 def _settle_scheduled(chat):
@@ -4862,6 +4892,7 @@ def conversation_references(root, chat, before=None):
 
 
 def _card_answer(root, chat, card, *, include_measurements=False, include_web_sources=False):
+    from ..orchestrator import web_report_fields
     from ..workers import _answer_path
     if card.get('mode') not in runs.ANSWER_MODES:
         raise NotFound('No small worker answer for this card')
@@ -4885,13 +4916,12 @@ def _card_answer(root, chat, card, *, include_measurements=False, include_web_so
     fields = record.get('result_fields')
     if include_measurements and isinstance(fields, dict) and isinstance(fields.get('recorded_measurements'), str):
         found['recorded_measurements'] = fields['recorded_measurements']
-    if (include_web_sources and record['mode'] == 'web_research' and isinstance(fields, dict)
-            and isinstance(fields.get('web_sources'), list)):
-        if card.get('child_id') and record.get('child_id') != card['child_id']:
-            raise ValueError('Saved source records differ from the selected worker')
-        found['web_sources'] = fields['web_sources']
-        if fields.get('web_sources_only'):
-            found['web_sources_only'] = True
+    if record['mode'] == 'web_research' and isinstance(fields, dict):
+        found.update(web_report_fields(fields))
+        if include_web_sources and isinstance(fields.get('web_sources'), list):
+            if card.get('child_id') and record.get('child_id') != card['child_id']:
+                raise ValueError('Saved source records differ from the selected worker')
+            found['web_sources'] = fields['web_sources']
     return found
 
 

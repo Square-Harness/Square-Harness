@@ -22,8 +22,8 @@ import { CountSquares, countsInSquares, Square, type Variant } from './Square'
 import '../agentGroups.css'
 
 export function AgentSquares({ agents }: { agents: { id: string; mode: string; status: AgentStatus; result?: { variant: Variant; label: string } }[] }) {
-  // A lane that is merely paused shows the paused square, not the red stopped one.
-  const look = (agent: (typeof agents)[number]) => agent.status === 'stopped' && agent.result?.variant === 'paused'
+  // Pauses and web reports with limitations have a more specific mark than their run state.
+  const look = (agent: (typeof agents)[number]) => agent.result && (agent.result.variant === 'paused' || agent.mode === 'web_research')
     ? agent.result : { variant: agentSquares[agent.status], label: agentLabels[agent.status] }
   return <span className="agent-squares">{agents.slice(0, 8).map(agent =>
     <Square key={agent.id} variant={look(agent).variant} size={12} label={skillName(agent.mode) + ' · ' + look(agent).label} />
@@ -88,7 +88,7 @@ export function LaneAttempts({ lane }: { lane: AgentLane }) {
 }
 
 export function LaneMark({ lane }: { lane: AgentLane }) {
-  return <Square variant={lane.status === 'stopped' ? lane.result.variant : lane.status === 'finished' ? lane.result.variant : agentSquares[lane.status]} size={12} />
+  return <Square variant={lane.status === 'stopped' || lane.status === 'finished' || lane.mode === 'web_research' ? lane.result.variant : agentSquares[lane.status]} size={12} />
 }
 
 /** One skill the assistant delegated: its icon, its name, one status line with its state square, and one way into
@@ -172,9 +172,15 @@ function StatsFrame({ lane, look, seconds, children, line, bare }: { lane?: Agen
       <span>{lane ? laneStatus(lane) : look.label}</span>
       {Number.isFinite(seconds) && seconds >= 1 && <time>{span(seconds)}</time>}
     </p>}
+    {!bare && lane && <WebIssues lane={lane} />}
     {children}
     {line.length > 0 && <p className="figure-line">{line.join(', ')}</p>}
   </section>
+}
+
+function WebIssues({ lane }: { lane: AgentLane }) {
+  if (!lane.webDetails?.length) return null
+  return <div className="web-issues">{lane.webDetails.map((detail, i) => <div key={i}>{detail}</div>)}</div>
 }
 
 /** A running job's working time goes on from the moment its record was read, as the card's header does. */
@@ -313,7 +319,8 @@ function skillCount(mode: string, n: number) {
 function batchTitle(lanes: AgentLane[]) {
   const n = lanes.length, running = lanes.filter(lane => lane.status === 'running').length
   const waiting = lanes.filter(lane => lane.status === 'waiting').length
-  const done = lanes.filter(lane => lane.status === 'finished').length
+  const limited = lanes.filter(lane => lane.result.variant === 'limited').length
+  const done = lanes.filter(lane => lane.status === 'finished' || lane.result.variant === 'limited').length
   const agents = (k: number) => k === 1 ? '1 agent' : k + ' agents'
   const pausing = lanes.filter(lane => lane.step === 'Pausing…').length
   if (pausing && pausing === running) return (pausing === 1 ? 'Agent pausing…' : pausing + ' agents pausing…')
@@ -321,7 +328,7 @@ function batchTitle(lanes: AgentLane[]) {
   if (waiting) return agents(waiting) + ' waiting to start'
   const scheduled = lanes.filter(lane => lane.status === 'scheduled').length
   if (scheduled === n) return n === 1 ? 'Scheduled' : n + ' scheduled'
-  if (done === n) return agents(n) + ' finished'
+  if (done === n) return agents(n) + ' finished' + (limited ? ' · ' + plural(limited, 'partial report') : '')
   const paused = lanes.filter(lane => lane.result.variant === 'paused').length
   if (paused && done + paused === n) return (done ? done + ' of ' + n + ' agents finished · ' : '') + (paused === 1 && !done ? 'Agent paused' : paused + ' paused')
   return done ? done + ' of ' + n + ' agents finished' : n === 1 ? 'Agent interrupted' : 'Agents interrupted'
@@ -568,6 +575,7 @@ function LaneTab({ lane, chat, events }: { lane: AgentLane; chat: string; events
     result: { content: <>
       {lane.result.label !== laneStatus(lane) && <p className="agent-outcome"><Square variant={lane.result.variant} size={15} /> {lane.result.label}</p>}
       {lane.step && lane.step !== lane.result.label && <p className="agent-outcome-note">{lane.step}</p>}
+      <WebIssues lane={lane} />
       {lane.answer_id && <SavedAnswer key={lane.answer_id} chat={chat} id={lane.answer_id} />}
       {!lane.answer_id && !lane.notebook && lane.result.outputId && <div className="sk-acts">
         <button className="btn" onClick={() => openWorkPanel('outputs', lane.result.outputId)}>View the result <ChevronIcon size={13} /></button></div>}

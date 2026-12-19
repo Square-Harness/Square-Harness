@@ -722,7 +722,13 @@ class WebTools:
         return [
             _schema('open_url', 'Read a public HTTPS URL, including HTML, PDF, plain text, JSON, CSV, TSV and explicit arXiv /src/ sources. '
                     'arXiv source bundles are read without executing TeX, only when site access rules permit. If source download is denied, request an uploaded .tar.gz/.tgz bundle. '
-                    'Returns an index and a short opening passage when space permits. Links include navigation and embedded media. Use next_link_offset or next_heading_offset to continue the index. For an oversized entry, follow its index_cursor until next_column is null.', {'url': string, 'link_offset': integer, 'heading_offset': integer, 'index_kind': {'type': 'string', 'enum': ['links', 'headings', 'source_files']}, 'index_offset': integer, 'index_column': integer}, ['url']),
+                    'Pass just the URL to open a page with its index and a short passage when space permits. '
+                    'Use next_link_offset or next_heading_offset to continue the index. For an oversized entry, '
+                    'follow its index_cursor until next_column is null.',
+                    {'url': string, 'link_offset': integer, 'heading_offset': integer,
+                     'index_kind': {'type': 'string', 'enum': ['links', 'headings', 'source_files'],
+                                    'description': 'Only for index_cursor. Returns one index entry without the page.'},
+                     'index_offset': integer, 'index_column': integer}, ['url']),
             _schema('read_page', 'Read exact cached page lines and nearby hyperlinks. Use next_line and next_column to '
                     'read further ranges when truncated.', {'page_id': string, 'start_line': integer, 'end_line': integer, 'start_column': integer}, ['page_id']),
             _schema('search_page', 'Search cached passages for a literal phrase. With in_links=true, find links '
@@ -944,7 +950,7 @@ class WebTools:
         if not valid:
             raise WebError('Cached page evidence changed; hash verification failed.', code='source_integrity_error')
         excluded = getattr(self.literature, 'excluded_url_keys', None)
-        if excluded:
+        if excluded or getattr(self.literature, 'permitted_pages', None) is not None:
             # A later fetch of identical bytes may have a different final URL.
             self.literature._check_source_urls(metadata.get('requested_url'), metadata.get('source_url'), metadata.get('final_url'))
         if self.literature.assigned_sources is not None or excluded:
