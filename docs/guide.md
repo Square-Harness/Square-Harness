@@ -3118,6 +3118,11 @@ new files use a numbered name such as `review-notes-2.tex` and
 `review-notes-2.pdf`. Select **View** beside the result to open the file, or
 its download button (the arrow with the file's extension) to save a copy.
 
+If the Assistant finds missing information later in the same request, Revise
+can fill it in using the exact file Document saved, including a numbered
+copy. This leaves your file selection unchanged. If you have edited the file
+in the meantime, the automatic revision stops and keeps your changes.
+
 ### TikZ
 
 Select `@tikz` and describe the figure, attach a picture of it, or both: a
@@ -3202,9 +3207,14 @@ correction has to identify the edit it retries. Changing another passage
 leaves the earlier refusal open. A long preview of unsaved changes can be cut
 short, with a notice at the end.
 
-If you (or another program) edit the file while the worker is revising it,
-your edits are merged into the revision when it is saved, line by line:
-changes in different places are all kept, and lines you add at the place
+When Revise fills in missing information in a file that Document created
+in the same request, it can edit only the version Document saved. If the
+file changes in the meantime, Revise stops and leaves your changes in
+place. For source formats that require **Attach as text**, Revise also
+stops if the file changes. Attach the updated version to revise it.
+
+In other cases, Revise merges changes saved during the revision line by
+line. Changes in different places are all kept, and lines you add at the place
 where the revision adds some go below them. A block of lines you changed that
 touches a line the revision changed (or inside which the revision inserted
 lines) is dropped whole, and the reply lists it. The reply always warns that

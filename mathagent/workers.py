@@ -514,6 +514,13 @@ def run_worker(host, parent, budget, action, child, save):
         selected_files = [*files, *(name for name in selected_files if images.is_image(name))]
     if excluded_files.intersection(selected_files):
         raise WorkerInputError('A task requested a source excluded from this turn.')
+    document_source = child.get('document_source') if mode == 'revise' else None
+    if document_source:
+        # The working copy is the only access to this output. Do not pin it for general file reads.
+        if (document_source['path'] != target or target not in files or roles.get(target, 'primary') != 'primary'
+                or workspace.path(target) in workspace.excluded_files):
+            raise WorkerInputError('The saved document is no longer an allowed revision target.')
+        files.remove(target)
     for name in files:
         if name not in docs and (workspace.selected_files_only or workspace.excluded_files):
             workspace._readable(workspace.path(name, pdf=True))
@@ -695,7 +702,8 @@ def run_worker(host, parent, budget, action, child, save):
         agent.notes_context = '' if agent.notes_gate is None or agent.notes_gate() else getattr(parent.agent, 'notes_context', '')
     images.bind(agent, image_refs)
     local_files = [f for f in files if f not in docs]
-    selected_only = numerical_assignment or workspace.selected_files_only or bool(local_files) or scope == 'given_sources_only'
+    selected_only = (numerical_assignment or workspace.selected_files_only or bool(local_files or document_source)
+                     or scope == 'given_sources_only')
     agent.workspace.excluded_files.update(workspace.excluded_files)
     agent.workspace.pin_files(local_files, selected_only=selected_only)
     library = getattr(agent.workspace, 'literature', None)
@@ -1722,6 +1730,9 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
     changes listed from their diff. Returns (result, outcome); nothing is written when the run does not finish."""
     target = action['target']
     path = agent.workspace.path(target)
+    source = child.get('document_source')
+    if source and path != agent.workspace.root / source['path']:
+        raise WorkerInputError('The saved document path has changed.', code='changed_source')
     pending = child.get('revision')
     if pending:
         # The file was being saved when the run stopped: finish saving the kept version, never edit it again.
@@ -1729,13 +1740,16 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
         before = revisions.blob(root, host.chat_id, record['id'], 'before')
         after = revisions.blob(root, host.chat_id, record['id'], 'after')
         if (record['path'] != target or before is None or after is None
+                or (source and record['before_sha'] != source['sha256'])
                 or revisions.sha256(before) != record['before_sha'] or revisions.sha256(after) != record['after_sha']):
             raise ValueError('The saved revision is incomplete or belongs to a different file.')
         warnings = list(record.get('warnings', pending.get('warnings', [])))
         if not record.get('published'):
             pdf = revisions.blob(root, host.chat_id, record['id'], 'after.pdf') if record.get('pdf') else None
             record, _ = _save_revision(root, host, record, path, before, after, pdf, warnings,
-                                       passed=True if record.get('check') else None, resume=True)
+                                       passed=True if record.get('check') else None, resume=True, allow_merge=not source)
+        elif source:
+            _verify_publication(root, {'document': target, 'pdf': record.get('pdf')}, record)
         revisions.prune(root, host.chat_id, record['id'])
         return _finish_revision(host, agent, action, emit, child, state_lock, save, record, before, after, warnings)
     if not revisions.is_revisable(path):
@@ -1743,6 +1757,8 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
     original = revisions.revision_bytes(root, path)
     read_at = _now()  # a revision of the file saved after this is another one's (_save_revision)
     before_sha = revisions.sha256(original)
+    if source and before_sha != source['sha256']:
+        raise WorkerInputError(f'{target} changed after it was written. Ask before revising it.', code='changed_source')
     name = path.name
     fmt = source_suffix(path).lstrip('.') or revisions.Versions(root, host.chat_id).saved_format(target, before_sha)
     text, encoding = revisions.decode_text(original, name)
@@ -1927,7 +1943,8 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
         child['revision'] = {'id': record['id'], 'warnings': warnings, 'note': note.strip()}
         save()
     try:
-        record, _ = _save_revision(root, host, record, path, original, after, pdf, warnings, checker, ok)
+        record, _ = _save_revision(root, host, record, path, original, after, pdf, warnings, checker, ok,
+                                   allow_merge=not source)
     except ValueError:
         revisions.discard(root, host.chat_id, record['id'])  # never written: not a version of the file
         with state_lock:
@@ -2003,19 +2020,22 @@ def _publish_revision(root, host, record, path, after, pdf, warnings, *, resume=
 MERGE_ATTEMPTS = 3  # the file saved again while a merge is written: merged again, then given up
 
 
-def _save_revision(root, host, record, path, original, after, pdf, warnings, checker=None, passed=None, *, resume=False):
+def _save_revision(root, host, record, path, original, after, pdf, warnings, checker=None, passed=None, *,
+                   resume=False, allow_merge=True):
     """Publish a revision (_publish_revision). When the file changed after the worker read it: a revision of it
     saved meanwhile (by another conversation or worker) means this one is not saved, as before; edits made by the
     user or another program are merged into the revision line by line (revisions.merge: theirs that touch lines the
     revision changed are dropped) and the result saved, always with a warning. The kept pair stays the worker's own
     version, so those edits count as made since. The merge is checked like the revision (`checker`, `passed`: the
     revision's own check passed): edits that break it are kept and reported, the PDF then shows the revision
-    without them. A generic source is authorized only for its selected bytes, so it cannot merge external edits.
+    without them. Generic sources and Document handoffs authorize only the selected bytes.
     Returns (record, merged). ValueError when nothing was saved."""
+    if not allow_merge and path.resolve() != path:
+        raise ValueError('The saved document path has changed. The revision was not saved.')
     try:
         return _publish_revision(root, host, record, path, after, pdf, warnings, resume=resume), False
     except FileExistsError:
-        if tools.generic_source_name(path):
+        if not allow_merge or tools.generic_source_name(path):
             raise ValueError(f'{path.name} changed. Attach its current version before editing it.') from None
     target, name = record['path'], path.name
     if revisions.saved_since(root, target, record.get('read') or record.get('created', ''), record['id']):

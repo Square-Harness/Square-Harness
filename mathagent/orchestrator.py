@@ -2765,6 +2765,18 @@ class Orchestrator:
                     raise ValueError('This older writing request needs a reviewed proof or a fresh plan.')
                 args['request'] = self.state['query'] + REVIEWED_PROOF + proof
 
+    def _document_revision(self, target):
+        """Bind a follow-up revision to the exact file this turn's Document worker published."""
+        gaps = self.state.get('document_gaps') or {}
+        if not target or target != gaps.get('document'):
+            return None
+        receipt = next((c.get('document_result') for c in self.state['children']
+                        if c['id'] == gaps.get('child_id') and c['action']['mode'] == 'document'
+                        and c.get('turn_id') == self.state['id']), None)
+        if not receipt or not receipt.get('after_sha') or receipt.get('outputs', {}).get('document') != target:
+            raise ValueError('The saved document version could not be verified.')
+        return {'path': target, 'sha256': receipt['after_sha']}
+
     def _revision_target(self, args):
         """The file a revise delegation modifies: one existing text file of the folder (the user identifies it; the
         policy keeps the model from choosing one a source asks for). Its path is made canonical."""
@@ -2774,7 +2786,7 @@ class Orchestrator:
             raise ValueError('revise requires target: the one file of the folder to modify')
         if workspace is None or not hasattr(workspace, 'path'):
             raise ValueError('No folder is open: there is no file to modify')
-        from .revisions import is_revisable, named_target
+        from .revisions import is_revisable, named_target, revision_bytes
         from .source_tasks import named_explore_sources
         query, attached = self.state['query'], self.state['files']
         # A file the message names is the file to change. Its only attachment is the default, not the only choice.
@@ -2790,7 +2802,8 @@ class Orchestrator:
                 raise ValueError('This document is excluded or supporting material.')
             args['target'] = proposed
             return proposed
-        if binding in attached and proposed == Path(binding).name and proposed != binding:
+        source = self._document_revision(Path(proposed).as_posix())
+        if not source and binding in attached and proposed == Path(binding).name and proposed != binding:
             if isinstance(args.get('files'), list):
                 args['files'] = [binding if name == proposed else name for name in args['files']]
             proposed = binding
@@ -2806,17 +2819,14 @@ class Orchestrator:
                       if item.get('role') in ('supporting', 'excluded')}
         if relative in excluded or path in workspace.excluded_files or relative in supporting:
             raise ValueError(f'{relative} is excluded or is supporting material for this request.')
-        # A writer can hand back a fresh, possibly numbered output. Its exact saved version is a
-        # revision target in its own right, even when the user's attachments were only inputs.
-        gaps = self.state.get('document_gaps') or {}
-        if relative == gaps.get('document'):
-            receipt = next((c.get('document_result') for c in self.state['children']
-                            if c['id'] == gaps.get('child_id') and c['action']['mode'] == 'document'), None)
-            if receipt and receipt.get('after_sha') and receipt['outputs'].get('document') == relative:
-                if hashlib.sha256(path.read_bytes()).hexdigest() != receipt['after_sha']:
-                    raise ValueError(f'{relative} changed after it was written. Ask before revising it.')
-                args['target'] = relative
-                return relative
+        if source:
+            if hashlib.sha256(revision_bytes(workspace.root, path)).hexdigest() != source['sha256']:
+                raise ValueError(f'{relative} changed after it was written. Ask before revising it.')
+            if isinstance(args.get('files'), list):
+                args['files'] = [relative if isinstance(name, str) and Path(name).as_posix() == relative else name
+                                 for name in args['files']]
+            args['target'] = relative
+            return relative
         if stated and relative != stated:
             raise ValueError(f'The request identifies {stated} as the file to change.')
         if relative not in named:
@@ -3202,6 +3212,8 @@ class Orchestrator:
                         'messages_scope': 'current_turn',
                         'images': copy.deepcopy(self.state.get('images', []))},
         }
+        if args['mode'] == 'revise' and (source := self._document_revision(args['target'])):
+            child['document_source'] = source
         if 'manuscript' in pending:
             binding = pending['manuscript']
             if not binding.get('job_id') or not binding.get('sha256'):

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Revise can fill in missing information in a file that Document just
+  created, even when the request started with a limited file selection.
+  If you edit the file in the meantime, your changes stay in place.
+
 - Investigations identify the selected question and show the statement the
   model proposed. Proof can use earlier findings to correct that formulation.
   The report ties each review to the statement actually examined and opens

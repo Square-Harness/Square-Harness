@@ -1614,6 +1614,13 @@ interface and verify the version in the wheel, CLI, status API and start page.
   - `workers._revise_document` edits the one existing text file selected by
     `Orchestrator._revision_target`. Workspace path, file type and 20 MiB
     size checks apply. The model edits a `revisions.Draft` in memory.
+    For a missing part of a new document, `Orchestrator._document_revision`
+    gets the path and SHA-256 from the same turn's Document result identified
+    by `document_gaps`. The controller saves them on the Revise child as
+    `document_source`. Only the draft can use this file. The original source
+    selection and exclusions still apply to general reads. Verify the bytes
+    before editing and the saved version on resume. A conflicting edit stops
+    this revision because only the published version was authorized.
     Match the requested text literally after newline normalization.
     Never strip a possible line number from either side of an edit.
     A mismatch follows the usual refusal and retry path.
@@ -1637,8 +1644,8 @@ interface and verify the version in the wheel, CLI, status API and start page.
     The controller preserves the source's encoding, BOM and line endings.
     `revisions.replace_file` compares the expected digest under the shared
     writer lock and atomically replaces each file. New files are created
-    exclusively. A conflicting source is merged (`workers._save_revision`):
-    when a revision or document of the same path was published since the
+    exclusively. For ordinary revisions, `workers._save_revision` can merge
+    conflicting edits. When a revision or document of the same path was published since the
     worker read the file (`revisions.saved_since`, from the record's `read`
     and the others' `published_at`) the revision is refused; a deleted file
     or a changed encoding is refused; otherwise the user's edits are merged
