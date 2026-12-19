@@ -59,7 +59,8 @@ from ..router import JOB_MODES, reviewed_proof
 from ..orchestrator import (DEFAULT_ACTIONS, MAIN_PREDICT, TALK_DESIGN, WRITEUP_NEEDS, WorkerInterrupted, assistant_transport,
                             check_assistant_transport, talk_kind, talk_step, web_report_fields)
 from ..numerics import PythonSandbox
-from ..tools import Workspace, decode_text, is_project_notebook, source_suffix
+from ..tools import (ATTACHMENT_TEXT, Workspace, decode_text, generic_source_name, generic_source_text,
+                     is_project_notebook, is_source_archive, source_suffix)
 from ..writeup import WriteupRunner, requested_package_removal
 from ..worker_errors import WorkerInputError
 from .. import briefs, images, memory, notes, questions, quotes as reply_quotes, revisions, runtime
@@ -3437,7 +3438,14 @@ class Hub:
         if len(data) > store.VIEW_TEXT_BYTES:
             raise ValueError('This block is larger than the file viewer opens')
         folder = self._chat_folder(chat_id)
-        path = create_new(available_path(folder, name, with_pdf=Path(name).suffix.lower() == '.tex'), data)
+        if generic_source_name(name):
+            generic_source_text(data)
+            saved, _ = store.publish_upload(folder, name, data, root=self.root, sync=True)
+            path = folder / saved
+        elif source_suffix(name) in ATTACHMENT_TEXT and not is_source_archive(name):
+            path = create_new(available_path(folder, name, with_pdf=Path(name).suffix.lower() == '.tex'), data)
+        else:
+            raise ValueError('Choose a text or source filename for the code block.')
         relative = path.relative_to(self.base).as_posix()
         self.bus.publish('files', path=relative)
         revisions.save_version(self.root, chat_id, {
@@ -4447,6 +4455,8 @@ class Hub:
                 if local_conversion or compile_job:
                     image_refs, attached_images = [], []  # These local jobs use their own pinned inputs.
                 elif resume:
+                    for saved_child in saved.get('children') or ():
+                        revisions.recover_source(self.root, chat_id, saved_child)
                     image_refs = [images.validate(self.root, ref) for ref in saved.get('images', [])]
                     attached_images = []
                 else:
@@ -5770,6 +5780,7 @@ class Hub:
         if agent.index_view and (view.get('project_snapshot') or agent.index_view.get('entries')
                                  or agent.index_view.get('pages')):
             agent.workspace.index = briefs.IndexReader(self.root, agent.index_view)
+        revisions.recover_source(self.root, chat_id, child)
         agent.workspace.pin_files([name for name in view.get('files') or [] if not images.is_image(name)],
                                   selected_only=bool(frozen.get('selected_only')))
         apply_source_plan(agent, view, view.get('proof_routing') or {})

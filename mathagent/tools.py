@@ -19,7 +19,7 @@ import tempfile
 import time
 from threading import Lock
 
-from .ledger import _ID
+from .ledger import _ID, _atomic_write, _directory, _read
 
 # Code in other languages than Python (Julia, Rust, C/C++, FreeFEM, R, MATLAB, JavaScript, shell) and settings,
 # read as text. Not .ts: it is as often a video file as TypeScript.
@@ -36,6 +36,11 @@ TEXT = {'.tex', '.bib', '.sty', '.cls', '.md', '.txt', '.log', '.py', '.json', '
 # Compiled labels are evidence for a manuscript, never an output or revision format.
 ATTACHMENT_TEXT = TEXT | {'.aux'}
 OFFICE_SUFFIXES = {'.docx', '.xlsx'}
+# Reserve common binary output names so a text draft cannot masquerade as a
+# document, executable, archive or media file. Always check the bytes too.
+BINARY_NAMES = {'.pdf', '.zip', '.7z', '.rar', '.bz2', '.xz', '.zst', '.doc', '.xls', '.ppt', '.pptx',
+                '.odt', '.ods', '.exe', '.dll', '.bin', '.so', '.dylib', '.gif', '.bmp', '.tiff',
+                '.ico', '.mp3', '.mp4', '.mov'}
 # File groups a workspace discovers and reads. An unrestricted workspace allows every group.
 # Explicit attachments stay readable even when their group is disabled.
 READ_GROUPS = {'tex': {'.tex', '.bib', '.sty', '.cls'}, 'pdf': {'.pdf'}, 'py': {'.py'},
@@ -105,6 +110,125 @@ def source_suffix(path):
         return '.tex'
     path = Path(path)
     return path.suffix.lower() or NAMED_FILES.get(_COPY_NUMBER.sub('', path.name).lower(), '')
+
+
+def generic_source_name(path):
+    """A possible plain source, never permission to read one. Keep dedicated file handlers separate."""
+    from .images import is_image
+    name = Path(path).name
+    suffix = source_suffix(name)
+    return bool(name and name.isprintable() and not name.startswith('.') and name == name.strip()
+                and not any(c in name for c in '/\\:') and not name.endswith('.')
+                and suffix not in ATTACHMENT_TEXT and suffix not in OFFICE_SUFFIXES
+                and suffix not in BINARY_NAMES and not is_image(name))
+
+
+def generic_source_text(data):
+    """New source types have no legacy encoding contract. Never guess a text encoding for binary data."""
+    if len(data) > MAX_BYTES:
+        raise ValueError('This source exceeds the workspace text size limit.')
+    try:
+        text = data.decode('utf-8-sig')
+    except UnicodeDecodeError:
+        raise ValueError('Save this source as UTF-8 text and attach it again.') from None
+    if re.search(r'[\x00-\x08\x0b\x0e-\x1f\x7f-\x9f]', text):
+        raise ValueError('This source contains binary control characters.')
+    return text
+
+
+def source_bytes(path, limit=MAX_BYTES, *, dir_fd=None):
+    """Read one bounded regular file without blocking on a pipe or following a final link."""
+    path = Path(path)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+    with os.fdopen(fd, 'rb') as stream:
+        st = os.fstat(stream.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_size > limit:
+            raise ValueError(f'{path.name}: only regular files up to {limit:,} bytes can be read here')
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f'{path.name}: file exceeds its bounded read limit')
+    return data
+
+
+def _source_directory(root):
+    return root / '.mathagent' / 'text-sources'
+
+
+def _source_marker(root, path):
+    relative = path.relative_to(root)
+    return _source_directory(root) / hashlib.sha256(os.fsencode(relative)).hexdigest()
+
+
+def source_candidate(root, path, index):
+    """Negative filter for one file listing. A matching name still requires full admission."""
+    for folder in path.parents:
+        if folder not in index:
+            directory = _source_directory(folder)
+            try:
+                index[folder] = set(os.listdir(directory)) if directory.is_dir() and directory.resolve() == directory else set()
+            except OSError:
+                index[folder] = set()
+        names = index[folder]
+        if names and _source_marker(folder, path).name in names:
+            return True
+        if folder == root:
+            break
+    return False
+
+
+def register_source(root, path, data):
+    """Record only a specific published path and its bytes. No extension grants access to other files."""
+    if not generic_source_name(path):
+        return
+    generic_source_text(data)
+    root, path = Path(root).resolve(), Path(path).absolute()
+    if path.resolve() != path or any(p.startswith('.') or p in SKIP for p in path.relative_to(root).parts[:-1]):
+        raise ValueError('Choose a visible source file within this workspace, without links.')
+    marker = _source_marker(root, path)
+    _directory(marker.parent.parent, create=True)
+    _directory(marker.parent, create=True)
+    _atomic_write(marker, hashlib.sha256(data).hexdigest().encode('ascii'))
+
+
+def source_owner(root, path, *, data=None):
+    """Check a saved or uploaded source, including from the UI above a nested workspace.
+
+    Check for a receipt before opening any candidate. An unrelated local file with the same
+    extension, or a replacement at a previously published path, is never admitted by its name.
+    """
+    path, root = Path(path).absolute(), Path(root).absolute()
+    if not generic_source_name(path) or not path.is_relative_to(root) or path == root:
+        return None
+    if any(p.startswith('.') or p in SKIP for p in path.relative_to(root).parts[:-1]):
+        return None
+    for folder in path.parents:
+        marker = _source_marker(folder, path)
+        if marker.is_file():
+            try:
+                if marker.resolve() != marker or path.resolve() != path:
+                    return None
+                digest = _read(marker, limit=64)
+                if data is None:
+                    data = source_bytes(path)
+                if hashlib.sha256(data).hexdigest() == digest:
+                    generic_source_text(data)
+                    return folder
+            except (OSError, ValueError):
+                return None
+        if folder == root:
+            break
+    return None
+
+
+def admitted_source(root, path, *, data=None):
+    return source_owner(root, path, data=data) is not None
+
+
+def unregister_source(root, path, data):
+    """Undo admission only for the corresponding publication."""
+    owner = source_owner(root, path, data=data)
+    if owner:
+        _source_marker(owner, Path(path).absolute()).unlink(missing_ok=True)
 
 
 def numbered_name(name, number):
@@ -429,7 +553,7 @@ class Workspace:
             self.pinned.clear()
         self.pinned.update(paths - self.excluded_files)
 
-    def path(self, filename, *, pdf=False, office=False):
+    def path(self, filename, *, pdf=False, office=False, publish=False):
         if not isinstance(filename, str) or not filename:
             raise ValueError('Provide a nonempty relative filename')
         rel = Path(filename)
@@ -444,7 +568,13 @@ class Workspace:
         if is_project_notebook(requested) or is_project_notebook(p):
             raise ValueError('Project notebooks are supplied through the chat’s project or an explicit request to inspect one.')
         suffix = source_suffix(p)
+        if requested != p and generic_source_name(requested):
+            raise ValueError('Select the actual source file, without links.')
         if suffix not in ATTACHMENT_TEXT and not (pdf and suffix == '.pdf') and not (office and suffix in OFFICE_SUFFIXES):
+            if generic_source_name(p) and requested == p and not SKIP.intersection(rel.parts[:-1]):
+                if publish or admitted_source(self.root, p):
+                    return p
+                raise ValueError('Attach this text source to make the current version available.')
             if suffix in OFFICE_SUFFIXES:
                 raise ValueError('Word and Excel files are read by the Assistant in an ordinary message, '
                                  'without a selected worker. Other tasks read text, LaTeX, Markdown, code and PDF sources.')
@@ -462,12 +592,15 @@ class Workspace:
             raise ValueError('This attachment is no longer a file in the workspace')
         return path
 
-    def _readable(self, p):
+    def _readable(self, p, *, data=None):
         if p in self.excluded_files:
             raise ValueError('The user excluded this file from the current request')
         if self.selected_files_only and p not in self.pinned:
             raise ValueError('This file is outside the document selection for this request')
-        if source_suffix(p) not in self.readable and p not in self.pinned:
+        if generic_source_name(p) and not admitted_source(self.root, p, data=data):
+            raise ValueError('Attach the current version of this text source before reading.')
+        if (source_suffix(p) not in self.readable and p not in self.pinned
+                and not (CODE <= self.readable and generic_source_name(p))):
             raise ValueError(f'{p.suffix or p.name} files cannot be read in this task; ask the user to attach the file')
 
     def text(self, p, *, deadline=None):
@@ -480,15 +613,10 @@ class Workspace:
             limit = MAX_ARCHIVE_BYTES
         else:
             limit = MAX_BYTES
-        # A non-regular path must not block in open() before fstat can refuse it.
-        fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(fd, 'rb') as stream:
-            st = os.fstat(stream.fileno())
-            if not stat.S_ISREG(st.st_mode) or st.st_size > limit:
-                raise ValueError(f'{name}: only regular files up to {limit:,} bytes can be read here')
-            data = stream.read(limit + 1)
-        if len(data) > limit:
-            raise ValueError(f'{name}: file exceeds its bounded read limit')
+        data = source_bytes(p, limit)
+        if generic_source_name(p):
+            self._readable(p, data=data)
+            return generic_source_text(data)
         if archive:
             from .arxiv_source import extract_source
             if self.cancelled():
@@ -657,8 +785,12 @@ class Workspace:
     def write_file(self, path, content):
         return self._write_file(path, content, max_bytes=MAX_BYTES)
 
-    def _writable_text(self, path):
-        p = self.path(path)
+    def _writable_text(self, path, *, create=False):
+        p = self.path(path, publish=create)
+        if generic_source_name(p):
+            if p.exists():
+                self._readable(p)
+            return p
         if is_source_archive(p) or source_suffix(p) not in TEXT:
             raise ValueError('This source is read-only. Request a separate text file instead.')
         return p
@@ -666,7 +798,7 @@ class Workspace:
     def _write_file(self, path, content, *, max_bytes, expected=None):
         if not isinstance(content, str) or len(content.encode()) > max_bytes:
             raise ValueError(f'Content must be text, at most {max_bytes} bytes')
-        p = self._writable_text(path)
+        p = self._writable_text(path, create=True)
         original = p.stat() if p.exists() else None
         old = self.text(p) if original is not None else ''
         if expected is not None and old != expected:
@@ -685,6 +817,8 @@ class Workspace:
         except UnicodeEncodeError as exc:
             raise ValueError(f'{path} declares {ENCODING_NAMES.get(kept, kept)}, which cannot hold '
                              f'{content[exc.start:exc.end]!r}; no file changed. Save the file as UTF-8 first.') from None
+        if generic_source_name(p):
+            generic_source_text(data)
         note = (f' (saved as {ENCODING_NAMES.get(kept, kept)})' if kept != 'utf-8' else
                 ' (saved as UTF-8; it was not valid UTF-8)' if encoding == FALLBACK else '')
         diff = ''.join(difflib.unified_diff(old.replace('\r\n', '\n').splitlines(True), content.replace('\r\n', '\n').splitlines(True),
@@ -692,7 +826,7 @@ class Workspace:
         if not self.approve(f'WRITE {p}{note}\n{diff or "(no textual changes)"}'):
             return 'User denied the write. No file changed.'
         with _WRITE_LOCK:
-            target = self.path(path)
+            target = self.path(path, publish=original is None)
             current = target.stat() if target.exists() else None
             if (target != p or (original is None) != (current is None)
                     or (original is not None and
@@ -709,6 +843,7 @@ class Workspace:
                     stream.flush()
                     os.fsync(stream.fileno())
                 os.replace(temporary, p)
+                register_source(self.root, p, data)
             finally:
                 if os.path.exists(temporary):
                     os.unlink(temporary)

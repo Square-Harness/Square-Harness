@@ -444,7 +444,8 @@ class ModeOrchestrator(Orchestrator):
             return (task.get('id') and task['mode'] == mode and task['request'] == args.get('request')
                     and task.get('target') == args.get('target')
                     and (route.get('policy_version', 0) < 23 or all(
-                        args.get(k) == task.get(k) for k in ('files', 'format', 'templates', 'output_folder', *TASK_OPTIONS))))
+                        args.get(k) == task.get(k) for k in (
+                            'files', 'format', 'templates', 'output_folder', 'suggested_name', *TASK_OPTIONS))))
         planned = bool(pending and pending.get('web_retry_of')) or any(matches(t) for t in roots)
         if deferred and not planned and not preflight:
             bound = any(p.get('manuscript') and p['call']['function']['arguments'] is args
@@ -1620,7 +1621,7 @@ class ModeOrchestrator(Orchestrator):
                 'effort': 'high' if task['mode'] == 'literature' else decision.get('effort') or 'high',
                 'reason': 'Planned with the request.',
                 **{key: task[key] for key in ('target', 'format', 'templates', 'continues_web_topic', 'execution_grant',
-                                              'talk', *TASK_OPTIONS) if task.get(key)},
+                                              'talk', 'suggested_name', *TASK_OPTIONS) if task.get(key)},
                 **({'output_folder': task['output_folder']} if 'output_folder' in task else {})}
 
     def _schedule_later(self, decision, existing_only=False, talk=None):

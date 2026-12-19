@@ -1150,6 +1150,10 @@ refused with a short message and the buttons redraw to the current state.
   name is taken, the new file gets a number. For example, another `Makefile`
   is saved as `Makefile-2`. A further copy can become `Makefile-3`. A name such
   as `Makefile (1)` is not recognised as a build file.
+  You can also attach UTF-8 source files with other extensions or with no
+  extension. Square opens them as text. It keeps the original filename
+  when available and lets you edit, download or ask **Revise** to change
+  the file. Saving a source file does not run it.
   A standalone LaTeX source also needs a free name for its PDF. If
   `talk.pdf` is already there, uploading `talk.tex` gives you `talk-2.tex`.
   Attach a source and PDF together in one message to keep their names
@@ -1378,8 +1382,20 @@ Folders with saved file-type restrictions keep those choices. In an older restri
 permission through `POST /api/settings`. Explicitly attached files stay
 available to their conversation and its fresh review. You can ask Document
 to save text from the conversation as a new file, including an exact copy.
-If the name is taken, it numbers the new file. To change an existing file,
-ask for the change (see **Revise**). When the Assistant uses the file approval
+If the name is taken, it numbers the new file. On desktop, if you specify
+an exact destination that is already in use, Square leaves it unchanged.
+To change an existing file, ask for the change (see **Revise**).
+If a reply named a source file, you can ask to save that example without
+typing the filename again. A filename can also have no extension.
+
+For other source formats, Square reads only versions you attach or create.
+After editing a source in another editor, choose **Attach files** → **From
+the workspace** and select it again. Files marked **Attach as text** become
+readable when you attach them. This also works for a source already in the
+folder that Square has never opened. Attaching from the open workspace
+keeps the original path. Uploading from your device creates a separate copy.
+
+When the Assistant uses the file approval
 dialog, check the diff before approving it. SH refuses the write if the file
 has changed since the displayed diff.
 Chat mathematics and sidebar previews use supported macros from your requests,

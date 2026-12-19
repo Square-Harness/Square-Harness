@@ -948,7 +948,7 @@ export type Artifact = {
   stream?: { text: string; thinking: string; tool_calls: ToolCall[]; done: boolean; stats: Record<string, unknown> }
 }
 
-export type WorkspaceFile = { path: string; size: number; kind: 'text' | 'image' | OfficeFormat; updated_at?: string }
+export type WorkspaceFile = { path: string; size: number; kind: 'text' | 'image' | OfficeFormat; updated_at?: string; needs_attachment?: boolean }
 /** One folder of the workspace for the file explorer: its subfolders and the files the model can be given. */
 /** A file as the viewer shows it; text and digest only for text kinds (the digest guards a save). */
 export type CitedDocument = {
@@ -1156,16 +1156,15 @@ export const api = {
   kill: (task: string) => post<{ task: TaskSummary }>('/api/task/kill', { task }),
   decide: (id: string, approve: boolean) => post<{ ok: boolean }>(`/api/approvals/${id}`, { approve }),
   files: () => get<{ files: WorkspaceFile[]; truncated?: boolean }>('/api/files'),
-  /** Every listed file below the interface root, with paths relative to it (the explorer's search). */
-  filesEverywhere: () => get<{ files: WorkspaceFile[]; truncated?: boolean }>('/api/files?scope=root'),
-  /** Copy files of other folders (paths relative to the interface root) into the open folder, or a project's folder,
-   *  to attach them; each result gives the copy's path relative to the open folder, or an error. */
-  copyFiles: (paths: string[], project_id?: string) =>
-    post<{ files: { source: string; path?: string; copied?: boolean; error?: string }[] }>('/api/files/copy', { paths, project_id }),
+  /** Picker search includes files that still need explicit attachment. Paths are relative to the interface root. */
+  filesEverywhere: () => get<{ files: WorkspaceFile[]; truncated?: boolean }>('/api/files?scope=root&picker=1'),
+  /** Attach the current version. Files outside the workspace are copied into it or its project folder. */
+  copyFiles: (paths: string[], workspace_path: string, project_id?: string) =>
+    post<{ files: { source: string; path?: string; copied?: boolean; error?: string }[] }>('/api/files/copy', { paths, workspace_path, project_id }),
   /** Delete files the file explorer lists (paths relative to the interface root); each one says whether it was deleted. */
   deleteFiles: (paths: string[]) => post<{ files: { path: string; deleted: boolean; error?: string }[] }>('/api/files/delete', { paths }),
   /** One folder below the interface root; paths are relative to the root, not to the open folder. */
-  browse: (path = '') => get<FolderFiles>('/api/files/browse?path=' + encodeURIComponent(path)),
+  browse: (path = '') => get<FolderFiles>('/api/files/browse?picker=1&path=' + encodeURIComponent(path)),
   /** One file for the viewer, by its path relative to the interface root. */
   document: (id: string, chat?: string | null, lines?: { start: number; end: number }) => {
     const query = chat && lines ? '?' + new URLSearchParams({ chat, start: String(lines.start), end: String(lines.end) }) : ''

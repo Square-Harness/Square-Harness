@@ -840,7 +840,8 @@ def _delegate_schema(background=False):
     from .proof_routing import TASK_OPTIONS
     schema = copy.deepcopy(TASK_SCHEMA)
     schema['properties']['output_name'] = {**TASK_OPTIONS['output_name'], 'description':
-        'Use only an exact output filename explicitly requested in the current user message.'}
+        'New Document basename without a directory, including names established in the conversation. '
+        'For TikZ use only a filename from the current user message.'}
     schema['properties']['proof_role'] = {'type': 'string', 'enum': ['reply', 'input'], 'description':
         'Use reply for a proof or refutation answering the user, input for supporting work.'}
     for key, modes in _DELEGATE_MODES.items():
@@ -1153,8 +1154,17 @@ class Orchestrator:
             self.state['workspace_paths'] = list(files)
         elif workspace is not None and hasattr(workspace, 'allowed_types'):
             # The planners' view of the open folder (the routing step and this agent), frozen for the turn.
-            from .tools import workspace_overview
+            from .tools import generic_source_name, workspace_overview
             self.state['workspace_overview'], self.state['workspace_paths'] = workspace_overview(workspace, title_seconds=0)
+            # The planner also sees the conversation's version listing. Its readable text
+            # sources are valid follow-up targets without enabling a new workspace scan.
+            versions = getattr(self.agent, 'file_versions', None)
+            if versions is not None:
+                paths = self.state['workspace_paths']
+                for record in versions.latest():
+                    name = record['path']
+                    if name not in paths and generic_source_name(name):
+                        paths.append(name)
         self.state['images'] = copy.deepcopy(getattr(self.agent, 'image_refs', []))
         self.state['history_prefix_count'] = len(self.state['messages']) - 1
         # What of `messages` the conversation's history already holds (its steps commit from here), and how much
@@ -2608,13 +2618,13 @@ class Orchestrator:
             if 'output_folder' in args and args['mode'] == 'document':
                 from .documents import destination
                 destination(self.state['query'], args['output_folder'], args.get('output_name', ''))
-                keys.discard('output_folder')
+                keys.difference_update(('output_folder', 'suggested_name'))
         elif args.get('mode') in ('document', 'revise', 'writeup', 'tikz'):
             keys.difference_update(('proof_source', 'output_name'))
-            if 'output_name' in args:
+            if 'output_name' in args and args['mode'] == 'tikz':
                 from .documents import requested_name
                 if not requested_name(self.state['query'], args['output_name']):
-                    raise ValueError('Use the exact output filename from the current user request or omit output_name.')
+                    raise ValueError('Use the requested TikZ basename or omit output_name.')
         else:
             args.pop('proof_source', None)
             keys.discard('proof_source')
@@ -2649,14 +2659,15 @@ class Orchestrator:
         if 'target' in args and args['mode'] not in ('revise', notes.MODE):
             del args['target']  # only a revision has a target
         target = self._revision_target(args) if args['mode'] in ('revise', notes.MODE) else None
-        if 'format' in args:
-            from .documents import FORMATS, valid_format
-            if args['mode'] != 'document':
-                del args['format']  # only a document has a format
-            elif not valid_format(args['format']):
-                raise ValueError('format must be one of these extensions: ' + ', '.join(FORMATS))
-            else:
-                args['format'] = valid_format(args['format'])
+        if args['mode'] == 'document':
+            from .documents import document_name, planned_format
+            name = document_name(args)
+            if fmt := planned_format(name, args.get('format')):
+                args['format'] = fmt
+            elif 'format' in args:
+                raise ValueError('Specify one text or source extension consistent with the basename.')
+        else:
+            args.pop('format', None)
         saved_effort = (self.state.get('required_effort')
                         or self.state.get('proof_routing', {}).get('effort'))
         if args['effort'] not in EFFORTS and not (
@@ -3619,7 +3630,7 @@ class Orchestrator:
             raise ValueError('write_file requires exactly a path and text content')
         if args['path'] not in self._direct_saves():
             raise ValueError('The requested path does not match the planned save.')
-        target = workspace.path(args['path'])
+        target = workspace.path(args['path'], publish=True)
         desktop = self._desktop()
         if desktop is not None and (target != workspace.root / args['path'] or target.exists()):
             raise ValueError('This direct save needs a new path without links. For an existing file use Revise.')
@@ -3629,21 +3640,29 @@ class Orchestrator:
         waiting = getattr(self.agent.client, 'waiting', None)
         with waiting() if callable(waiting) else contextlib.nullcontext():  # approval time is not model time
             text = workspace.execute('write_file', args)
-        result = {'status': 'invalid_action' if text.startswith('Tool error:') else 'complete', 'output': text}
-        if desktop is not None:
+        status = 'complete' if text.startswith('Wrote ') else 'invalid_action'
+        if text.startswith('User denied'):
+            status = 'denied'
+        result = {'status': status, 'output': text}
+        if desktop is not None and status == 'complete':
+            from .tools import admitted_source, generic_source_name, source_bytes
             try:
-                verified = (text.startswith('Wrote ') and target.is_file() and target.resolve() == target
-                            and workspace.text(target) == args['content'])
+                verified = target.is_file() and target.resolve() == target
+                if verified and generic_source_name(target):
+                    # Check the bytes we just wrote without granting a worker any additional read access.
+                    data = source_bytes(target)
+                    verified = data == args['content'].encode('utf-8') and admitted_source(workspace.root, target, data=data)
+                elif verified:
+                    verified = workspace.text(target) == args['content']
             except (OSError, ValueError):
                 verified = False
             if verified:
                 result['outputs'] = {'document': args['path']}
             else:
                 result['status'] = 'incomplete'
-                if text.startswith('Wrote '):
-                    result['output'] = 'The saved file could not be verified. Inspect it before continuing.'
+                result['output'] = 'The saved file could not be verified. Inspect it before continuing.'
         with self._state_lock:
-            if desktop is not None and text.startswith('Wrote '):
+            if desktop is not None and status == 'complete':
                 self.state['desktop_submission_started'] = True
             pending['result'] = copy.deepcopy(result)
             self._save()
