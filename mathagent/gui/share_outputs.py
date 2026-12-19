@@ -8,7 +8,7 @@ from pathlib import Path
 from uuid import UUID
 
 from .. import revisions
-from ..tools import TEXT, is_project_notebook, source_suffix
+from ..tools import TEXT, generic_source_name, generic_source_text, is_project_notebook, source_suffix
 from . import office, store
 
 _UNAVAILABLE = (store.NotFound, KeyError, TypeError, ValueError, OSError, RecursionError)
@@ -27,7 +27,7 @@ def _document(snapshot, read_regular, card):
     if (record.get('kind') != 'create' or record.get('chat_id') != chat_id or record.get('child_id') != child
             or record.get('reverted') or outputs.get('reverted') or record['path'] != outputs['document']
             or path.is_absolute() or any(part.startswith('.') for part in path.parts)
-            or source_suffix(path) not in TEXT or is_project_notebook(path)):
+            or not (source_suffix(path) in TEXT or generic_source_name(path)) or is_project_notebook(path)):
         raise ValueError('Unverified document')
     directory = Path('.mathagent', 'revisions', chat_id, version)
     files = []
@@ -43,7 +43,10 @@ def _document(snapshot, read_regular, card):
             data = read_regular(snapshot.root, directory / blob, revisions.MAX_BYTES)
             if revisions.sha256(data) != record[digest]:
                 raise ValueError('Changed output')
-            files.append(snapshot.file(name.name, data, aliases=(name.as_posix(),)))
+            generic = generic_source_name(name)
+            if generic:
+                generic_source_text(data)
+            files.append(snapshot.file(name.name, data, aliases=(name.as_posix(),), plain_text=generic))
         except _UNAVAILABLE:
             snapshot.warn(f'The saved file “{name.name}” is unavailable.')
     if files:

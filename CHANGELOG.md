@@ -110,6 +110,10 @@
   leaves the original requirement in place.
   The Assistant also recovers when a model returns a standalone tool
   invocation as its entire reply.
+- Save, attach, edit and download UTF-8 source files even when Square has
+  no language-specific support. A follow-up can reuse a filename from the
+  conversation. After editing a source elsewhere, attach its current version
+  from the workspace to keep working on the same file.
 - Long reading tasks can free room for the answer by keeping references to
   cached pages. Literature Check can reopen individual saved results on Resume
   when the whole collection would crowd out the answer.

@@ -131,7 +131,8 @@ When desktop access is needed first, use tasks=[] and chat_recap=false. Use rout
 reply from that source. Use other for a dependent deliverable or a separate public research objective.
 The Assistant can delegate after gathering evidence.
 Classify the required effect separately. For new workspace text or code files use desktop_action=publish,
-route=workers, one new_file deliverable and one document task with format per file. The publisher
+route=workers, one new_file deliverable and one document task with format per file. Keep the full
+requested relative path in the deliverable and only its basename in output_name. The publisher
 creates parent directories. The Assistant explains what it saved in its final reply, so include
 that explanation in the same objective without another deliverable or worker. Keep independent
 analysis or execution separate. Use desktop_source=none unless an input needs desktop access.
@@ -203,9 +204,24 @@ Respect later instructions when the original result arrives.
         data = {'current_user_request': query, 'tasks': {k: v['request'] for k, v in writers.items()}}
         fields = {'task': {'type': 'string', 'enum': list(writers)},
                   'folder': {'type': 'string'}, 'name': {'type': 'string'}}
+        # A user may have mentioned a name without requesting a save. Only the independent
+        # destination check can distinguish that from an earlier, still unconfirmed target.
+        earlier = {}
+        for task_id, task in writers.items():
+            candidate = task.get('output_name')
+            if documents.output_basename(candidate) and not documents.mentions_basename(query, candidate):
+                mentions = [m['content'] for m in history if m.get('role') == 'user'
+                            and documents.mentions_basename(m.get('content'), candidate)]
+                if mentions:
+                    earlier[task_id] = {'basename': candidate, 'user_messages': mentions}
+        if earlier:
+            data['earlier_mentions'] = earlier
+            fields['suggestion_only'] = {'type': 'boolean', 'description':
+                'True only if this task’s earlier mentions were a suggested name without a request to save there. '
+                'Use false for a destination, uncertainty or no earlier mention.'}
         if any(not t.get('format') for t in writers.values()):
-            fields['format'] = {'type': 'string', 'enum': sorted(documents.FORMATS),
-                                'description': 'Requested file extension. Use clarify if no format fits.'}
+            fields['format'] = {'type': 'string',
+                                'description': 'One extension for text or source code. Use clarify if no format fits.'}
         # A later delegation has no planner task ID. Bind it to one output so that an
         # unnamed file in the same request cannot excuse losing another file's path.
         if len(files) > 1:
@@ -246,12 +262,13 @@ Respect later instructions when the original result arrives.
             try:
                 name = item.get('name')
                 # An author may propose a basename. It cannot designate a file on the user's behalf.
-                if isinstance(name, str) and name not in query and documents.requested_name(name, name):
+                if isinstance(name, str) and name not in query and documents.output_basename(name):
                     name = ''
                 folder, name = documents.destination(query, item.get('folder'), name)
+                proposed = documents.document_name(task)
             except ValueError as exc:
                 raise AmbiguousAssignment(str(exc)) from exc
-            if task.get('output_name', name) != name:
+            if proposed and name and proposed != name:
                 raise AmbiguousAssignment('The planned filename disagrees with the requested destination.')
 
             if files:
@@ -270,19 +287,25 @@ Respect later instructions when the original result arrives.
                     raise AmbiguousAssignment('The file path disagrees with the checked destination.')
                 # A clarification can answer a different part of the task. An earlier user path
                 # can expose a mismatch, but cannot authorize a destination on this turn.
-                if (leaf != name or (parent and parent != folder)) and any(
+                matches = (parent == folder and leaf == name) if parent else leaf == (name or proposed)
+                if not matches and any(
                         m.get('role') == 'user' and isinstance(m.get('content'), str)
                         and documents.direct_target(m['content'], path) for m in history):
                     raise AmbiguousAssignment('Ask the user to confirm the earlier file path in their next message.')
             task['output_folder'] = folder
             if name:
-                from mathagent.tools import source_suffix
-                task.update(output_name=name, format=documents.valid_format(source_suffix(name)))
-            if not task.get('format'):
-                fmt = documents.valid_format(item.get('format'))
-                if not fmt:
-                    raise AmbiguousAssignment('Ask which file format to use before writing.')
-                task['format'] = fmt
+                task['output_name'] = name
+            elif proposed:
+                # Only a checked destination binds an exact name. A suggestion can be numbered.
+                if documents.mentions_basename(query, proposed):
+                    raise AmbiguousAssignment('The destination check omitted a requested filename.')
+                if item['task'] in earlier and item.get('suggestion_only') is not True:
+                    raise AmbiguousAssignment('Ask the user to confirm the earlier file path in their next message.')
+                task['suggested_name'] = task.pop('output_name')
+            fmt = documents.planned_format(name or proposed, task.get('format') or item.get('format'))
+            if not fmt:
+                raise AmbiguousAssignment('Confirm a file format consistent with the filename before writing.')
+            task['format'] = fmt
         if writers:
             raise AmbiguousAssignment('A document destination is missing.')
 

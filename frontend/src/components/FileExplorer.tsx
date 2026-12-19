@@ -118,16 +118,17 @@ export function FileExplorer({ selected, onSelect, multiple = false, onOpen, onV
   useEffect(() => { if (error && folder) { setFolder(''); } }, [error, folder])
 
   const rows: Row[] = useMemo(() => {
+    const visible = (file: WorkspaceFile) => !checking || !file.needs_attachment
     if (searching) {
       const words = query.toLowerCase().split(/\s+/).filter(Boolean)
-      return (all.files || []).filter((file) => words.every((word) => file.path.toLowerCase().includes(word)))
+      return (all.files || []).filter((file) => visible(file) && words.every((word) => file.path.toLowerCase().includes(word)))
         .sort(compare(sort)).map((file) => ({ type: 'file' as const, file }))
     }
     if (!listing) return []
     const folders = [...listing.folders].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }))
     return [...folders.map((item) => ({ type: 'folder' as const, folder: item })),
-      ...[...listing.files].sort(compare(sort)).map((file) => ({ type: 'file' as const, file }))]
-  }, [searching, query, all.files, listing, sort])
+      ...listing.files.filter(visible).sort(compare(sort)).map((file) => ({ type: 'file' as const, file }))]
+  }, [searching, query, all.files, listing, sort, checking])
   const files = rows.flatMap((row) => row.type === 'file' && !unavailable?.(row.file) ? [row.file.path] : [])
 
   const go = (path: string) => { setFolder(path); setQuery(''); setAnchor(null); setActiveFolder(null); setFocus(0) }
@@ -252,7 +253,7 @@ export function FileExplorer({ selected, onSelect, multiple = false, onOpen, onV
           const part = splitName(file.path)
           const reason = unavailable?.(file)
           const on = selected.includes(file.path)
-          const label = badge?.(file)
+          const label = file.needs_attachment ? 'Attach as text' : badge?.(file)
           return (
             <div key={'f:' + file.path} ref={(element) => { rowRefs.current[index] = element }} role="option" tabIndex={tab}
               aria-selected={on} aria-disabled={reason ? true : undefined}
@@ -268,7 +269,7 @@ export function FileExplorer({ selected, onSelect, multiple = false, onOpen, onV
                   onClick={(event) => { event.stopPropagation(); go(part.folder) }}>{part.folder ? displayPath(part.folder) : root}</button>}
               </span>
               {label && <span className="pill">{label}</span>}
-              {!checking && <>
+              {!checking && !file.needs_attachment && <>
               {onDelete && <button type="button" className="btn btn-quiet btn-small ws-file-view ws-file-delete" aria-label={'Delete ' + (file.path.split('/').pop() || part.name)}
                 title="Delete this file…" onClick={(event) => { event.stopPropagation(); onDelete(file) }} onDoubleClick={(event) => event.stopPropagation()}>
                 <TrashIcon size={13} /></button>}
@@ -298,13 +299,12 @@ export function FileExplorer({ selected, onSelect, multiple = false, onOpen, onV
  * as an upload would be: the model reads only the open folder. Returns the attachments' paths, relative to the
  * open folder, and the files that could not be copied.
  */
-async function attachable(paths: string[], prefix: string, projectId?: string | null) {
-  const inOpenFolder = (path: string) => path.startsWith(prefix) ? path.slice(prefix.length) : null
-  const attached = paths.flatMap((path) => inOpenFolder(path) ?? [])
+async function attachable(paths: string[], workspace: string, projectId?: string | null) {
+  // Even at the interface root, only the server can admit a new or externally edited text source.
+  const attached: string[] = []
   const failed: { source: string; error: string }[] = []
-  const outside = paths.filter((path) => inOpenFolder(path) === null)
-  if (outside.length) {
-    const result = await api.copyFiles(outside, projectId || undefined)
+  for (let i = 0; i < paths.length; i += 50) { // /api/files/copy accepts up to 50 paths per request
+    const result = await api.copyFiles(paths.slice(i, i + 50), workspace, projectId || undefined)
     for (const item of result.files) {
       if (item.path) attached.push(item.path)
       else failed.push({ source: item.source, error: item.error || 'not copied' })
@@ -326,18 +326,20 @@ export function FilesDialog({ onClose, onBack }: { onClose: () => void; onBack?:
   const [error, setError] = useState('')
   const [removing, setRemoving] = useState(false)
   const [busy, setBusy] = useState(false)
-  const prefix = status?.workspace_path ? status.workspace_path + '/' : ''
   const projectId = chats?.find((chat) => chat.id === route.id)?.project_id ?? null
   const attach = async (file: WorkspaceFile) => {
-    setError('')
+    if (busy) return
+    setBusy(true); setError('')
     try {
-      const { attached, failed } = await attachable([file.path], prefix, projectId)
+      const { attached, failed } = await attachable([file.path], status?.workspace_path || '', projectId)
       if (attached.length) {
         window.dispatchEvent(new CustomEvent('square-attach-paths', { detail: attached }))
         onClose()
       } else setError(failures(failed))
     } catch (reason) {
       setError((reason as Error).message)
+    } finally {
+      setBusy(false)
     }
   }
   const mode = (on: boolean) => { setRemoving(on); setSelected([]); setError('') }
@@ -365,7 +367,7 @@ export function FilesDialog({ onClose, onBack }: { onClose: () => void; onBack?:
     <Modal title="My files" icon={<FileIcon />} onClose={busy ? undefined : onClose} wide>
       <p className="modal-lede">{removing
         ? 'Select the files to delete: click each one (Shift-click selects a range). You can open other folders or search; the selection is kept.'
-        : 'Your folders and their files, starting in the open folder, whose files the model can be given. Double-click a file to attach it to your next message; point at it to view, download or delete it.'}</p>
+        : 'Double-click a file to attach its current version to your next message. Files marked “Attach as text” must be UTF-8 and become available to Square when you attach them.'}</p>
       <FileExplorer selected={selected} onSelect={setSelected} multiple checking={removing}
         // A row's bin starts the deletion with that file selected: the red button below confirms it, and more files can be added first.
         onDelete={(file) => { setRemoving(true); setSelected([file.path]); setError('') }}
@@ -388,9 +390,6 @@ export function FilesDialog({ onClose, onBack }: { onClose: () => void; onBack?:
   )
 }
 
-/** The kinds of files an upload accepts: only those can be copied into the open folder. */
-const COPYABLE = /\.(tex|sty|cls|bib|md|txt|py|json|ipynb|ya?ml|toml|csv|jl|rs|c|h|cpp|hpp|r|m|js|sh|ini|cfg|pdf|png|jpe?g|webp|tar\.gz|tgz|tar|gz)$/i
-
 /**
  * Choose files and attach them to the next message. A file of another folder is copied into the open folder
  * first (into the project's folder in a project's conversation), as an upload would be: the model reads only
@@ -410,15 +409,14 @@ export function AttachFromWorkspace({ attached, onAttach, onClose, startFolder, 
   const openName = status?.workspace.split('/').filter(Boolean).pop() || 'the open folder'
   const project = projects?.find((item) => item.id === projectId)
   const destination = project ? `the folder of the project ${project.name}` : openName
-  const unavailable = (file: WorkspaceFile) => fromRoot.includes(file.path) ? 'Already attached to your next message'
+  const unavailable = (file: WorkspaceFile) => !file.needs_attachment && fromRoot.includes(file.path) ? 'Already attached to your next message'
     : isImagePath(file.path) && !status?.image_support ? 'This model cannot read images'
-    : inOpenFolder(file.path) === null && !COPYABLE.test(file.path) ? 'Only the kinds of files you can upload can be copied into the open folder'
     : undefined
   const outside = selected.filter((path) => inOpenFolder(path) === null)
   const attach = async (paths: string[]) => {
     setBusy(true); setError('')
     try {
-      const { attached: done, failed } = await attachable(paths, prefix, projectId)
+      const { attached: done, failed } = await attachable(paths, status?.workspace_path || '', projectId)
       if (done.length) onAttach(done)
       if (!failed.length) { onClose(); return }
       setSelected(failed.map((item) => item.source))
@@ -431,7 +429,7 @@ export function AttachFromWorkspace({ attached, onAttach, onClose, startFolder, 
   }
   return (
     <Modal title="Attach files from the workspace" icon={<FileIcon />} onClose={busy ? undefined : onClose} wide>
-      <p className="modal-lede">Select the files to attach to your next message.</p>
+      <p className="modal-lede">Select the files to attach to your next message. Attaching a file marked “Attach as text” lets Square read its current UTF-8 contents.</p>
       <FileExplorer selected={selected} onSelect={setSelected} multiple unavailable={unavailable}
         onOpen={(file) => { if (!busy) void attach([file.path]) }} onView={(file) => { onClose(); openFile(file.path) }}
         startFolder={startFolder ? prefix + startFolder.replace(/\/+$/, '') : undefined}
@@ -493,7 +491,7 @@ export function AttachMenu({ label, disabled, attached, onAttach, startFolder, p
           <FileIcon size={15} /><span><strong>From my device</strong><span className="attach-menu-hint">Attach files to this message. They are saved when you send it.</span></span>
         </button>
         <button type="button" role="menuitem" className="attach-menu-item" onClick={() => pick('workspace')}>
-          <FolderIcon size={15} /><span><strong>From the workspace</strong><span className="attach-menu-hint">Files already uploaded; from another folder, a copy is made here</span></span>
+          <FolderIcon size={15} /><span><strong>From the workspace</strong><span className="attach-menu-hint">Attach files in place. Files outside the workspace are copied here.</span></span>
         </button>
       </div>}
       {choosing && <AttachFromWorkspace attached={attached} onAttach={onAttach} onClose={() => setChoosing(false)}

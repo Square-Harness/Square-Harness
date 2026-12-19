@@ -357,6 +357,16 @@ If this fails with `ModuleNotFoundError: mathagent`, run the harness as
 `PYTHONPATH=$REPO .venv/bin/python -m mathagent` from the repository instead.
 Every command below accepts that form in place of `.venv/bin/square-harness`.
 
+### Text source files
+
+Saving and editing UTF-8 source files needs no compiler or additional
+runtime. Keep the workspace's private `.mathagent/text-sources/` directory
+with its files and revision history when moving or restoring a workspace.
+It records which versions of unfamiliar text files Square can reopen.
+If a record is missing or the bytes have changed, choose **From the workspace**
+when attaching the file to keep its path.
+No shell access is required.
+
 ### Office files
 
 Install the optional file readers and writers in the same environment:

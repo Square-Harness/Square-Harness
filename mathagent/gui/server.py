@@ -45,6 +45,7 @@ from ..explore_samples import MAX_EXPLORE_SAMPLES
 from ..ledger import _directory
 from ..proof import MAX_ADD_ROUNDS, MAX_ADD_TOKENS
 from ..model_limits import HOSTED_DS4, UNLIMITED_SECONDS
+from ..tools import generic_source_name
 from .. import images, memory, notes, questions, quotes, revisions, texlive
 from ..literature import DOC_ID, UNLIMITED_SOURCE
 from . import effort, personalization, projects, runs, store, texsync
@@ -429,7 +430,7 @@ def files(h, body):
     hub = h.server.hub
     everywhere = (h.query.get('scope') or [''])[0] == 'root'
     with hub.uploads.publication:
-        records = store.list_files(hub.base if everywhere else hub.root)
+        records = store.list_files(hub.base if everywhere else hub.root, picker=everywhere and h.query.get('picker') == ['1'])
     return {'files': records, 'truncated': False}
 
 
@@ -439,7 +440,7 @@ def files_browse(h, body):
     # the explorer starts in the open folder and can go up to the root.
     hub = h.server.hub
     with hub.uploads.publication:
-        return store.browse_files(hub.base, (h.query.get('path') or [''])[0])
+        return store.browse_files(hub.base, (h.query.get('path') or [''])[0], picker=h.query.get('picker') == ['1'])
 
 
 @route('POST', '/api/images/preview')
@@ -1305,7 +1306,7 @@ def upload(h, body):
         folder = projects.read_project(root, project_id)['folder'] if project_id else ''
     except FileNotFoundError:
         raise store.NotFound('Unknown project') from None
-    saved = store.save_upload(root / folder if folder else root, name, body)
+    saved = store.save_upload(root / folder if folder else root, name, body, root=root)
     if folder:
         saved = folder + '/' + saved
     result = {'path': saved}
@@ -1494,28 +1495,32 @@ def files_delete(h, body):
 
 @route('POST', '/api/files/copy')
 def files_copy(h, body):
-    """Copy files of other folders into the open folder (or a project's folder) to attach them."""
+    """Attach selected files in place, copying only those outside the open workspace."""
     hub = h.server.hub
+    workspace = hub.root
+    if 'workspace_path' in body and body['workspace_path'] != ('' if workspace == hub.base else workspace.relative_to(hub.base).as_posix()):
+        raise ValueError('The open workspace changed. Select the files again.')
     paths = body.get('paths')
     if not isinstance(paths, list) or not paths or len(paths) > 50 or any(not isinstance(p, str) for p in paths):
         raise ValueError('Give 1 to 50 file paths relative to the interface root')
     project_id = body.get('project_id') or ''
     try:
-        folder = projects.read_project(hub.root, project_id)['folder'] if project_id else ''
+        folder = projects.read_project(workspace, project_id)['folder'] if project_id else ''
     except FileNotFoundError:
         raise store.NotFound('Unknown project') from None
     results = []
     for path in paths:
         try:
-            saved, copied = store.copy_into(hub.base, hub.root, hub.root / folder if folder else hub.root, path)
+            with hub.uploads.publication:
+                saved, copied = store.copy_into(hub.base, workspace, workspace / folder, path)
             if copied and images.is_image(saved):
                 try:
-                    images.snapshot(hub.root, [saved])
+                    images.snapshot(workspace, [saved])
                 except (AgentError, ValueError, OSError):
-                    (hub.root / saved).unlink(missing_ok=True)  # an invalid image is not kept, as for an upload
+                    (workspace / saved).unlink(missing_ok=True)  # an invalid image is not kept, as for an upload
                     raise
-            if copied:
-                hub.bus.publish('files', path=saved)
+            if copied or generic_source_name(saved):
+                hub.bus.publish('files', path=(workspace / saved).relative_to(hub.base).as_posix())
             results.append({'source': path, 'path': saved, 'copied': copied})
         except (OSError, ValueError, LookupError, AgentError) as exc:
             message = str(exc) if isinstance(exc, (ValueError, LookupError, AgentError)) else _os_message(exc)

@@ -12,7 +12,7 @@ import time
 import uuid
 
 from .. import images
-from ..tools import is_source_archive
+from ..tools import generic_source_name, is_source_archive, unregister_source
 from . import projects, store
 
 
@@ -148,7 +148,7 @@ class PendingUploads:
                     path = Path(item.path)
                     try:
                         _, identity = store.publish_upload(root / path.parent, path.name, item.read(), exact=True,
-                                                           published=published)
+                                                           published=published, root=root)
                     except FileExistsError:
                         raise conflict(item.path) from None
                     published[root / path] = identity
@@ -157,5 +157,9 @@ class PendingUploads:
             except BaseException:
                 for path, identity in published.items():
                     store.unlink_upload(path, identity)
+                for item in items:
+                    path = root / item.path
+                    if path in published and generic_source_name(path):
+                        unregister_source(root, path, item.read())
                 raise
             self._remove(ids)
