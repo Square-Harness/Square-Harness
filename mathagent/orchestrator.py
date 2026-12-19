@@ -34,7 +34,7 @@ from .router import (CODE_SCOPE, DELIVERABLE_SCOPE, EFFORTS, LEGACY_EFFORTS, JOB
                      WORKER_SUCCESS, effort_for, previous_web_context, previous_web_objective)
 from .prompts import PROJECT_SCOPE, with_notebook_evidence
 from .review_position import bounded_json
-from . import charts, memory, notes, questions, self_knowledge, texcheck
+from . import charts, memory, notes, questions, runtime, self_knowledge, texcheck
 from .tools import OFFICE_SUFFIXES, is_project_notebook, schema, source_suffix
 from .model_limits import output_limit, input_limit, is_ds4, HOSTED_DS4, ProviderChanged
 
@@ -1495,7 +1495,8 @@ class Orchestrator:
         if decision.get('status') != 'complete' or decision.get('fallback') or decision.get('assignment_recovery'):
             return 'The planner could not verify the full scope of this request.'
         if decision.get('route') != 'direct' and not (
-                decision.get('route') == 'other' and decision.get('desktop_source') in ('computer', 'account')
+                decision.get('route') == 'other' and (decision.get('desktop_source') in ('computer', 'account')
+                                                       or decision.get('desktop_action') == 'host')
                 and not any(decision.get(k) for k in ('tasks', 'later', 'undelivered'))):
             return 'This command follows a specialist or an unresolved assignment.'
         if (decision.get('web_restriction') not in ('none', 'no_web')
@@ -1513,7 +1514,7 @@ class Orchestrator:
     def _desktop_prerequisite(self):
         """A specialist cannot fetch a missing local or signed-in input."""
         decision = self.state.get('proof_routing') or {}
-        return (decision.get('desktop_source') in ('computer', 'account')
+        return ((decision.get('desktop_source') in ('computer', 'account') or decision.get('desktop_action') == 'host')
                 and decision.get('route') in ('direct', 'other') and self._desktop() is not None
                 and not self.state.get('desktop_input_ready'))
 
@@ -2270,6 +2271,12 @@ class Orchestrator:
             parts.append(background_policy(names))
         if 'write_file' in names:
             parts.append(POLICY_WRITE)
+        if runtime.desktop and any(
+                'output_folder' in (child.get('action') or {}) for child in self.state.get('children', ())):
+            parts.append('Check file delivery against the original request. Only the exact path in a successful '
+                         'publication receipt was saved. Use that path in links and commands too, discarding '
+                         'draft names. Identify failed, partial or missing work explicitly. '
+                         'A writing task cannot establish any additional computer operation.')
         if 'run_shell' in names and (desktop := self._desktop()) is not None:
             parts.append(desktop.assistant_policy)
             if self._desktop_prerequisite():
@@ -2582,6 +2589,10 @@ class Orchestrator:
             keys.discard('proof_role')
         if planned:
             keys.difference_update(TASK_OPTIONS)
+            if 'output_folder' in args and args['mode'] == 'document':
+                from .documents import destination
+                destination(self.state['query'], args['output_folder'], args.get('output_name', ''))
+                keys.discard('output_folder')
         elif args.get('mode') in ('document', 'revise', 'writeup', 'tikz'):
             keys.difference_update(('proof_source', 'output_name'))
             if 'output_name' in args:
@@ -3490,6 +3501,8 @@ class Orchestrator:
                     if name in desktop.submissions and not resume:
                         with self._state_lock:
                             pending['desktop_job_id'] = uuid.uuid4().hex
+                            # A stop after submission cannot undo a host action. Keep its card answered.
+                            self.state['desktop_submission_started'] = True
                             self._save()
                     waiting = getattr(self.agent.client, 'waiting', contextlib.nullcontext)
                     job = desktop.execute(
@@ -3569,9 +3582,15 @@ class Orchestrator:
         if self.state.get('notes'):
             return set()  # a notes conversation changes its notes only, through its worker
         plan = self.state.get('proof_routing') or {}
-        return {item['file'] for item in plan.get('deliverables', ()) if item.get('kind') == 'new_file'
-                and item.get('producer') == 'write_file' and isinstance(item.get('file'), str)
-                and item['file'] and item['file'] in self.state['query'] and not plan.get('file_needs_proof')}
+        paths = {item['file'] for item in plan.get('deliverables', ()) if item.get('kind') == 'new_file'
+                 and item.get('producer') == 'write_file' and isinstance(item.get('file'), str)
+                 and item['file'] and item['file'] in self.state['query'] and not plan.get('file_needs_proof')}
+        if not runtime.desktop:
+            return paths
+        if self.state.get('project_snapshot') is not None or self._desktop() is None:
+            return set()
+        from .documents import direct_target
+        return {path for path in paths if direct_target(self.state['query'], path)}
 
     def _write_file(self, pending, args):
         """One approved write. The user sees the diff; a file the message does not name is never replaced."""
@@ -3585,6 +3604,9 @@ class Orchestrator:
         if args['path'] not in self._direct_saves():
             raise ValueError('The requested path does not match the planned save.')
         target = workspace.path(args['path'])
+        desktop = self._desktop()
+        if desktop is not None and (target != workspace.root / args['path'] or target.exists()):
+            raise ValueError('This direct save needs a new path without links. For an existing file use Revise.')
         if target.exists() and args['path'] not in self.state['query'] and target.name not in self.state['query']:
             raise ValueError(f'{args["path"]} already exists and your message does not name it; '
                              'choose a new file name. No file changed.')
@@ -3592,6 +3614,18 @@ class Orchestrator:
         with waiting() if callable(waiting) else contextlib.nullcontext():  # approval time is not model time
             text = workspace.execute('write_file', args)
         result = {'status': 'invalid_action' if text.startswith('Tool error:') else 'complete', 'output': text}
+        if desktop is not None:
+            try:
+                verified = (text.startswith('Wrote ') and target.is_file() and target.resolve() == target
+                            and workspace.text(target) == args['content'])
+            except (OSError, ValueError):
+                verified = False
+            if verified:
+                result['outputs'] = {'document': args['path']}
+            else:
+                result['status'] = 'incomplete'
+                if text.startswith('Wrote '):
+                    result['output'] = 'The saved file could not be verified. Inspect it before continuing.'
         with self._state_lock:
             pending['result'] = copy.deepcopy(result)
             self._save()
@@ -5026,6 +5060,9 @@ class Orchestrator:
                 return self._finish('incomplete', answer, str(exc))
             self.state['status'] = 'failed'
             self._save()
+            raise
+        except runtime.CommandDeferred:
+            # Keep the running call and its existing job ID. No provisional tool result enters history.
             raise
         except BaseException as exc:
             self.state['status'] = ('interrupted' if isinstance(exc, KeyboardInterrupt) else

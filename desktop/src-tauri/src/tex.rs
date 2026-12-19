@@ -1,7 +1,7 @@
 //! Optional LaTeX: a pinned TinyTeX-1 in `<app data>/tinytex`, prepared after explicit opt-in.
 //!
 //! - The archive is pinned by release and SHA-256 per platform, downloaded over HTTPS with the
-//!   app's trust roots (its CA setting, else the bundled certifi file), and kept in
+//!   app's trust roots (SSL_CERT_FILE or the bundled certifi file), and kept in
 //!   `<app data>/downloads` until the tree is ready, so a retry does not download it again.
 //! - It is unpacked into `<app data>/tinytex.staging` with every entry checked (one top folder,
 //!   no absolute or `..` paths, symbolic links that stay inside the tree, no other special files).
@@ -403,7 +403,11 @@ pub(crate) fn find_on(path_env: &str, name: &str) -> Option<PathBuf> {
         .split(':')
         .filter(|dir| !dir.is_empty())
         .map(|dir| Path::new(dir).join(name))
-        .find(|candidate| candidate.is_file())
+        .find(|candidate| {
+            candidate.is_file()
+                && std::ffi::CString::new(candidate.as_os_str().as_encoded_bytes())
+                    .is_ok_and(|path| unsafe { libc::access(path.as_ptr(), libc::X_OK) == 0 })
+        })
 }
 
 fn sha256_file(path: &Path) -> std::io::Result<String> {

@@ -598,6 +598,12 @@ On Mistral, validate the key, choose a starting model and open the workspace.
 For a missing or retired model, use **Workspace → Model Provider… → Refresh models**.
 The app has no arbitrary endpoint field.
 
+To check file delivery in a fresh desktop workspace, request a text file
+in a named subfolder. Check the actual path and content on disk against
+the reply. A Document save needs no command permission.
+For commands, leave a harmless approval pending and ask for progress.
+The reply should arrive while the approval remains available in chat.
+
 A build named **Square Harness Preview** uses the separate application ID
 `org.squareharness.desktop.preview` for its data directory and credential
 store. For this build, use the preview ID in the paths below. Inside the
@@ -646,8 +652,9 @@ Pick the file from `uname -m` (`arm64`: `macOS-Apple-silicon`; `x86_64` on macOS
   app. The control next to the message box starts on **Ask**. Leave it
   there for manual review. For routine workflows, select **Auto** and
   **Enable Auto** in a visible project folder. This saves Auto for the
-  workspace. It includes filtered reads in the workspace and your home
-  folder, as well as supported read-only queries through the GitHub CLI.
+  workspace. Filtered reads cover hidden and visible workspace files
+  and visible files elsewhere under your home folder. Auto also permits
+  supported read-only queries through the GitHub CLI.
   Earlier grants require one new selection. Check the workspace, home
   folder, model provider and API key if Auto fails to restore. Changes
   to the GitHub CLI login file require review or renewal for GitHub reads.

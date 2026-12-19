@@ -150,6 +150,18 @@ the app's data is in `~/.local/share/org.squareharness.desktop`).
 
 ### Desktop commands
 
+Ask for a new file inside a named subfolder with a short explanation in
+chat. Try an explicit filename and a folder alone, inside and outside
+a project. Compare the reply, result card and actual file. Try a collision
+and a directory link. Existing files must survive. Ask for an explanation
+without a file and confirm nothing is written.
+
+Leave a command pending in Ask and send a progress question. Check that
+the Assistant answers before approval. Repeat during execution. Check
+that the original command appears once, shows its purpose and permission
+reason, and reports its result once. Try Deny, Pause and Stop. Waiting
+on a background job must leave the job itself under its own Stop button.
+
 Use a disposable project folder and a second empty folder outside it.
 Use synthetic files and test repositories. Keep personal files, credentials
 and authenticated remotes out of the checks. Record any unavailable
@@ -180,8 +192,9 @@ prerequisite separately on macOS and Linux.
 - Verify a read pipeline, conditional sequence and filename search.
   Use an isolated home with unrelated folders, spaces and non-ASCII
   names. Check reads outside the workspace without additional controls.
-  Verify that direct and recursive reads include hidden entries and
-  exclude private app storage, links and credentials. Check a mixed relative and
+  Verify that direct and recursive workspace reads include hidden project
+  files and exclude private app storage, links and credentials. Check that
+  a home search skips hidden entries. Check a mixed relative and
   absolute read and a sibling path, then one outside both roots.
 - In Auto, use an isolated fake GitHub CLI. Verify literal search
   sequences and issue listings, including one invalid field. Require

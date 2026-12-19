@@ -134,7 +134,8 @@
     const box = node('article', null, 'pending')
     const header = node('header')
     header.setAttribute('role', 'status')
-    header.append(node('strong', 'Run this command?'), node('span', model + ' · ' + (background ? 'Background' : 'Foreground')))
+    const lines = command.split(/\r\n?|\n/).length
+    header.append(node('strong', 'Run this command?'), node('span', model + ' · ' + (background ? 'Background' : 'Foreground') + (lines > 1 ? ' · ' + lines + ' lines' : '')))
     const folder = node('div', null, 'folder')
     folder.append(node('span', 'Folder'), node('code', workdir),
       button(s, 'Change folder…', 'change', () => send(s, 'command_folder', { id })))
@@ -143,7 +144,7 @@
     const footer = node('footer'), actions = node('div', null, 'controls')
     const decide = approve => send(s, 'command_decide', { id, workdir, command, approve })
     actions.append(button(s, 'Deny', '', () => decide(false)), button(s, 'Run once', 'approve', () => decide(true)))
-    footer.append(node('span', 'Runs with your permissions, including file and network access. The model receives the output.', 'risk'), actions)
+    footer.append(node('span', 'Runs with your permissions, including files, network, SSH agent and keyring access. The model receives the output.', 'risk'), actions)
     box.append(footer)
     return box
   }
@@ -182,8 +183,8 @@
         body.append(node('p', 'Review each command before it runs.'))
       } else {
         const description = next === 'auto'
-          ? 'Square can read and search visible files in your home folder and workspace, run isolated tests, clone public repositories from links you send, and query GitHub with your current CLI account. Other commands need approval.'
-          : 'Square can run any command, change or delete files, and use the network and your SSH agent without asking.'
+          ? 'Square can read filtered workspace files, including hidden ones, and visible files in your home folder. It can run isolated tests, clone public repositories from links you send and query GitHub with your current CLI account. Other commands need approval.'
+          : 'Square can run any command, change or delete files, and use the network, SSH agent and keyring without asking.'
         body.append(node('p', description),
           node('p', recipient + ' receives command output, which may include private files and GitHub data.', 'why'))
         if (renew) body.append(node('p', 'Your GitHub CLI configuration changed. Renew Auto to use the current account on future messages.', 'why'))
@@ -281,7 +282,7 @@
       set(script, lines.length > 1 ? lines[0] + ' … (' + lines.length + ' lines)' : job.command)
       set(command, job.command)
       set(folder, job.workdir)
-      set(reason, job.policy_reason || job.reason || '')
+      set(reason, [...new Set([job.reason, job.policy_reason].filter(Boolean))].join(' · '))
       const exit = job.exit_code == null ? '' : ' · Exit ' + job.exit_code
       const mode = job.full ? 'Full access' : job.automatic ? 'Automatic' : status === 'pending' ? 'Approval required' : 'Manual review'
       set(meta, mode + (job.background ? ' · Background' : '') + ' · ' + job.model + exit)

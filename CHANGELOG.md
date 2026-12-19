@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Desktop can answer follow-ups while a command runs or waits for approval.
+  Expand the command to see both its purpose and the permission decision.
+
+- Desktop checks which tasks need the main Assistant to act on the computer.
+  Document can save new files in requested workspace or project subfolders
+  and verifies the published file before reporting success.
+
 - Desktop preview for macOS and Linux. Choose a work folder, connect through
   OpenRouter or enter a direct Mistral key, or read saved work without a model.
   The launcher bundles Python, offers TinyTeX and checks whether it can run
@@ -16,13 +23,14 @@
 - Desktop commands appear under the Assistant’s square. Expand a command
   for output or choose **Stop**. Processes a script leaves running stop
   when it ends. **Ask** is the default for new workspaces.
-  **Auto** is remembered for the workspace, home, provider and key. It includes filtered reads
-  and searches in your home folder and workspace, hidden files included, supported read-only
+  **Auto** is remembered for the workspace, home, provider and key.
+  Filtered reads and searches include hidden project files and visible
+  files elsewhere under your home folder. Auto also supports read-only
   GitHub queries, local Git checks, isolated tests and public HTTPS
   clones into new folders. Earlier saved choices require a fresh selection.
   Git checks use a filtered view. **Full access** lets new eligible messages
   run scripts as the user without individual approvals until a workspace
-  switch or quit. Commands can use files, the network and the SSH agent.
+  switch or quit. Commands can use files, the network, SSH agent and keyring.
   The model provider may receive recent output in all modes.
   Standalone server sessions have no desktop command tools.
 - Desktop chats can check local and signed-in information before delegating

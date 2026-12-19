@@ -670,6 +670,18 @@ Model requests send your questions, relevant conversation history and
 selected file contents to the provider you choose. Web research can also
 contact arXiv, zbMATH and similar sources.
 
+When requesting a new file, you can name a relative subfolder in the
+message. Document saves under the conversation's project folder or, outside
+a project, under the workspace. Check the saved path on the result card.
+Only the main Assistant can request a command on your computer. A writing
+worker can create a document without shell access.
+
+You can keep chatting while a command runs or waits for approval. Ask
+about progress or send another request. The original reply continues
+when the command returns. Sending a message leaves the command running.
+Use **Stop** on the command itself to interrupt it. Messages sent while
+the Assistant generates a response still wait for that step to finish.
+
 Use a new folder for the preview. Before opening an existing workspace,
 back it up, including `.mathagent/`. Saving a conversation can update its
 format. Older releases cannot open the updated copy.
@@ -805,8 +817,10 @@ it. Enable Auto again after upgrading from an earlier permissions format.
 If the GitHub CLI login configuration changes, review GitHub commands or
 renew Auto. Local checks can continue.
 
-Auto includes filtered reads and searches across your home folder and
-workspace. Your operating system may ask for access. Supported GitHub
+Auto includes filtered reads and searches of workspace files, including
+hidden ones, and visible files elsewhere in your home folder. If you enabled
+Auto before hidden project files were included, select it again to accept
+the change. Your operating system may ask for access. Supported GitHub
 searches, lists and views use your signed-in GitHub CLI account. Queries
 go to GitHub.com and your model may receive private results.
 
@@ -830,9 +844,8 @@ commands. The app decides which operations qualify for **Auto**.
   `git status --short && git log -3 --oneline` or `python -m unittest`.
   Tests use the bundled Python on a temporary copy without network
   access. They may lack dependencies from your own environment.
-- This is a limited view. File searches include hidden files and skip
-  common credential filenames, links, private app storage and some
-  generated directories. An ignored
+- This is a limited view. File searches skip common credential filenames,
+  links, private app storage and some generated directories. An ignored
   file may still be visible. Git uses selected repository data, including
   local history. Git checks both staged and unstaged deletions of visible
   files. Other changes can be hidden by the filter, and your own ignore
@@ -851,7 +864,7 @@ commands. The app decides which operations qualify for **Auto**.
 separate prompt for each command. Choose **Full access** and then **Enable
 full access** only for work you trust. This has the same power as **Run
 once**, including deletion outside the workspace, network access and use
-of your SSH agent. It applies to new eligible messages across all chats
+of your SSH agent and keyring. It applies to new eligible messages across all chats
 in this workspace until you change mode, switch workspaces or quit.
 Both **Ask** and **Full access** clear saved Auto settings for this folder.
 Full access itself is never saved.

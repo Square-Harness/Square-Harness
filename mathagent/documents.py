@@ -167,6 +167,40 @@ def requested_name(query, candidate=None):
     return None
 
 
+def _literal_path(query, path):
+    return re.search(r'(?<![\w./\\~:-])(?:\./)?' + re.escape(path) + r'(?![\w/\\-]|\.\w)', query)
+
+
+def destination(query, folder, name):
+    """Bind the desktop publisher to literal user-specified relative path components."""
+    from . import runtime
+    if not runtime.desktop or not all(isinstance(s, str) for s in (query, folder, name)):
+        raise ValueError('This destination requires a desktop request.')
+    combined = folder and name and _literal_path(query, folder + '/' + name)
+    if folder:
+        # Match complete path tokens, never a suffix of an absolute path or a parent traversal.
+        if (any(not part or part.startswith('.') or part != part.strip() for part in folder.split('/'))
+                or any(c in '\\:~' or not c.isprintable() for c in folder)
+                or not (combined or _literal_path(query, folder) or _literal_path(query, folder + '/'))):
+            raise ValueError('Use the exact visible relative directory from this message.')
+    if name and not requested_name(query, name):
+        if not (combined and requested_name(name, name)):
+            raise ValueError('Use the exact supported filename from this message.')
+    return folder, name
+
+
+def direct_target(query, path):
+    """A direct write needs the entire path in one piece, including its basename."""
+    if not isinstance(path, str) or not path or path not in query or Path(path).is_absolute():
+        return False
+    folder, _, name = path.removeprefix('./').rpartition('/')
+    try:
+        destination(query, folder, name)
+    except ValueError:
+        return False
+    return bool(name and _literal_path(query, path))
+
+
 def available_path(folder, name, with_pdf, *, extra_suffixes=()):
     """Choose one available stem for all the outputs of a document."""
     folder = Path(folder)

@@ -70,7 +70,7 @@ fn test_args(words: &[String]) -> Result<(), String> {
         if target.is_empty() || target.starts_with('-') {
             return Err(REVIEW.to_owned());
         }
-        relative(Path::new(target))?;
+        relative(Path::new(target), true)?;
     }
     Ok(())
 }
@@ -178,7 +178,7 @@ pub(crate) fn location<'a>(
 ) -> Result<(&'a Path, PathBuf), String> {
     for base in access.roots() {
         if let Ok(rel) = path.strip_prefix(base) {
-            relative(rel)?;
+            relative(rel, base == access.workspace())?;
             return Ok((
                 base,
                 if rel.as_os_str().is_empty() {
@@ -224,6 +224,7 @@ pub(crate) fn plan(
 ) -> Result<Plan, String> {
     let (program, argv) = words.split_first().ok_or(REVIEW)?;
     let (base, rel) = location(cwd, access)?;
+    let mut project = base == access.workspace();
     let mut directory = projection::directory(base, &rel, access)?;
     let metadata = directory.metadata().map_err(|_| REVIEW)?;
     let mut args = argv.to_vec();
@@ -244,6 +245,7 @@ pub(crate) fn plan(
         "find" => {
             let query = find::Query::parse(&args)?;
             let (base, rel) = location(&operand(cwd, &query.path)?, access)?;
+            project = base == access.workspace();
             directory = projection::directory(base, Path::new("."), access)?;
             paths.push(rel);
             args = vec!["matches".into()];
@@ -281,7 +283,7 @@ pub(crate) fn plan(
                         }
                         "rg" if matches!(a.as_str(), "-g" | "--glob") => {
                             let (_, glob) = iter.next().ok_or(REVIEW)?;
-                            relative(Path::new(glob))?;
+                            relative(Path::new(glob), true)?;
                             !glob.starts_with('-')
                         }
                         "rg" => {
@@ -320,9 +322,10 @@ pub(crate) fn plan(
                     .into_iter()
                     .find(|root| resolved.iter().all(|p| p.starts_with(root)))
                     .ok_or("These paths do not share an automatic read folder.")?;
+                project = selected == access.workspace();
                 for (i, path) in operands.into_iter().zip(resolved) {
                     let rel = path.strip_prefix(selected).map_err(|_| REVIEW)?;
-                    relative(rel)?;
+                    relative(rel, project)?;
                     let rel = if rel.as_os_str().is_empty() {
                         Path::new(".")
                     } else {
@@ -410,7 +413,7 @@ pub(crate) fn plan(
     }
     let inputs = paths
         .into_iter()
-        .map(|path| select(&directory, path, scope, &access.excluded))
+        .map(|path| select(&directory, path, scope, project, &access.excluded))
         .collect::<Result<_, _>>()?;
     Ok(Plan {
         cwd: cwd.to_owned(),

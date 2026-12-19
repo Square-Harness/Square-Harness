@@ -4737,7 +4737,10 @@ questions to the user on a card under its reply. Read the module's docstring fir
 - **Returning answers.** A discarded message closes nothing. `store.drop_message` handles
   a stop before the first checkpoint. When a chain stops, fails or exhausts its budget,
   `_settle_chains` calls `_return_answers` before archiving it. If the chain committed
-  no history and started no run, the answers become a discarded draft. They stay out of
+  no history and started no run or desktop submission, the answers become a discarded draft.
+  A desktop submission is recorded with its job ID before contacting the launcher, since
+  stopping the step cannot undo a host action. Card answers grant no automatic command
+  access. Discarded drafts stay out of
   worker records and shared pages. A resumable interruption keeps the card closed.
   The browser keys each retry by the discarded chain, so a late acknowledgement of
   the first send cannot erase a second draft, even one the user has cleared.
@@ -5018,7 +5021,18 @@ host work. Keep the standard routing policy and schemas unchanged otherwise.
 An ordinary browser session on a standalone server has no command tools.
 
 **Desktop routing.** Only a live Assistant with a command capability
-adds `desktop_source` to the planner schema. The model identifies the need
+adds `desktop_source` and `desktop_action` to the planner schema.
+Separate host operations from file publication. Workers never inherit
+the socket. Before dispatching Document, check the original request in a
+separate structured call and bind each target to its task. The publisher
+checks literal destinations against the user message, confines them to the
+conversation folder and verifies the path and content on disk before
+returning a receipt. Preserve this binding through deferred work and resume.
+Small explicit new files can use the Assistant's existing approved diff.
+The Assistant explains the delivered files using their receipt paths.
+Reject a Document task assigned only a reply during plan correction.
+Distinguish a new destination from evidence that requires inspection.
+The model identifies the need
 for computer or signed-in account evidence. Before dispatching a public
 lookup, public research or Explore when the planner identified no such
 dependency, independently check the source using the original request,
@@ -5034,6 +5048,20 @@ tools hidden throughout. A source label never grants permission.
 Explore can return an access gap to the Assistant
 without receiving a command tool. Background wake-ups have no desktop
 command authority. A new user message is required for a new grant.
+
+**Desktop command waits.** A follow-up saved at W1 signals the live
+step. When a foreground command, approval or waiting status check yields,
+W4 saves the unfinished batch, call metadata and original job ID. Leave
+the call out of the committed history until it has a result. A live
+observer polls without holding an Assistant step. The conversation loop
+skips events on that chain and handles later messages. Completion queues
+a resume for the original chain. Keep the chat in its project while the
+observer or its queued resume owns the handoff. The resume reads the matching receipt,
+includes intervening replies and has no fresh Auto grant. A restart loses
+the observer and requires manual resume. Never resubmit a saved job.
+Pause and Stop cancel owned submissions and detach status waits. An
+explicitly backgrounded job has its own controls once the Assistant
+observes it running. Until then, cancelling the submission can stop it.
 
 `desktop/runtime/github_read.py` builds one literal GitHub CLI read and
 uses the same command proposal, native policy, trace and job identity as
@@ -5054,7 +5082,7 @@ commands. `Hub.set_workspace` requires a successful native workspace
 change before releasing the old lock.
 
 Enabling **Auto** saves it in the native profile with owner-only
-permissions, keyed by the canonical workspace. The v3 record binds the
+permissions, keyed by the canonical workspace. The v4 record binds the
 workspace and home identities to the provider and a digest derived from
 the credential and workspace. Never persist the key in this record.
 Validate both folders against the current path, device, inode and creation
@@ -5062,7 +5090,7 @@ time when available. Store the identity and change time of the standard
 GitHub CLI login file. An observed change requires review or renewal for
 GitHub reads alone. This cannot verify keychain-only changes or prove
 the active account. Never derive new roots from saved data.
-Ignore legacy grants without a recipient binding and return to
+Ignore earlier grants, including v3 which predates hidden project reads, and return to
 Ask if validation fails. A missing or root-valued home cannot enable Auto.
 Choosing Ask or Full clears that workspace's stored Auto choice.
 Full applies only to the current workspace session. No stored file or
@@ -5145,8 +5173,9 @@ wall deadline for commands. Python Lab retains its separate policy.
 `restricted/projection.rs` opens visible paths relative to directory
 descriptors. Skip symlinks, multiply linked files, device crossings,
 project notebooks and common credential filenames (also with a leading
-dot) in ordinary reads. Hidden entries are ordinary inputs; `.git` is read
-only by the Git scopes. Recursive searches and tests omit some build and dependency
+dot) in ordinary reads. Only workspace-scoped reads include hidden
+entries. Exclude `.mathagent` and common account directories, and read
+`.git` only in Git scopes. Recursive searches and tests omit some build and dependency
 directories. These filename checks cannot identify all private content.
 An ignored file can still reach a search or test. Command output, paths
 and local Git history can reach the model provider.

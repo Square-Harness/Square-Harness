@@ -62,7 +62,7 @@ from ..numerics import PythonSandbox
 from ..tools import Workspace, decode_text, is_project_notebook, source_suffix
 from ..writeup import WriteupRunner, requested_package_removal
 from ..worker_errors import WorkerInputError
-from .. import briefs, images, memory, notes, questions, quotes as reply_quotes, revisions
+from .. import briefs, images, memory, notes, questions, quotes as reply_quotes, revisions, runtime
 from . import effort, memory_review, office, personalization, projects, store, thinking
 from .uploads import PendingUploads
 from .inference import MAX_CAPACITY, InferencePool
@@ -1924,13 +1924,23 @@ class Hub:
         self._run_actions(chat_id, [(rid, saved, actions)])
         return None
 
+    @staticmethod
+    def _command_ready(chat):
+        return {event.get('chain') for event in store.inbox(chat)
+                if event.get('kind') == 'resume' and event.get('command_ready') and not event.get('held')}
+
     def _controllable(self, chat_id, action):
-        """Whether 'all' has something to act on besides the calling step: a run to pause, or a run or chain to stop."""
+        """Whether 'all' has work to pause or stop besides the calling step."""
         chat, seen = self._seen_runs(chat_id)
-        if action == 'pause':
-            return any(r.get('state') in ('waiting', 'running') for r in seen.values())
         step = self.loop.step_task(chat_id)
         live_chain = getattr(step, 'chain', None) if step is not None else None
+        if action == 'pause':
+            # The command may have returned while the follow-up was deciding to pause.
+            ready = self._command_ready(chat)
+            return (bool(self.loop.commands(chat_id))
+                    or any(c['id'] != live_chain and c['id'] in ready and not c.get('held')
+                           for c in store.open_chains(chat))
+                    or any(r.get('state') in ('waiting', 'running') for r in seen.values()))
         return (any(r.get('state') not in (*runs.FINAL, 'proposed')
                     and not (r.get('state') == 'pausing' and r.get('stop_requested')) for r in seen.values())
                 or any(c.get('status') in store.PAUSED and c['id'] != live_chain for c in store.open_chains(chat)))
@@ -1974,6 +1984,7 @@ class Hub:
                    for rid, r in seen.items() if r.get('state') in ('waiting', 'running')]
         held = {chain['id']: {'held': True} for chain in store.open_chains(chat)}
         _, applied, _ = store.apply_runs(self.root, chat_id, changes, live=self.runs.live_check, chains=held)
+        self._stop_command_waits(chat_id)
         live = self.loop.step_task(chat_id) if step else None
         if live is not None and live.state in ('starting', 'running'):
             try:
@@ -2025,6 +2036,7 @@ class Hub:
         live_chain = getattr(step, 'chain', None) if step is not None else None
         chains = store.open_chains(chat)
         paused_chains = {c['id'] for c in chains if c.get('status') in store.PAUSED and c['id'] != live_chain}
+        paused_chains.difference_update(self.loop.commands(chat_id))
         # An investigation resumes through its run (5.10), never through a resume step; one paused before
         # investigations were runs gets its run now.
         investigations = {c['id'] for c in chains if c.get('investigation') or store.investigation_run(chat, c['id'])}
@@ -2111,6 +2123,9 @@ class Hub:
         # A finished worker can already have a result waiting behind another reply.
         # Stop it together with paused steps, even when its run is already terminal.
         pending = {e.get('chain') for e in store.inbox(chat) if e.get('kind') != 'message'}
+        # A deferred step may still be returning from its thread. It has already handed off its chain.
+        if getattr(step, 'command_deferred', False):
+            live, live_chain = False, None
         closing = [c for c in store.open_chains(chat) if c['id'] != live_chain and
                    (c.get('status') in store.PAUSED or (c.get('status') == 'waiting' and c['id'] in pending))]
         carried = self.runs.carriers(chat_id)
@@ -2130,6 +2145,7 @@ class Hub:
             take=[e['id'] for e in store.inbox(chat) if e.get('chain') in ids or e.get('chain') in held],
             items=[{'role': 'notice', 'discarded': True, 'time': store._now(), 'content': self.STOP_NOTICE,
                     'chain': ident} for ident in [*(c['id'] for c in closing), *held]], discard=held)
+        self._stop_command_waits(chat_id)
         for chain in investigations:
             self._stop_investigation(chat_id, chain)
         if live and not keep_step:
@@ -2240,6 +2256,9 @@ class Hub:
         with self._lock:
             self._closing = True
         self.runs.shutdown()  # every executing run pauses, reason interrupted
+        for chat_id in self.loop.observed_chats():
+            with self._control_lock(chat_id):
+                self._stop_command_waits(chat_id)
         with self._lock:
             self._title_queue.clear()
             self._review_queue.clear()
@@ -2287,7 +2306,11 @@ class Hub:
                    for record in store.run_records(chat).values() if isinstance(record, dict)]
         # A chain whose investigation run works is not paused, though its state says `running` (5.10).
         investigating = {r.get('for') for r in records if r.get('kind') == 'investigation' and r.get('state') in runs.ACTIVE}
-        paused = any(c.get('status') in store.PAUSED and c.get('id') not in (live_chain, *investigating) for c in chains)
+        observing = self.loop.commands(chat_id)
+        continuing = self._command_ready(chat)
+        paused = any(c.get('status') in store.PAUSED and c.get('id') not in (live_chain, *investigating, *observing)
+                     and (c.get('held') or c.get('id') not in continuing)
+                     for c in chains)
         # Resume all has something to do for the chains: one paused during a step, or one held with events waiting;
         # or, after a restart, an event this process has not delivered yet (nothing starts at boot, 3.8).
         booted = datetime.fromtimestamp(self.started_at, timezone.utc).isoformat()
@@ -2296,9 +2319,9 @@ class Hub:
                      or (not live and any(e.get('kind') in conversation.STARTABLE and str(e.get('time') or '') < booted
                                           for e in store.inbox(chat))))
         status = saved.get('status')
-        turn_status = ('pausing' if pausing else 'running' if live else 'paused' if paused
+        turn_status = ('pausing' if pausing else 'running' if live or observing else 'paused' if paused
                        else status or 'none')
-        turn = {'id': saved.get('id'), 'status': turn_status, 'resumable': resumable, 'live': live,
+        turn = {'id': saved.get('id'), 'status': turn_status, 'resumable': resumable, 'live': live or bool(observing),
                 'investigation': store.investigation_chain(chat) is not None}
         open_runs = sorted((r for r in records if r.get('state') not in runs.FINAL),
                            key=lambda r: int(str(r.get('id', 'r0'))[1:] or 0))
@@ -2311,7 +2334,7 @@ class Hub:
         held = {c.get('id') for c in chains if c.get('held')}
         listed_chains = [{'id': c.get('id'), 'status': c.get('status'), 'held': bool(c.get('held')),
                           'runs': [r['id'] for r in open_runs if r.get('for') == c.get('id')]} for c in chains]
-        busy = bool(live) or any(r.get('state') in runs.ACTIVE for r in open_runs)
+        busy = bool(live or observing) or any(r.get('state') in runs.ACTIVE for r in open_runs)
         since = [r.get('running_since') or r.get('started_at') for r in open_runs if r.get('state') in runs.ACTIVE]
         if live and getattr(step, 'started', None):
             since.append(datetime.fromtimestamp(step.started, timezone.utc).isoformat())
@@ -2368,7 +2391,7 @@ class Hub:
             return (getattr(task, 'origin_chat', None) == chat_id
                     or (task.kind == 'chat' and task.target == chat_id)
                     or (task.live or {}).get('chat') == chat_id or task.id in route_tasks)
-        busy = chat_id in self.routing or any(belongs(task) and (
+        busy = chat_id in self.routing or chat_id in self.loop.observed_chats() or any(belongs(task) and (
             task.state in RUNNING + ('queued',)
             or (task.thread is not None and task.thread.is_alive())) for task in tasks)
         return belongs, busy
@@ -2467,6 +2490,12 @@ class Hub:
         self.bus.publish('projects')
         return {'ok': True, 'deleted': len(deleted), 'kept': len(kept)}
 
+    def _can_move_chat(self, chat_id):
+        """Under the hub lock. A yielded command still owns its conversation's destination."""
+        pending = list(self._tasks.values()) + list(self.queue)
+        return (chat_id not in self.routing and chat_id not in self.loop.observed_chats()
+                and not any(t.origin_chat == chat_id or t.target == chat_id for t in pending))
+
     def notes_chat(self, relative, placement=None, project=None):
         """The conversation of a notes file or a document (store.notes_chat), created on first use in the file's
         project, or where the user chose (`placement`, `project`) when no project settles it. Returns (conversation,
@@ -2474,8 +2503,7 @@ class Hub:
         or it was attached to it) joins a new project only while idle."""
         def join(chat_id, project_id):
             with self._lock:
-                pending = list(self._tasks.values()) + list(self.queue)
-                if chat_id in self.routing or any(t.origin_chat == chat_id or t.target == chat_id for t in pending):
+                if not self._can_move_chat(chat_id):
                     return False
                 store.set_chat_project(self.root, chat_id, project_id)
                 return True
@@ -2494,8 +2522,7 @@ class Hub:
 
     def set_chat_project(self, chat_id, project_id):
         with self._lock:
-            pending = list(self._tasks.values()) + list(self.queue)
-            if chat_id in self.routing or any(t.origin_chat == chat_id or t.target == chat_id for t in pending):
+            if not self._can_move_chat(chat_id):
                 raise Busy('Wait for this conversation to finish before moving it to a project.')
             result = store.set_chat_project(self.root, chat_id, project_id)
             self._cancel_review(chat_id)  # it read for the project the conversation leaves
@@ -2505,7 +2532,7 @@ class Hub:
     def set_workspace(self, relative):
         target = store.resolve_folder(self.base, relative)
         with self._lock:
-            if self._tasks or self.queue or self.routing:
+            if self._tasks or self.queue or self.routing or self.loop.observed_chats():
                 raise Busy('Pause all running jobs and clear the queue before opening another folder.')
             # Keep the original folder locked until the native runner revokes its grants.
             with ExitStack() as switching:
@@ -3852,6 +3879,7 @@ class Hub:
                                        starts=(starts, chain_id, settings) if starts else None, take=taking,
                                        check=(lambda saved: questions.resolved(saved['transcript'], answers))
                                        if answers else None)
+                    self._signal_command_wait(chat_id, chain_id)
             except BaseException:
                 with self._lock:
                     self._message_tasks.pop(chain_id, None)
@@ -3959,6 +3987,47 @@ class Hub:
         self.bus.publish('chat_saved', chat=chat_id)
         # A new worker event might still be at the head. It belongs to the next step.
         self.loop.poke(chat_id)
+
+    def _signal_command_wait(self, chat_id, chain):
+        step = self.loop.step_task(chat_id)
+        if step is not None and step.chain != chain and hasattr(step, 'desktop_followup'):
+            step.desktop_followup.set()
+
+    def _stop_command_waits(self, chat_id):
+        """Under the control lock. Only live submissions own cancellation, never IDs read from a chat."""
+        self.loop.clear_command_resumes(chat_id)
+        for chain, job in self.loop.commands(chat_id).items():
+            if self.loop.release(chat_id, chain, job):
+                job.cancel()
+
+    def _watch_command(self, task, job):
+        """Observe outside the model slot. Only the original chain can consume the tool receipt."""
+        chat_id, chain = task.target, task.chain
+        try:
+            job.observe()
+        except (OSError, ValueError):
+            pass  # Resume observes the transport error through the ordinary tool path.
+        with self._control_lock(chat_id):
+            if self.loop.commands(chat_id).get(chain) is not job:
+                return
+            if self._closing:
+                self.loop.release(chat_id, chain, job)
+                return
+            resume = None
+            try:
+                chat = store.load_chat(self.root, chat_id)
+                state = store.chain_state(chat, chain) or {}
+                if state.get('status') != 'running' or state.get('held'):
+                    return
+                saved, _, _ = store.apply_runs(self.root, chat_id, [], live=self.runs.live_check,
+                                               events=[('resume', chain, {'command_ready': True})])
+                resume = next(e['id'] for e in reversed(store.inbox(saved))
+                              if e.get('chain') == chain and e.get('command_ready'))
+                self._signal_command_wait(chat_id, chain)
+            finally:
+                self.loop.release(chat_id, chain, job, resume=resume)
+                self._publish_runs(chat_id)
+                self.loop.poke(chat_id)
 
     def _start_step(self, chat_id, chain_id, events):
         """Start one step of a chain with the events it takes (called by the loop's decision thread): a first step
@@ -4295,6 +4364,9 @@ class Hub:
                 raise ValueError('This Assistant turn is no longer paused or recoverable.')
             if resume and latest.get('id') != saved.get('id'):
                 raise Busy('The paused Assistant turn changed before it could resume.')
+            if self.desktop_command is not None and resume and saved.get('desktop_calls') is not None and (
+                    latest.get('held') or not set(events).issubset(e['id'] for e in store.inbox(current))):
+                raise Busy('This desktop command continuation was paused or stopped.')
             return current
 
         # The Proof of a famous open problem offered under a reply (a proposed record with `offer`, 4.5 of the stage-3
@@ -4432,6 +4504,8 @@ class Hub:
                 task.state = 'starting'
                 task.chain, task.events = chain_id, list(events)
                 task.step_kind = 'wake' if wake else 'resume' if resume else 'first'
+                if self.desktop_command is not None:
+                    task.desktop_followup = threading.Event()
                 self._register(task)
                 if not investigating:
                     self.runs.register_step(task)
@@ -4672,6 +4746,10 @@ class Hub:
             main.proof_offer_open = proof_offer_open
             # What routing must know to leave a message about that work to the Assistant (first steps only).
             main.current_work = None if resume else self._routing_work(fresh)
+            if not resume and self.desktop_command is not None and not (selected_mode or starts or notes_turn):
+                commands = list(self._command_status(fresh, task.model))
+                if commands:
+                    main.current_work = [*(main.current_work or ()), *commands]
             # Its own finished work, and that of other conversations given a file of this message (_linked_results).
             main.earlier_results = None if resume else (
                 [*(self._routing_results(fresh, main.writeup_targets) or ()),
@@ -4834,6 +4912,10 @@ class Hub:
             library.deadline = time.monotonic() + budget.remaining_seconds
             library.on_budget_change = checkpoint
             capture = ChatCapture(self, task, chat_id, main)
+            if previous and self.desktop_command is not None and 'desktop_calls' in previous:
+                # Preserve the uncommitted call alignment through subsequent pauses, up to W5.
+                capture.calls.extend(previous['desktop_calls'])
+                capture.notices.extend(previous.get('desktop_notices', []))
             def capture_main(kind, value):
                 if kind == 'tool':
                     name = str(value).split(' ', 1)[0]
@@ -4913,6 +4995,11 @@ class Hub:
                         capture.command_progress, title=fresh.get('title'), turn_id=chain_id,
                         fresh=(step_kind == 'first' and not button and bool(chain_id)
                                and getattr(task, 'desktop_turn', None) == chain_id))
+                    parent.desktop_command.followup = task.desktop_followup
+                    if any((e.get('kind') == 'message' or e.get('command_ready'))
+                           and e.get('chain') != chain_id and not e.get('held')
+                           for e in store.inbox(fresh)):
+                        task.desktop_followup.set()
                 if step_kind == 'first':
                     # pause_run / stop_run / resume_run only in a step that answers the user's message (7.3), never in
                     # a wake-up
@@ -4957,7 +5044,7 @@ class Hub:
             wake_inputs = (self._wake_inputs(fresh, chain_id, previous, task.events)
                            if resume and previous is not None and chain_id else None)
             parent.wake_inputs = wake_inputs
-            parent.work_status = self._work_status(fresh, chain_id, woke=resume,
+            parent.work_status = self._work_status(fresh, chain_id, woke=resume, model=task.model,
                                                    updates=(wake_inputs or {}).get('updates') or ())
             checkpoint_lock = parent._state_lock
             # More messages may have arrived since file selection. The controller adds this request once.
@@ -4984,6 +5071,25 @@ class Hub:
                     parent._state_lock = checkpoint_lock
                     budget.allow_investigation_time(investigation_seconds)
                     result = parent.run_routed(routed)
+            except runtime.CommandDeferred as deferred:
+                # W4 keeps the incomplete tool batch private. W5 happens once after the receipt.
+                job, = deferred.args
+                with self._control_lock(chat_id):
+                    if self._closing or task.cancel.is_set():
+                        job.cancel()
+                        raise KeyboardInterrupt
+                    try:
+                        parent.state.update(desktop_calls=capture.calls, desktop_notices=capture.notices)
+                        checkpoint()
+                        self.loop.observe(chat_id, chain_id, job)
+                        threading.Thread(target=self._watch_command, args=(task, job),
+                                         name='square-command-wait', daemon=True).start()
+                        task.command_deferred = True
+                    except BaseException:
+                        self.loop.release(chat_id, chain_id, job)
+                        job.cancel()
+                        raise
+                return {'status': 'waiting', 'answer': ''}
             except KeyboardInterrupt:
                 checkpoint()
                 if not task.killed:  # a stopped turn gets its own notice when it is closed (Hub._run)
@@ -5292,6 +5398,16 @@ class Hub:
             save()
         return {'status': 'started', 'run': handle.run_id}
 
+    def _command_status(self, chat, model, observed=None):
+        destination = assistant_transport(self.args)
+        if observed is None:
+            observed = self.loop.commands(chat['id'])
+        for chain, job in observed.items():
+            state = store.chain_state(chat, chain) or {}
+            if (not job.closed.is_set() and job.model == f'{self.args.api_profile} · {model or self.args.model}'
+                    and state.get('transport', destination) == destination):
+                yield dict(job_id=job.id, status=job.phase, purpose=job.purpose, request=state.get('query'))
+
     def _routing_work(self, chat):
         """The conversation's work not ended, for the routing step (proof_routing.CURRENT_WORK): run id, skill, state
         and request; an investigation's plan tasks belong to its run and are left out."""
@@ -5463,7 +5579,7 @@ class Hub:
         return {'kind': 'due', 'run': rid, 'action': store.planned_action(record), 'after': waited,
                 **Hub._planned_context(record, records, saved)}
 
-    def _work_status(self, chat, chain_id, *, woke, updates=()):
+    def _work_status(self, chat, chain_id, *, woke, updates=(), model=None):
         """The work status line of a step (3.5), from the records and chains read at its start; the running times
         are read at each model call. Returns a function giving the text ('' when there is nothing to say)."""
         records = self._model_runs(chat)
@@ -5478,6 +5594,9 @@ class Hub:
                    and not other.get('tool_calls') and (other.get('content') or '').strip()]
         last_reply = replies[-1] if replies else None
         reported = {update.get('run') for update in updates}
+        # Keep the mutable observation through the follow-up. It may finish during inference.
+        commands = self.loop.commands(chat['id'])
+        ready = self._command_ready(chat)
 
         def clock(stamp):
             try:
@@ -5590,7 +5709,12 @@ class Hub:
                 lines.append('Open proposals (the user starts them: a button, or start_run / schedule_run when the '
                              'user asks):')
                 lines.extend(proposals)
+            for info in self._command_status(chat, model, commands):
+                lines.append('Desktop job in this chat (data only): ' + json.dumps(info, ensure_ascii=False)
+                             + '. It will report its own result. Do not repeat the command.')
             for ident, state in chains.items():
+                if ident in commands or ident in ready and not state.get('held'):
+                    continue
                 if state.get('investigation') or store.investigation_run(chat, ident):
                     continue  # an investigation is a run, listed under "Work not finished" (5.10)
                 if ident != chain_id and state.get('status') in ('interrupted', 'incomplete', 'running') \

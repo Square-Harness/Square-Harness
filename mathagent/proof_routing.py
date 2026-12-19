@@ -1881,16 +1881,29 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
                     if checked_source not in field['enum']:
                         raise AgentError('The desktop source check could not finish. No worker was started.')
                 required = checked_source if checked_source in ('account', 'computer') else None
-                if problem := desktop.check_route(decision, required):
+                try:
+                    if problem := desktop.check_route(decision, required, query=query):
+                        raise InvalidPlan(problem)
+                    desktop.check_writers(tasks, decision.get('deliverables', []))
+                except InvalidPlan:
                     # Moving work to the Assistant must preserve its source restrictions.
                     if isinstance(tasks, list):
                         restrictions.extend(t['web_restriction'] for t in tasks
                                             if isinstance(t, dict) and t.get('web_restriction') in RESTRICTIONS)
-                    raise InvalidPlan(problem)
+                    raise
             _preserve_proof_requirements(inspected_draft, decision, prior_runs)
             plan = _validated_tasks(decision, query, files, reading, known_files, prior_runs, notes_path,
                                     check=confirm_run, scope=scoped.get('web_restriction'), edit_targets=edit_targets)
             batch = plan.get('tasks', []) + plan.get('later', [])
+            if desktop is not None:
+                try:
+                    desktop.document_targets(query, batch, lambda policy, schema, data:
+                                             _permission(client, model, ctx, temperature, policy, schema, data, careful=True),
+                                             decision.get('deliverables', []))
+                except InvalidPlan:
+                    restrictions.extend(t['web_restriction'] for t in tasks or ()
+                                        if t.get('web_restriction') in RESTRICTIONS)
+                    raise
             # Match file changes to the resolved target, regardless of the order of the inputs.
             assigned = {**decision, 'tasks': batch} if any(t['mode'] == 'revise' for t in batch) else decision
             missing = undelivered(assigned, known_files)
@@ -2027,6 +2040,8 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
     flags.update(scoped)
     if desktop_source in ('computer', 'account'):
         flags['desktop_source'] = desktop_source
+    if desktop is not None and decision.get('desktop_action') in ('host', 'publish'):
+        flags['desktop_action'] = decision['desktop_action']
     if pending_design:
         response = decision.get('design_response')
         flags['design_response'] = response if response in ('write', 'redesign') else 'new'

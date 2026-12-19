@@ -55,7 +55,10 @@ impl Recipient {
     }
 }
 
-// Older receipts cannot identify the destination for private output.
+// Hidden project files were outside the previous consent. Never expand
+// an existing grant silently.
+const AUTO_VERSION: u8 = 4;
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Remembered {
@@ -128,7 +131,7 @@ impl Permissions {
         let file = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(location(profile, root, 3))
+            .open(location(profile, root, AUTO_VERSION))
             .ok()?;
         let info = file.metadata().ok()?;
         if !info.is_file() || info.uid() != unsafe { libc::geteuid() } || info.mode() & 0o077 != 0 {
@@ -155,14 +158,15 @@ impl Permissions {
             }
             eligible(profile, root)?;
         }
-        let path = location(profile, root, 3);
+        let path = location(profile, root, AUTO_VERSION);
         // Revoke the active receipt first. An invalid legacy entry must
         // never cause Auto to come back on the next launch.
         if mode != Mode::Auto {
             clear(&path)?;
         }
-        clear(&location(profile, root, 2))?;
-        clear(&location(profile, root, 1))?;
+        for version in 1..AUTO_VERSION {
+            clear(&location(profile, root, version))?;
+        }
         match mode {
             Mode::Auto => {
                 let home = home_folder()?;

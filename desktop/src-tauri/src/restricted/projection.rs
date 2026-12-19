@@ -28,15 +28,25 @@ pub(super) struct Input {
     path: PathBuf,
     file: File,
     scope: Scope,
+    project: bool,
     excluded: Vec<(u64, u64)>,
 }
 
-fn visible(name: &OsStr) -> bool {
+fn visible(name: &OsStr, project: bool) -> bool {
     let Some(s) = name.to_str() else { return false };
     let n = s.to_ascii_lowercase();
-    // Hidden files are ordinary inputs. `.git` is read only by the Git scopes.
-    n != ".git"
+    // Hidden project inputs are useful. A home-wide search must not walk
+    // account state, and the app's own private data is never project input.
+    (project || !n.starts_with('.'))
+        && !matches!(
+            n.as_str(),
+            ".git" | ".mathagent" | ".ssh" | ".gnupg" | ".aws" | ".kube" | ".docker"
+        )
         && !n.chars().any(char::is_control)
+        && !matches!(
+            n.strip_prefix('.').and_then(|s| s.split('.').next()),
+            Some("env" | "token" | "git-credentials" | "npmrc" | "pypirc")
+        )
         && !matches!(
             n.trim_start_matches('.').split('.').next(),
             Some(
@@ -54,7 +64,7 @@ fn visible(name: &OsStr) -> bool {
             )
         )
         && !matches!(
-            n.as_str(),
+            n.trim_start_matches('.'),
             "auth.json" | "project.md" | "project-deleted.md"
         )
         && !matches!(
@@ -65,10 +75,10 @@ fn visible(name: &OsStr) -> bool {
         )
 }
 
-pub(super) fn relative(path: &Path) -> Result<(), String> {
+pub(super) fn relative(path: &Path, project: bool) -> Result<(), String> {
     if path.components().all(|c| match c {
         Component::CurDir => true,
-        Component::Normal(name) => visible(name),
+        Component::Normal(name) => visible(name, project),
         _ => false,
     }) {
         Ok(())
@@ -147,7 +157,7 @@ pub(super) fn directory(root: &Path, rel: &Path, access: &ReadAccess<'_>) -> Res
 }
 
 pub(super) fn subdirectory(root: &File, rel: &Path, excluded: &[(u64, u64)]) -> io::Result<File> {
-    relative(rel).map_err(io::Error::other)?;
+    relative(rel, true).map_err(io::Error::other)?;
     let dir = walk(root, rel, excluded)?;
     if !dir.metadata()?.is_dir() {
         return Err(io::Error::other("Invalid workspace folder."));
@@ -159,9 +169,10 @@ pub(super) fn select(
     dir: &File,
     path: PathBuf,
     scope: Scope,
+    project: bool,
     excluded: &[(u64, u64)],
 ) -> Result<Input, String> {
-    relative(&path)?;
+    relative(&path, project)?;
     if path.as_os_str().is_empty() {
         return Err(REVIEW.into());
     }
@@ -179,6 +190,7 @@ pub(super) fn select(
         path,
         file,
         scope,
+        project,
         excluded: excluded.to_vec(),
     })
 }
@@ -309,7 +321,7 @@ fn git_entry(path: &Path, name: &OsStr) -> bool {
     if path == Path::new(".git/objects") {
         return n == "pack" || n.len() == 2 && n.bytes().all(|c| c.is_ascii_hexdigit());
     }
-    visible(name)
+    visible(name, false)
 }
 
 fn generated(name: &OsStr) -> bool {
@@ -339,7 +351,7 @@ impl Input {
             let src = walk(&self.file, &path, &self.excluded)?;
             entries(&src, |name| {
                 check(cancel)?;
-                if !visible(name) {
+                if !visible(name, self.project) {
                     return Ok(());
                 }
                 let Some(meta) = regular(&src, &CString::new(name.as_bytes())?, &self.excluded)?
@@ -368,7 +380,7 @@ impl Input {
     pub(super) fn add_deleted(&self, names: &[u8], args: &mut Vec<String>) -> Result<(), String> {
         for bytes in names.split(|&b| b == 0).filter(|s| !s.is_empty()) {
             let path = Path::new(OsStr::from_bytes(bytes));
-            if relative(path).is_ok()
+            if relative(path, self.project).is_ok()
                 && walk(&self.file, path, &self.excluded)
                     .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
             {
@@ -417,7 +429,7 @@ impl Input {
                 let metadata =
                     in_git || ignore || git && path.as_os_str().is_empty() && name == ".git";
                 if in_git && !git_entry(&path, name)
-                    || !metadata && (self.scope == Scope::History || !visible(name))
+                    || !metadata && (self.scope == Scope::History || !visible(name, self.project))
                 {
                     return Ok(());
                 }

@@ -10,6 +10,10 @@ DESKTOP_ENV = ('SQUARE_NUMERICS_BACKEND', 'SQUARE_SANDBOX_HELPER', 'SQUARE_SANDB
 desktop = False
 
 
+class CommandDeferred(Exception):
+    """A native wait yielded to the conversation inbox. The tool call is still open."""
+
+
 def configure(args, *, native=False, commands=None):
     """Called once before constructing the GUI, clients or worker threads."""
     global desktop
