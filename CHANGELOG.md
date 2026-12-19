@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Investigations show the full exploration or literature review in a scrollable
+  panel. Short answers and qualifications stay together. The research answer
+  keeps the writer's wording, with Proof reviews beside the statements examined.
+- Stopping one investigation worker lets the remaining steps finish and the
+  report appear automatically. Pausing or stopping the investigation no longer
+  produces a provider error notice.
+
 ## 1.4.0 — 2026-12-19
 
 - Revise can fill in missing information in a file that Document just

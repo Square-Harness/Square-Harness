@@ -2256,6 +2256,14 @@ workers are records with `origin.by investigation` (no events; Resume all never 
 terminal (`terminal_investigation.py`) waits on that carrier Task, pauses it on Ctrl-C and resumes it with
 Resume all (`/investigate-resume`); it reads the investigation's chain, not the newest one.
 
+Register each blocking worker before its waiting record becomes visible.
+If just that worker stops, return the same terminal `STOPPED_VALUE` as on
+reattachment. Check the saved worker and carrier states because Stop all
+can update both before signalling the threads. A worker waiting for the
+turn's slot can leave the queue without withdrawing the other workers' request.
+Use the carrier's cancellation flag to distinguish an investigation pause or
+stop from a retryable provider failure. Both can raise `WorkerInterrupted`.
+
 Before an automatic handoff, `route_request` checks the subject in a separate
 model call using the request, conversation and attachments. Leave out the
 workspace listing and the proposed plan. A planner once selected Investigation
@@ -2885,6 +2893,12 @@ and review separate from the proposed target even if the variant corrects it.
 The report gives such a correction (`corrected_statements`) its own sections,
 "Corrected statement vN" and "Status of corrected statement vN", and the
 interface leads with it when no Proof examined the proposal.
+Give each related statement its own corresponding sections and check its
+review against the exact claim and digest. Keep reading older grouped
+`Related statements` sections and their saved review footers. Save new
+syntheses as writer prose alone so later drafts and conversions receive that
+same text. The scrollable reader shows the original Explore or Literature
+result in full, in source order. A saved lead is only a partial fallback.
 Reserve each decision's share on the provider request, including reasoning.
 On Resume, account for outstanding worker and writer shares together before
 reusing unspent tokens. A local context failure cannot be retried unchanged.

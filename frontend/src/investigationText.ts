@@ -36,9 +36,9 @@ function finding(line: string): Finding | null {
   return { kind, job, label, qualifiers, summary: last.startsWith('Model brief: ') ? '' : last }
 }
 
-// A draft's footer can predate the latest review. When the reader has a separate
-// target status, keep only the related statements from this controller footer.
-export function answerProse(text: string | undefined, targetLogged: boolean) {
+// Older drafts include a controller footer. It can predate the latest review.
+// Keep related verdicts that older reports do not list separately.
+export function answerProse(text: string | undefined, targetLogged: boolean, reviewedVariants: { statement: string }[] = []) {
   const prose = (text || '').trim().replace(/^#{1,2}\s+(?:Research answer|Working answer|Answer)\s*\n+/i, '')
     .replace(/\s*\(`exact_target_review: true`\)/g, '')
   const records = '\n\n**Saved Proof records**\n\n'
@@ -50,7 +50,13 @@ export function answerProse(text: string | undefined, targetLogged: boolean) {
   const target = /^Proposed statement — [^\n]+\.\n\n/.exec(footer)
   if (!targetLogged || !target) return body + records + footer
   const related = footer.slice(target[0].length)
-  return related === disclaimer ? body : body + records + related
+  if (related === disclaimer) return body
+  // A resumed plan may pair an old draft with newer, separately displayed reviews.
+  // Drop the legacy block only if every statement it lists has its own review.
+  const [prefix, ...cases] = related.slice(0, -disclaimer.length).split(
+    /\*\*Model-reviewed (?:proof|refutation) of the related statement\*\*\n\n(?:\*Statement examined and refuted\*\n\n)?/)
+  const shown = new Set(reviewedVariants.map(v => v.statement))
+  return !prefix && cases.length && cases.every(text => shown.has(text.trim())) ? body : body + records + related
 }
 
 // Only the logged conclusion can attribute a proof or refutation to the proposed statement.
@@ -58,7 +64,7 @@ export function readInvestigationReport(content: string) {
   const head = '## Investigation report'
   if (!content.startsWith(head + '\n')) return null
   const sections = new Map<string, string>()
-  const names = /\n### (Research answer|Original request|Selected question|Confirmed statement|Proposed statement|Corrected statement v\d+|Related statements|Model-declared variants|Work and evidence|Status of the (?:confirmed|proposed) target|Status of corrected statement v\d+)\n/g
+  const names = /\n### (Research answer|Original request|Selected question|Confirmed statement|Proposed statement|(?:Corrected|Related) statement v\d+|Related statements|Model-declared variants|Work and evidence|Status of the (?:confirmed|proposed) target|Status of (?:corrected|related) statement v\d+)\n/g
   let start = head.length, section = 'reason'
   for (const m of content.matchAll(names)) {
     // The controller places the selection before the answer and original request.
@@ -103,21 +109,24 @@ export function readInvestigationReport(content: string) {
   }
   const statement = (sections.get('Proposed statement') || sections.get('Confirmed statement') || '').replace(digestLine, '').trim()
   const verdict = sections.get('Status of the proposed target') || sections.get('Status of the confirmed target') || ''
-  // A target Proof given a statement corrected before dispatch: its own statement, digest and status.
-  const corrected: Correction[] = [...sections].filter(([name]) => name.startsWith('Corrected statement v')).map(([name, text]) => {
-    const id = name.slice('Corrected statement '.length)
-    const status = sections.get('Status of corrected statement ' + id) || ''
-    const digest = digestLine.exec(text)
-    return { id, statement: (digest ? text.slice(0, digest.index) : text).trim(),
-      note: digest ? text.slice(digest.index + digest[0].length).trim() : '', reviewed: reviews(status), missingReview: noReview(status) }
-  })
+  // A separate statement, digest and review for each correction or related claim.
+  function statements(kind: 'Corrected' | 'Related') {
+    const prefix = kind + ' statement '
+    return [...sections].filter(([name]) => name.startsWith(prefix)).map(([name, text]) => {
+      const id = name.slice(prefix.length)
+      const status = sections.get('Status of ' + kind.toLowerCase() + ' statement ' + id) || ''
+      const digest = digestLine.exec(text)
+      return { id, statement: (digest ? text.slice(0, digest.index) : text).trim(),
+        note: digest ? text.slice(digest.index + digest[0].length).trim() : '', reviewed: reviews(status), missingReview: noReview(status) }
+    })
+  }
+  // Older reports grouped all related statements in one block.
   const variants = (sections.get('Related statements') || sections.get('Model-declared variants') || '').replace(/^\*\*v(\d+)\*\* \((.*?)\) · [0-9a-f]{64}$/gm, '**Related statement $1** ($2)\n')
   return { statement, selected: sections.get('Selected question') || '', synthesis: sections.get('Research answer') || '',
-    reason: sections.get('reason') || '', work, reviewed: reviews(verdict), variants, corrected,
+    reason: sections.get('reason') || '', work, reviewed: reviews(verdict), variants,
+    corrected: statements('Corrected'), related: statements('Related'),
     missingReview: noReview(verdict), original: sections.get('Original request') || '' }
 }
-
-export type Correction = { id: string; statement: string; note: string; reviewed: Finding[]; missingReview: boolean }
 
 function reviews(status: string) {
   return status.split('\n').filter(line => line.startsWith('• ')).map(line => finding(line.slice(2)))
