@@ -860,6 +860,7 @@ A restricted request or resumed step can still require review. Changes
 to permissions do not approve waiting commands or stop running jobs.
 
 Commands have no runtime deadline. **Stop** interrupts the process group.
+When a script ends, processes it left running in its group stop with it.
 Detached processes can survive and earlier changes remain. Only the latest
 part of long output is kept. Switching chats leaves requests pending and
 jobs running. Return to the original chat to decide or stop a job. Finish

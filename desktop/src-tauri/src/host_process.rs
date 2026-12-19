@@ -175,8 +175,8 @@ fn supervise(
             child.wait()?;
             return Err(io::Error::other("Command cancelled."));
         }
-        let finished = child.try_wait()?;
-        if finished.is_none() {
+        let finished = exited(child)?;
+        if !finished {
             let ready = unsafe { libc::poll(pipes.as_mut_ptr(), pipes.len() as _, 40) };
             if ready < 0 {
                 let error = io::Error::last_os_error();
@@ -187,7 +187,7 @@ fn supervise(
             }
         }
         for (pipe, (name, reader)) in pipes.iter_mut().zip(&mut streams) {
-            if pipe.fd < 0 || (finished.is_none() && pipe.revents == 0) {
+            if pipe.fd < 0 || (!finished && pipe.revents == 0) {
                 continue;
             }
             // A background job can inherit a pipe and keep writing indefinitely.
@@ -212,15 +212,31 @@ fn supervise(
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                     Err(e) => return Err(e),
                 }
-                if finished.is_none() {
+                if !finished {
                     break; // Let the other stream and Stop make progress.
                 }
             }
         }
-        if let Some(status) = finished {
+        if finished {
+            // The script has ended, and so does its job. Processes it left in its
+            // group (`server &`) would have no Stop: end them before reaping the
+            // leader, whose zombie keeps the group ID from being reused.
+            unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+            let status = child.wait()?;
             return Ok(status
                 .code()
                 .unwrap_or_else(|| 128 + status.signal().unwrap_or(0)));
         }
     }
+}
+
+/// Whether the shell has exited, leaving it unreaped.
+fn exited(child: &Child) -> io::Result<bool> {
+    // While the shell runs, Linux reports signal 0 and macOS leaves the zeroed record as is.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+    if unsafe { libc::waitid(libc::P_PID, child.id() as libc::id_t, &mut info, options) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(info.si_signo == libc::SIGCHLD)
 }

@@ -183,7 +183,8 @@ for mathematical computations. The app applies permissions. Report only verified
                    'Keep secrets out of commands and output. Respect denial.',
                    {'command': {'type': 'string'}, 'reason': {'type': 'string'},
                     'workdir': {'type': 'string', 'description': 'Existing directory. Defaults to the workspace.'},
-                    'background': {'type': 'boolean', 'description': 'Return a job ID once started.'}},
+                    'background': {'type': 'boolean', 'description': 'Return a job ID once started. Processes the '
+                                   'script leaves running stop when it ends.'}},
                    ['command']),
             schema('shell_status', 'Read output of a desktop job in this chat with this model. '
                    'Set wait to true to wait for completion instead of polling.',

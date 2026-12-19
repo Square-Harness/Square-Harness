@@ -5178,7 +5178,8 @@ and enter it by handle. `host_process.rs` runs noninteractive `/bin/sh`
 as the desktop user with network and available SSH agent access. The
 starting folder provides no confinement. There is no runtime deadline,
 TTY or PowerShell backend. **Stop** and disconnect signal the process
-group. Detached processes may survive.
+group. When the shell exits, the job kills what remains in its group
+before reaping the shell. Detached processes may survive.
 
 **Command lines.** `square-command-mode` holds the workspace control.
 `square-commands` hosts pending reviews above the composer. Place one

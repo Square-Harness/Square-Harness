@@ -13,7 +13,8 @@
   Desktop feedback stays local with conversation traces off by default.
   Setup and About identify the build and revision.
 - Desktop commands appear under the Assistant’s square. Expand a command
-  for output or choose **Stop**. **Ask** is the default for new workspaces.
+  for output or choose **Stop**. Processes a script leaves running stop
+  when it ends. **Ask** is the default for new workspaces.
   **Auto** is remembered for the workspace, home, provider and key. It includes filtered reads
   and searches in your home folder and workspace, supported read-only
   GitHub queries, local Git checks, isolated tests and public HTTPS
