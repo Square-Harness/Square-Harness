@@ -534,7 +534,10 @@ class ResearchRunner:
         if settings.get('api_profile', 'default') != profile:
             raise ProviderChanged(f'This job was started with --api-profile {settings.get("api_profile", "default")}; '
                                   'select it again to resume. Saved work is unchanged')
-        if profile in HOSTED_DS4:
+        if profile == 'mistral':
+            if settings.get('reasoning_effort') is not None:
+                raise ValueError('Mistral uses provider-controlled reasoning. Saved work is unchanged.')
+        elif profile in HOSTED_DS4:
             effort = settings.get('reasoning_effort')
             if effort not in {'none', 'low', 'high', 'max'}:
                 raise ValueError('Saved DS4 reasoning effort is invalid; saved work is unchanged')

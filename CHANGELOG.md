@@ -2,6 +2,52 @@
 
 ## Unreleased
 
+- Desktop can answer follow-ups while a command runs or waits for approval.
+  Checking progress leaves the original turn responsible for reporting the result.
+  Expand the command to see both its purpose and the permission decision.
+  Stopping after a command submission or a successful direct save keeps
+  the related question card answered.
+
+- Desktop checks which tasks need the main Assistant to act on the computer.
+  The destination check can recover a missing file format before writing.
+  Document can save new files in requested workspace or project subfolders
+  and verifies the published file before reporting success.
+
+- Desktop preview for macOS and Linux. Choose a work folder, connect through
+  OpenRouter or enter a direct Mistral key, or read saved work without a model.
+  The launcher bundles Python, offers TinyTeX and checks whether it can run
+  Python Lab in a local sandbox. Hosted instances with quota configuration
+  reject `--allow-python`.
+- Desktop uses system LaTeX by default. Setup says where it found LaTeX,
+  or recommends TinyTeX when there is none. Managed installs, updates and
+  missing-package downloads require consent, including on upgrade. Choose
+  the system keychain, a key until quit or a private unencrypted file.
+  Desktop feedback stays local with conversation traces off by default.
+  Setup and About identify the build and revision.
+- Desktop commands appear under the Assistant’s square. Expand a command
+  for output or choose **Stop**. Processes a script leaves running stop
+  when it ends. **Ask** is the default for new workspaces.
+  **Auto** is remembered for the workspace, home, provider and key.
+  Filtered reads and searches include hidden project files and visible
+  files elsewhere under your home folder. Auto also supports read-only
+  GitHub queries, local Git checks, isolated tests and public HTTPS
+  clones into new folders. Earlier saved choices require a fresh selection.
+  Git checks use a filtered view. **Full access** lets new eligible messages
+  run scripts as the user without individual approvals until a workspace
+  switch or quit. Commands can use files, the network, SSH agent and keyring.
+  The model provider may receive recent output in all modes.
+  Standalone server sessions have no desktop command tools.
+- Desktop chats can check local and signed-in information before delegating
+  research. GitHub reads show verified counts by state and identify partial
+  lists. Command review explains which restriction applies.
+- Pending and running commands protect their chat and project from deletion.
+  Malformed routing collections now produce a validation error before dispatch.
+- The preview uses the flat app icon and can be built with a separate
+  profile. Managed TeX waits for its own installation. Reinstallation
+  checks the tools even when the previous installation reported success.
+- The server keeps its Docker image and guide. The desktop launcher selects
+  its local Python Lab sandbox independently of the server.
+
 - In the web app the Assistant can put questions on a card under its reply
   (`ask_user`). Each question is a choice of one option, of several, or an
   answer to write, and every question has a field for your own words. The

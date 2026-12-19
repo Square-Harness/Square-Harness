@@ -45,6 +45,7 @@ Choose where your model runs:
 | **1. Local self-hosting** | Run the model on your computer with Ollama, or another local model server. | [Plan A](docs/llm-install.md#plan-a-local-model) |
 | **2. Remote GPU or cluster** | Self-host the model on a lab/remote GPU and connect SH through SSH. | [Plan B](docs/llm-install.md#plan-b-model-on-a-cluster-gpu-reached-by-ssh) |
 | **3. API trial only** | Test SH without a GPU using OpenRouter or DeepInfra and a provider API key; selected inputs are sent to the provider. | [Plan C](docs/llm-install.md#plan-c-hosted-ds4-with-a-local-interface) |
+| **4. Desktop preview (in development)** | Test the packaged interface for Linux or macOS with a hosted model. | [Desktop guide](docs/guide.md#the-desktop-app) |
 
 **The API route is an optional testing setup.** Local and remote self-hosting
 remain the intended ways to run SH with control over the model and research data.
@@ -102,8 +103,9 @@ Mac. For smaller machines and other model servers, see the
   line and reversible, and a figure drawn as a standalone TikZ file.
 - **Investigate**: a research plan, several lines of work, and a report linked
   to its evidence.
-- **Python Lab**: your computations and plots, run in a Docker sandbox. Explore,
-  Proof and Review use the same sandbox for short numerical checks of their own.
+- **Python Lab**: your computations and plots, run in a Docker sandbox (in the
+  desktop app, its own sandbox, no Docker needed). Explore, Proof and Review use
+  the same sandbox for short numerical checks of their own.
 - **Projects**: private saved conversations, project notes and research files.
 
 Every job has a bounded budget, can be paused and resumed, and saves what the

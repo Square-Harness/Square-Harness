@@ -15,11 +15,12 @@ from http.client import HTTPException
 from .agent import AgentError
 from .backends import OpenAICompatible
 from .deepinfra import DeepInfra
+from .mistral import Mistral
 from .openrouter import OpenRouter
 
 
-API_PROFILES = ('default', 'mlx', 'deepinfra', 'openrouter')
-HOSTED_PROFILES = {'deepinfra': DeepInfra, 'openrouter': OpenRouter}  # model_limits.HOSTED_DS4
+HOSTED_PROFILES = {'deepinfra': DeepInfra, 'openrouter': OpenRouter, 'mistral': Mistral}  # model_limits.HOSTED_DS4
+API_PROFILES = ('default', 'mlx', *HOSTED_PROFILES)
 
 
 def resolve_api_profile(profile=None):

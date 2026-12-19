@@ -23,6 +23,8 @@ from dataclasses import dataclass
 from importlib.resources import files
 import re
 
+from . import runtime
+
 INVOCATIONS = ('explicit', 'automatic')
 SKILL_NAME = re.compile(r'^[a-z0-9]+(?:-[a-z0-9]+)*$')
 
@@ -105,7 +107,8 @@ def load(name):
         raise ValueError(f'Skill {name} must declare metadata.invocation: explicit or automatic')
     refs = folder.joinpath('references')
     references = tuple(sorted(p.name[:-3] for p in refs.iterdir() if p.name.endswith('.md'))) if refs.is_dir() else ()
-    return Skill(name, meta['description'], invocation, body, references)
+    description = meta.get('desktop_description', meta['description']) if runtime.desktop else meta['description']
+    return Skill(name, description, invocation, runtime.instructions(body), references)
 
 
 def catalog():

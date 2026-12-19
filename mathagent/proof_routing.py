@@ -1040,7 +1040,8 @@ def _authorize_computations(tasks, query, allowed, check, roles=()):
     return blocked
 
 
-def _validated_tasks(decision, query, files=(), reading=(), known=(), results=(), notes_path=None, *, check=None, scope=None, edit_targets=()):
+def _validated_tasks(decision, query, files=(), reading=(), known=(), results=(), notes_path=None, *, check=None,
+                     scope=None, edit_targets=(), check_document_targets=False):
     """`known`: the workspace paths the routing step was shown; a task may name them like attachments. `results`:
     the run ids of the earlier results it was shown; a task may name those it works from (`uses`). `notes_path`:
     the notes of a notes conversation, which its writing tasks change (notes.py)."""
@@ -1214,7 +1215,9 @@ def _validated_tasks(decision, query, files=(), reading=(), known=(), results=()
             task = {**task, 'format': source_suffix(assignment['output_name'])}
         if task['mode'] == 'document' and valid_format(task.get('format')):
             assignment['format'] = valid_format(task['format'])
-        if task['mode'] == 'document' and not assignment.get('format') and not isinstance(decision.get('file_needs_proof'), bool):
+        if (task['mode'] == 'document' and not assignment.get('format')
+                and not isinstance(decision.get('file_needs_proof'), bool)
+                and not (check_document_targets and not task.get('format'))):
             raise InvalidPlan('Provide the format of each document using its file extension.')
         if task['mode'] == 'revise':
             # The one file to modify: named by the decision, or the only file the task or the message gives.
@@ -1380,7 +1383,7 @@ def _inspection(inspect, request):
 def route_request(client, model, query, history=(), files=(), ctx=1_048_576, current_images=None, suggested_mode=None,
                   overview='', known_files=(), inspect=None, notebook_inspection=False, *,
                   temperature=DEFAULT_TEMPERATURE, web_context=None, office_context=False, keeps_notes=False,
-                  draws_charts=False, question_cards=False, card_context=None,
+                  draws_charts=False, question_cards=False, card_context=None, desktop_command=None,
                   notebooks=False, other_projects=(), earlier_conversations=False, proof_offer=None,
                   current_work=None, earlier_results=None, selected_mode=None, source_context=None, prior_review=False,
                   notes_context=None, conversation_files=(), pending_design=None, emit=lambda kind, value: None):
@@ -1551,6 +1554,11 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
         material['notebook_inspection'] = ('The answerer already has the turn-specific result of the requested '
                                            'project notebook lookup. No workspace read is needed for it.')
     schema, policy, notes_path = SCHEMA, POLICY + SOURCE_POLICY, None
+    desktop = desktop_command if not (notes_context or selected_mode) else None
+    if desktop is not None:
+        # The compact planner keeps this suffix. The source describes a need, never an authorization.
+        schema = desktop.routing_schema(schema)
+        policy += desktop.routing_policy
     if notes_context:
         # A notes conversation (notes.py): the notes with the request in place, and the notes worker for any change.
         notes_path = notes_context['path']
@@ -1661,9 +1669,14 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
                 or decision['effort'] not in {'low', 'medium', 'high'}
                 or not isinstance(decision.get('reason'), str) or not decision['reason'].strip()):
             raise AgentError('Proof routing returned an invalid decision; no direct proof was authorized')
-        if isinstance(decision.get('tasks'), list):
-            for task in decision['tasks']:
-                _planner_inputs(task)
+        # Inspection and source checks consume these records before graph validation.
+        # Never turn a malformed assignment into an empty, executable direct route.
+        for field in ('tasks', 'deliverables', 'source_roles'):
+            records = decision.get(field, [])
+            if not isinstance(records, list) or not all(isinstance(item, dict) for item in records):
+                raise AgentError(f'Invalid routing decision. Expected a list of objects for {field}.')
+        for task in decision.get('tasks', ()):
+            _planner_inputs(task)
         return {**decision, 'effort': 'high'}, text, stats, payload, allocation
 
     confirmed = {}
@@ -1820,6 +1833,7 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
     prior_runs = {item['run']: item.get('mode') or item.get('skill') for item in earlier_results or ()
                   if isinstance(item, dict) and isinstance(item.get('run'), str)}
     flag_only = None
+    checked_source = None
     for attempt in range(2):
         retain_limits(decision)
         if (flag_only and not decision.get('about_current_work') and decision.get('route') == 'workers'
@@ -1858,10 +1872,42 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
                                       source_context, query, files, [*known_files, *edit_targets])
             except ValueError as exc:
                 raise InvalidPlan(str(exc)) from exc
+            if desktop is not None:
+                if checked_source is None and desktop.needs_source_check(decision, suggested_mode):
+                    field = schema['properties']['desktop_source']
+                    check = _permission(client, model, ctx, temperature, desktop.source_policy,
+                                        {'type': 'object', 'properties': {'desktop_source': field},
+                                         'required': ['desktop_source'], 'additionalProperties': False},
+                                        {'current_user_request': query, 'attachment_references': list(files),
+                                         'prior_reference_excerpts': prior})
+                    checked_source = (check or {}).get('desktop_source')
+                    if checked_source not in field['enum']:
+                        raise AgentError('The desktop source check could not finish. No worker was started.')
+                required = checked_source if checked_source in ('account', 'computer') else None
+                try:
+                    if problem := desktop.check_route(decision, required, query=query):
+                        raise InvalidPlan(problem)
+                    desktop.check_writers(tasks, decision.get('deliverables', []))
+                except InvalidPlan:
+                    # Moving work to the Assistant must preserve its source restrictions.
+                    if isinstance(tasks, list):
+                        restrictions.extend(t['web_restriction'] for t in tasks
+                                            if isinstance(t, dict) and t.get('web_restriction') in RESTRICTIONS)
+                    raise
             _preserve_proof_requirements(inspected_draft, decision, prior_runs)
             plan = _validated_tasks(decision, query, files, reading, known_files, prior_runs, notes_path,
-                                    check=confirm_run, scope=scoped.get('web_restriction'), edit_targets=edit_targets)
+                                    check=confirm_run, scope=scoped.get('web_restriction'), edit_targets=edit_targets,
+                                    check_document_targets=desktop is not None)
             batch = plan.get('tasks', []) + plan.get('later', [])
+            if desktop is not None:
+                try:
+                    desktop.document_targets(query, batch, lambda policy, schema, data:
+                                             _permission(client, model, ctx, temperature, policy, schema, data, careful=True),
+                                             decision.get('deliverables', []), history=history)
+                except InvalidPlan:
+                    restrictions.extend(t['web_restriction'] for t in tasks or ()
+                                        if t.get('web_restriction') in RESTRICTIONS)
+                    raise
             # Match file changes to the resolved target, regardless of the order of the inputs.
             assigned = {**decision, 'tasks': batch} if any(t['mode'] == 'revise' for t in batch) else decision
             missing = undelivered(assigned, known_files)
@@ -1964,6 +2010,7 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
                     'reason': 'Public web retrieval is unavailable under the source settings for this request.'}
     if decision['route'] == 'suggested' and suggested_mode not in JOB_MODES:
         raise AgentError('The router selected an unavailable suggested specialist')
+    desktop_source = decision.get('desktop_source') if desktop is not None else None
     if 'current_work' in material and decision.get('about_current_work') is True:
         # The message is about work already started or planned: no task is started for it; the Assistant's own call
         # (with cancel_run, stop_run, pause_run, resume_run and delegate) handles the whole message. What the routing
@@ -1995,6 +2042,10 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
     if flags.get('open_problem') and decision.get('requests_attempt') is True:
         flags['requests_attempt'] = True
     flags.update(scoped)
+    if desktop_source in ('computer', 'account'):
+        flags['desktop_source'] = desktop_source
+    if desktop is not None and decision.get('desktop_action') in ('host', 'publish'):
+        flags['desktop_action'] = decision['desktop_action']
     if pending_design:
         response = decision.get('design_response')
         flags['design_response'] = response if response in ('write', 'redesign') else 'new'

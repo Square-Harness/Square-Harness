@@ -34,7 +34,7 @@ from .router import (CODE_SCOPE, DELIVERABLE_SCOPE, EFFORTS, LEGACY_EFFORTS, JOB
                      WORKER_SUCCESS, effort_for, previous_web_context, previous_web_objective)
 from .prompts import PROJECT_SCOPE, with_notebook_evidence
 from .review_position import bounded_json
-from . import charts, memory, notes, questions, self_knowledge, texcheck
+from . import charts, memory, notes, questions, runtime, self_knowledge, texcheck
 from .tools import OFFICE_SUFFIXES, is_project_notebook, schema, source_suffix
 from .model_limits import output_limit, input_limit, is_ds4, HOSTED_DS4, ProviderChanged
 
@@ -382,6 +382,8 @@ experiment with execute_python; skip it when an exact argument is immediate. Num
 agreement is never a proof; heavier computations are for the user's /python-lab.
 """
 WEB_TOOLS = frozenset({'open_url', 'read_page', 'search_page', 'read_references', 'search_web'})
+# A desktop input must be available before handing work to another workflow.
+DOWNSTREAM_TOOLS = WEB_TOOLS | {'lookup_identifier', 'web_lookup', 'delegate', 'propose_run', 'schedule_run', 'start_run'}
 READ_ONLY_TOOLS = frozenset({'list_files', 'read_file', 'search_text', 'list_index', 'read_index', 'lookup_identifier'}) | WEB_TOOLS
 # Unsandboxed Python: offered only when the interface was launched with --allow-python (the
 # workspace then lists it), and every call still needs the user's approval (tools.run_python).
@@ -1031,6 +1033,7 @@ class Orchestrator:
             self.emit = ActivityOnly(self.emit)
         self.checkpoint = checkpoint or (lambda state: None)
         self.max_actions, self.max_children = max_actions, max_children
+        self.desktop_command = None  # Granted in memory by the native launcher only, never restored from a chat.
         self.concurrency = concurrency
         self._state_lock = threading.RLock()
         self.state = None
@@ -1466,6 +1469,55 @@ class Orchestrator:
                       {'section': {'type': 'string'}, 'part': {'type': 'integer', 'description':
                        'Which part of a long section, from 1 (the default).'}}, ['section'])
 
+    def _execution_withheld(self):
+        decision = self.state.get('proof_routing') or {}
+        # Earlier checkpoints only marked the individual proposal, including on a failed preflight.
+        return decision.get('execution_withheld') or any(
+            task.get('needs_consent') for key in ('later', 'unrunnable') for task in decision.get(key) or ())
+
+    def _desktop(self):
+        """One live grant for routing, Assistant tools and dispatch. A checkpoint cannot supply it."""
+        decision = self.state.get('proof_routing') or {}
+        if (self.desktop_command is None or getattr(self.agent, 'workspace', None) is None
+                or (getattr(self, 'run_tools', None) or {}).get('step_kind') == 'wake'
+                or any(self.state.get(key) for key in ('notes', 'required_mode', 'selected_plan', 'starts',
+                                                       'automatic_source_mode', 'proof_routing_required'))
+                or decision.get('question') or decision.get('route') in ('prove', 'investigate')
+                or self._execution_withheld()):
+            return None
+        return self.desktop_command
+
+    def _desktop_review(self):
+        """Return a review reason, or leave classification to the native policy."""
+        decision = self.state.get('proof_routing') or {}
+        if self.state.get('resumed_checkpoint'):
+            return 'This conversation resumed from saved work.'
+        if decision.get('status') != 'complete' or decision.get('fallback') or decision.get('assignment_recovery'):
+            return 'The planner could not verify the full scope of this request.'
+        if decision.get('route') != 'direct' and not (
+                decision.get('route') == 'other' and (decision.get('desktop_source') in ('computer', 'account')
+                                                       or decision.get('desktop_action') == 'host')
+                and not any(decision.get(k) for k in ('tasks', 'later', 'undelivered'))):
+            return 'This command follows a specialist or an unresolved assignment.'
+        if (decision.get('web_restriction') not in ('none', 'no_web')
+                or self.state.get('source_scope') not in (None, 'none', 'no_web')
+                or any(item.get('role') == 'excluded' for item in decision.get('source_roles') or ())):
+            return 'This request limits which sources may be used.'
+        return None
+
+    def _desktop_account_reply(self):
+        # Completing an arbitrary command does not make an account-only question public.
+        decision = self.state.get('proof_routing') or {}
+        return (decision.get('desktop_source') == 'account' and decision.get('route') == 'direct'
+                and self._desktop() is not None)
+
+    def _desktop_prerequisite(self):
+        """A specialist cannot fetch a missing local or signed-in input."""
+        decision = self.state.get('proof_routing') or {}
+        return ((decision.get('desktop_source') in ('computer', 'account') or decision.get('desktop_action') == 'host')
+                and decision.get('route') in ('direct', 'other') and self._desktop() is not None
+                and not self.state.get('desktop_input_ready'))
+
     def _tools(self):
         tools = [_delegate_schema(getattr(self, 'background_runs', False)), schema('read_result',
             'Retrieve a previously delegated worker result without rerunning the worker. A job_id from an earlier turn '
@@ -1532,6 +1584,9 @@ class Orchestrator:
                 reads = reads - WEB_TOOLS
             tools.extend(copy.deepcopy(item) for item in workspace.schemas()
                          if item.get('function', {}).get('name') in reads | APPROVED_TOOLS | writable)
+            desktop = self._desktop()
+            if desktop is not None:
+                tools.extend(desktop.schemas())
             numerics = self._numerics()
             if numerics is not None:
                 tools.extend(copy.deepcopy(item) for item in numerics.schemas()
@@ -1545,10 +1600,9 @@ class Orchestrator:
             modes[:] = [mode for mode in modes if mode not in notes.WRITERS] + [notes.MODE]
             tools[0]['function']['parameters']['properties']['target']['description'] = (
                 'notes only: set by the controller to the notes of this conversation.')
-        decision = self.state.get('proof_routing') or {}
-        # Earlier checkpoints only marked the individual proposal, including on a failed preflight.
-        if decision.get('execution_withheld') or any(
-                task.get('needs_consent') for key in ('later', 'unrunnable') for task in decision.get(key) or ()):
+        if self._desktop_prerequisite() or self._desktop_account_reply():
+            tools = [t for t in tools if t['function']['name'] not in DOWNSTREAM_TOOLS]
+        if self._execution_withheld():
             # Dispatch validates against this list, even for calls the model was never shown.
             tools = [t for t in tools if t['function']['name'] not in {'execute_python', 'run_python'}]
         return tools
@@ -2217,6 +2271,15 @@ class Orchestrator:
             parts.append(background_policy(names))
         if 'write_file' in names:
             parts.append(POLICY_WRITE)
+        if runtime.desktop and any(
+                'output_folder' in (child.get('action') or {}) for child in self.state.get('children', ())):
+            parts.append('Check file delivery against the original request. Only the exact path in a successful '
+                         'publication receipt was saved. Identify failed, partial or missing work explicitly. '
+                         'A writing task cannot establish any additional computer operation.')
+        if 'run_shell' in names and (desktop := self._desktop()) is not None:
+            parts.append(desktop.assistant_policy)
+            if self._desktop_prerequisite():
+                parts.append(desktop.prerequisite_policy)
         if self.state.get('notes'):
             parts.append(notes.assistant_policy(self.state['notes']['path']))
         if 'read_guide' in names:
@@ -2513,6 +2576,8 @@ class Orchestrator:
 
     def _validate_delegate(self, args, *, planned=False):
         from .proof_routing import TASK_OPTIONS
+        if self._desktop_prerequisite() or self._desktop_account_reply():
+            raise ValueError(self._desktop().prerequisite_policy)
         keys = set(args) - {'format', 'target'}
         if not planned:
             incompatible = [f'{key} (only for {" or ".join(modes)})' for key, modes in _DELEGATE_MODES.items()
@@ -2523,6 +2588,10 @@ class Orchestrator:
             keys.discard('proof_role')
         if planned:
             keys.difference_update(TASK_OPTIONS)
+            if 'output_folder' in args and args['mode'] == 'document':
+                from .documents import destination
+                destination(self.state['query'], args['output_folder'], args.get('output_name', ''))
+                keys.discard('output_folder')
         elif args.get('mode') in ('document', 'revise', 'writeup', 'tikz'):
             keys.difference_update(('proof_source', 'output_name'))
             if 'output_name' in args:
@@ -3164,6 +3233,8 @@ class Orchestrator:
         name, args = function['name'], function['arguments']
         if emit_tool:
             self.emit('tool', name + ' ' + json.dumps(args, ensure_ascii=False))
+        if name in DOWNSTREAM_TOOLS and (self._desktop_prerequisite() or self._desktop_account_reply()):
+            return {'status': 'invalid_action', 'error': self._desktop().prerequisite_policy}
         if (self._reference_only_request()
                 and any(c['action']['mode'] == 'check' and c['status'] == 'complete'
                         for c in self.state['children'])
@@ -3411,14 +3482,40 @@ class Orchestrator:
                     pending['result'] = copy.deepcopy(result)
                     self._save()
                 return result
-            if name in APPROVED_TOOLS:
+            desktop = self._desktop()
+            if desktop is not None and not desktop.handles(name):
+                desktop = None
+            if name in APPROVED_TOOLS or desktop is not None:
                 workspace = getattr(self.agent, 'workspace', None)
                 if workspace is None or name not in {item['function']['name'] for item in self._tools()}:
-                    raise ValueError('Python execution is not enabled in this interface (--allow-python)')
+                    if desktop is None:
+                        raise ValueError('Python execution is not enabled in this interface (--allow-python)')
+                    raise ValueError('This execution tool is not enabled here.')
                 if isinstance(pending.get('result'), dict):
                     return copy.deepcopy(pending['result'])  # Resumed: never run approved code twice.
-                result = {'output': workspace.execute(name, args)}
+                if desktop is not None:
+                    # Persist the ID before asking the launcher. Recovery can observe a job,
+                    # never submit a second copy, even if the original response was lost.
+                    resume = 'desktop_job_id' in pending
+                    if name in desktop.submissions and not resume:
+                        with self._state_lock:
+                            pending['desktop_job_id'] = uuid.uuid4().hex
+                            # A stop after submission cannot undo a host action. Keep its card answered.
+                            self.state['desktop_submission_started'] = True
+                            self._save()
+                    waiting = getattr(self.agent.client, 'waiting', contextlib.nullcontext)
+                    job = desktop.execute(
+                        workspace, name, args, job_id=pending.get('desktop_job_id'), call_id=pending['call']['id'],
+                        review_reason=self._desktop_review(),
+                        offline_only=self.web_restriction() == 'no_web' or self.state.get('source_scope') == 'no_web',
+                        resume=resume, waiting=waiting)
+                    output = json.dumps(job, ensure_ascii=False)
+                else:
+                    output = workspace.execute(name, args)
+                result = {'output': output}
                 with self._state_lock:
+                    if desktop is not None and desktop.has_evidence(name, job) and self._desktop_prerequisite():
+                        pending['desktop_input_ready'] = True
                     pending['result'] = copy.deepcopy(result)
                     self._save()
                 return result
@@ -3484,9 +3581,15 @@ class Orchestrator:
         if self.state.get('notes'):
             return set()  # a notes conversation changes its notes only, through its worker
         plan = self.state.get('proof_routing') or {}
-        return {item['file'] for item in plan.get('deliverables', ()) if item.get('kind') == 'new_file'
-                and item.get('producer') == 'write_file' and isinstance(item.get('file'), str)
-                and item['file'] and item['file'] in self.state['query'] and not plan.get('file_needs_proof')}
+        paths = {item['file'] for item in plan.get('deliverables', ()) if item.get('kind') == 'new_file'
+                 and item.get('producer') == 'write_file' and isinstance(item.get('file'), str)
+                 and item['file'] and item['file'] in self.state['query'] and not plan.get('file_needs_proof')}
+        if not runtime.desktop:
+            return paths
+        if self.state.get('project_snapshot') is not None or self._desktop() is None:
+            return set()
+        from .documents import direct_target
+        return {path for path in paths if direct_target(self.state['query'], path)}
 
     def _write_file(self, pending, args):
         """One approved write. The user sees the diff; a file the message does not name is never replaced."""
@@ -3500,6 +3603,9 @@ class Orchestrator:
         if args['path'] not in self._direct_saves():
             raise ValueError('The requested path does not match the planned save.')
         target = workspace.path(args['path'])
+        desktop = self._desktop()
+        if desktop is not None and (target != workspace.root / args['path'] or target.exists()):
+            raise ValueError('This direct save needs a new path without links. For an existing file use Revise.')
         if target.exists() and args['path'] not in self.state['query'] and target.name not in self.state['query']:
             raise ValueError(f'{args["path"]} already exists and your message does not name it; '
                              'choose a new file name. No file changed.')
@@ -3507,7 +3613,21 @@ class Orchestrator:
         with waiting() if callable(waiting) else contextlib.nullcontext():  # approval time is not model time
             text = workspace.execute('write_file', args)
         result = {'status': 'invalid_action' if text.startswith('Tool error:') else 'complete', 'output': text}
+        if desktop is not None:
+            try:
+                verified = (text.startswith('Wrote ') and target.is_file() and target.resolve() == target
+                            and workspace.text(target) == args['content'])
+            except (OSError, ValueError):
+                verified = False
+            if verified:
+                result['outputs'] = {'document': args['path']}
+            else:
+                result['status'] = 'incomplete'
+                if text.startswith('Wrote '):
+                    result['output'] = 'The saved file could not be verified. Inspect it before continuing.'
         with self._state_lock:
+            if desktop is not None and text.startswith('Wrote '):
+                self.state['desktop_submission_started'] = True
             pending['result'] = copy.deepcopy(result)
             self._save()
         return result
@@ -3737,6 +3857,9 @@ class Orchestrator:
         if batch:
             self.state['stagnant_rounds'] = (0 if any(p.get('progress', True) for p in batch)
                                               else self.state['stagnant_rounds'] + 1)
+            # A call proposed alongside a read has not seen the result yet.
+            if self._desktop_prerequisite() and any(p.get('desktop_input_ready') for p in batch):
+                self.state['desktop_input_ready'] = True
             self.state['pending_calls'] = []
             if self.state['stagnant_rounds'] >= 3:
                 self.state['force_final'] = True
@@ -4195,14 +4318,15 @@ class Orchestrator:
                 return self._worker_reply(child, value['answer'])
             # A scoped public objective may be only the input for the user's actual deliverable.
             if (mode == 'web_research' and value.get('status') == 'complete' and value.get('answer')
-                    and decision.get('web_answer')):
+                    and decision.get('web_answer') and not (value.get('web_sources_only') and self._desktop())):
                 return self._worker_reply(child, value['answer'])
         if decision.get('route') == 'web_lookup' and decision.get('web_answer'):
             start = self.state.get('history_prefix_count', 0)
             results = [m for m in self.state['messages'][start:] if m.get('role') == 'tool']
             if len(results) == 1 and results[0].get('tool_name') == 'web_lookup':
                 value = json.loads(results[0]['content'])
-                if value.get('status') == 'complete' and value.get('answer'):
+                if (value.get('status') == 'complete' and value.get('answer')
+                        and not (value.get('web_sources_only') and self._desktop())):
                     return self._saved_reply({'kind': 'web_lookup'}, value['answer'])
         if decision.get('route') == 'workers':
             return None  # The parent must account for every branch, including a request for clarification.
@@ -4937,6 +5061,9 @@ class Orchestrator:
                 return self._finish('incomplete', answer, str(exc))
             self.state['status'] = 'failed'
             self._save()
+            raise
+        except runtime.CommandDeferred:
+            # Keep the running call and its existing job ID. No provisional tool result enters history.
             raise
         except BaseException as exc:
             self.state['status'] = ('interrupted' if isinstance(exc, KeyboardInterrupt) else

@@ -419,7 +419,7 @@ class ModeOrchestrator(Orchestrator):
             return (task.get('id') and task['mode'] == mode and task['request'] == args.get('request')
                     and task.get('target') == args.get('target')
                     and (route.get('policy_version', 0) < 23 or all(
-                        args.get(k) == task.get(k) for k in ('files', 'format', 'templates', *TASK_OPTIONS))))
+                        args.get(k) == task.get(k) for k in ('files', 'format', 'templates', 'output_folder', *TASK_OPTIONS))))
         planned = any(matches(t) for t in roots)
         if deferred and not planned and not preflight:
             bound = any(p.get('manuscript') and p['call']['function']['arguments'] is args
@@ -947,6 +947,17 @@ class ModeOrchestrator(Orchestrator):
     def _child(self, pending, args, fresh=False):
         # A recap can retrieve other claims. Keep the specific planned proof, including its inputs.
         route = self.state.get('proof_routing') or {}
+        if (args['mode'] == 'document' and 'output_folder' not in args and not pending.get('child_id')
+                and (desktop := self._desktop()) is not None):
+            # A delegation after gathering desktop evidence did not pass through the initial plan.
+            from .proof_routing import _permission
+            agent = self.agent
+            args = dict(args, id='writer')
+            desktop.document_targets(self.state['query'], [args], lambda policy, schema, data:
+                                     _permission(agent.client, agent.model, agent.ctx, agent.temperature,
+                                                 policy, schema, data, careful=True),
+                                     route.get('deliverables', []), dynamic=True, history=self.state.get('history', ()))
+            del args['id']
         target = None
         if args['mode'] == 'prove' and route.get('chat_recap') and not pending.get('child_id'):
             target = route.get('statement') or args['request']
@@ -1551,7 +1562,8 @@ class ModeOrchestrator(Orchestrator):
                 'effort': 'high' if task['mode'] == 'literature' else decision.get('effort') or 'high',
                 'reason': 'Planned with the request.',
                 **{key: task[key] for key in ('target', 'format', 'templates', 'continues_web_topic', 'execution_grant',
-                                              'talk', *TASK_OPTIONS) if task.get(key)}}
+                                              'talk', *TASK_OPTIONS) if task.get(key)},
+                **({'output_folder': task['output_folder']} if 'output_folder' in task else {})}
 
     def _schedule_later(self, decision, existing_only=False, talk=None):
         """Save one batch in the existing scheduler. Translate only each task's own edges to run IDs.
@@ -1825,6 +1837,7 @@ class ModeOrchestrator(Orchestrator):
                                              current_images=current.get('images'), temperature=self.agent.temperature,
                                              draws_charts=getattr(self.agent, 'draws_charts', False),
                                              question_cards=self._cards(), card_context=current.get('card_context'),
+                                             desktop_command=self._desktop(),
                                              source_context=source_context(self.agent, state),
                                              prior_review=bool(state.get('review_reference')),
                                              selected_mode=state.get('selected_plan'),

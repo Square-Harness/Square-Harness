@@ -93,7 +93,8 @@ def parser():
     p.add_argument('--output', type=Path)
     p.add_argument('--init-smoke', type=Path, help='Create an external dataset with two synthetic toy statements')
     p.add_argument('--backend', choices=('openai', 'ollama', 'llamacpp'), default='openai')
-    p.add_argument('--api-profile', choices=('default', *sorted(HOSTED_DS4)), default='default')
+    pinned = [name for name in sorted(HOSTED_DS4) if profile_class(name).default_model]
+    p.add_argument('--api-profile', choices=('default', *pinned), default='default')
     p.add_argument('--allow-remote-model', action='store_true', help='Explicitly allow hosted inference (deepinfra, openrouter)')
     p.add_argument('--host', default='http://127.0.0.1:8000')
     p.add_argument('--model', default='square-qwen')

@@ -27,6 +27,13 @@ export const taskForJob = (snapshot: TaskSource, kind: TaskSummary['kind'], id: 
 export const assistantStep = (snapshot: TaskSource, chat: string | null) =>
   chat ? activeTasks(snapshot).find((entry) => entry.task.kind === 'chat' && entry.task.target === chat && !entry.task.run) : undefined
 
+export function commandActivity(live?: TaskEntry['live']) {
+  const phase = live?.steps.at(-1)
+  if (phase?.type !== 'notice' || !phase.progress) return
+  if (phase.command_phase === 'pending') return { variant: 'ready' as const, text: 'Review command' }
+  if (phase.command_phase === 'running') return { variant: 'running' as const, text: 'Running command' }
+}
+
 export function chatWork(snapshot: TaskSnapshot, id: string | null) {
   if (!id) return { active: undefined, queued: undefined, routing: false, blocked: false }
   const active = activeTasks(snapshot).find((entry) => entry.task.target === id || entry.task.origin_chat === id || entry.live?.chat === id)
@@ -72,7 +79,7 @@ export function reduceActivity(snapshot: TaskSnapshot, task: string, activity: A
 
 export type ChatEvent = {
   seq: number; task: string; chat: string; kind: 'start' | 'delta' | 'end' | 'discard' | 'tool' | 'result' | 'notice' | 'experiment' | 'progress'
-  thinking?: string; text?: string; item?: TranscriptItem
+  thinking?: string; text?: string; item?: TranscriptItem; command_phase?: 'pending' | 'running' | null
 }
 
 export function reduceChat(snapshot: TaskSnapshot, event: ChatEvent): TaskSnapshot {
@@ -81,7 +88,8 @@ export function reduceChat(snapshot: TaskSnapshot, event: ChatEvent): TaskSnapsh
     // The current phase is replaced, cleared explicitly, or superseded by model output.
     const steps: LiveStep[] = event.kind === 'start' || event.kind === 'progress' ? entry.live.steps.filter((step) => !('progress' in step && step.progress)) : [...entry.live.steps]
     if (event.kind === 'start') steps.push({ type: 'call', thinking: '', text: '' })
-    else if (event.kind === 'progress' && event.text) steps.push({ type: 'notice', text: event.text, progress: true })
+    else if (event.kind === 'progress' && event.text) steps.push({ type: 'notice', text: event.text, progress: true,
+      ...(event.command_phase && { command_phase: event.command_phase }) })
     else if (event.kind === 'delta' || event.kind === 'discard') {
       // Output belongs to the current model call, even when a notice (a provider wait) was shown after it started.
       let index = steps.length - 1

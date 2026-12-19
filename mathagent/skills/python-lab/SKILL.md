@@ -4,6 +4,10 @@ description: >
   Execute Python code, scientific calculations, simulations, numerical experiments
   and plots in an isolated local Docker sandbox when selected or needed for
   the user's requested result.
+desktop_description: >
+  Execute Python code, scientific calculations, simulations, numerical experiments
+  and plots in an isolated local sandbox when selected or needed for
+  the user's requested result.
 metadata:
   invocation: explicit
 ---
@@ -53,9 +57,15 @@ digits and `. _ -` (no spaces or accents). `PARAMS` holds the `parameters` objec
 `SEED` the seed. Rendering the open figures counts towards the time limit: save
 or close large figures yourself. If rendering runs out of time, `RESULT` and the
 output are kept and `warnings` says which figures are missing.
+<!-- server -->
 The script runs as `__main__`, so `multiprocessing` and `concurrent.futures`
 work with the default start method for functions defined in the script; a
 `spawn` pool cannot reload them.
+<!-- /server -->
+<!-- desktop -->
+On desktop, the script runs as `__main__`. A `spawn` pool cannot reload functions
+defined in it. Process pools may lack shared memory in the desktop sandbox.
+<!-- /desktop -->
 
 A file named `<name>.chart.json` is drawn by the interface as an interactive
 chart (hover values, a data table, both themes). It is one JSON object:

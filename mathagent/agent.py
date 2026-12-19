@@ -248,6 +248,7 @@ class Agent:
                  predict=4096, think=True, mode='prove', max_rounds=None,
                  seed=None, temperature=DEFAULT_TEMPERATURE, top_p=0.95):
         self.client, self.workspace = client, workspace
+        self.handoff_schema = None
         self.model, self.ctx, self.predict = model, ctx, predict
         self.think, self.mode, self.max_rounds = think, mode, max_rounds
         self.seed, self.temperature, self.top_p = seed, temperature, top_p
@@ -287,6 +288,10 @@ class Agent:
                    (getattr(self, 'personal_context', ''), getattr(self, 'project_context', '')) if value]
         return system, context, message
 
+    def _schemas(self):
+        schemas = self.workspace.schemas()
+        return [*schemas, self.handoff_schema] if self.handoff_schema else schemas
+
     def source_fits(self, query, *, tools, minimum=MIN_CALL_OUTPUT, history=()):
         """Fit the actual fresh-turn request, including schemas, images and the current shared input allowance."""
         from .call_policy import CallContextError
@@ -296,7 +301,7 @@ class Agent:
             return False
         prior = [{key: value for key, value in row.items() if key not in ('thinking', 'reasoning', 'reasoning_content')} for row in history]
         turn = with_notebook_evidence([*prior, message], getattr(self, 'notebook_source', ''), len(prior))
-        schemas = self.workspace.schemas() if tools else []
+        schemas = self._schemas() if tools else []
         if tools and self.mode == 'explore':
             from .explore_tasks import ExploreTasks
             schemas = ExploreTasks.schemas(schemas, compact=getattr(self.workspace, 'compact_background', False))
@@ -403,7 +408,7 @@ class Agent:
         def publish(name, args, result):
             return discovery.observe(role, name, args, result)
 
-        schemas = self.workspace.schemas()
+        schemas = self._schemas()
         if tasks is not None:
             schemas = tasks.schemas(schemas, compact=getattr(self.workspace, 'compact_background', False))
         seen_tools, stalled_rounds = set(), 0
@@ -436,7 +441,7 @@ class Agent:
                     instruction, draft = update
                     system = self._turn_messages(query, instruction)[0]
                     messages.append({'role': 'user', 'content': draft})
-                    schemas = self.workspace.schemas()
+                    schemas = self._schemas()
                     if tasks is not None:
                         schemas = tasks.schemas(schemas, compact=getattr(self.workspace, 'compact_background', False))
                     tools = schemas
@@ -646,6 +651,17 @@ class Agent:
             if on_first_response is not None:
                 on_first_response()
                 on_first_response = None
+            if (self.handoff_schema and self.handoff_schema in tools and len(calls) == 1
+                    and self.last_stats.get('done_reason') in ('stop', 'tool_calls')):
+                fn = calls[0].get('function', {})
+                args = fn.get('arguments')
+                if (fn.get('name') == 'return_to_assistant' and isinstance(args, dict)
+                        and set(args) == {'missing'} and isinstance(args['missing'], str) and args['missing'].strip()):
+                    # An incomplete result goes to the parent for synthesis. It never authorizes an action.
+                    self.last_stop_reason = 'The Assistant needs to check an unavailable source.'
+                    # Commit the ordinary answer path with the completed evidence trail and no dangling tool.
+                    calls = []
+                    assistant['content'] = 'Missing evidence: ' + args['missing'].strip()
             if calls:
                 assistant['tool_calls'] = calls
                 # Hosted DeepSeek consumes the preceding reasoning when continuing

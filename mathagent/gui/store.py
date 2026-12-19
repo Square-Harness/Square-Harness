@@ -2166,6 +2166,8 @@ def commit_step(root, chat_id, state, calls, notices, *, commit=True, items=(), 
     if commit:
         _commit_proposals(chat, state, expire_before, live)
     state['seen_history'] = len(chat['history'])
+    state.pop('desktop_calls', None)
+    state.pop('desktop_notices', None)
     take_events(chat, taking)
     _step_status(chat, state)
     _set_chain(chat, state)
@@ -3727,7 +3729,8 @@ def _settle_chains(chat):
                                ended if ended in ('failed', 'budget_exhausted') else 'stopped')
             _bump(chat)
         # Stops and terminal step failures settle here. A pause can still resume.
-        if state.get('id') and state.get('status') in ('stopped', 'failed', 'budget_exhausted'):
+        if (state.get('id') and state.get('status') in ('stopped', 'failed', 'budget_exhausted')
+                and not state.get('desktop_submission_started')):
             _return_answers(chat, state['id'])
     for ident, state in list(chains.items()):
         if not chain_open(chat, state):

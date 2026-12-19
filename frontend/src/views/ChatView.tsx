@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { startTransition, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactElement, type ReactNode } from 'react'
+import { createElement, startTransition, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactElement, type ReactNode } from 'react'
 import { api, ApiError, isFileQuote, type AskedQuestion, type CardAnswers, type CardRunState, type RunAction, type Chat, type ConversationState, type LiveTurn, type OfficeOutput, type ReplyQuote, type RouteMode, type TranscriptItem, type TurnButton } from '../api'
-import { activeTasks, assistantStep, capacityFull, chatWork, taskById } from '../concurrency'
+import { activeTasks, assistantStep, capacityFull, chatWork, commandActivity, taskById } from '../concurrency'
 import { assistantResumable, routeActivity } from '../assistant'
 import { Collapse, CopyButton, ErrorNote, Loading, ModelWaitNote, Toggle, WorkProgressNote, useLoad } from '../components/common'
 import { ScrollThumb } from '../components/ScrollThumb'
@@ -583,6 +583,11 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     if (!body.trim() || sending || resuming || projectSaving || uploading || workBlocks || (hasImages && !app.status?.image_support)) return false
     // A message written for the user by a button (text given, no reply) leaves what is typed in the box and its attachments.
     const fromBox = text === undefined
+    // Capture only direct composer submissions while the trusted event is still active.
+    // The launcher signs one submission before the server can start its first tool call.
+    const registerTurn = free && fromBox && !modeCall
+      ? (window as Window & { squareDesktopTurn?: (body: string) => ((id: string, message: object) => Promise<string | undefined>) | undefined }).squareDesktopTurn?.(body)
+      : undefined
     const submitted = new Set(fromBox || reply ? attachments : [])
     // A reply typed under a passage takes the box's quotes and attachments with it, but leaves the text typed there.
     const sent = fromBox ? draft : ''
@@ -606,8 +611,11 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       const message = { content: body, files: [...new Set([...submitted, ...quotedFiles])], upload_ids: uploads, reasoning_effort: thinking ?? undefined, model, button,
         ...(quotedFiles.length ? { quote_only: quotedFiles.filter(path => !submitted.has(path)) } : {}),
         ...(quoted.length ? { quotes: quoted } : {}) }
-      if (free) await api.route(chatId, message, modeCall)
-      else await api.send(chatId, message)
+      if (free) {
+        // An unavailable launcher falls back to manual review. Send the message only once.
+        const submission = registerTurn ? await registerTurn(chatId, message).catch(() => undefined) : undefined
+        await api.route(chatId, message, modeCall, submission)
+      } else await api.send(chatId, message)
       if ((text === undefined || reply) && typed.trim()) rememberMessage(typed)
       if (sentQuotes.length) setQuotes((now) => now.filter((quote) => !sentQuotes.includes(quote)))
       // Text typed while the message was being sent stays. At once: a first message's view leaves the start page
@@ -760,6 +768,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   }, [])
 
   const title = (data?.id === id && data?.title) || app.chats?.find((chat) => chat.id === id)?.title || ''
+  const commands = free && (start || (data?.id === id && !data?.notes)) && globalThis.customElements?.get('square-commands')
   // The chips: above the field in a conversation; below it on the start page, with Send at the end of the line.
   const chips = <div key="chips" className="composer-top" ref={chipsRow}>
     <WorkspaceSwitch />
@@ -769,6 +778,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       startFolder={app.projects?.find((item) => item.id === currentProject)?.folder} projectId={currentProject} />
     {!free && <Toggle label="Thinking" checked={think} onChange={changeThink} />}
     <span className="composer-top-space" />
+    {commands && createElement('square-command-mode', { key: 'mode', chat: id || '' })}
     {thinking && <ReasoningMenu level={thinking} allowed={app.selectedModel?.reasoning_efforts} />}
     {start && <button type="submit" className="btn btn-primary composer-send composer-send-start"
       disabled={blocked || sending || projectSaving || !!uploading || (!draft.trim() && !hasImages) || (hasImages && !app.status?.image_support)}>
@@ -795,7 +805,8 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       <header key="title" className="chat-titlebar">
         {onMenu && <button type="button" className="icon-btn chat-menu" aria-label="Open navigation" onClick={onMenu}><MenuIcon /></button>}
         {!start && <h1 className={'chat-title' + (firstMessage ? ' chat-title-arrive' : '')} title={title}>{title && <Inline mathProse limit={200}>{title}</Inline>}</h1>}
-        {!start && (free ? <StatusPill {...assistantPill(conversation, routing ? own?.task.started ?? null : undefined, paused)} />
+        {!start && (free ? <StatusPill {...assistantPill(conversation, routing ? own?.task.started ?? null : undefined,
+          paused, commandActivity(own?.live)?.text)} />
           : <StatusPill started={ours || routing ? task?.started ?? null : undefined} paused={paused && !ours}
             queued={!!work.queued && !ours && !routing} />)}
         <span className="chat-titlebar-space" />
@@ -836,6 +847,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
             shows only while no agent works). */}
           {lives.map((turn) => <LiveTurnView key={turn.id} live={turn.live} mode={mode} investigating={!turn.own && !!data?.investigation?.current}
             agentsWorking={!turn.own && agentLanes.some(activeAgent)} waitingForOutput={turn.waiting} running={turn.running} started={turn.started} />)}
+          {commands && createElement('square-command-trace', { key: 'unclaimed', chat: id })}
           {free && data?.assistant_progress && !agentLanes.some(activeAgent) && <div className="entry">
             <span className="in-margin" />
             <WorkProgressNote progress={data.assistant_progress} status={data.assistant_status || ''} running={ours} />
@@ -861,6 +873,8 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
           </div>)}
         </div>}
       </div>
+      {/* Only the desktop shell defines this element and handles command decisions. */}
+      {commands && createElement('square-commands', { key: 'commands', chat: id || '' })}
       <form key="composer" className="composer" ref={composer} onSubmit={submit}>
         {missingProject && <p className="warning-note composer-notice" role="status">The project this address names is not in this workspace.</p>}
         {deletedNotice && !id && <p className="warning-note composer-notice" role="status">
@@ -944,7 +958,8 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
 
 /** An Assistant conversation's title-bar state (7.5): "Answering" while a reply is being written, "Running" while
  * its runs work, else "Paused", else "Scheduled". `routed`: the start of a message being saved, before any state. */
-function assistantPill(state: ConversationState | undefined, routed: number | null | undefined, paused: boolean) {
+function assistantPill(state: ConversationState | undefined, routed: number | null | undefined, paused: boolean, command?: string) {
+  if (command) return { started: null, word: command, paused: false, queued: false }
   const at = (stamp?: string | null) => stamp ? Date.parse(stamp) / 1000 : null
   if (state?.step?.live) return { started: at(state.step.started_at) ?? routed ?? null, word: 'Answering', paused: false, queued: false }
   if (state?.busy) return { started: at(state.busy_since), word: 'Running', paused: false, queued: false }
@@ -1309,6 +1324,53 @@ function pairTools(calls: NonNullable<TranscriptItem['tool_calls']>, results: Tr
   return { paired, unused }
 }
 
+// Saved tool results are display-only. A current native job takes the place of this
+// fallback, including when a background process outlives the reply that started it.
+function DesktopCommand({ chat, turn, call, result }: {
+  chat: string; turn?: string; call: NonNullable<TranscriptItem['tool_calls']>[number]; result?: TranscriptItem
+}) {
+  const record = (input: unknown): Record<string, unknown> => {
+    try {
+      const value = typeof input === 'string' ? JSON.parse(input) : input
+      return value && typeof value === 'object' && !Array.isArray(value) ? value : {}
+    } catch { return {} }
+  }
+  const args = record(call.function.arguments)
+  const job = record(record(result?.content).output)
+  const github = call.function.name === 'github_read'
+  const text = github ? toolLine(call) : typeof args.command === 'string' ? args.command : 'Desktop command'
+  const filter = typeof job.state_filter === 'string' && job.state_filter !== 'all' ? job.state_filter : ''
+  const scope = job.complete && typeof job.total === 'number' ? job.total + (filter ? ' matching' : ' total')
+    : job.complete === false && typeof job.returned_count === 'number' ? job.returned_count + ' returned · Partial results' : ''
+  const counts = github ? Object.entries(record(job.state_counts))
+    .filter(([, count]) => typeof count === 'number' && (count > 0 || (job.complete && !filter)))
+    .map(([state, count]) => count + ' ' + state.toLowerCase()) : []
+  const output = typeof job.output === 'string' ? job.output || 'No output.'
+    : github && typeof job.complete === 'boolean' ? [
+      [scope, filter && 'Filtered to ' + filter].filter(Boolean).join(' · '),
+      counts.join(' · '), typeof job.message === 'string' ? job.message : '',
+      JSON.stringify(job.items ?? job.item, null, 2),
+    ].filter(Boolean).join('\n') || 'No output.'
+    : result?.content || 'No matching result was recorded.'
+  const label = job.status === 'finished' ? 'Finished' : job.status === 'failed' ? 'Failed'
+    : job.status === 'denied' ? 'Denied' : job.status === 'cancelled' ? 'Stopped'
+    : job.status === 'running' && job.background ? 'Started in background · Final status unavailable' : 'No final status'
+  const elapsed = typeof job.elapsed_ms === 'number' && job.elapsed_ms >= 0 ? ' · ' + (job.elapsed_ms / 1000).toFixed(1) + ' s' : ''
+  return createElement('square-command-trace', {
+    chat, turn, call: call.id || '', job: typeof job.job_id === 'string' ? job.job_id : '',
+  }, <Collapse className="tool-step command-record" summary={<>
+    <span className="tool-line" dir="ltr">{text}</span>
+    <span className="muted">{label}{elapsed}</span>
+  </>}>
+    <pre className="plain" dir="ltr">{text}</pre>
+    {typeof job.workdir === 'string' && <p className="notice">{job.workdir}</p>}
+    {typeof job.policy_reason === 'string' && <p className="notice">{job.policy_reason}</p>}
+    {typeof job.exit_code === 'number' && <p className="notice">Exit code {job.exit_code}</p>}
+    {job.truncated === true && <p className="notice">Earlier output was truncated.</p>}
+    <pre className="plain">{output}</pre>
+  </Collapse>)
+}
+
 function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, running, office, onAnswer, onOffer, onSend, turnChain, forMessage, reviewOffers, openCard, returned, onCard }: {
   steps: Step[]; mode: ChatMode; chatId: string; groups: Map<number, AgentLane[]>; runStates?: Chat['run_states']; hiddenPause: number; running: boolean; office?: OfficeOutput[]
   /** The transcript index of the reply whose card of questions is open, if any, and what sends its answers. */
@@ -1392,7 +1454,10 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
         <div key={index} className="step">
           <Thinking text={item.thinking || ''} />
           {calls.map((call, n) => hidden(call) ? null :
-            QUIET_TOOLS.has(call.function?.name || '') ? <p key={n} className="tool-step tool-line">{results[n]
+            mode === 'free' && (call.function?.name === 'run_shell' || call.function?.name === 'github_read')
+              && globalThis.customElements?.get('square-command-trace')
+              ? <DesktopCommand key={n} chat={chatId} turn={item.chain} call={call} result={results[n]} />
+            : QUIET_TOOLS.has(call.function?.name || '') ? <p key={n} className="tool-step tool-line">{results[n]
               ? toolLine(call, results[n]?.content) : (call.function.name + ' · No matching result')}</p> : (
             <Collapse key={n} className="tool-step" summary={<span className="tool-line">{toolLine(call)}</span>}>
               <pre className="plain">{results[n]?.content ?? 'No matching result was recorded.'}</pre>
@@ -1737,9 +1802,10 @@ function LiveTurnView({ live, mode, investigating, agentsWorking, waitingForOutp
   if (agentsWorking && !steps.length && !live.user && live.kind !== 'review') return null
   const last = steps.at(-1)
   const writing = last?.type === 'call' && !!last.text
-  const thinking = running && !agentsWorking && !writing
+  const thinking = running && !agentsWorking && !writing && !commandActivity(live)
   // The thinking line stands alone when nothing else says what is happening (no visible thoughts streaming).
   const quiet = thinking && !(last?.type === 'call' && last.thinking)
+  const trace = mode === 'free' && live.chain && globalThis.customElements?.get('square-command-trace')
   return (
     <div className="turn turn-live">
       {live.kind === 'message' && live.user && <UserMessage item={{ role: 'user', content: live.user, time: '' }} />}
@@ -1761,9 +1827,10 @@ function LiveTurnView({ live, mode, investigating, agentsWorking, waitingForOutp
           ) : step.type === 'experiment' ? (
             <ExperimentFigures key={index} item={step.item} />
           ) : (
-            <p key={index} className="notice">{step.text}</p>
+            trace && step.command_phase ? null : <p key={index} className="notice">{step.text}</p>
           ))}
           {quiet && <ThinkingLine word={waitingForOutput && !steps.length ? 'Waiting for the model' : 'Thinking'} since={started} />}
+          {trace && createElement('square-command-trace', { chat: live.chat, turn: live.chain })}
         </div>
       </div>
     </div>

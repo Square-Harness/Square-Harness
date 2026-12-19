@@ -351,6 +351,18 @@ export function toolLine(call: ToolCall, result?: string): string {
     return `Result of the ${runName(receipt.mode, run)}`
   }
   if (receipt.error) return fn.name.replaceAll('_', ' ') + ' · Failed'
+  if (fn.name === 'run_shell') return 'Desktop command · ' + field(args.command)
+  if (fn.name === 'github_read') {
+    const labels: Record<string, string> = {
+      list_issues: 'List issues', list_prs: 'List pull requests', view_issue: 'View issue', view_pr: 'View pull request',
+      list_repos: 'List repositories', search_repos: 'Search repositories', view_repo: 'View repository',
+    }
+    const action = field(args?.action)
+    const target = field(args?.repo) || field(args?.query) || field(args?.owner)
+    const number = typeof args?.number === 'number' ? '#' + args.number : ''
+    return ['GitHub', Object.hasOwn(labels, action) && labels[action], target + number].filter(Boolean).join(' · ')
+  }
+  if (fn.name === 'shell_status') return 'Checked a desktop command'
   if (fn.name === 'start_run') return `Started the ${runName(receipt.mode, args.run)}`
   if (fn.name === 'propose_run') return `Proposed a ${runName(args.skill, receipt.run)}`
   if (fn.name === 'schedule_run') return `Scheduled ${field(args.run) ? 'the proposed ' + field(args.run) : 'a ' + runName(args.skill, null)}`

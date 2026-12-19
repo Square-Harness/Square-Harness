@@ -588,6 +588,118 @@ already-created Proof jobs unchanged. Standalone Proof and raw benchmark
 calls retain their direct path. The Proof page's Sources tab shows Original
 request and, when the delegated objective differs, Prepared task.
 
+### Desktop app
+
+The [desktop preview](guide.md#the-desktop-app) bundles the same application
+and Python runtime. A package for the target system must be available first.
+Use a fresh work folder or a backup. The launcher offers OpenRouter sign-in
+and direct Mistral keys. Never ask the user to paste a key into chat.
+On Mistral, validate the key, choose a starting model and open the workspace.
+For a missing or retired model, use **Workspace → Model Provider… → Refresh models**.
+The app has no arbitrary endpoint field.
+
+To check file delivery in a fresh desktop workspace, request a text file
+in a named subfolder. Check the actual path and content on disk against
+the reply. A Document save needs no command permission.
+For commands, leave a harmless approval pending and ask for progress.
+The reply should arrive while the approval remains available in chat.
+Check the result again after the original command finishes. Only one
+copy of the command should have run.
+
+A build named **Square Harness Preview** uses the separate application ID
+`org.squareharness.desktop.preview` for its data directory and credential
+store. For this build, use the preview ID in the paths below. Inside the
+app, **Workspace → Model Provider… → Forget key** removes the selected
+credential from that profile only. **Change Folder…** returns to setup.
+
+Pick the file from `uname -m` (`arm64`: `macOS-Apple-silicon`; `x86_64` on macOS:
+`macOS-Intel`). When asked to help with an installed app:
+
+- **macOS blocks it.** Verify the build source and checksum. Use the
+  instructions for the preview in the desktop guide.
+
+- **Wrong architecture:** `lipo -archs "/Applications/Square Harness.app/Contents/MacOS/square-harness-desktop"`
+  must print `arm64` on Apple silicon.
+- **API key storage** defaults to the system keychain. If unavailable,
+  let the user choose whether to unlock it, keep a key until quit or
+  explicitly save an unencrypted private file. All modes use a temporary
+  private key file for the running backend.
+- **Files:** settings, optional private keys (`openrouter/credential` or
+  `mistral/credential`, mode 0600), the app's LaTeX (`tinytex/`, with
+  `downloads/` holding its archive until it is ready) and `logs/harness.log` are in
+  `~/Library/Application Support/org.squareharness.desktop/` (macOS) or
+  `~/.local/share/org.squareharness.desktop/` (Linux). Never print any
+  credential or runtime key file. The default work folder is `~/Square Harness`.
+- **AppImage:** reports that FUSE is missing: `libfuse2` (`libfuse2t64` on
+  Ubuntu 24.04) needs `sudo`, so ask, or run it with `--appimage-extract-and-run`.
+  Blank window under Wayland: `WEBKIT_DISABLE_DMABUF_RENDERER=1`.
+- **LaTeX** uses the system installation if available. Let the user opt
+  into managed downloads under **Workspace → LaTeX Settings…**. This
+  includes future updates and missing packages during compilation. Earlier
+  managed installations need consent too. Check **Workspace → LaTeX Status**
+  and the log for network, certificate or Perl failures. Fix the cause
+  before using **Reinstall TinyTeX**. The AppImage needs `perl` on the system
+  (`sudo apt install perl`, with the user's agreement).
+- **Python Lab:** the app runs it with its own sandbox helper
+  (`sandbox/sqh-sandbox` next to the bundled Python), not Docker. **Workspace →
+  Python Lab Status** gives the state; when unavailable it names the reason (on
+  Linux: a kernel without Landlock, before 5.13 or with Landlock disabled at boot;
+  on macOS: `/usr/bin/sandbox-exec` missing). Do not try to work around it: the
+  app never runs experiments unconfined. Runs use
+  `~/.local/share/org.squareharness.desktop/sandbox` (Linux) or
+  `~/Library/Application Support/org.squareharness.desktop/sandbox` (macOS),
+  emptied after each run. `multiprocessing` pools do not work there (no shared
+  memory); this is expected.
+- **Desktop commands.** Open ordinary chat in the native macOS or Linux
+  app. The control next to the message box starts on **Ask**. Leave it
+  there for manual review. For routine workflows, select **Auto** and
+  **Enable Auto** in a visible project folder. This saves Auto for the
+  workspace. Filtered reads cover hidden and visible workspace files
+  and visible files elsewhere under your home folder. Auto also permits
+  supported read-only queries through the GitHub CLI.
+  Earlier grants require one new selection. Check the workspace, home
+  folder, model provider and API key if Auto fails to restore. Changes
+  to the GitHub CLI login file require review or renewal for GitHub reads.
+  GitHub reads need a standard system or Homebrew `gh` installation
+  and a github.com login in the user's default configuration.
+  **Full access** enables unrestricted host commands on new eligible
+  turns for this session. It clears remembered Auto permissions. Switching
+  workspaces or quitting ends Full access. Never enable it for a user.
+- **If a command still asks.** Read the explanation above the message box.
+  Automatic file operations, Git inspections and tests need the sandbox
+  check under **Workspace → Python Lab Status**. Tests use bundled Python.
+  Git status and diff cover a filtered copy. Check the actual checkout
+  before concluding that there are no changes.
+  For an automatic public clone, the user must include the exact HTTPS
+  repository URL in the current message. See [desktop commands](guide.md#the-desktop-app)
+  for supported sources and destinations. Other requests can require
+  review even in **Auto**.
+- **Run once** runs the entire script through noninteractive `/bin/sh` with
+  the user’s file, network and available SSH agent access. **Change folder…**
+  selects its starting folder only. The provider can receive that path
+  and recent output in any mode. Keep secrets out of both. Expand the
+  command line in its chat to view output or choose **Stop**. Deny pending
+  requests and finish or stop jobs before switching folders. Detached
+  processes can survive shutdown. The standalone server has no desktop
+  command controls and always uses Docker for sandboxed calculations.
+  Only terminal developers can select `--python-backend local` manually.
+  Leave `--allow-python` off.
+- **Updates:** **Workspace → Check for Updates…** installs signed updates for the
+  AppImage and the Mac app (the work folder and settings are kept). A `.deb`
+  install is updated by installing the new `.deb`. A test build from GitHub
+  Actions has no update key and points to the Releases page.
+- **Linux downloads:** in the desktop app, **Download** opens **Save As**. Choose
+  a local destination, then check that the copy opens and matches the original.
+- **Links:** a conversation link to an external site opens in the default browser.
+  A link to an attachment from the current workspace opens inside the app.
+- **Network:** like the scripts, the app ignores proxy settings. Behind a
+  TLS-inspecting network, start the app with `SSL_CERT_FILE` set to the
+  network's root certificate (PEM).
+- The app uses port 8790 (the next free one if taken) and stops a harness left
+  over from a crash at its next launch when it can identify the orphan. If
+  the launcher reports a startup error, resolve the error and choose **Start
+  again**.
+
 ## Plan A: local model
 
 Ollama by default (A1–A3). If the user chose HyperQwen in step 1, go to
@@ -1010,7 +1122,9 @@ Install the parts the user chose in step 1:
   `.venv/bin/python -m mathagent.numerics doctor`; the doctor must report the
   image and a successful test run. Without Docker, the harness works and these
   two skills explain what is missing. Snap-packaged Docker makes `doctor` report
-  `"no_new_privileges": "process"`; that is expected.
+  `"no_new_privileges": "process"`; that is expected. After an update that
+  changes the sandbox runner, `doctor` reports that the image is out of date:
+  run `build` again.
   For a calculation that uses web research, keep the workspace cache
   available between the two jobs. The harness verifies cached data
   before passing it to the offline sandbox.
