@@ -942,8 +942,9 @@ def _bind_replies(ordered, decision):
         raise AmbiguousAssignment('Two tasks have the same assignment and inputs. Give it one owner.')
 
 
-def _bind_proofs(ordered, decision):
-    """Expand only mandatory paths, separately for every writer. Never infer an edge from prose."""
+def _bind_proofs(ordered, decision, own_source=()):
+    """Expand only mandatory paths, separately for every writer. Never infer an edge from prose. `own_source`: the
+    tasks that revise a saved Write-up and gave it as what they use; the document they open is that source."""
     proofs = {task['id'] for task in ordered if task['mode'] == 'prove'}
     writers = [task for task in ordered if task['mode'] in WRITERS]
     legacy = decision.get('file_needs_proof')
@@ -975,6 +976,8 @@ def _bind_proofs(ordered, decision):
         if proofs.intersection(writer['after']):
             # The graph itself identifies a current proof. It must pass review even if labelled as saved.
             source = 'new'
+        if source == 'saved' and not writer.get('uses') and writer['id'] in own_source:
+            source = 'none'  # nothing but the document it revises: no proof is brought to it
         if source == 'saved' and not writer.get('uses'):
             raise InvalidPlan('Identify the earlier proof run in uses.')
         if source == 'new':
@@ -1103,7 +1106,7 @@ def _validated_tasks(decision, query, files=(), reading=(), known=(), results=()
                 *_as_listed(refs, allowed), *named_attachments(outcome['statement'], sorted(allowed))]))
         return outcome
     incomplete = not tasks
-    validated = []
+    validated, own_source = [], set()
     chat_recap = recap
     for task in tasks:
         if (not isinstance(task, dict) or task.get('mode') not in (*JOB_MODES, 'web_research', 'python_lab', 'clarify')
@@ -1274,6 +1277,8 @@ def _validated_tasks(decision, query, files=(), reading=(), known=(), results=()
             raise InvalidPlan('Use only the supplied earlier result IDs in uses.')
         if assignment.get('target') in edit_targets:
             # Revise opens the whole source. Do not send a second copy through a summary or a limited excerpt.
+            if edit_targets[assignment['target']] in used and 'id' in task:
+                own_source.add(task['id'])
             used = [run for run in used if run != edit_targets[assignment['target']]]
         if used:
             assignment['uses'] = list(dict.fromkeys(used))
@@ -1286,7 +1291,7 @@ def _validated_tasks(decision, query, files=(), reading=(), known=(), results=()
                     if item.get('role') == 'excluded' and item.get('source') in edit_targets}
         if any(excluded.intersection(task.get('uses', ())) for task in ordered):
             raise AmbiguousAssignment('A task uses a saved document excluded by this request.')
-    _bind_proofs(ordered, decision)
+    _bind_proofs(ordered, decision, own_source)
     if not (incomplete or questions or chat_recap):
         _bind_replies(ordered, decision)
     for task in ordered:
@@ -1526,9 +1531,15 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
         material['open_proof_offer'] = proof_offer
     edit_targets = {row['edit_target']: row['run'] for row in earlier_results or ()
                     if isinstance(row, dict) and row.get('edit_target') and not row.get('conversation') and not notes_context}
+    # A saved Write-up named by the file name of its card is that Write-up, unless a file of the folder has the name.
+    named = [(row['document']['file'], row['edit_target']) for row in earlier_results or () if isinstance(row, dict)
+             and row.get('edit_target') in edit_targets and isinstance(row.get('document'), dict) and row['document'].get('file')]
+    target_names = {name: target for name, target in named
+                    if name not in known_files and sum(other == name for other, _ in named) == 1}
     if edit_targets or any(isinstance(row, dict) and row.get('folder_copy') for row in earlier_results or ()):
         material['saved_documents'] = (
             'A Write-up with an edit_target is available here, even when the folder is empty. '
+            'Its document entry gives its title, its file name and whether it compiles. '
             'For changes to that document, use revise with that exact target and file_change.file, '
             'leaving it out of files. This opens a working copy with its assets. If a folder_copy '
             'already exists, revise that file. For a new document based on a result, use uses. '
@@ -1684,6 +1695,10 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
             records = decision.get(field, [])
             if not isinstance(records, list) or not all(isinstance(item, dict) for item in records):
                 raise AgentError(f'Invalid routing decision. Expected a list of objects for {field}.')
+        for field, key in (('tasks', 'target'), ('deliverables', 'file'), ('source_roles', 'source')):
+            for item in decision.get(field, ()):
+                if isinstance(item.get(key), str) and item[key] in target_names:
+                    item[key] = target_names[item[key]]
         for task in decision.get('tasks', ()):
             _planner_inputs(task)
         return {**decision, 'effort': 'high'}, text, stats, payload, allocation

@@ -2319,7 +2319,7 @@ class Orchestrator:
             parts.append('Saved Write-ups in this conversation are available outside the folder. '
                          'Use read_result with the run ID for their text. To edit one, give revise its exact '
                          'target from this list, which creates a working copy with the assets: '
-                         + ', '.join(self.state['writeup_targets']))
+                         + '; '.join(self._writeup_target_line(target) for target in self.state['writeup_targets']))
         if 'memory' in names and getattr(getattr(self.agent, 'memory', None), 'writable', False):
             parts.append(memory.POLICY)
         office = getattr(self.agent, 'office', None)
@@ -2776,6 +2776,15 @@ class Orchestrator:
         if not receipt or not receipt.get('after_sha') or receipt.get('outputs', {}).get('document') != target:
             raise ValueError('The saved document version could not be verified.')
         return {'path': target, 'sha256': receipt['after_sha']}
+
+    def _writeup_target_line(self, target):
+        """An edit target of a saved Write-up with what it is: its title, its file name and whether it compiles."""
+        document = (self.state.get('writeup_documents') or {}).get(target) or {}
+        said = [f'"{document["title"]}"' if document.get('title') else '', document.get('file') or '',
+                '' if 'compiles' not in document else 'it compiles' if document['compiles'] else
+                'it does not compile' + (': ' + document['compile_error'] if document.get('compile_error') else '')]
+        said = ', '.join(part for part in said if part)
+        return target + (f' ({said})' if said else '')
 
     def _revision_target(self, args):
         """The file a revise delegation modifies: one existing text file of the folder (the user identifies it; the

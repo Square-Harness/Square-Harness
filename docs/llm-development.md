@@ -1875,6 +1875,12 @@ interface and verify the version in the wheel, CLI, status API and start page.
     copy. Routing policy 38 exposes an `edit_target` for a finished Write-up
     with a matching run and download card in this chat. A handle such as
     `writeup://r3` belongs to Revise. It grants no filesystem or URL access.
+    Its row carries `document` (`Hub._writeup_document`: title, card file
+    name, whether it compiles and LaTeX's first error), which the Assistant's
+    list of targets repeats (`writeup_documents`); without it a request for
+    "the .tex file" went to a folder file on the same subject. Routing
+    accepts that file name for the target unless a folder file has it, and
+    a revise task that names its own target in `uses` needs no Proof run.
     The turn and its background worker freeze the mapping to the job ID.
     Reading, routing, and preflight create nothing. At dispatch, verify
     ownership and the input selection again. Copy verified assets into an
@@ -5738,7 +5744,8 @@ the remaining budget and prevents a single worker's reply from closing the
 turn before the Assistant accounts for the missing work.
 
 `Hub._routing_results` lists the run ID, skill, request and outcome of each
-earlier job in `earlier_results`. Both this list and `_routing_work` keep
+earlier job in `earlier_results`; a page run that continued an earlier run's
+job (Resume) takes that run's row and keeps its outcome. Both this list and `_routing_work` keep
 full requests. On allocation failure the router can point an exact duplicate
 at its copy in `prior_reference_excerpts` and check the size again. Only
 the routing input changes. Distinct oversized inputs still take the

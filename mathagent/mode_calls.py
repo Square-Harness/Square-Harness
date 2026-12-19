@@ -1887,6 +1887,7 @@ class ModeOrchestrator(Orchestrator):
                 raise AgentError('The request needs a routing decision, but further actions are disabled; saved work is unchanged.')
             if getattr(self.agent, 'writeup_targets', None) and not state.get('notes'):
                 state.setdefault('writeup_targets', dict(self.agent.writeup_targets))
+                state.setdefault('writeup_documents', dict(getattr(self.agent, 'writeup_documents', None) or {}))
             state['proof_routing'] = {'status': 'running'}
             self._save()
             self.emit('progress', 'Selecting the appropriate workflow…')

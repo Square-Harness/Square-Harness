@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A request to change "the .tex file" or "the document" right after a
+  Write-up now goes to that Write-up, also when the folder holds a file on
+  the same subject: the Assistant is told the Write-up's title, its file
+  name and whether it compiles, and a Write-up resumed from its page counts
+  once.
+
 ## 1.4.0 — 2026-12-19
 
 - Revise can fill in missing information in a file that Document just
