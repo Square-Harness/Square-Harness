@@ -2084,10 +2084,12 @@ class LiteratureTools:
 
     def _check_source_urls(self, *urls, identifier=None, robots=False, reached=()):
         # Permissions apply to requested addresses, including cached origins. `reached`: where a
-        # permitted read led (a redirect target, a cached final address); only exclusions apply.
+        # permitted read led. These destinations must still be valid public addresses.
         # Exclusions also apply to the document identity across aliases.
         pages = getattr(self, 'permitted_pages', None)
-        if pages is not None and not getattr(getattr(self, '_granted', None), 'depth', 0):
+        if pages is not None:
+            for url in reached:
+                self._url(url)
             for url in urls:
                 key = self.page_key(url)
                 if robots and key[1:] == ('/robots.txt', '') and any(p[0] == key[0] for p in pages):
@@ -3044,7 +3046,10 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
             host = self._url(url).hostname
             if allowed_hosts is not None and host not in allowed_hosts:
                 raise LiteratureError('Source redirect left the permitted arXiv origins')
-            self._check_source_urls(url, robots=not _robots)
+            if getattr(getattr(self, '_granted', None), 'depth', 0):
+                self._check_source_urls(reached=(url,))
+            else:
+                self._check_source_urls(url, robots=not _robots)
             if guard := getattr(self, 'outbound_guard', None):
                 guard(url)  # Includes redirects, before robots.txt, network access and HTTP budget reservation.
             self._remaining_timeout()

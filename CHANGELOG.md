@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Investigations identify the selected question and show the statement the
+  model proposed. Proof can use earlier findings to correct that formulation.
+  The report ties each review to the statement actually examined and opens
+  with a corrected statement when Proof examined it. If that decision fails,
+  Proof still examines the planned statement. Older reports also show their
+  saved evidence and the scope of each review.
+
+- Desktop packages now build automatically for Apple silicon and Linux x86_64.
+  Intel Mac test builds are available on request. Routine changes run the
+  sandbox checks without repackaging the app. Test builds reuse cached tools
+  and downloads.
+
 - Desktop can answer follow-ups while a command runs or waits for approval.
   Checking progress leaves the original turn responsible for reporting the result.
   Expand the command to see both its purpose and the permission decision.
@@ -89,7 +101,10 @@
 - Web research adapts to the request and explains partial results. It keeps
   findings with their qualifications and can show an address derived from
   a cited example as text. The card distinguishes a useful partial report
-  from a search that yielded no verified report.
+  from a search that yielded no verified report. A malformed address no
+  longer interrupts later findings. The reader checks links across open
+  questions and validates cached addresses on restricted reads. Citation
+  corrections distinguish a misplaced locator from a valid page label.
 - A successful retry of the original Web assignment can unblock a waiting
   document, and so can a partial report from that retry. A separate lookup
   leaves the original requirement in place.

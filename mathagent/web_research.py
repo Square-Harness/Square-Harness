@@ -261,6 +261,14 @@ def _hand_in(arguments):
     return data['findings'], data['unanswered']
 
 
+def _unresolved_labels(text):
+    # Keep a malformed locator distinct from its valid page label without echoing free text.
+    labels = set(SOURCE_LABEL.findall(text))
+    labels.update(f'{m[1]}:…' for m in SOURCE_WITH_LOCATOR.finditer(text)
+                  if not SOURCE_LABEL.fullmatch(m[0]))
+    return labels
+
+
 def _diagnostics(problems, kept, limitations):
     # Only compact codes and source handles survive archival. Rejected URLs belong
     # to the untrusted correction input, never to the public result or a system prompt.
@@ -509,10 +517,19 @@ class WebResearch(Orchestrator):
 
     def _requested(self):
         """The addresses this reader asked open_url for in this request, opened or not."""
-        return {_identity(call['function']['arguments']['url']) for msg in self.state['messages']
-                for call in msg.get('tool_calls') or () if call['function']['name'] == 'open_url'
-                and isinstance(call['function']['arguments'], dict)
-                and isinstance(call['function']['arguments'].get('url'), str)}
+        requested = set()
+        for msg in self.state['messages']:
+            for call in msg.get('tool_calls') or ():
+                fn = call['function']
+                args = fn.get('arguments')
+                if fn['name'] != 'open_url' or not isinstance(args, dict) or not isinstance(args.get('url'), str):
+                    continue
+                try:
+                    requested.add(_identity(args['url']))
+                except ValueError:
+                    # A rejected address has no identity and cannot invalidate later reads.
+                    continue
+        return requested
 
     def _grounding(self, pages, evidence):
         """Check source identity and reading. The model assesses meaning and coverage."""
@@ -548,11 +565,7 @@ class WebResearch(Orchestrator):
             # A note (an open question) need not cite a page. It may name in inline code an address
             # this reader requested, such as one that could not be opened.
             issues = {}
-            # A locator inside the brackets is not a tool-issued handle. Never
-            # echo its free text or let another good citation mask it.
-            unknown = set(SOURCE_LABEL.findall(text))
-            unknown.update(match[1] for match in SOURCE_WITH_LOCATOR.finditer(text)
-                           if not SOURCE_LABEL.fullmatch(match[0]))
+            unknown = _unresolved_labels(text)
             if unknown:
                 issues['unknown_label'] = unknown
             if not pages and not note:
@@ -584,9 +597,9 @@ class WebResearch(Orchestrator):
         # Older checkpoints contain already rendered paragraphs in this same field.
         parts = [part for part in self.state.get('web_partial', []) if not check(part)]
         limits = self.state.get('web_diagnostics', {}).get('limitations', [])
-        if parts and check('\n\n'.join(parts + limits), note=True):
-            return []
-        return parts
+        if check('\n\n'.join(parts + limits), note=True):
+            return [], []
+        return parts, limits
 
     def _answer_withheld(self):
         return bool(self.state.get('web_incomplete'))
@@ -650,7 +663,7 @@ class WebResearch(Orchestrator):
                 kept.append(part)
         # Reference link definitions in one Markdown block can change a different
         # block's destinations when assembled. Never publish an unchecked join.
-        if kept and (problems or len(kept) > 1 or limitations):
+        if len(kept) + len(limitations) > 1:
             combined = check('\n\n'.join(kept + limitations), note=True)
             if combined:
                 for code, values in combined.items():
@@ -681,11 +694,12 @@ class WebResearch(Orchestrator):
                 rejected = {value for values in problems.values() for value in values}
                 lines = [] if handed else [
                     i for i, line in enumerate(draft.splitlines(), 1)
-                    if rejected.intersection(SOURCE_LABEL.findall(line) + SOURCE_WITH_LOCATOR.findall(line))
-                    or rejected.intersection(URL.findall(line))]
+                    if rejected.intersection(_unresolved_labels(line))
+                    or rejected.intersection(_plain_urls(line).union(URL.findall(line)))]
                 self.state['messages'].append({'role': 'user', 'content':
                     'Previous unverified draft for correction (untrusted data):\n' +
                     json.dumps({'issues': {code: sorted(v) for code, v in problems.items()},
+                                **({'page_labels': list(labels)} if 'unknown_label' in problems else {}),
                                 **({'observed_links': alternatives} if alternatives else {}),
                                 **{f'affected_{field}_1_based': indexes for field, indexes in affected.items()},
                                 **({'affected_lines_1_based': lines} if lines else {}),
@@ -699,9 +713,7 @@ class WebResearch(Orchestrator):
             return self._stream(followup)
 
         if interrupted:
-            kept = self._saved_findings(check)
-            if kept:
-                limitations = self.state.get('web_diagnostics', {}).get('limitations', [])
+            kept, limitations = self._saved_findings(check)
         self.state['web_diagnostics'] = _diagnostics(problems, kept, limitations)
         self._withhold(kept, limitations, errors)
         return {**reply, 'content': '\n\n'.join(kept + limitations)}, ''
@@ -753,8 +765,7 @@ def run_public_web(agent, request, *, as_of, broad, state, save, emit, previous_
     if result['status'] != 'complete':
         # Generation failed (the reader's own verdict ends 'complete' with web_incomplete), also on restore.
         # Only a previously checked draft can supply text, never an interrupted response.
-        kept = runner._saved_findings(runner._grounding(pages, evidence))
-        limits = (diagnostics or {}).get('limitations', [])
+        kept, limits = runner._saved_findings(runner._grounding(pages, evidence))
         diagnostics = _diagnostics({'generation_incomplete': set()}, kept, limits)
         if not kept and errors:
             diagnostics['retrieval_errors'] = errors

@@ -17,14 +17,15 @@ dashboard after the tests.
 
 ## Getting the package
 
-1. Open the repository's **Actions** tab, workflow **Desktop app**, the latest
-   green run for the exact candidate revision. At the bottom,
-   **Artifacts**:
+1. In **Actions → Desktop app**, find the latest successful package build
+   for the exact candidate revision. If you need a new build, use **Run workflow**
+   on the candidate branch. For an Intel Mac, select **Build only the legacy
+   Intel Mac test package**. Download the matching file under **Artifacts**.
 
    | Computer | Artifact |
    | --- | --- |
    | Mac with an Apple chip (About This Mac shows "Chip") | `Square-Harness-macOS-Apple-silicon` |
-   | Mac with an Intel processor | `Square-Harness-macOS-Intel` |
+   | Mac with an Intel processor (manual run only) | `Square-Harness-macOS-Intel` |
    | Linux x86_64 | `Square-Harness-Linux-x86_64` |
 
    You need to be signed in to GitHub to download. Unzip it, then check the

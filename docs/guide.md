@@ -693,11 +693,13 @@ Some releases contain only the server and command-line package.
 | Computer | File |
 | --- | --- |
 | Mac with an Apple chip (M1 or later; Apple menu → About This Mac shows "Chip") | `Square-Harness-<version>-macOS-Apple-silicon.dmg` |
-| Mac with an Intel processor (About This Mac shows "Processor") | `Square-Harness-<version>-macOS-Intel.dmg` |
 | Ubuntu, Debian and similar Linux (x86_64) | `Square-Harness-<version>-Linux-x86_64.deb` |
 | Other Linux (x86_64) | `Square-Harness-<version>-Linux-x86_64.AppImage` |
 
-It needs macOS 14 or later, or a Linux as recent as Ubuntu 22.04. Each file has
+For an Intel Mac, ask a maintainer for a separate test build. The standard
+Mac download requires an Apple chip.
+
+The app needs macOS 14 or later, or a Linux as recent as Ubuntu 22.04. Each file has
 a `.sha256` checksum next to it.
 
 **On a Mac.** The app is not signed with a paid Apple certificate, so macOS
@@ -1761,6 +1763,9 @@ An answer can be complete even when it needs a qualification. The reader
 never shows a finding that failed the checks.
 **No verified report** means there was no checked finding to pass on. The card
 then shows only what the reader said remains open, if anything.
+The reader checks links again when it puts the report together, even
+when the report contains only open questions. A malformed address in
+one lookup does not prevent the reader from using other sources.
 The checks cover the citations and the pages read. Even a finished report can
 miss something. An address shown as code can come from the page text or
 from removing query parameters from an example. This does not mean the
@@ -1770,8 +1775,10 @@ You can ask the Assistant to read only specific public pages. Include their
 HTTPS addresses in your message. When the Assistant selects those pages
 for a restricted search, the reader can open them and check site access
 rules. It follows the sites' own redirects from those pages, for example from
-a `https://doi.org/…` link to the publisher's page. It cannot search the wider
-web or open any other page. You can also ask to work entirely offline.
+a `https://doi.org/…` link to the publisher's page. Cached copies must also
+come from a selected page and have a valid public destination. The reader
+cannot search the wider web or open another page on its own. You can
+also ask to work entirely offline.
 When the pages support a conclusion without stating it directly, the reader
 can explain how it follows and say what the pages leave open.
 
@@ -1786,12 +1793,12 @@ If the report fails after a page opens, the saved data can still be used
 for a calculation that accepts partial results. A calculation that requires
 a successful report waits for one even if a partial report is available.
 If a document needs a successful Web result, it waits while the search is
-incomplete or partial, and the Assistant can retry that search once with the
-original assignment. A successful retry lets the document proceed once its
-other requirements are met. So does a partial report from that retry: after
-two attempts, the document starts from the checked findings and the open
-questions. A separate lookup cannot clear the requirement. When browsing is disabled, a link
-alone may be insufficient. The Assistant can ask for the relevant text.
+incomplete or partial. The Assistant can retry that assignment once.
+A complete or partial report from that retry lets the document proceed
+with the checked findings and any open questions once its other requirements
+are met. A separate lookup cannot clear the requirement.
+When browsing is disabled, a link alone may be insufficient. The Assistant
+can ask for the relevant text.
 If the saved page is unavailable and there is no other usable input,
 the Assistant reports what is missing before calculating.
 
@@ -1934,10 +1941,14 @@ All new tasks use High effort. If you limit the whole turn, the workers and
 the writer share that allowance. Follow-up tasks use what remains. A limit
 on Proof alone applies to each Proof task. The plan can contain multiple Proof tasks, and
 independent tasks can run together when the model server supports it.
-Proof waits for the preceding steps listed in its plan. When the plan calls
-for a special case, the controller selects a precise statement from the evidence
-or uses the case proposed in the plan. When choosing a case or planning
-a follow-up, it reads the full findings when they fit. The report flags
+Proof waits for the preceding steps listed in its plan. If the model had to
+formulate the question, it can use those findings to correct its proposal before
+starting Proof. An exact statement you specify can go straight to Proof once
+the preceding steps finish. A correction is recorded separately, so a verdict
+applies only to the statement Proof examined. If the model cannot make this
+decision, Proof examines the statement in the plan and its step says why. When the plan calls for a special
+case, the model selects a precise statement from the evidence or uses the case
+proposed in the plan. These decisions use full findings when they fit. The report flags
 decisions made with only part of the evidence. A change in hypotheses gets
 its own statement and hash. Numerical
 experiments are available through Explore when the numerical sandbox is enabled.
@@ -1950,11 +1961,16 @@ report** finishes a paused run using its existing evidence, even when the model
 is offline. If the model does not answer while the plan is being prepared, the
 investigation pauses and shows the cause: **Resume** continues it once the
 model is reachable. The report identifies the statements examined, the worker
-records, and work that failed or remains open. The statement at the head of the
-plan is worded by the planner and you are not asked to confirm it: the report
-calls it the **proposed statement** and quotes your request beside it, so
-compare the two. A model-reviewed proof is evidence about
-its exact statement. An exploration or a numerical observation can suggest a
+records, and work that failed or remains open. When your request leaves the
+choice of question to the model, the report shows the **selected question** it
+recorded. Compare it with the **statement proposed by the model** and any
+related statements. When the model corrected its proposal before Proof, the
+report opens with the **corrected statement** and its review, and keeps the
+first proposal below it. You can
+expand **Original request** to reread your own words when they differ from
+the proposal. If a review finishes after the last draft, the report shows its
+outcome beside the proposal even when the answer is still partial.
+An exploration or a numerical observation can suggest a
 direction for later work. As findings arrive, the investigation drafts an answer
 in the conversation and revises it using the newer evidence. A draft that is
 finished when another step completes is shown at once and revised next. A

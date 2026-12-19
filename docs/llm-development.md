@@ -2676,7 +2676,7 @@ documented together when releasing these features.
 | Desktop launcher | `desktop/src-tauri/`, `desktop/pages/`, `desktop/runtime/square_desktop.py` | On macOS and Linux, Rust reads the installed `mathagent/desktop_launch.json`, starts the private child, redacts the log and stops orphaned harnesses. External links open in the browser. The main chat gets one restricted IPC command for [inline approvals](#desktop-launch-and-direct-mistral-access). The server launcher has its own configuration. |
 | Desktop accounts | `mathagent/desktop_launch.py`, `desktop/src-tauri/src/openrouter.rs` | OpenRouter uses PKCE S256 and state on a random loopback port or a pasted key. The helper exchanges JSON on stdin and stdout and respects `SSL_CERT_FILE`. Keep keys in Keychain, Secret Service or a private file. The child receives a per-launch mode-0600 key file via `OPENROUTER_API_KEY_FILE` or `MISTRAL_API_KEY_FILE`. |
 | Desktop LaTeX | `desktop/src-tauri/src/tex.rs` | Verify the platform-specific TinyTeX archive digest and paths, install packages, recover interrupted swaps and compile in place before writing `.square-ready`. Managed TeX sets `SQUARE_TEX_AUTOINSTALL=1` and prepends its binary folder to PATH. The Linux package depends on Perl. Network installer checks are ignored by default. |
-| Desktop releases | `.github/workflows/desktop.yml`, `desktop/src-tauri/src/updates.rs` | Build macOS arm64 and x64 disk images and Linux x64 Debian packages and AppImages. Run `cargo test --workspace --locked` and the installed app’s offline `--self-test`. The latter runs before window startup with command access disabled. [Check inline approvals in the installed app](../desktop/release/HUMAN-TESTS.md#both-platforms-before-shipping). |
+| Desktop releases | `.github/workflows/desktop.yml`, `desktop/src-tauri/src/updates.rs` | Build Apple silicon disk images and Linux x64 Debian packages and AppImages. Intel Mac test builds are manual. Run `cargo test --workspace --locked` and the installed app’s offline `--self-test`. The latter runs before window startup with command access disabled. [Check inline approvals in the installed app](../desktop/release/HUMAN-TESTS.md#both-platforms-before-shipping). |
 | Desktop updates | `desktop/xtask/`, `tauri-plugin-updater` | For AppImage and Mac builds, configure `SQH_UPDATER_PUBKEY`, `SQH_UPDATER_ENDPOINT` and `TAURI_SIGNING_PRIVATE_KEY` at packaging. `cargo xtask feed <version> <base-url> [notes]` verifies signatures before writing `dist/latest-desktop.json`. Install after the harness stops. Builds without the key offer Releases. Update Debian installs through the package. |
 
 The launcher claims a start before preparing the child and accepts a new
@@ -2809,11 +2809,21 @@ statement is registered as a distinct variant. Always preserve the target
 hash when checking a Proof result against a claim. The stop route reads saved
 evidence and must work with the model offline.
 
-The framing model words the target and no user confirms it: the report labels
+The framing model words the target and no user confirms it. The report labels
 it "Proposed statement" (the saved field `approved` only records that the plan
-started). `frontend/src/investigationText.ts` reads the report's section
+started). The optional `selected_question` identifies the choice in the visible
+conversation. The model picks `context_messages` by index from the turn's
+saved user and assistant messages. Keep the request, those messages and the
+proposal distinct when passing them to research workers, decisions and synthesis.
+Render question cards in model-facing copies of the current request and selected
+dialogue. Keep the original query for source permissions and the saved report.
+Both Proof roles get the selected dialogue and any current request that
+qualifies it. Use the transcript to separate interleaved chains and withhold
+prior reviews, including Investigation reports and late run results.
+`frontend/src/investigationText.ts` reads the report's section
 headings, task rows and markers back, so reword them in both places and keep
-reading the headings of saved reports ("Confirmed statement"). A framing
+reading the headings of saved reports ("Confirmed statement") and evidence
+rows with the entry ID at either end. A framing
 request the model does not answer pauses the turn for Resume, as an ordinary
 turn does, after the replacements `generation_attempts` allows; only
 answered requests count against `FRAME_CALLS`. A rejected tool call spends one
@@ -2830,9 +2840,30 @@ conversation, and a replaced turn keeps them on its worker cards
 and kind ("step 2 (Exploration)"), never by plan ID.
 
 The dependency scheduler protects planned Proof slots and their prerequisites
-from discretionary skips. Select a restricted claim when its prerequisites have
-settled. Keep it distinct from the general target in the record and the worker.
-Case selection and follow-up planning first try complete scoped findings.
+from discretionary skips. A new target Proof with prerequisites reserves a
+statement decision unless the planner sets `resolve_target=false` for a
+user-prescribed statement. A saved task without this field keeps its original
+dispatch. Once the prerequisites settle, `select_case` can keep the target
+or record a correction as a distinct variant. Save the choice before dispatch.
+An interrupted decision resumes from its reservation. Any other failed decision
+dispatches the planned statement, as a variant falls back to its planned case:
+the receipt keeps `used planned case` with the reason, and the report prints it
+under the step. Keep a variant's identity
+and review separate from the proposed target even if the variant corrects it.
+The report gives such a correction (`corrected_statements`) its own sections,
+"Corrected statement vN" and "Status of corrected statement vN", and the
+interface leads with it when no Proof examined the proposal.
+Reserve each decision's share on the provider request, including reasoning.
+On Resume, account for outstanding worker and writer shares together before
+reusing unspent tokens. A local context failure cannot be retried unchanged.
+Different requested proofs can settle on the same corrected statement. Each
+still has its own job and review.
+Selection, follow-up planning and synthesis read the Check report through
+its owning chat and check its saved digest. Record a Check's index rows before
+reading that report. Pass the exact statement of any
+Proof prerequisite with its findings, outside the excerpted text. A Proof
+record whose claim or goal digest differs from the plan stays evidence, with
+no statement examined and no ruling (`proof_scope`).
 On input or context overflow, `fit_excerpts` distributes space among findings,
 marks each omission and reruns allocation locally with the question, target
 and plan intact. The decision receipt flags `partial_evidence` for excerpts
@@ -5272,12 +5303,26 @@ the smaller of the [DeepSeek V4.1 Flash](https://docs.mistral.ai/models/deepseek
 and [Mistral 5 Flash](https://docs.mistral.ai/models/mistral-5-flash)
 published output limits. Other models may require smaller requests.
 
-The desktop workflow builds test artifacts separately from publication.
+CI calls `desktop-checks.yml` on every push and pull request. It checks
+the sandbox on Apple silicon and Ubuntu 22.04 and 24.04. For pull requests
+and pushes to `main`, the shared path list in `desktop.yml` selects native
+code, launch, packaging and dependency changes for full builds. General
+Python and interface changes still run the wheel and interface checks.
+Use **Desktop app → Run workflow** to test a specific revision after
+changes to shared code. Select `intel_only` for an Intel Mac test build
+instead of the Apple silicon and Linux pair.
+
+Test builds cache the pinned packaging tools and Cargo downloads.
+Published releases rebuild both standard packages and install the tools
+from scratch. All builds check the hashes of cached Python archives and
+wheels. Never cache app binaries, bundled resources or release artifacts.
+Manual builds and releases run the sandbox checks within the same workflow.
+
 Only enable release uploads for qualified targets via the repository variable
-`SQH_DESKTOP_TARGETS`, a JSON array of workflow artifact labels, for example
-`["Linux-x86_64"]`. Leaving it unset disables release uploads. The release
-job also requires build and sandbox checks. Never reuse an earlier release
-tag for a changed package.
+`SQH_DESKTOP_TARGETS`, a JSON array drawn from
+`["macOS-Apple-silicon", "Linux-x86_64"]`. Leaving it unset disables
+release uploads. The release job also requires build and sandbox checks.
+Never reuse an earlier release tag for a changed package.
 
 ### Hosted provider profiles (DeepInfra, OpenRouter, Mistral)
 
@@ -5793,9 +5838,11 @@ and query (`LiteratureTools.permit_pages`, which also admits the reader's own
 address for each page, such as a DOI in lower case). A read of a selected page
 may follow that site's redirects and the reader's own requests for the same
 document (`_granted_read`), and the site access check reads robots.txt on every
-host reached. Exclusions still apply to every address, redirect targets and
-cached final addresses included. A document identifier can exclude aliases but
-cannot grant access to a page. A fragment selects part of the same page and
+host reached. Only the transport may follow a granted read. Always check
+the cached origin against the selection and validate its final public HTTPS
+address. Exclusions apply to both and to each redirect.
+A document identifier can exclude aliases but cannot grant access to a
+page. A fragment selects part of the same page and
 confers no extra citation authority.
 
 The public reader normally answers in Markdown, and a written reply is
@@ -5806,13 +5853,16 @@ usable Markdown findings with their citations and qualifications, `unanswered`
 lists what it still cannot answer. Keep ordinary caveats with the finding. An
 open question gets the same check as a finding, except that it need not cite a
 page and may name in inline code an address the reader requested with
-`open_url`. The saved diagnostics keep the open questions under `limitations`.
+`open_url`. Skip unparseable requests when collecting those addresses.
+The saved diagnostics keep the open questions under `limitations`.
 Withhold a finding or note that fails its check without erasing independent
-findings or reviving a withdrawn answer. A hand-in with no finding and only open
-questions is the reader's answer that it found nothing supported: no correction
-follows. The same check supplies the decision and the failed source labels or
+findings or reviving a withdrawn answer. A hand-in with only valid open
+questions reports that nothing was supported and needs no correction.
+The same check supplies the decision and the failed source labels or
 destinations to the existing correction, within the call and action
-allowances. The rejected draft and diagnostic values are untrusted user data.
+allowances. For a malformed locator, flag the offending citation separately
+from its valid page label and show the available labels in the correction.
+The rejected draft and diagnostic values are untrusted user data.
 Never promote them to instructions.
 
 An inline code address can quote an inspected passage of a cited page or
@@ -5820,8 +5870,10 @@ show the exact base of a recorded example after removing its query. Only
 examples without fragments qualify for the latter. Use the citations in
 the same paragraph or table row when present. Neither form authorizes a
 destination or creates a data receipt. Check links with queries and fragments
-intact, including links resolved only after joining Markdown blocks. A
-verified section link cites its containing page and requires the same
+intact, including links resolved only after joining Markdown blocks.
+Recheck the assembled text even for open questions alone or on recovery
+from a saved correction. A verified section link cites its containing
+page and requires the same
 passage checks. After a redirect, suggest a link handle only when the
 target page actually listed the exact destination with that fragment.
 The model chooses how to cite it.
