@@ -580,8 +580,8 @@ interface and verify the version in the wheel, CLI, status API and start page.
   Proof candidates are immutable and hashed: a changed digest is refused, not
   re-reviewed.
   Workspace write approvals are tied to the original target and contents;
-  changed files require a fresh diff. User text files are decoded in one place,
-  `tools.decode_text`. A UTF-16 BOM takes precedence. Otherwise try UTF-8,
+  changed files require a fresh diff. For the built-in text types,
+  `tools.decode_text` gives a UTF-16 BOM precedence. Otherwise try UTF-8,
   then a declared legacy encoding for TeX sources only, then UTF-8 with
   Windows-1252 for undecodable bytes. Every error names the file.
   Pinned and saved copies are Unicode and declare UTF-8 (`tools.unicode_source`),
@@ -592,6 +592,21 @@ interface and verify the version in the wheel, CLI, status API and start page.
   transcript and retained for continued discussion and explicit review requests.
   Re-run document cards retain their previous download job IDs until chat
   deletion, so cleanup includes old copies without deleting work during retry.
+- **Other text sources.** Keep the existing file groups for workspace
+  discovery and the dedicated document, image and archive handlers.
+  For other filenames, `tools.generic_source_name` checks eligibility only.
+  `generic_source_text` requires bounded UTF-8 without binary controls.
+  At publication, `register_source` records the SHA-256 digest of the bytes
+  under `.mathagent/text-sources/`, keyed by the hash of the relative path.
+  Pending uploads remain private until the user sends them. Before handing
+  a file to a reader, check the selected version again. An external edit
+  requires reattachment. A saved source can be read under the code group
+  or by explicit attachment. The planner also accepts the conversation's
+  readable version paths as follow-up targets. Keep the normal exclusions
+  and selection checks. Never scan arbitrary files for plausible text.
+  Revise and undo refresh the digest. After an interrupted replacement,
+  `revisions.recover_source` checks the same chat, child, pending revision,
+  original registration and exact new bytes before renewing it.
 - **Markdown conversion.** A formatting-only chat request pins the source for
   Write-up before model routing. An attached Markdown file takes precedence.
   A request referring to the previous written answer can use its exact Markdown
@@ -1560,8 +1575,13 @@ interface and verify the version in the wheel, CLI, status API and start page.
     Write-ups retain their existing jobs.
   - `workers._write_document` writes a new workspace text file in the open
     folder or the conversation's project folder. `documents.requested_name`
-    extracts an explicit output basename from the user's request. Otherwise
-    the document title supplies the name. `documents.available_path` checks
+    validates the proposed basename against the request. When saving a
+    previous example, the planner can also use an exact source basename
+    from the preceding assistant reply. Neither grants a directory or an
+    overwrite. Otherwise the document title supplies the name.
+    `documents.output_format` preserves a declared format for an extensionless
+    name. After one unsuccessful correction, an unresolved format follows
+    the routing clarification path. `documents.available_path` checks
     both names for TeX even when the build failed. If either is
     occupied, both use the same numbered stem. `tools.numbered_name` keeps
     numbered build files such as `Makefile-2` recognizable. Code workers

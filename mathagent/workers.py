@@ -13,7 +13,7 @@ import threading
 import time
 import uuid
 
-from . import briefs, documents, images, memory, notes, revisions, tikz
+from . import briefs, documents, images, memory, notes, revisions, tikz, tools
 from .agent import AgentError
 from .assistant_budget import AssistantBudget
 from .backends import TokenBudgetError
@@ -37,7 +37,7 @@ from .refcheck import CheckRunner, nested_checker
 from .research import _read_state, _job_directory
 from .review import ReviewBase, runner_class as review_runner, runner_for_state
 from .source_tasks import exclude_urls, explore_sources, named_explore_sources, paper_candidates, pin_supplied_paper, restrict, stricter
-from .tools import CODE, ENCODING_NAMES, source_suffix
+from .tools import ENCODING_NAMES, source_suffix
 from .worker_errors import WorkerInputError, refusal_error
 from .web_research import data_sources, run_public_web, turn_date
 from .writeup import WriteupRunner, template_preamble
@@ -530,8 +530,8 @@ def run_worker(host, parent, budget, action, child, save):
     assignment_end = len(goal)
     goal += host.project_context(context.get('project_snapshot'))
     if mode == 'document':
-        name = documents.requested_name(context['query'], action.get('output_name'))
-        goal += documents.instructions(documents.valid_format(source_suffix(name) if name else action.get('format')))
+        name = documents.requested_name(context['query'], action.get('output_name'), history=context.get('history'))
+        goal += documents.instructions(documents.output_format(name, action.get('format')))
     elif mode == 'tikz':
         # A drawing of the slides or the poster written beside it, or a figure the user asked for.
         goal += tikz.instructions(talk_kind(action) if talk_step(action) == TALK_DRAW else None)
@@ -1417,11 +1417,12 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
     if child.get('creating_document'):
         record = revisions.load(root, host.chat_id, child['creating_document'])
         return _publish_document(root, host, child, record, state_lock, save)
-    requested = documents.requested_name(child['context']['query'], action.get('output_name'))
     figure = action['mode'] == 'tikz'
+    requested = documents.requested_name(child['context']['query'], action.get('output_name'),
+                                        history=() if figure else child['context'].get('history'))
     if figure and requested and Path(requested).suffix.lower() != '.tex':
         requested = None
-    fmt = 'tex' if figure else documents.valid_format(source_suffix(requested) if requested else action.get('format'))
+    fmt = 'tex' if figure else documents.output_format(requested, action.get('format'))
     output_cap = output_limit(agent, 'assistant_final', 16384)
     agent.predict = min(output_cap, agent.document_output_cap or output_cap)
     agent.max_rounds = getattr(host.args, 'max_rounds', None)
@@ -1533,6 +1534,8 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
     folder = Path(root) / host.document_folder()
     with _DOCUMENT_SAVE_LOCK:
         path = documents.available_path(folder, requested or documents.file_name(text, fmt), with_pdf=fmt == 'tex')
+        if tools.generic_source_name(path):
+            tools.generic_source_text(data)
         record = {'id': str(uuid.UUID(child['id'].removeprefix('child_'))), 'kind': 'creating', 'chat_id': host.chat_id,
                   'child_id': child['id'], 'path': path.relative_to(root).as_posix(), 'format': fmt,
                   'created': _now(), 'request': action['request'], 'after_sha': revisions.sha256(data),
@@ -1567,13 +1570,15 @@ def _verify_publication(root, outputs, record):
 def _publish_document(root, host, child, record, state_lock, save):
     """Finish the durable create transaction. A restart can reuse either already-published file."""
     from .tools import Workspace
-    path = Workspace(root).path(record['path'])
+    path = Workspace(root).path(record['path'], publish=True)
     if path != Path(root).resolve() / record['path']:
         raise ValueError('The destination of the saved document has changed.')
     outputs = {'document': record['path'], 'format': record['format']}
     data = revisions.blob(root, host.chat_id, record['id'], 'after')
     if data is None or revisions.sha256(data) != record['after_sha']:
         raise ValueError('The saved document version is incomplete.')
+    if tools.generic_source_name(path):
+        tools.generic_source_text(data)
     warnings = list(record['warnings'])
     pdf = path.with_suffix('.pdf')
     if record.get('after_pdf_sha'):
@@ -1598,6 +1603,7 @@ def _publish_document(root, host, child, record, state_lock, save):
                     outputs.pop('pdf')
         if 'pdf' in outputs:
             revisions.restore_build(root, host.chat_id, record, path, 'after')
+        tools.register_source(root, path, data)
         revisions.update(root, host.chat_id, record['id'], kind='create', warnings=warnings,
                          after_pdf_sha=record.get('after_pdf_sha') if 'pdf' in outputs else None)
         revisions.prune(root, host.chat_id, record['id'])  # an earlier version of a file at this path
@@ -1641,7 +1647,7 @@ def _code_file(action):
     """Whether a Revise or Document task writes a code file (by the file's extension, Python included)."""
     name = action.get('target') if action.get('mode') == 'revise' else action.get('output_name')
     suffix = source_suffix(name) if isinstance(name, str) and name else '.' + str(action.get('format') or '').lstrip('.')
-    return suffix.lower() in CODE | {'.py'}
+    return documents.source_format(documents.valid_format(suffix)) or bool(name and tools.generic_source_name(name))
 
 
 def _revise_document(host, agent, action, goal, emit, child, state_lock, save, root):
@@ -1669,7 +1675,7 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
         return _finish_revision(host, agent, action, emit, child, state_lock, save, record, before, after, warnings)
     if not revisions.is_revisable(path):
         raise ValueError(f'{target} is not a text file of this folder that can be modified here')
-    original = path.read_bytes()
+    original = revisions.revision_bytes(root, path)
     read_at = _now()  # a revision of the file saved after this is another one's (_save_revision)
     name, fmt = path.name, source_suffix(path).lstrip('.')
     text, encoding = revisions.decode_text(original, name)
@@ -1812,6 +1818,8 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
     after = revisions.encode_as(revisions.mixed_endings(draft.text, text), original, name)
     if len(after) > revisions.MAX_BYTES:
         raise ValueError(f'The revised {name} exceeds {revisions.MAX_BYTES // (1024 * 1024)} MiB in its saved encoding.')
+    if tools.generic_source_name(path):
+        tools.generic_source_text(after)
     pdf = checker.pdf if fmt == 'tex' and ok is True else None
     if keep_pdf:
         pdf = None
@@ -1891,12 +1899,12 @@ def _publish_revision(root, host, record, path, after, pdf, warnings, *, resume=
     """Finish the durable source and PDF writes. Resume may find either write already on disk. `source` and
     `expected`: the merged file to write over the file now (_save_revision), instead of `after` over the version
     before. FileExistsError when the file is not the one expected."""
-    current = revisions.sha256(path.read_bytes()) if resume else None
+    current = revisions.sha256(revisions.revision_bytes(root, path)) if resume else None
     merged = source is not None or (current is not None and current == record.get('merged_sha'))
     side = 'merged' if merged else 'after'
     if current != record[side + '_sha']:
-        revisions.replace_file(path, after if source is None else source,
-                               record['before_sha'] if expected is None else expected)
+        revisions.replace_source(root, path, after if source is None else source,
+                                 record['before_sha'] if expected is None else expected)
     previous = (record.get('merged_from_sha') if merged else None) or record['before_sha']
     pdf_name = record.get('pdf')
     if pdf_name or record.get('format') == 'tex':
@@ -1936,11 +1944,13 @@ def _save_revision(root, host, record, path, original, after, pdf, warnings, che
     revision changed are dropped) and the result saved, always with a warning. The kept pair stays the worker's own
     version, so those edits count as made since. The merge is checked like the revision (`checker`, `passed`: the
     revision's own check passed): edits that break it are kept and reported, the PDF then shows the revision
-    without them. Returns (record, merged). ValueError when nothing was saved."""
+    without them. A generic source is authorized only for its selected bytes, so it cannot merge external edits.
+    Returns (record, merged). ValueError when nothing was saved."""
     try:
         return _publish_revision(root, host, record, path, after, pdf, warnings, resume=resume), False
     except FileExistsError:
-        pass
+        if tools.generic_source_name(path):
+            raise ValueError(f'{path.name} changed. Attach its current version before editing it.') from None
     target, name = record['path'], path.name
     if revisions.saved_since(root, target, record.get('read') or record.get('created', ''), record['id']):
         raise ValueError(f'{target} was changed by another revision while this one was being made, so this one was '

@@ -19,7 +19,7 @@ from .agent import AgentError
 from .call_policy import allocate_call, CallContextError, fit_replay
 from .model_limits import DEFAULT_TEMPERATURE, MODEL_OUTPUT_TOKENS
 from .jsonutil import loads_single, loads_strict
-from .documents import FORMATS, valid_format
+from .documents import output_format
 from . import notes
 from .router import CODE_SCOPE, DELIVERABLE_SCOPE, JOB_MODES, PUBLIC_WEB_SCOPE, WRITING_SCOPE, previous_web_objective
 from .tools import source_suffix
@@ -96,7 +96,7 @@ SCHEMA = {
                 'mode': {'type': 'string', 'enum': [*JOB_MODES,
                                                     'web_research', 'python_lab', 'clarify']},
                 'request': {'type': 'string'},
-                'format': {'type': 'string', 'enum': list(FORMATS)},
+                'format': {'type': 'string', 'description': 'Document only. File extension for text or source code.'},
                 'target': {'type': 'string'},
                 'files': {'type': 'array', 'items': {'type': 'string'}},
                 # Given only when the material holds earlier_results: the run ids of those this task works from.
@@ -397,7 +397,9 @@ A request for the scholarly source of a mathematical result is a check even if a
 is a single citation or page number. For check, give evidence: standard, precise (exact attribution/location), statement (verify the exact
 statement), or bibliography (audit a list). For reading and review give coverage full or targeted and
 the exact locator for a particular unit. Always state format for a document (including tex for nonmathematical LaTeX). Use output_name
-only for a user-specified basename. When an edit requires discovering errors, first assign the relevant
+only for a user-specified basename or the exact source filename from the preceding reply when the user asks to save it.
+Resolve references from the conversation. Ask if the intended file is unclear.
+When an edit requires discovering errors, first assign the relevant
 check, then have revise apply its results. For a numerical dataset requested as a separate document,
 the producing computation and that document are separate tasks. Keep only the edges each file needs.
 Special writeup operations apply only to existing material. The files of a writeup task are what the
@@ -1039,7 +1041,8 @@ def _authorize_computations(tasks, query, allowed, check, roles=()):
     return blocked
 
 
-def _validated_tasks(decision, query, files=(), reading=(), known=(), results=(), notes_path=None, *, check=None, scope=None, edit_targets=()):
+def _validated_tasks(decision, query, files=(), reading=(), known=(), results=(), notes_path=None, *,
+                     check=None, scope=None, edit_targets=(), history=()):
     """`known`: the workspace paths the routing step was shown; a task may name them like attachments. `results`:
     the run ids of the earlier results it was shown; a task may name those it works from (`uses`). `notes_path`:
     the notes of a notes conversation, which its writing tasks change (notes.py)."""
@@ -1153,7 +1156,8 @@ def _validated_tasks(decision, query, files=(), reading=(), known=(), results=()
                 raise InvalidPlan(f'Invalid task option {field}.')
             if field == 'output_name':
                 from .documents import requested_name
-                if task['mode'] not in ('document', 'tikz') or not requested_name(query, value):
+                if task['mode'] not in ('document', 'tikz') or not requested_name(
+                        query, value, history=history if task['mode'] == 'document' else ()):
                     continue  # An invented basename is never a user instruction.
             if field in ('operation', 'package') and task['mode'] != 'writeup':
                 if task['mode'] == 'document' and any(
@@ -1187,7 +1191,12 @@ def _validated_tasks(decision, query, files=(), reading=(), known=(), results=()
             from .documents import requested_name
             item = next((d for d in decision.get('deliverables', ()) if isinstance(d, dict)
                          and d.get('producer') == task.get('id') and d.get('kind') == 'new_file'), {})
-            if name := requested_name(query, item.get('file')):
+            name = requested_name(query, item.get('file'), history=history if task['mode'] == 'document' else ())
+            # A deliverable may describe a file rather than name it. An extensionless
+            # word alone requires an explicit output_name on the task.
+            if name and source_suffix(name):
+                if assignment.get('output_name') and assignment['output_name'] != name:
+                    raise AmbiguousAssignment('Use the same requested filename for the document and its deliverable.')
                 assignment['output_name'] = name
         if assignment['mode'] == 'web_research' and task.get('continues_web_topic') is True:
             assignment['continues_web_topic'] = True
@@ -1209,12 +1218,12 @@ def _validated_tasks(decision, query, files=(), reading=(), known=(), results=()
             if named:
                 assignment['templates'] = list(dict.fromkeys(named))
                 refs = list(dict.fromkeys([*refs, *named]))
-        if task['mode'] == 'document' and assignment.get('output_name'):
-            task = {**task, 'format': source_suffix(assignment['output_name'])}
-        if task['mode'] == 'document' and valid_format(task.get('format')):
-            assignment['format'] = valid_format(task['format'])
-        if task['mode'] == 'document' and not assignment.get('format') and not isinstance(decision.get('file_needs_proof'), bool):
-            raise InvalidPlan('Provide the format of each document using its file extension.')
+        if task['mode'] == 'document' and (fmt := output_format(assignment.get('output_name'), task.get('format'))):
+            assignment['format'] = fmt
+        if task['mode'] == 'document' and not assignment.get('format') and (
+                task.get('format') or not isinstance(decision.get('file_needs_proof'), bool)):
+            raise AmbiguousAssignment('Specify the extension for each text file. Use the appropriate specialist '
+                                      'for other formats or ask the user which format they need.')
         if task['mode'] == 'revise':
             # The one file to modify: named by the decision, or the only file the task or the message gives.
             target = task.get('target')
@@ -1836,7 +1845,8 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
                 raise InvalidPlan(str(exc)) from exc
             _preserve_proof_requirements(inspected_draft, decision, prior_runs)
             plan = _validated_tasks(decision, query, files, reading, known_files, prior_runs, notes_path,
-                                    check=confirm_run, scope=scoped.get('web_restriction'), edit_targets=edit_targets)
+                                    check=confirm_run, scope=scoped.get('web_restriction'), edit_targets=edit_targets,
+                                    history=history)
             batch = plan.get('tasks', []) + plan.get('later', [])
             # Match file changes to the resolved target, regardless of the order of the inputs.
             assigned = {**decision, 'tasks': batch} if any(t['mode'] == 'revise' for t in batch) else decision

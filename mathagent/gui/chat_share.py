@@ -18,7 +18,7 @@ from ..agent import AgentError
 from ..investigation import load_record
 from ..numerics.artifacts import ExperimentStore
 from ..style import macro_definitions
-from ..tools import decode_text, is_project_notebook
+from ..tools import decode_text, generic_source_name, is_project_notebook
 from . import share_outputs, store
 
 MAX_ARCHIVE = 128 * 1024 * 1024
@@ -106,7 +106,7 @@ class _Snapshot:
         if text not in self.warnings:
             self.warnings.append(text)
 
-    def file(self, name, data, *, aliases=()):
+    def file(self, name, data, *, aliases=(), plain_text=False):
         name = _name(name)
         key = (name, hashlib.sha256(data).digest())
         ident = self.included.get(key)
@@ -117,7 +117,7 @@ class _Snapshot:
                 raise ShareTooLarge('This chat exceeds the sharing limit of 128 MiB or 2,048 files.')
             ident = uuid4().hex
             self.archive.writestr('files/' + ident, data)
-            mime = mimetypes.guess_type(name)[0] or 'application/octet-stream'
+            mime = 'text/plain' if plain_text else mimetypes.guess_type(name)[0] or 'application/octet-stream'
             self.files.append({'id': ident, 'name': name, 'mime': mime, 'size': len(data)})
             self.included[key] = ident
         for url in aliases:
@@ -176,10 +176,12 @@ class _Snapshot:
                 continue
             try:
                 path = store.root_file(self.root, name)
-                if not store._listable(path) or is_project_notebook(path):
+                if not store._listable(self.root, path) or is_project_notebook(path):
                     raise ValueError('Unavailable attachment')
                 data = _read_regular(self.root, name, store.VIEW_RAW_BYTES)
-                ident = self.file(name, data, aliases=(name,))
+                if not store._listable(self.root, path, data=data):
+                    raise ValueError('Changed attachment')
+                ident = self.file(name, data, aliases=(name,), plain_text=generic_source_name(path))
                 self.attachments_by_path[name] = ident
                 files.append(ident)
                 if path.suffix.lower() in ('.tex', '.cls', '.sty'):

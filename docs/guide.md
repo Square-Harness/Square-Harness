@@ -855,6 +855,10 @@ refused with a short message and the buttons redraw to the current state.
   name is taken, the new file gets a number. For example, another `Makefile`
   is saved as `Makefile-2`. A further copy can become `Makefile-3`. A name such
   as `Makefile (1)` is not recognised as a build file.
+  You can also attach UTF-8 source files with other extensions or with no
+  extension. Square opens them as text. It keeps the original filename
+  when available and lets you edit, download or ask **Revise** to change
+  the file. Saving a source file does not run it.
   A standalone LaTeX source also needs a free name for its PDF. If
   `talk.pdf` is already there, uploading `talk.tex` gives you `talk-2.tex`.
   Attach a source and PDF together in one message to keep their names
@@ -1084,7 +1088,17 @@ permission through `POST /api/settings`. Explicitly attached files stay
 available to their conversation and its fresh review. You can ask Document
 to save text from the conversation as a new file, including an exact copy.
 If the name is taken, it numbers the new file. To change an existing file,
-ask for the change (see **Revise**). When the Assistant uses the file approval
+ask for the change (see **Revise**). If the preceding reply named a source
+file, you can ask to save that example without typing the filename again.
+Put a new extensionless filename in quotes when asking for one.
+
+For other source formats, Square uses the copy you attach or create.
+It leaves other files with the same extension out of automatic searches.
+If you edit that copy outside Square, attach the changed version before
+asking Square to use it again. The same applies to a source that an older
+version of Square saved but never showed in **My files**.
+
+When the Assistant uses the file approval
 dialog, check the diff before approving it. SH refuses the write if the file
 has changed since the displayed diff.
 Chat mathematics and sidebar previews use supported macros from your requests,

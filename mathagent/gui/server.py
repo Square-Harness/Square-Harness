@@ -1287,7 +1287,7 @@ def upload(h, body):
         folder = projects.read_project(root, project_id)['folder'] if project_id else ''
     except FileNotFoundError:
         raise store.NotFound('Unknown project') from None
-    saved = store.save_upload(root / folder if folder else root, name, body)
+    saved = store.save_upload(root / folder if folder else root, name, body, root=root)
     if folder:
         saved = folder + '/' + saved
     result = {'path': saved}

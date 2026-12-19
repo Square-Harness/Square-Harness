@@ -1110,8 +1110,17 @@ class Orchestrator:
             self.state['workspace_paths'] = list(files)
         elif workspace is not None and hasattr(workspace, 'allowed_types'):
             # The planners' view of the open folder (the routing step and this agent), frozen for the turn.
-            from .tools import workspace_overview
+            from .tools import generic_source_name, workspace_overview
             self.state['workspace_overview'], self.state['workspace_paths'] = workspace_overview(workspace, title_seconds=0)
+            # The planner also sees the conversation's version listing. Its readable text
+            # sources are valid follow-up targets without enabling a new workspace scan.
+            versions = getattr(self.agent, 'file_versions', None)
+            if versions is not None:
+                paths = self.state['workspace_paths']
+                for record in versions.latest():
+                    name = record['path']
+                    if name not in paths and generic_source_name(name):
+                        paths.append(name)
         self.state['images'] = copy.deepcopy(getattr(self.agent, 'image_refs', []))
         self.state['history_prefix_count'] = len(self.state['messages']) - 1
         # What of `messages` the conversation's history already holds (its steps commit from here), and how much
@@ -2384,8 +2393,10 @@ class Orchestrator:
             keys.difference_update(('proof_source', 'output_name'))
             if 'output_name' in args:
                 from .documents import requested_name
-                if not requested_name(self.state['query'], args['output_name']):
-                    raise ValueError('Use the exact output filename from the current user request or omit output_name.')
+                history = self.state.get('history') if args['mode'] == 'document' else ()
+                if not requested_name(self.state['query'], args['output_name'], history=history):
+                    raise ValueError('Use the requested basename, an exact source name from the preceding reply '
+                                     'for a document, or omit output_name.')
         else:
             args.pop('proof_source', None)
             keys.discard('proof_source')
@@ -2421,11 +2432,11 @@ class Orchestrator:
             del args['target']  # only a revision has a target
         target = self._revision_target(args) if args['mode'] in ('revise', notes.MODE) else None
         if 'format' in args:
-            from .documents import FORMATS, valid_format
+            from .documents import valid_format
             if args['mode'] != 'document':
                 del args['format']  # only a document has a format
             elif not valid_format(args['format']):
-                raise ValueError('format must be one of these extensions: ' + ', '.join(FORMATS))
+                raise ValueError('Specify one file extension for text or source code.')
             else:
                 args['format'] = valid_format(args['format'])
         saved_effort = (self.state.get('required_effort')
@@ -3323,14 +3334,17 @@ class Orchestrator:
             raise ValueError('write_file requires exactly a path and text content')
         if args['path'] not in self._direct_saves():
             raise ValueError('The requested path does not match the planned save.')
-        target = workspace.path(args['path'])
+        target = workspace.path(args['path'], publish=True)
         if target.exists() and args['path'] not in self.state['query'] and target.name not in self.state['query']:
             raise ValueError(f'{args["path"]} already exists and your message does not name it; '
                              'choose a new file name. No file changed.')
         waiting = getattr(self.agent.client, 'waiting', None)
         with waiting() if callable(waiting) else contextlib.nullcontext():  # approval time is not model time
             text = workspace.execute('write_file', args)
-        result = {'status': 'invalid_action' if text.startswith('Tool error:') else 'complete', 'output': text}
+        status = 'complete' if text.startswith('Wrote ') else 'invalid_action'
+        if text.startswith('User denied'):
+            status = 'denied'
+        result = {'status': status, 'output': text}
         with self._state_lock:
             pending['result'] = copy.deepcopy(result)
             self._save()
