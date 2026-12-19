@@ -44,9 +44,10 @@ from ..research import PINNED_SOURCE_BYTES, _job_directory, _read_state as _read
 from ..review import READINGS_PIPELINE, variant_for_state
 from ..review_position import manuscript_has_title
 from ..review_export import review_bibtex, review_markdown
-from ..tools import (ATTACHMENT_TEXT, FALLBACK, OFFICE_SUFFIXES, READ_GROUPS, SKIP, Workspace, decode_text, is_project_notebook,
-                     is_source_archive, numbered_name, numbered_names, publish_new,
-                     source_suffix, unlink_if_unchanged as unlink_upload)
+from ..tools import (ATTACHMENT_TEXT, FALLBACK, OFFICE_SUFFIXES, READ_GROUPS, SKIP, Workspace, admitted_source,
+                     decode_text, generic_source_name, generic_source_text, is_project_notebook, is_source_archive,
+                     numbered_name, numbered_names, publish_new, register_source, source_bytes, source_candidate,
+                     source_suffix, unlink_if_unchanged as unlink_upload, unregister_source)
 from ..style import (delete_profile, edit_profile, list_profiles, load_choice, macro_definitions, public_profile, read_template,
                      rename_profile, save_choice, scan, set_template)
 from ..writeup import (SOURCE_BUNDLE_BYTES, TEMPLATE_SUFFIXES, before_review, delivered_bundle, delivery_folder,
@@ -921,10 +922,11 @@ def research_artifact(root, job_id, name, stream_from=None):
 
 # -- workspace files that can be pinned ------------------------------------
 
-def _listable(path):
-    """A file the model can be given: text (code included), Office, PDF or an image."""
-    suffix = source_suffix(path)
-    return suffix in ATTACHMENT_TEXT or suffix in OFFICE_SUFFIXES or suffix == '.pdf' or images.is_image(path)
+def _listable(root, path, *, data=None, index=None):
+    """Include other text only for the exact file admitted to this workspace."""
+    if source_suffix(path) in UPLOAD_SUFFIXES:
+        return True
+    return (index is None or source_candidate(root, path, index)) and admitted_source(root, path, data=data)
 
 
 def _file_record(path, root, info):
@@ -936,14 +938,15 @@ def _file_record(path, root, info):
 
 
 def list_files(root, limit=None):
-    root = Path(root)
+    root = Path(root).resolve()
+    index = {}
     found = []
     for folder, dirs, files in os.walk(root, followlinks=False):
         dirs[:] = sorted(d for d in dirs if not d.startswith('.') and d not in SKIP
                          and not (Path(folder) / d).is_symlink())
         for name in sorted(files):
             path = Path(folder) / name
-            if name.startswith('.') or path.is_symlink() or not _listable(path):
+            if name.startswith('.') or path.is_symlink() or not _listable(root, path, index=index):
                 continue
             try:
                 info = path.stat()
@@ -963,6 +966,7 @@ def browse_files(root, relative='', limit=None):
     target = resolve_folder(root, relative)
     label = lambda path: (projects.folder_label(path) or {}).get('name')
     notebook = {'PROJECT.md', projects.DELETED} if label(target) else set()
+    index = {}
     folders, files, truncated = [], [], False
     try:
         entries = sorted(os.scandir(target), key=lambda entry: entry.name.casefold())
@@ -982,13 +986,13 @@ def browse_files(root, relative='', limit=None):
             try:
                 inside = sum(1 for child in os.scandir(path) if not child.name.startswith('.')
                              and not child.is_symlink() and (child.is_dir(follow_symlinks=False) and child.name not in SKIP
-                                                             or child.is_file(follow_symlinks=False) and _listable(child.name)
-                                                             and child.name not in hidden))
+                                                             or child.is_file(follow_symlinks=False) and child.name not in hidden
+                                                             and _listable(root, Path(child.path), index=index)))
             except OSError:
                 inside = 0
             folders.append({'name': label(path) or entry.name, 'path': path.relative_to(root).as_posix(),
                             'project': bool(label(path)), 'items': inside})
-        elif entry.is_file(follow_symlinks=False) and entry.name not in notebook and _listable(path):
+        elif entry.is_file(follow_symlinks=False) and entry.name not in notebook and _listable(root, path, index=index):
             try:
                 files.append(_file_record(path, root, entry.stat(follow_symlinks=False)))
             except OSError:
@@ -4073,7 +4077,7 @@ def upload_name(name, data):
     base = re.sub(r'[^\w.\- ()+]', '_', str(name).replace('\\', '/').split('/')[-1]).strip()
     archive = is_source_archive(base)
     suffix = next((ext for ext in ('.tar.gz', '.tgz', '.tar', '.gz') if base.lower().endswith(ext)), '') if archive else source_suffix(base)
-    if not base or base.startswith('.') or not archive and suffix not in UPLOAD_SUFFIXES:
+    if not base or base.startswith('.') or not (archive or suffix in UPLOAD_SUFFIXES or generic_source_name(base)):
         raise ValueError('Drop text, LaTeX, Markdown or code files, a TeX source archive (.tar.gz/.tgz/.tar/.gz), '
                          'PDF, DOCX or XLSX documents, or PNG/JPEG/WebP images')
     if len(data) > UPLOAD_BYTES:
@@ -4088,6 +4092,8 @@ def upload_name(name, data):
     if archive:
         from ..arxiv_source import extract_source
         extract_source(data, deadline=time.monotonic() + 10)  # Validate before publishing any workspace file.
+    elif suffix not in UPLOAD_SUFFIXES:
+        generic_source_text(data)
     if not archive and suffix not in BINARY_UPLOADS and b'\x00' in data:
         if not upload_encoding(data):
             raise ValueError('That file is not text: it contains NUL bytes. Save it as UTF-8 text and drop it again')
@@ -4098,6 +4104,8 @@ def upload_name(name, data):
                              'text and drop it again') from None
     if len(base.encode()) > 200:  # File systems limit a name to 255 bytes; keep room for a "-N" suffix.
         kept = suffix if archive else Path(base).suffix  # the name's own extension (none for a Makefile)
+        if len(kept.encode()) + len('upload') > 200:
+            raise ValueError('The file extension is too long. Give it a shorter name.')
         stem = (base[:-len(kept)] if kept else base).encode()[:200 - len(kept.encode())].decode('utf-8', 'ignore').rstrip() or 'upload'
         base = stem + kept
     return base
@@ -4137,22 +4145,30 @@ def upload_names(workspace, base, data, *, reserved=None, published=(), exact=Fa
 _UPLOAD_PAIR_LOCK = threading.Lock()
 
 
-def publish_upload(workspace, base, data, *, exact=False, published=()):
+def publish_upload(workspace, base, data, *, exact=False, published=(), root=None, sync=False):
     """Recheck both names at admission, serialized with immediate imports and copies."""
     if Path(base).suffix.lower() not in ('.tex', '.pdf'):
-        return publish_new(workspace, base, data, exact=exact)
+        name, identity = publish_new(workspace, base, data, exact=exact, sync=sync)
+        if generic_source_name(name):
+            path = Path(workspace).resolve() / name
+            try:
+                register_source(root or workspace, path, data)
+            except BaseException:
+                unlink_upload(path, identity)
+                raise
+        return name, identity
     with _UPLOAD_PAIR_LOCK:
         for name in upload_names(Path(workspace), base, data, published=published, exact=exact):
             try:
-                return publish_new(workspace, name, data, exact=True)
+                return publish_new(workspace, name, data, exact=True, sync=sync)
             except FileExistsError:
                 continue
         raise FileExistsError(base)
 
 
-def save_upload(workspace, name, data):
+def save_upload(workspace, name, data, *, root=None):
     """Save a dropped file in the workspace; never replaces an existing file."""
-    return publish_upload(workspace, upload_name(name, data), data)[0]
+    return publish_upload(workspace, upload_name(name, data), data, root=root)[0]
 
 
 # -- the file viewer and editor -------------------------------------------------------------------------
@@ -4183,7 +4199,7 @@ def root_file(base, relative):
     return path
 
 
-def view_kind(path):
+def view_kind(path, *, base=None):
     """How the viewer shows a file: PDF, Office, Markdown, plain text, or image."""
     suffix = source_suffix(path)
     if suffix in OFFICE_SUFFIXES or suffix == '.pdf':
@@ -4194,7 +4210,17 @@ def view_kind(path):
         return 'markdown'
     if suffix in ATTACHMENT_TEXT and not is_source_archive(path):
         return 'text'
+    if base is not None and admitted_source(base, path):
+        return 'text'
     return 'unsupported'
+
+
+def _file_bytes(base, path, limit, *, viewer=False):
+    """Recheck the bytes actually delivered if this is a registered text source."""
+    data = source_bytes(path, limit)
+    if not (viewer and path.suffix.lower() in MARKDOWN) and not _listable(base, path, data=data):
+        raise FileExistsError('The source has changed. Attach it again before continuing.')
+    return data
 
 
 def office_snapshot(path):
@@ -4216,11 +4242,11 @@ def view_file(base, relative, *, sheet=None, offset=0, column_offset=0, publicat
     with publication:
         path = root_file(base, relative)
         info = path.stat()
-        kind = view_kind(path)
+        kind = view_kind(path, base=base)
         result = {'path': relative.strip('/'), 'name': path.name, 'kind': kind, 'size': info.st_size,
                   'updated_at': datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat()}
         if path.suffix.lower() not in OFFICE_SUFFIXES:
-            return _ordinary_view(path, kind, info.st_size, result)
+            return _ordinary_view(base, path, kind, info.st_size, result)
         try:
             _, snapshot = office_snapshot(path)
         except (OSError, ValueError):
@@ -4234,7 +4260,7 @@ def view_file(base, relative, *, sheet=None, offset=0, column_offset=0, publicat
     return {**result, 'office': preview}
 
 
-def _ordinary_view(path, kind, size, result):
+def _ordinary_view(base, path, kind, size, result):
     """Pin text edits and PDF fetches to the content the viewer inspected."""
     if kind == 'pdf' and size <= VIEW_RAW_BYTES:
         return {**result, 'sha256': file_sha(path)}
@@ -4242,7 +4268,7 @@ def _ordinary_view(path, kind, size, result):
         return result
     if size > VIEW_TEXT_BYTES:
         return {**result, 'kind': 'too_large', 'note': f'Text files up to {VIEW_TEXT_BYTES // (1024 * 1024)} MiB can be opened here.'}
-    data = path.read_bytes()
+    data = _file_bytes(base, path, VIEW_TEXT_BYTES, viewer=True)
     try:
         text, encoding = decode_text(data, path.name)
     except ValueError as exc:  # a file named .txt that holds binary data
@@ -4378,14 +4404,14 @@ def raw_file(base, relative, download=False):
     file the file explorer lists, to save as it is on disk."""
     path = root_file(base, relative)
     kind = view_kind(path)
-    if download and not _listable(path):
+    if download and not _listable(base, path):
         raise ValueError('Only the files the file explorer lists can be downloaded')
     if not download and kind not in ('pdf', 'image'):
         raise ValueError('Only PDFs and images are sent as files; other files are shown as text')
     if path.stat().st_size > VIEW_RAW_BYTES:
         raise ValueError(f'That file is larger than {VIEW_RAW_BYTES // (1024 * 1024)} MB')
     if download:
-        return path.read_bytes(), 'application/octet-stream', path.name
+        return _file_bytes(base, path, VIEW_RAW_BYTES), 'application/octet-stream', path.name
     types = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp'}
     return path.read_bytes(), 'application/pdf' if kind == 'pdf' else types.get(path.suffix.lower(), 'application/octet-stream'), path.name
 
@@ -4394,15 +4420,14 @@ def save_text(base, relative, content, sha256, *, root=None):
     """Save the viewer's edit of a text file, in the encoding it was read in, if nobody changed it since
     (`sha256` is the digest the viewer read). The replacement is atomic and keeps the file's permissions."""
     path = root_file(base, relative)
-    if view_kind(path) not in ('text', 'markdown'):
+    if view_kind(path, base=base) not in ('text', 'markdown'):
+        if generic_source_name(path):
+            raise FileExistsError('Attach this source again before editing it. The saved version no longer matches.')
         raise ValueError('Only text files can be edited here')
     too_large = f'The text file must be at most {VIEW_TEXT_BYTES // (1024 * 1024)} MiB in its saved encoding'
     if not isinstance(content, str) or len(content) > VIEW_TEXT_BYTES:
         raise ValueError(too_large)
-    with path.open('rb') as stream:
-        current = stream.read(VIEW_TEXT_BYTES + 1)
-    if len(current) > VIEW_TEXT_BYTES:
-        raise ValueError(too_large)
+    current = _file_bytes(base, path, VIEW_TEXT_BYTES, viewer=True)
     if not isinstance(sha256, str) or hashlib.sha256(current).hexdigest() != sha256:
         raise FileExistsError('The file changed since it was opened; reload it before saving')
     old, encoding = decode_text(current, path.name)
@@ -4422,9 +4447,13 @@ def save_text(base, relative, content, sha256, *, root=None):
                          'remove them or save the file as UTF-8 elsewhere') from None
     if len(data) > VIEW_TEXT_BYTES:
         raise ValueError(too_large)
-    from ..revisions import replace_file
+    from ..revisions import replace_file, replace_source
     try:
-        replace_file(path, data, sha256)
+        if path.suffix.lower() in MARKDOWN and not admitted_source(base, path, data=current):
+            # The viewer already edits .markdown even when it is outside the planner's text types.
+            replace_file(path, data, sha256)
+        else:
+            replace_source(base, path, data, sha256)
     except FileExistsError:
         raise FileExistsError('The file changed since it was opened; reload it before saving') from None
     digest = hashlib.sha256(data).hexdigest()
@@ -4440,12 +4469,15 @@ def delete_file(base, relative):
     path = root_file(base, relative)
     root = Path(base).resolve(strict=True)
     parts = path.relative_to(root).parts
-    if not _listable(path) or any(part in SKIP for part in parts[:-1]):
+    if not _listable(root, path) or any(part in SKIP for part in parts[:-1]):
         raise ValueError('Only the files the file explorer lists can be deleted')
     # By folded name: a file system that ignores case opens the notebook under any spelling.
     if path.name.casefold() in ('project.md', projects.DELETED.casefold()) and projects.folder_label(path.parent):
         raise ValueError("A project's notes are deleted with the project")
+    data = _file_bytes(root, path, VIEW_TEXT_BYTES) if generic_source_name(path) else None
     path.unlink()
+    if data is not None:
+        unregister_source(root, path, data)
     _forget_cached_file(path)
     return path.relative_to(root).as_posix()
 
@@ -4471,25 +4503,26 @@ def copy_into(base, workspace, destination, relative):
     info = source.lstat()
     if not stat.S_ISREG(info.st_mode):
         raise ValueError('Only regular files can be attached')
-    if not _listable(source):
+    if not _listable(base, source):
         raise ValueError('Only text, PDF, DOCX, XLSX and image files can be attached')
     if source.is_relative_to(workspace):
+        if generic_source_name(source) and not admitted_source(workspace, source):
+            # The user selected a subfolder after uploading this file from its parent.
+            register_source(workspace, source, _file_bytes(base, source, UPLOAD_BYTES))
         return source.relative_to(workspace).as_posix(), False
-    if not is_source_archive(source.name) and source_suffix(source) not in UPLOAD_SUFFIXES:
-        raise ValueError('Only supported upload formats can be copied into the open folder')
     if info.st_size > UPLOAD_BYTES:
         raise ValueError('Files are limited to 20 MB')
-    data = source.read_bytes()
+    data = _file_bytes(base, source, UPLOAD_BYTES)
     office_name = upload_name(source.name, data) if source.suffix.lower() in OFFICE_SUFFIXES else None
     for name in [source.name] + [numbered_name(source.name, number) for number in range(2, 21)]:
         earlier = destination / name
         try:
             if earlier.is_file() and not earlier.is_symlink() and earlier.stat().st_size == len(data) \
-                    and earlier.read_bytes() == data:
+                    and _listable(workspace, earlier) and source_bytes(earlier, UPLOAD_BYTES) == data:
                 return earlier.relative_to(workspace).as_posix(), False
-        except OSError:
+        except (OSError, ValueError):
             continue
-    saved = publish_upload(destination, office_name or upload_name(source.name, data), data)[0]
+    saved = publish_upload(destination, office_name or upload_name(source.name, data), data, root=workspace)[0]
     return (destination / saved).relative_to(workspace).as_posix(), True
 
 

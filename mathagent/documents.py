@@ -21,14 +21,15 @@ import unicodedata
 from pathlib import Path
 
 from . import notes, texcheck
-from .tools import CODE, TEXT, numbered_name, schema, source_suffix
+from .tools import CODE, TEXT, generic_source_name, numbered_name, schema, source_suffix
 from .writeup import compile_latex, renewing
 
-# The formats a document can have: the text kinds the workspace reads (style and class files apart).
-FORMATS = tuple(sorted(suffix.lstrip('.') for suffix in TEXT if suffix not in ('.sty', '.cls')))
+# Formats with existing workspace support. Other text sources are admitted per file, never per extension.
+FORMATS = frozenset(suffix.lstrip('.') for suffix in TEXT if suffix not in ('.sty', '.cls'))
+TITLE_BYTES = 60  # The generated filename stem uses only ASCII.
 REPAIR_ROUNDS = 3
 COMPILE_SECONDS = 60
-_FORMAT_LINE = re.compile(r'\A\s*FORMAT:\s*\.?([A-Za-z0-9]+)\s*\n')
+_FORMAT_LINE = re.compile(r'\A\s*FORMAT:[ \t]*(\S+)[ \t]*\n')
 _FENCE = re.compile(r'\A\s*```[^\n`]*\n(?P<body>.*)\n```\s*\Z', re.S)
 
 FORMAT_RULE = ('Choose the format that best suits what the user asked for: md (Markdown) for notes, drafts and reports, '
@@ -41,13 +42,25 @@ def valid_format(value):
     """The format a delegation names (an extension such as md or .tex), or None when it names none or another."""
     if not isinstance(value, str):
         return None
-    value = value.strip().lstrip('.').lower()
-    return value if value in FORMATS else None
+    value = value.strip().removeprefix('.').lower()
+    if not re.fullmatch(r'\w[\w+-]*', value) or len(value.encode('utf-8')) > 255 - 1 - TITLE_BYTES:
+        return None  # one suffix, leaving room for the generated title
+    return value if value in FORMATS or generic_source_name('source.' + value) else None
+
+
+def source_format(fmt):
+    """Unrecognized source formats use the same verbatim output contract as known code."""
+    return bool(fmt and ('.' + fmt in CODE | {'.py'} or fmt not in FORMATS))
+
+
+def output_format(name, declared):
+    """An explicit suffix selects its handler. Extensionless sources keep the requested format."""
+    return valid_format((source_suffix(name) or declared or 'txt') if name else declared)
 
 
 def instructions(fmt):
     """What the Document worker is asked to produce, appended to its goal."""
-    if fmt and '.' + fmt in CODE | {'.py'}:
+    if source_format(fmt):
         return (f'\n\nWrite the actual source file (format .{fmt}). The entire response will be saved verbatim. '
                 'Output only its raw contents, with the exact whitespace required by the format. '
                 'Omit Markdown fences, titles, walkthroughs and usage notes. Follow the requested scope. '
@@ -117,6 +130,8 @@ def take_document(answer, fmt):
     if declared:
         text = text[declared.end():]
         fmt = valid_format(declared.group(1))
+        if not fmt:
+            raise ValueError('The declared output is not a plain text format. No document was saved.')
     fenced = _FENCE.match(text)
     if fenced:
         text = fenced.group('body')
@@ -148,22 +163,37 @@ def title_of(text, fmt):
 def file_name(text, fmt):
     """A file name from the document's title: ASCII letters, digits and dashes, at most 60 characters."""
     title = unicodedata.normalize('NFKD', title_of(text, fmt)).encode('ascii', 'ignore').decode()
-    slug = re.sub(r'[^a-z0-9]+', '-', title.lower()).strip('-')[:60].rstrip('-')
+    slug = re.sub(r'[^a-z0-9]+', '-', title.lower()).strip('-')[:TITLE_BYTES].rstrip('-')
     return (slug or 'document') + '.' + fmt
 
 
-def requested_name(query, candidate=None):
-    """Validate a planner-selected output basename against the current user's message.
+def requested_name(query, candidate=None, *, history=()):
+    """Validate a proposed new basename. Previous dialogue can supply a source name for a follow-up.
 
     A task's paraphrase cannot designate a filename. The publication step still
     resolves collisions in the destination folder without overwriting a source.
     """
     if (not isinstance(candidate, str) or not isinstance(query, str)
-            or not re.fullmatch(r'\w[\w .()-]*\.\w+|[\w-]+', candidate)
-            or not valid_format(Path(candidate).suffix or source_suffix(candidate)) or len(candidate.encode('utf-8')) > 225):
+            or not re.fullmatch(r'[\w-][\w .()+-]*\.\w[\w+-]*|[\w-]+', candidate)
+            or len(candidate.encode('utf-8')) > 225):
         return None
-    if re.search(r'(?<![\w./\\-])' + re.escape(candidate) + r'(?![\w/\\-]|\.\w)', query):
+    fmt = valid_format(Path(candidate).suffix or source_suffix(candidate))
+    if not fmt:
+        # A bare word can also be prose. Require an explicitly delimited name
+        # before treating it as a new extensionless file.
+        if Path(candidate).suffix or not generic_source_name(candidate):
+            return None
+        return candidate if any(q + candidate + q in query for q in ('`', '"', "'")) else None
+    literal = re.compile(r'(?<![\w./\\-])' + re.escape(candidate) + r'(?![\w/\\-]|\.\w)')
+    if literal.search(query):
         return candidate
+    # Only an exact source basename from the preceding reply. No directories, file edits or build actions.
+    if history and source_format(fmt):
+        previous = next((m for m in reversed(history) if m.get('role') in ('user', 'assistant')
+                         and m.get('content') and not m.get('tool_calls')), {})
+        if (previous.get('role') == 'assistant' and isinstance(previous['content'], str)
+                and literal.search(previous['content'])):
+            return candidate
     return None
 
 

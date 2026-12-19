@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Save, attach, edit and download UTF-8 source files even when Square has
+  no language-specific support. A follow-up can use the source filename
+  in the preceding reply. An unresolved document format prompts a
+  clarification instead of pausing the conversation.
 - Long reading tasks can free room for the answer by keeping references to
   cached pages. Literature Check can reopen individual saved results on Resume
   when the whole collection would crowd out the answer.

@@ -299,12 +299,13 @@ export function FileExplorer({ selected, onSelect, multiple = false, onOpen, onV
  * open folder, and the files that could not be copied.
  */
 async function attachable(paths: string[], prefix: string, projectId?: string | null) {
-  const inOpenFolder = (path: string) => path.startsWith(prefix) ? path.slice(prefix.length) : null
-  const attached = paths.flatMap((path) => inOpenFolder(path) ?? [])
+  // In a subfolder even a local file may have been attached from the parent.
+  // Let the server check the selected version before reusing or copying it.
+  const attached: string[] = []
   const failed: { source: string; error: string }[] = []
-  const outside = paths.filter((path) => inOpenFolder(path) === null)
-  if (outside.length) {
-    const result = await api.copyFiles(outside, projectId || undefined)
+  if (!prefix) return { attached: paths, failed }
+  for (let i = 0; i < paths.length; i += 50) { // /api/files/copy accepts up to 50 paths per request
+    const result = await api.copyFiles(paths.slice(i, i + 50), projectId || undefined)
     for (const item of result.files) {
       if (item.path) attached.push(item.path)
       else failed.push({ source: item.source, error: item.error || 'not copied' })
@@ -388,9 +389,6 @@ export function FilesDialog({ onClose, onBack }: { onClose: () => void; onBack?:
   )
 }
 
-/** The kinds of files an upload accepts: only those can be copied into the open folder. */
-const COPYABLE = /\.(tex|sty|cls|bib|md|txt|py|json|ipynb|ya?ml|toml|csv|jl|rs|c|h|cpp|hpp|r|m|js|sh|ini|cfg|pdf|png|jpe?g|webp|tar\.gz|tgz|tar|gz)$/i
-
 /**
  * Choose files and attach them to the next message. A file of another folder is copied into the open folder
  * first (into the project's folder in a project's conversation), as an upload would be: the model reads only
@@ -412,7 +410,6 @@ export function AttachFromWorkspace({ attached, onAttach, onClose, startFolder, 
   const destination = project ? `the folder of the project ${project.name}` : openName
   const unavailable = (file: WorkspaceFile) => fromRoot.includes(file.path) ? 'Already attached to your next message'
     : isImagePath(file.path) && !status?.image_support ? 'This model cannot read images'
-    : inOpenFolder(file.path) === null && !COPYABLE.test(file.path) ? 'Only the kinds of files you can upload can be copied into the open folder'
     : undefined
   const outside = selected.filter((path) => inOpenFolder(path) === null)
   const attach = async (paths: string[]) => {
