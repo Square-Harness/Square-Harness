@@ -646,10 +646,11 @@ def run_worker(host, parent, budget, action, child, save):
         agent.personal_context = getattr(parent.agent, 'personal_context', '')
     if REVIEW_MODES.get(kind) == 'typos':
         agent.typo_words = getattr(parent.agent, 'typo_words', None)  # Personalization's words to keep
-    if kind == 'explore' or whole_review or REVIEW_MODES.get(kind) == 'typos':
-        # The Assistant's notes (memory.WORKER) for the workers whose answer the user reads as the reply: a
-        # convention saved in an earlier conversation holds there too (live: an Explore ignored it). The writers,
-        # the reference check and Proof build their own prompts and do not receive the notes.
+    if kind in ('explore', 'writeup', 'document') or whole_review or REVIEW_MODES.get(kind) == 'typos':
+        # The Assistant's notes (memory.WORKER) for the workers whose answer the user reads as the reply, and for
+        # the writers of a document (Write-up, Document): a convention saved in an earlier conversation holds there
+        # too (live: an Explore ignored it), and so does what the notes say of the user and of the document's
+        # readers. Revise, TikZ, the reference check and Proof build their own prompts and do not receive the notes.
         # Notes switched off leave a worker as well: one started in the round of the switch (the Assistant drops its
         # own copy only at its next request), and one already running, which asks again before each request (agent.py).
         kept = getattr(parent.agent, 'memory', None)  # not `notes`: that name is the notes module here

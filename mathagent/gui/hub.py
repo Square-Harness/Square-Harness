@@ -4742,7 +4742,8 @@ class Hub:
             def capture_main(kind, value):
                 if kind == 'tool':
                     name = str(value).split(' ', 1)[0]
-                    message = ('Starting the requested task…' if name in ('delegate', 'start_run', 'design_talk') else
+                    message = ('Starting the requested task…' if name in ('delegate', 'start_run', 'design_talk',
+                                                                            'start_writeup') else
                                'Proposing work…' if name == 'propose_run' else
                                'Scheduling work…' if name == 'schedule_run' else
                                'Cancelling scheduled work…' if name == 'cancel_run' else

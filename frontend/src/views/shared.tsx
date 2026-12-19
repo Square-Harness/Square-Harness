@@ -374,6 +374,7 @@ export function toolLine(call: ToolCall, result?: string): string {
     case 'execute_python': return 'Ran a computation' + (text('purpose') ? ': ' + short(text('purpose')) : '')
     case 'read_guide': return 'Read the Square Harness guide'
     case 'design_talk': return 'Started the design of the talk'
+    case 'start_writeup': return 'Started the planned write-up'
     case 'read_file': return 'Read ' + (text('path') || 'a file')
     case 'file_changes': return 'Compared ' + (short(text('path')) || 'a file') + ' with the version saved here'
     case 'inspect_office': return 'Read ' + (short(text('path')) || 'an earlier office file')
@@ -403,7 +404,7 @@ export function toolLine(call: ToolCall, result?: string): string {
 }
 
 /** Bookkeeping steps whose result is internal data: the label is enough, no raw body. */
-export const QUIET_TOOLS = new Set(['read_result', 'propose_run', 'start_run', 'schedule_run', 'cancel_run', 'pause_run', 'stop_run', 'resume_run', 'read_guide', 'design_talk', 'read_conversation', 'list_index', 'read_index', 'read_experiment', 'inspect_office', 'create_office'])
+export const QUIET_TOOLS = new Set(['read_result', 'propose_run', 'start_run', 'schedule_run', 'cancel_run', 'pause_run', 'stop_run', 'resume_run', 'read_guide', 'design_talk', 'start_writeup', 'read_conversation', 'list_index', 'read_index', 'read_experiment', 'inspect_office', 'create_office'])
 
 export function Thinking({ text, live }: { text: string; live?: boolean }) {
   if (!text) return null

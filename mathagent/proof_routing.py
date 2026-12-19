@@ -1483,7 +1483,11 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
             'answers are needed for is planned when they have been given. Before the reading that designs the slides '
             'of a talk starts, the Assistant takes the occasion, the audience and the duration of the talk from the '
             'conversation and from its notes on the user, which you do not see, and asks the user for what they leave '
-            'open: plan such slides without asking for these yourself.')
+            'open: plan such slides without asking for these yourself. The same holds before a write-up starts: the '
+            'Assistant takes who will read it and what the user\'s situation sets for it (the course and the students\' '
+            'level, the duration of an exam, a page limit) from the conversation and its notes, and asks for what they '
+            'leave open: plan the write-up without asking for these yourself, and leave them out of its request where '
+            'the user does not give them, since a choice written there reads as the user\'s.')
     if card_read:
         # questions.read_with: the request is not only the user's words (questions.request composed it).
         material['card_of_questions'] = (

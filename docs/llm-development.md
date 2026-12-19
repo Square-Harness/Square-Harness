@@ -746,11 +746,20 @@ interface and verify the version in the wheel, CLI, status API and start page.
   flag adds `memory.NOTE_REMINDER` to its first call: a fact or decision stated in
   passing was otherwise not saved. The flag never selects a route, and no code
   reads the wording of the message. An investigation takes no note. The workers
-  whose answer is the reply (Explore, Explain, a whole review) receive the notes
-  as `notes_context` (`Memory.context(worker=True)`, heading `memory.WORKER`,
-  frozen in the checkpoint like `personal_context`): a saved convention was
-  ignored by a routed Explore. The writers, the reference check and Proof build
-  their own prompts and do not receive notes. When the Assistant reads another
+  whose answer is the reply (Explore, Explain, a whole review) and the writers of
+  a document (Write-up, Document) receive the notes as `notes_context`
+  (`Memory.context(worker=True)`, heading `memory.WORKER`, frozen in the
+  checkpoint like `personal_context`): a saved convention was ignored by a routed
+  Explore, and a write-up needs what the notes say of the user and of the readers
+  of their documents. Document reads them as any agent does (`_turn_messages`);
+  Write-up adds them to its plan and writing calls beside Personalization
+  (`WriteupRunner._assistant_notes`), reading them from the agent at each call
+  and never keeping them in the job, which feedback reports carry.
+  Explain explains at the level the request or the notes describe, and otherwise
+  for a research mathematician from another field (`prompts.MODES['explain']`).
+  Revise, TikZ, the reference check and Proof build their own prompts and do not
+  receive notes, nor does a write-up started outside a turn (`Hub.start_writeup`:
+  the Write-up page, a card's button). When the Assistant reads another
   project's notes, `Memory.on_open` adds a conversation line (`memory.action`
   `read`) from which the interface shows that project's notes as written. A
   worker's copy of the conversation leaves out the Assistant's exchanges about
@@ -4704,6 +4713,22 @@ questions to the user on a card under its reply. Read the module's docstring fir
   Before the cost was explained, a request with every detail got a card on language,
   purpose and background. The talk beside other tasks or after them was checked with a
   scripted model only.
+- **Before a write-up starts.** What a write-up depends on and only the user knows (who
+  will read it and what they know, the course and the students' level, an exam's
+  duration, a page limit) has no default in the writer. Where the Assistant can put a
+  card, a workers plan that holds a write-up to write anew starts nothing
+  (`ModeOrchestrator._writeup_check_due` in `_complete_routing`, which sets the turn's
+  `writeup_check`): the Assistant's step gets `WRITEUP_CHECK` with the plan, `ask_user`,
+  `start_writeup` and reading tools only (`_payload`), and either asks on a card
+  (`writeup_card`, the turn ends; the answers turn plans again and checks again) or
+  calls `start_writeup` (`_start_writeup` sets `writeup_ready`), and the next pass of
+  `_complete_routing` starts the plan as it was made. The whole plan waits, a proof the
+  write-up needs included, so that no step of a held plan is woken while the card is
+  open. Not held: a skill picked with @, a plan that asks its own question, an operation
+  on a saved write-up (`operation`), and a plan with slides or a poster (their own
+  steps; a handout beside slides is therefore not checked). `question_cards` tells
+  routing that the Assistant asks this from its notes, so that routing plans the
+  write-up without asking for it. The writer receives the notes too (memory section).
 - **A check that needs the user's input.** A routed Proof check or review that stopped
   before checking anything for want of input (`error.scope == 'input'`, such as several
   proofs matching "the proof") is no longer the reply as written where a card can be drawn:

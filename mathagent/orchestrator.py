@@ -622,6 +622,10 @@ TALK_CHECK = (
 DESIGN_TALK = schema('design_talk', 'Start the reading that designs the talk the user asked for. It reads the document, '
                      'the conversation and your notes; its design is shown to the user before any slide is written.',
                      {})
+# The tool that ends the check before a planned write-up starts (ModeOrchestrator: WRITEUP_CHECK, _complete_routing).
+START_WRITEUP = schema('start_writeup', 'Start the work the routing step planned for the document the user asked for, '
+                       'as it was planned. The writer reads the request, the material, the conversation and your notes.',
+                       {})
 # The closing of a reply that delivers a LaTeX file: the user can change it, and the conversation goes on with their version.
 TEX_ITERATE = (
     '\nTHE LATEX FILE IS THE USER\'S TO EDIT: in addition to the limit above, end your reply with one short sentence, in '
@@ -924,7 +928,7 @@ class WorkerInterrupted(AgentError):
 # (Orchestrator._read_sources, gui.memory_review).
 RECORD_TOOLS = frozenset({'memory', 'read_conversation', 'read_result', 'file_changes', 'list_index', 'read_index',
                           'pause_run', 'stop_run', 'resume_run', 'propose_run', 'start_run', 'schedule_run',
-                          'cancel_run', 'ask_user', 'design_talk'})
+                          'cancel_run', 'ask_user', 'design_talk', 'start_writeup'})
 # The tools that act on planned runs (stage 3): run after the batch's other calls (Orchestrator._complete_pending).
 PLANNED_TOOLS = ('propose_run', 'start_run', 'schedule_run', 'cancel_run')
 DUE_NOTE = ('Scheduled work is due. Start it now with start_run, writing in request what it needs from these '
@@ -1487,6 +1491,8 @@ class Orchestrator:
             tools.append(copy.deepcopy(questions.TOOL))
         if self._talk_checking():
             tools.append(copy.deepcopy(DESIGN_TALK))  # the check before a talk is designed (TALK_CHECK)
+        if self._writeup_checking():
+            tools.append(copy.deepcopy(START_WRITEUP))  # the check before a planned write-up starts (WRITEUP_CHECK)
         if self._slides_design() and self._slides_designed_now() is None and not self.state.get('required_mode'):
             tools[0]['function']['parameters']['properties']['talk'] = {
                 'type': 'string', 'enum': list(TALK_CHOICES), 'description':
@@ -1662,6 +1668,8 @@ class Orchestrator:
                 # The talk waits for the answers, which start a turn of their own: a later step of this one (a result
                 # that wakes it while the card is open) neither checks the talk again nor starts its design.
                 self.state['talk_card'] = True
+            if self._writeup_checking():
+                self.state['writeup_card'] = True  # likewise: the planned write-up waits for the answers' turn
             pending['result'] = copy.deepcopy(result)
             self._save()
         return result
@@ -1696,6 +1704,24 @@ class Orchestrator:
                                                 'design comes back in a later message, to be shown to the user.'}
         with self._state_lock:
             self.state['talk_ready'] = True
+            pending['result'] = copy.deepcopy(result)
+            self._save()
+        return result
+
+    def _start_writeup(self, args, pending):
+        """start_writeup (WRITEUP_CHECK): the Assistant has what the planned write-up depends on, or the user left it
+        open. The controller starts the plan as it was made once this round is complete (ModeOrchestrator.
+        _complete_routing), as it does without the check."""
+        if isinstance(pending.get('result'), dict):
+            return copy.deepcopy(pending['result'])  # Resumed: the plan is started once, by _complete_routing.
+        if 'start_writeup' not in {item['function']['name'] for item in self._tools()}:
+            raise ValueError('start_writeup is not available in this step')
+        if args:
+            raise ValueError('start_writeup takes no arguments')
+        result = {'status': 'starting', 'note': 'The planned work starts now, in the background. Its results come back '
+                                                'in later messages.'}
+        with self._state_lock:
+            self.state['writeup_ready'] = True
             pending['result'] = copy.deepcopy(result)
             self._save()
         return result
@@ -2881,6 +2907,13 @@ class Orchestrator:
         state = self.state
         return bool(state.get('talk_check') and not state.get('talk_ready') and not state.get('talk_card'))
 
+    def _writeup_checking(self):
+        """Whether a planned write-up awaits the Assistant's check before it starts (ModeOrchestrator: WRITEUP_CHECK):
+        the Assistant has neither started it (start_writeup) nor put a card to the user in this turn, whose answers
+        then start a turn of their own."""
+        state = self.state
+        return bool(state.get('writeup_check') and not state.get('writeup_ready') and not state.get('writeup_card'))
+
     def _slides_steps(self, allow_tools):
         """Slides about an attached document take two steps, with the user's word between them, and the controller
         starts each of them itself. The first is an Explore worker that reads the document and designs the talk
@@ -3301,6 +3334,8 @@ class Orchestrator:
                 return self._ask_user(args, pending)
             if name == 'design_talk':
                 return self._design_talk(args, pending)
+            if name == 'start_writeup':
+                return self._start_writeup(args, pending)
             if name == 'read_guide':
                 if (set(args) - {'part'} != {'section'} or name not in {item['function']['name'] for item in self._tools()}):
                     raise ValueError('read_guide requires the section to read, and optionally its part')

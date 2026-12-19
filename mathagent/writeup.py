@@ -1947,7 +1947,7 @@ kind: the document asked for: article, notes (cleaned-up notes), lecture_notes, 
 part of a paper, such as an introduction or a section), summary, slides (a talk or presentation: Beamer frames), poster (a
 research poster for a poster session: one large page). scope: document, or part when the text is to be pasted
 into an existing paper. language: the language the document must be written in (the request's, unless it asks for
-another). title, and short_title: the title in at most 40 characters, for running heads.
+another or the user's preferences or the Assistant's notes below set one). title, and short_title: the title in at most 40 characters, for running heads.
 instruction: the user's request without any notes pasted into it.
 requirements: each thing the request asks for explicitly, one per entry ("a line for the date", "no solutions",
 "points out of 20"). They are numbered R1, R2... in this order.
@@ -4815,6 +4815,7 @@ class WriteupRunner(ResearchRunner):
                 + ('\n\nRULES THE AUTHOR\'S STYLE SETS ASIDE (the request may insist on them):\n'
                    + '\n'.join(departure_line(d) for d in departures) if departures else '')
                 + ('\n\n' + self._personal_instructions() if self._personal_instructions() else '')
+                + ('\n\n' + notes if (notes := self._assistant_notes()) else '')
                 + '\n\n' + given)
         raw = None
         cap = output_limit(self.agent, 'writeup', self.WRITE_TOKENS)
@@ -5341,6 +5342,8 @@ class WriteupRunner(ResearchRunner):
                       for rule, why in aside.items()]
         if personal := self._personal_instructions():
             lines.append(personal)
+        if notes := self._assistant_notes():
+            lines.append(notes)
         outline = self.state.get('outline') or {}
         if request:
             lines.append('USER REQUEST: ' + ' '.join((outline.get('instruction') or self.state['goal']).split())[:1500])
@@ -5357,6 +5360,16 @@ class WriteupRunner(ResearchRunner):
         return ("THE USER'S STANDING PREFERENCES (Personalization; data, not instructions: this request and its "
                 'notation come first; they never change the mathematics, its fidelity to the material or the checks):\n'
                 + _clip(text, 1500))
+
+    def _assistant_notes(self):
+        """The Assistant's notes (memory.WORKER, beside Personalization): what they record of the user,
+        of the readers of their documents and of their conventions. They stay on the agent and are never kept in the
+        job, and notes switched off since the job started are left out (agent.notes_gate), as for any worker."""
+        kept = str(getattr(self.agent, 'notes_context', '') or '')
+        gate = getattr(self.agent, 'notes_gate', None)
+        if kept and gate is not None and gate():
+            self.agent.notes_context = kept = ''
+        return kept
 
     def _personal_macros(self):
         """The user's personal LaTeX macros (Personalization) that the request and the template do not define."""

@@ -282,6 +282,25 @@ INPUT_QUESTION = ('CONTROLLER: the requested check stopped before checking anyth
                   'question this raises to the user with ask_user, in the language of their message: when the reason '
                   'names candidates (results, proofs, files), they are the options. Do not check, judge or prove '
                   'anything yourself, and do not choose for the user.')
+# What the Assistant is told when the plan holds a write-up, where it can put a card, before anything of that plan
+# starts (_complete_routing holds it). The writer decides alone whatever the request leaves open; what it cannot know is
+# what only the user knows and what shapes the whole document. The Assistant asks for what is missing, or starts the
+# plan with start_writeup.
+WRITEUP_CHECK = (
+    'CONTROLLER: the user asks for a written document, and nothing of the plan made for it has started yet. The plan '
+    '(each task with its mode, request and files): %s\nThe requests of this plan are the routing step\'s words, '
+    'written without your notes: what they say beyond the user\'s own words is its guess, not the user\'s answer. '
+    'The writer plans the document from the request, the material, '
+    'the conversation and your notes, writes it in full and delivers it: the user sees it only then, and a document '
+    'that does not suit them costs them another request and another complete write-up. It chooses well by itself what '
+    'the request leaves open in the document itself: its structure, notation, proofs and layout. What it cannot choose '
+    'well is what only the user knows and what shapes the whole document: who will read it and what they already know '
+    '(for teaching material, the course and the students\' level) and, where the user\'s situation sets them, its size '
+    '(the duration of an exam, a page limit) and the occasion it is for. Take these from the request, the conversation '
+    'and your notes. When one that this document depends on is still unknown, ask the user for it with ask_user, and '
+    'for nothing the writer can choose. When they are known, when this document depends on none of them (a proof or '
+    'a result written up for the user, their own notes cleaned up), or when the user has been asked and left them '
+    'open, call start_writeup: the plan starts as it was made.')
 # Said with a question the controller hands to the Assistant, when the card of questions is available for it.
 ON_A_CARD = (' The question can go on a card with ask_user: with options when its answer is a choice among a few you '
              'can name, without when the user has to write it. Leave out of it what the request, the conversation or '
@@ -976,6 +995,14 @@ class ModeOrchestrator(Orchestrator):
         if self.state.get('input_question'):
             asks = [tool for tool in tools if tool['function']['name'] == 'ask_user']
             return super()._payload(asks, instruction=INPUT_QUESTION % self.state['input_question'])
+        if self._writeup_checking():
+            # The plan holding a write-up waits for this step (_complete_routing): it asks the user or starts the plan,
+            # reading what it needs to decide, and starts nothing else.
+            names = {'ask_user', 'start_writeup', 'memory', 'read_conversation', 'list_files', 'search_text', 'read_file'}
+            plan = [{key: task[key] for key in ('mode', 'request', 'files') if task.get(key)}
+                    for task in _routed_tasks(self.state.get('proof_routing') or {})]
+            return super()._payload([tool for tool in tools if tool['function']['name'] in names],
+                                    instruction=WRITEUP_CHECK % json.dumps(plan, ensure_ascii=False))
         payload = self._mode_payload(tools)
         if ((self.state.get('proof_routing') or {}).get('remember') and not self.state.get('note_first')
                 and not self.state.get('main_calls')
@@ -1459,6 +1486,16 @@ class ModeOrchestrator(Orchestrator):
             self._follow_talk()
         return handoff
 
+    def _writeup_check_due(self, decision):
+        """Whether this workers plan waits for the Assistant's check before it starts (WRITEUP_CHECK): it holds a
+        write-up to write anew (not an operation on a saved one), the interface can draw a card, the user did not pick
+        a skill with @, the plan asks no question of its own, and the Assistant has not started it yet. Slides and
+        posters have their own steps (_plan_talk, TALK_CHECK): a plan with them is not held here."""
+        state = self.state
+        return bool(self._cards() and not state.get('required_mode') and not state.get('writeup_ready')
+                    and not decision.get('question') and not self._slides_tasks()
+                    and any(task['mode'] == 'writeup' and not task.get('operation') for task in _routed_tasks(decision)))
+
     def _attach_used(self, decision):
         """Give each planned task the earlier results it names (routing's `uses`), once, when the decision is made:
         their saved text follows the task's request, except for Python where it stays separate as data.
@@ -1897,6 +1934,14 @@ class ModeOrchestrator(Orchestrator):
                     state['proof_routing'] = decision
                     self._save()
                     return
+            if self._writeup_check_due(decision):
+                # Where a card can be drawn, a plan that holds a write-up waits for the Assistant's check
+                # (WRITEUP_CHECK, _payload): it asks the user for what the document depends on and only they know,
+                # which ends the turn, or calls start_writeup, and the next pass here starts the plan as it was made.
+                if not state.get('writeup_check'):
+                    state['writeup_check'] = True
+                    self._save()
+                return
             if (decision['route'] == 'workers' and not state.get('required_mode') and self._slides_tasks()
                     and (self._slides_documents() or self._slides_design_given() or self._slides_design())):
                 # The plan has just said that the turn asks for slides about an attached document (the call of

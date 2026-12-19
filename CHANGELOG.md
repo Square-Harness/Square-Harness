@@ -21,6 +21,14 @@
   the paper is read; the design says what it chose for what was left open.
   A proof check that finds several matching proofs, or a check or review
   planned on a file you never named, asks on a card first.
+- Write-ups and documents the Assistant starts now follow its notes about
+  you, as explanations already did: your conventions, your language, the readers of
+  your documents. In the web app, before a write-up starts, the Assistant
+  takes who will read it and what your situation sets for it (the course and
+  the students' level, an exam's duration, a page limit) from your request,
+  the conversation and its notes, and asks on a card only for what they leave
+  open. Explain writes at the level your request or the notes describe, and
+  otherwise, as before, for a mathematician from another field.
 - Long reading tasks can free room for the answer by keeping references to
   cached pages. Literature Check can reopen individual saved results on Resume
   when the whole collection would crowd out the answer.

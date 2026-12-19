@@ -350,10 +350,12 @@ of the others keep a line, and the rest are only found when the Assistant search
 its notes, so merge or delete notes that no longer matter. A folder holds at most 500 notes; when it is full the Assistant says
 so and changes no other note to make room, which is yours to do on the Memory page. When a message holds something to keep and its work goes straight
 to a skill (a reference lookup, an explanation, a proof), the Assistant writes the
-note first, then the work starts. An explanation written by Explore or Explain
-follows the notes as the Assistant does; the reference check, Proof and the
-writing skills do not receive them, so repeat there a convention that matters, or
-put it in your instructions. **Memory** in the side menu
+note first, then the work starts. An explanation written by Explore or Explain,
+and a write-up or a document the Assistant starts, follow the notes as the
+Assistant does; a write-up started from the Write-up page or from a card's
+button, the reference check, Proof, the revision of a file and a drawing do not
+receive them, so repeat there a convention that matters, or put it in your
+instructions. **Memory** in the side menu
 holds, at the top, what you write yourself: your standing instructions and your
 LaTeX macros, which every answer follows. Below, the notes are in two blocks: **About you**
 (your general notes), then **About your projects**, one line per project, which
@@ -1323,7 +1325,11 @@ The Assistant asks little on its own: only what it cannot find in the
 conversation, in your files or in its notes about you, when a wrong guess would
 cost you more than the question. When a proof check cannot tell which proof you
 mean (a paper with several), or the planned work would read a file you never
-named, the Assistant asks on a card before anything runs. If you want questions, ask for them: to be tested on a chapter before
+named, the Assistant asks on a card before anything runs. Before a write-up
+starts (other than slides or a poster), it takes who will read it and what your
+situation sets for it (the course and the students' level for an exercise sheet,
+an exam's duration, a page limit) from your request, the conversation and its
+notes, and asks only for what they leave open. If you want questions, ask for them: to be tested on a chapter before
 an exam, or to be asked what you want before a paper is written. It then asks
 as many as that needs, over several cards, until you stop. Tell it if you want
 more questions before work starts, or none.
@@ -2144,7 +2150,8 @@ references to the assembled text.
     For tickboxes, check an editable text file in chat. The job page and
     older reports without saved correction details remain read-only.
 
-- **Explain**: an explanation of a text for a mathematician from another field:
+- **Explain**: an explanation of a text at the level your request or the
+  Assistant's notes describe, otherwise for a mathematician from another field:
   a result and its proof, a page, a section, a whole paper, a screenshot, or a
   question about one of them ("why is this space well defined?"). It opens with
   the context (what the source is, where the part sits in it, what it claims),
