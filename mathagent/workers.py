@@ -634,6 +634,9 @@ def run_worker(host, parent, budget, action, child, save):
         return copy.deepcopy(saved_document['result'])
     whole_review = REVIEW_MODES.get(kind) == 'review'
     agent = host.engine('explore' if whole_review else kind)
+    if mode == 'explore' and not files and plan.get('route') == 'workers' and not parent.state.get('required_mode'):
+        # A background run has a frozen parent. Only the live host can offer a hand-back.
+        agent.handoff_schema = getattr(host, 'handoff_schema', None)
     if kind != mode:
         agent.instruction = MODES[mode]
     if mode in ('revise', 'document') and _code_file(action):
@@ -1709,7 +1712,7 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
     # The worker is shown pages of its working copy when they can be rendered and its model reads images; each look
     # leaves images in the conversation, beside those of the task.
     sees = (checks and checker.can_look(working)
-            and images.supported(getattr(images._transport(agent.client), 'profile', None), agent.model))
+            and images.supported(agent.client, agent.model))
     looks = checker.slots if sees else 0
     if not beamer:
         looks = min(revisions.LOOKS, looks // revisions.LOOK_IMAGES)

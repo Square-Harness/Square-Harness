@@ -1825,6 +1825,7 @@ class ModeOrchestrator(Orchestrator):
                                              current_images=current.get('images'), temperature=self.agent.temperature,
                                              draws_charts=getattr(self.agent, 'draws_charts', False),
                                              question_cards=self._cards(), card_context=current.get('card_context'),
+                                             desktop_command=self._desktop(),
                                              source_context=source_context(self.agent, state),
                                              prior_review=bool(state.get('review_reference')),
                                              selected_mode=state.get('selected_plan'),

@@ -18,7 +18,7 @@ import threading
 from difflib import SequenceMatcher
 from pathlib import Path
 
-from .. import documents, revisions, texfiles
+from .. import documents, revisions, texfiles, texlive
 from ..ledger import LedgerError, _atomic_write, _directory, _read
 from ..tools import decode_text, publish_new, unicode_source, unlink_if_unchanged
 from ..writeup import compile_latex
@@ -391,7 +391,7 @@ def compile_source(base, root, tex, rebuild=False, confirmed_sha=None, *, copy=F
         result, built, note = _build(root, tex, pdf_rel, source, pdf, text, meta, pdf_sha,
                                      copy_from=original if copy else None)
     if not result.get('available'):
-        note = 'LaTeX is not installed here, so nothing was compiled.'
+        note = texlive.unavailable_message(compile_request=True)
     elif not result.get('ok') and pdf_sha is not None:
         note = 'The existing PDF was left unchanged.'
     return {**answer, 'ok': built is not None, 'compiled': built is not None, 'note': note,
@@ -430,7 +430,7 @@ def forward(base, root, tex, line, unsaved=False, rebuild=False, confirmed_sha=N
                 data, known, compiled, needs_rebuild = built, True, True, False
                 pdf_sha = _sha(result['pdf'])
             elif not result.get('available'):
-                note = 'LaTeX is not installed here. The existing PDF was left unchanged.'
+                note = texlive.unavailable_message() + ' The existing PDF was left unchanged.'
             elif not note:
                 note = f'The PDF could not be recompiled ({_first_error(result)}). The existing PDF was left unchanged.'
     count = decode_text(text, source.name)[0].count('\n') + 1

@@ -70,6 +70,20 @@ jobs:
           assert set(dist.metadata.get_all('License-File')) == {'LICENSE.md', 'NOTICE'}
           assert not any('LICENSE-APACHE-2.0' in str(path) for path in dist.files)
           print('PolyForm license and notices are present in the wheel and Docker build context.')
+
+          # The installed server must work without the desktop overlay, even in a launcher shell.
+          import os
+          from importlib.util import find_spec
+          from mathagent import cli, runtime
+          from mathagent.numerics import PythonSandbox
+          assert find_spec('square_desktop') is None and find_spec('github_read') is None
+          os.environ.update(SQUARE_NUMERICS_BACKEND='local', SQUARE_TEX_AUTOINSTALL='1')
+          args = cli.parser().parse_args(['--gui'])
+          runtime.configure(args)
+          assert not args.desktop_runtime and not args.allow_python
+          assert not set(runtime.DESKTOP_ENV).intersection(os.environ)
+          assert type(PythonSandbox.from_args(args).executor).__name__ == 'DockerExecutor'
+          print('The server wheel starts with Docker and no native command runtime.')
           PY
 
   interface:

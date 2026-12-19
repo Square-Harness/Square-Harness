@@ -108,7 +108,7 @@ export type Project = {
 
 export type FeedbackCategory = 'bug' | 'suggestion' | 'math'
 export type FeedbackImage = { name: string; mime: string; data: string }
-export type FeedbackConfig = { enabled: boolean; delivery_configured: boolean; delivery_mode?: 'slack_files' | 'webhook' | 'saved'; max_images: number; max_image_bytes: number }
+export type FeedbackConfig = { enabled: boolean; desktop?: boolean; delivery_configured: boolean; delivery_mode?: 'slack_files' | 'webhook' | 'saved'; max_images: number; max_image_bytes: number }
 export type FeedbackPreview = { files: { name: string; size: number }[]; size: number; omissions?: { name: string; reason: string }[]; scope?: string; redacted?: boolean }
 export type FeedbackResult = { id: string; status: 'delivered' | 'saved'; delivery_error?: string; archive_url: string }
 export type FileUpload = { path: string; upload_id?: string; size?: number; image?: ImageRef; note?: string }
@@ -361,10 +361,10 @@ export type CardRunState = {
 
 export type LiveStep =
   | { type: 'call'; thinking: string; text: string }
-  | { type: 'tool' | 'result' | 'notice'; text: string; progress?: boolean }
+  | { type: 'tool' | 'result' | 'notice'; text: string; progress?: boolean; command_phase?: 'pending' | 'running' }
   | { type: 'experiment'; item: TranscriptItem }  // a sandbox run's files, shown as soon as they exist
 
-export type LiveTurn = { chat: string; kind: 'message' | 'review'; user: string; steps: LiveStep[]; mode?: 'explore' | 'free' | 'check' }
+export type LiveTurn = { chat: string; chain?: string; kind: 'message' | 'review'; user: string; steps: LiveStep[]; mode?: 'explore' | 'free' | 'check' }
 
 export type AgentOrigin = {
   child_id?: string; card_index?: number; turn_id?: string; batch_id?: string
@@ -1291,8 +1291,8 @@ export const api = {
   cancelQueued: (task: string) => post<{ task: TaskSummary }>(`/api/queue/${task}/cancel`),
   /** Send a message to an Assistant conversation: saved at once and read by the conversation's next step, never
    * refused because work is going on. */
-  route: (id: string, message: ChatSubmission, mode_call?: { mode: RouteMode; start: number; effort?: EffortLevel }) =>
-    post<{ ok: boolean; task?: TaskSummary | null; chain?: string; waiting_for_reply?: boolean }>(`/api/chats/${id}/route`, { ...message, mode_call }),
+  route: (id: string, message: ChatSubmission, mode_call?: { mode: RouteMode; start: number; effort?: EffortLevel }, desktop_submission?: string) =>
+    post<{ ok: boolean; task?: TaskSummary | null; chain?: string; waiting_for_reply?: boolean }>(`/api/chats/${id}/route`, { ...message, mode_call, desktop_submission }),
   /** Send what the user gave on the open card of questions of an Assistant conversation: it is the whole message. */
   answer: (id: string, answers: CardAnswers, settings: { model?: string; reasoning_effort?: ThinkingLevel | 'none' }) =>
     post<{ ok: boolean; task?: TaskSummary | null; chain?: string; waiting_for_reply?: boolean }>(`/api/chats/${id}/route`, { answers, ...settings }),

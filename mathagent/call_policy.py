@@ -101,7 +101,7 @@ as one payload. Backends determine how their response schema affects input.
 """
     if getattr(client, 'image_refs', None):
         from . import images
-        if not images.supported(getattr(client, 'profile', None), payload.get('model')):
+        if not images.supported(client, payload.get('model')):
             raise AgentError(images.UNSUPPORTED)
     counter = getattr(client, 'count_input_tokens', None)
     count = counter(payload) if callable(counter) else None

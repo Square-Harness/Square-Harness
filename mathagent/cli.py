@@ -20,9 +20,9 @@ from .call_policy import MIN_PROOF_REVIEW_TOKENS
 from .api_profiles import API_PROFILES, create_profile_client, profile_class, resolve_api_profile
 from .format_request import markdown_conversion_request
 from .explore_samples import MAX_EXPLORE_SAMPLES
-from .model_limits import DEFAULT_TEMPERATURE, MODEL_OUTPUT_TOKENS, apply_defaults, hosted_profile, UNLIMITED_SECONDS
+from .model_limits import DEFAULT_TEMPERATURE, MODEL_OUTPUT_TOKENS, apply_defaults, for_model, hosted_profile, UNLIMITED_SECONDS
 from .prompts import FRESH_REVIEW, MODES, SANDBOX_MODES
-from .numerics import IMAGE, PythonSandbox, SandboxUnavailable
+from .numerics import BACKENDS, IMAGE, PythonSandbox, SandboxUnavailable
 from . import skill_catalog
 from .proof import ProofRunner
 from .proof_support import complete_proof_evidence
@@ -128,7 +128,7 @@ HELP = '''Commands
   /writeup [instructions]             LaTeX write-up of --research-file notes in the --template-file style
   /convert-markdown                    Convert one Markdown --research-file to LaTeX locally
   /compile [id]                        Compile a saved write-up locally (default: last research job)
-  /python-lab [request or code]       Run Python computations and plots in the Docker sandbox
+  /python-lab [request or code]       Run Python computations and plots in the sandbox
   /experiments                       List saved sandbox experiments
   /investigate <question>              Plan and run a bounded multi-mode investigation
   /investigations                     List saved investigations
@@ -152,7 +152,7 @@ HELP = '''Commands
   /help, /quit
 Ctrl+C pauses proof work at its saved checkpoint; /resume continues it.
 In ordinary chat, the unfinished turn is discarded. Approved actions remain.
-Sandboxed Python (Docker, no network or files): /python-lab, and automatic checks in Explore, Proof and /review.
+Sandboxed Python (Docker or the desktop sandbox; no network or files): /python-lab, and automatic checks in Explore, Proof and /review.
 Unsandboxed Python is opt-in (--allow-python) and approved per call.
 Manuscript writes require approval. Proof checkpoints save automatically in .mathagent/.
 Proof status means model review, never formal verification.
@@ -173,7 +173,7 @@ def parser():
     p.add_argument('--backend', choices=('ollama', 'openai', 'llamacpp'), default='ollama',
                    help='Model protocol: ollama, openai (vLLM), or llamacpp (with exact context checks)')
     p.add_argument('--api-profile', choices=API_PROFILES, default=None,
-                   help='OpenAI API dialect: default (vLLM), mlx, or a hosted DS4 provider (deepinfra, openrouter); '
+                   help='OpenAI API dialect: default (vLLM), mlx, or a hosted provider (deepinfra, openrouter, mistral); '
                         'overrides SQUARE_OPENAI_PROFILE')
     p.add_argument('--model', default=None, help='Served model ID (default: qwen3.8:27b for Ollama; square-qwen for other servers)')
     p.add_argument('--workspace', type=Path, default=Path.cwd())
@@ -233,11 +233,14 @@ def parser():
     p.add_argument('--no-think', action='store_true')
     p.add_argument('--show-thinking', action='store_true')
     p.add_argument('--allow-python', action='store_true', help='Offer unsandboxed Python with per-call approval')
-    sandbox = p.add_argument_group('Python sandbox (Docker; see docs/guide.md)')
+    sandbox = p.add_argument_group('Python sandbox (Docker by default; see docs/guide.md)')
     sandbox.add_argument('--no-numerical-checks', action='store_true',
                          help='Do not offer automatic numerical sanity checks in chat (/python-lab remains)')
     sandbox.add_argument('--no-python-sandbox', action='store_true',
-                         help='Disable the Docker Python sandbox entirely (python-lab and numerical checks)')
+                         help='Disable the Python sandbox entirely (python-lab and numerical checks)')
+    sandbox.add_argument('--python-backend', choices=BACKENDS,
+                         help='Sandboxed Python backend. Servers always use Docker. In the terminal, local uses '
+                              'sqh-sandbox (SQUARE_SANDBOX_HELPER). Default: SQUARE_NUMERICS_BACKEND, else docker')
     sandbox.add_argument('--python-image', metavar='TAG', help=f'Sandbox image (default: {IMAGE})')
     sandbox.add_argument('--python-limits', type=Path, metavar='FILE',
                          help='JSON file with sanity-check and python-lab limits, bounded by built-in maxima')
@@ -288,9 +291,14 @@ def show_ledger(ui, store):
     ui.say(f'Proof directory: {store.directory}')
 
 
-def main():
+def main(*, desktop_runtime=False, desktop_command=None):
+    from . import runtime
     p = parser()
     args = p.parse_args()
+    try:
+        runtime.configure(args, native=desktop_runtime, commands=desktop_command)
+    except ValueError as exc:
+        p.error(str(exc))
     try:
         args.api_profile = resolve_api_profile(args.api_profile) if args.backend == 'openai' else (args.api_profile or 'default')
     except AgentError as exc:
@@ -334,7 +342,7 @@ def main():
             or args.proof_solve_tokens < 128 or args.proof_verify_tokens < 128):
         p.error('Use a positive JSON-safe proof-rounds value, proof-tokens >= 512, finite proof-seconds > 0, and solve/verify limits >= 128')
     if remote_profile and max(args.predict, args.proof_solve_tokens, args.proof_verify_tokens) > MODEL_OUTPUT_TOKENS:
-        p.error(f'DS4 chat, solve and verify limits cannot exceed {MODEL_OUTPUT_TOKENS} output tokens')
+        p.error(f'Hosted chat, solve and verify limits cannot exceed {MODEL_OUTPUT_TOKENS} output tokens')
     if args.proof_repair_tokens is not None and not 128 <= args.proof_repair_tokens <= args.proof_solve_tokens:
         p.error('--proof-repair-tokens must be between 128 and --proof-solve-tokens')
     if args.proof_min_solve_tokens is not None and not 128 <= args.proof_min_solve_tokens <= (args.proof_repair_tokens or args.proof_solve_tokens):
@@ -375,7 +383,7 @@ def main():
             p.error('--gui-port must be between 0 and 65535')
         from .gui import serve
         try:
-            return serve(args)
+            return serve(args, desktop_command=desktop_command)
         except (OSError, ValueError) as e:
             print(f'Error: {e}', file=sys.stderr)
             return 2
@@ -388,6 +396,9 @@ def main():
         client = (Ollama(args.host, timeout=args.request_timeout) if args.backend == 'ollama'
                   else create_profile_client(args.api_profile, args.host, timeout=args.request_timeout) if args.backend == 'openai'
                   else create_client('llamacpp', args.host, timeout=args.request_timeout))
+        if args.api_profile == 'mistral':
+            args.model = client.initial_model(args.model, client.catalog)
+            args = for_model(args, *client.model_capacity(args.model))
         agent = Agent(client, workspace, args.model, args.ctx, args.predict,
                       not args.no_think, args.mode, args.max_rounds,
                       seed=args.seed, temperature=args.temperature, top_p=args.top_p)

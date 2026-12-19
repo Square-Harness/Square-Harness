@@ -1,0 +1,31 @@
+# Distinct permissions for launcher configuration and the native inline card.
+[[permission]]
+identifier = "launcher"
+description = "Configure and launch the local harness."
+commands.allow = [
+    "launcher_state",
+    "launcher_progress",
+    "choose_folder",
+    "choose_ca_file",
+    "start",
+    "restart",
+    "connect_openrouter",
+    "cancel_openrouter_connect",
+    "save_openrouter_key",
+    "save_mistral_key",
+    "select_provider",
+    "refresh_openrouter_info",
+    "refresh_mistral_info",
+    "forget_openrouter",
+    "forget_mistral",
+    "set_tex_choice",
+    "install_tex_again",
+    "show_log",
+    "open_link",
+    "quit_app"
+]
+
+[[permission]]
+identifier = "chat-commands"
+description = "Authenticate one inline command card request on the active desktop chat."
+commands.allow = ["chat_command"]

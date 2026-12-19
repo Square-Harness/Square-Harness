@@ -11,6 +11,7 @@ import { href } from '../router'
 /** Laid out as a conversation: the same title bar (title on the column's edge, Feedback without a frame) and the
  * same centred column. */
 export function AboutView({ actions, onMenu }: { actions?: ReactNode; onMenu?: () => void }) {
+  const build = (window as Window & { squareDesktopBuild?: string }).squareDesktopBuild
   return (
     <div className="chat about-page">
       <header className="chat-titlebar">
@@ -22,6 +23,7 @@ export function AboutView({ actions, onMenu }: { actions?: ReactNode; onMenu?: (
       <div className="chat-scroll sheet paper">
       <ScrollThumb />
       <div className="sheet-inner chat-inner about-inner">
+        {build && <p className="lede"><small>{build}</small></p>}
         <p className="lede">
           Ask the Assistant a mathematical question in your own words. It can answer directly or start a focused job,
           such as a proof or a literature check, and bring the result back to the conversation.

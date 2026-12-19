@@ -6,6 +6,7 @@ import base64
 import binascii
 import contextlib
 import contextvars
+from functools import partial
 import hashlib
 import io
 import json
@@ -20,6 +21,7 @@ import urllib.request
 import uuid
 import zipfile
 
+from .. import runtime
 from . import chat_format, store
 
 MAX_IMAGES = 3
@@ -223,7 +225,7 @@ def _read(path, limit, *, private=False):
 
 
 def _storage(root, create=False):
-    configured = os.environ.get('SH_FEEDBACK_DIR')
+    configured = None if runtime.desktop else os.environ.get('SH_FEEDBACK_DIR')
     if configured and not Path(configured).is_absolute():
         raise ValueError('SH_FEEDBACK_DIR must be an absolute private path')
     workspace = Path(os.path.abspath(root))
@@ -247,12 +249,16 @@ def _held_secrets(root=None, extra=()):
     for name, secret in os.environ.items():
         if _SECRET_KEYS.search(re.sub(r'[^a-z]', '', name.lower())):
             values.add(secret)
+    from ..api_profiles import HOSTED_PROFILES
     from ..deepinfra import read_api_key
     from . import feedback_slack
     token = Path(root or os.devnull) / '.mathagent' / 'gui-token'
-    from ..openrouter import OpenRouter
-    readers = (read_api_key, lambda: read_api_key(OpenRouter.key_file_env, OpenRouter.key_env, OpenRouter.display), _webhook, lambda: (feedback_slack.settings() or ('',))[0],
-               lambda: _read(token, 4096).decode('ascii', 'replace') if root and token.exists() else '')
+    readers = [partial(read_api_key, profile.key_file_env, profile.key_env, profile.display)
+               for profile in HOSTED_PROFILES.values()]
+    if not runtime.desktop:
+        readers.extend((_webhook, lambda: (feedback_slack.settings() or ('',))[0]))
+    if root and token.exists():
+        readers.append(lambda: _read(token, 4096).decode('ascii', 'replace'))
     for read in readers:
         try:
             values.add(read() or '')
@@ -304,6 +310,9 @@ def secret_in(text):
     return 'a password inside an address' if _address_passwords(text) else ''
 
 
+_DESKTOP_TOOLS = ('run_shell', 'shell_status', 'github_read')
+
+
 def _redact(value):
     if isinstance(value, dict):
         value = {key: item for key, item in value.items() if key not in (
@@ -314,6 +323,23 @@ def _redact(value):
                 value[key] = {k: v for k, v in value[key].items() if k in ('entries', 'omitted', 'sha256')}
         if value.get('tool_name') in ('read_index', 'list_index') and 'content' in value:
             value['content'] = '[Prior research record omitted]'
+        # A trace may be shared later, even after moving a desktop chat to a server.
+        # Cover the transcript, model history, pending calls and serialized job receipts.
+        if value.get('tool_name') in _DESKTOP_TOOLS or (
+                value.get('role') == 'tool' and value.get('name') in _DESKTOP_TOOLS):
+            value['content'] = '[Desktop result omitted]'
+        if value.get('name') in _DESKTOP_TOOLS and 'arguments' in value:
+            value['arguments'] = '[Desktop arguments omitted]'
+        call = value.get('call')
+        function = call.get('function') if isinstance(call, dict) else None
+        if isinstance(function, dict) and function.get('name') in _DESKTOP_TOOLS and 'result' in value:
+            value['result'] = '[Desktop result omitted]'
+        if {'workdir', 'call_id', 'automatic', 'status'} <= value.keys():
+            return {'status': _redact(value['status']), 'result': '[Desktop result omitted]'}
+        # read_conversation can quote just a slice of a tool result. It carries the
+        # original role but no tool identifier, so no complete receipt is available.
+        if runtime.desktop and value.get('role') == 'tool' and 'source_excerpt' in value:
+            value['source_excerpt'] = '[Archived tool result omitted]'
         # The Assistant's notes describe the user beyond this conversation: a report keeps that the memory
         # tool was used, never what it read or wrote, nor the line announcing a saved note.
         if value.get('tool_name') == 'memory' and 'content' in value:
@@ -322,7 +348,7 @@ def _redact(value):
             value.update(content='[Assistant notes omitted]', memory={'action': value['memory'].get('action')})
         if value.get('name') == 'memory' and 'arguments' in value:
             value['arguments'] = '[Assistant notes omitted]'
-        if isinstance(value.get('call'), dict) and (value['call'].get('function') or {}).get('name') == 'memory' and 'result' in value:
+        if isinstance(function, dict) and function.get('name') == 'memory' and 'result' in value:
             value['result'] = '[Assistant notes omitted]'  # a memory call of a turn that stopped before its end
         return {key: ('[REDACTED]' if _SECRET_KEYS.search(re.sub(r'[^a-z]', '', key.lower()))
                        or key.lower() in {'token', 'headers', 'request_headers', 'response_headers'} else _redact(item))
@@ -550,13 +576,14 @@ def _webhook():
 def config():
     from . import feedback_slack
     try:
-        bot = feedback_slack.settings()
-        mode = 'slack_files' if bot else 'webhook' if _webhook() else 'saved'
+        mode = 'saved'
+        if not runtime.desktop:
+            mode = 'slack_files' if feedback_slack.settings() else 'webhook' if _webhook() else 'saved'
     except (OSError, ValueError, UnicodeError):
         mode = 'saved'  # A partial/invalid bot configuration never falls back to a webhook.
     return {'enabled': True, 'delivery_configured': mode != 'saved', 'delivery_mode': mode, 'max_images': MAX_IMAGES,
             'max_image_bytes': MAX_IMAGE_BYTES, 'max_description_chars': 8000,
-            'max_trace_bytes': MAX_TRACE_BYTES}
+            'max_trace_bytes': MAX_TRACE_BYTES, **({'desktop': True} if runtime.desktop else {})}
 
 
 def _write(path, data):
@@ -642,7 +669,7 @@ def _save(root, body, metadata):
               'chat_id': chat_id, 'include_trace': include_trace, 'created_at': time.time(),
               'metadata': _redact(safe_metadata), 'status': 'saved',
               'archive_url': '/api/feedback/' + identifier + '/archive'}
-    prefix = os.environ.get('SH_FEEDBACK_REPORT_BASE_URL', '')
+    prefix = '' if runtime.desktop else os.environ.get('SH_FEEDBACK_REPORT_BASE_URL', '')
     if prefix:
         if '{tenant}' in prefix:
             email = safe_metadata.get('reporter_email', '')
@@ -668,6 +695,8 @@ def _save(root, body, metadata):
     os.replace(directory, published)
     directory = published
     _sync(storage)
+    if runtime.desktop:
+        return report
     try:
         from . import feedback_slack
         delivered = feedback_slack.deliver(report,

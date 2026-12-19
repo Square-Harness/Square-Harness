@@ -19,6 +19,7 @@ import copy
 from difflib import SequenceMatcher
 from functools import cache
 from . import images
+from . import texlive
 import hashlib
 from html import unescape
 from importlib.resources import files
@@ -1284,8 +1285,34 @@ def compile_latex(tex, files=(), timeout=60, assets=(), cancel=None, synctex=Fal
 
     `files` are template texts, written under their base names; `assets` are (relative path, bytes)
     pairs such as figures, written at that path so that \\includegraphics{figures/x} finds them.
-    With `synctex`, the result also has the SyncTeX data ('synctex', a file-backed gzip map) of a successful compile."""
-    exe = shutil.which('latexmk')
+    With `synctex`, the result also has the SyncTeX data ('synctex', a file-backed gzip map) of a successful compile.
+    In the desktop app's own TinyTeX (texlive.py), a package the log says is missing is installed
+    and the compile starts again in a new scratch folder, within the same `timeout`."""
+    deadline = time.monotonic() + max(0.1, timeout)
+    tried, installed, notes = set(), [], []
+    while True:
+        result = _compile_once(tex, files, max(0.1, deadline - time.monotonic()), assets, cancel, synctex)
+        bibliography_log = result.pop('bibliography_log', '')
+        if result['ok'] or not result['available']:
+            break
+        step = texlive.install_missing(result['log'], tried, deadline, cancel, bibliography_log)
+        if step is None:
+            break
+        package, note = step
+        notes.append(note)
+        if package is None:
+            break
+        installed.append(package)
+    if installed:
+        result['tex_installed'] = installed
+    if notes and not result['ok']:
+        result['errors'] = [*result['errors'], *({'file': None, 'line': None, 'message': n} for n in notes)][-20:]
+    return result
+
+
+def _compile_once(tex, files, timeout, assets, cancel, synctex):
+    """One latexmk run of compile_latex in a new scratch folder."""
+    exe = texlive.compiler()
     if exe is None:
         return {'available': False, 'ok': False, 'errors': [], 'log': '', 'pdf': None}
     with tempfile.TemporaryDirectory(prefix='square-writeup-', dir=texfiles.scratch()) as folder:
@@ -1354,6 +1381,10 @@ def compile_latex(tex, files=(), timeout=60, assets=(), cancel=None, synctex=Fal
         produced = process.returncode == 0 and not timed_out and pdf_path.exists()
         too_large = produced and pdf_path.stat().st_size >= PDF_LIMIT
         pdf = pdf_path.read_bytes() if produced and not too_large else None
+        bibliography_log = ''
+        if not produced and texlive.tlmgr() is not None:
+            for _, piece, _ in _compiler_text(Path(folder, 'document.blg')):
+                bibliography_log = (bibliography_log + piece)[-20000:]
         sync_path = Path(folder, 'document.synctex.gz')
         sync = texfiles.PinnedFile(sync_path) if synctex and pdf is not None and sync_path.is_file() else None
         # A large PDF can still have a deliverable source ZIP. SyncTeX is optional.
@@ -1381,6 +1412,7 @@ def compile_latex(tex, files=(), timeout=60, assets=(), cancel=None, synctex=Fal
         errors = [{'file': None, 'line': None, 'message': 'LaTeX produced no PDF; see the log'}]
     return {'available': True, 'ok': pdf is not None, 'errors': errors[:20], 'log': log, 'pdf': pdf,
             'pdf_too_large': too_large, 'figure_inputs': figures, 'printed_drawings': sorted(printed) if expected else None,
+            'bibliography_log': bibliography_log,
             'references': reference_diagnostics(log) if pdf else {}, 'hyperref': hyperref,
             **({'unprintable': list(substitutions)} if conversion else {}),
             'pages': pages, 'page_count': page_count,
@@ -9622,7 +9654,7 @@ class WriteupRunner(ResearchRunner):
         from . import images, pdf_figures
         if not pdf_figures.available():
             return False
-        return images.supported(getattr(images._transport(self.agent.client), 'profile', None), self.agent.model)
+        return images.supported(self.agent.client, self.agent.model)
 
     def _seen(self, refs, role, instruction, **kwargs):
         """One call in which the model sees these images (and only them); the job's own images are bound again after."""

@@ -23,3 +23,13 @@ frontend/node_modules/
 # Local MLX integration runtime state and synthetic test workspace.
 /.local/
 /workspace/
+
+/desktop/src-tauri/target
+/desktop/.cache/
+/desktop/src-tauri/resources/python/
+/desktop/src-tauri/resources/legal/
+/desktop/src-tauri/resources/sandbox/
+/desktop/src-tauri/gen/schemas/
+/desktop/target/
+/desktop/dist/
+/desktop/src-tauri/resources/.tmp*/

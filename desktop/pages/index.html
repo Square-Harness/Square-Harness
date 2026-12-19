@@ -1,0 +1,168 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
+<!-- Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Square Harness</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <main>
+    <div class="panel">
+      <h1><img src="icon.svg" width="28" height="28" alt="">Square Harness</h1>
+      <ol id="steps" aria-label="Setup progress" hidden>
+        <li id="step-setup"><span>1</span> Workspace</li>
+        <li id="step-access"><span>2</span> Model access</li>
+      </ol>
+      <section data-view="setup" hidden>
+        <h2>Choose your workspace</h2>
+        <p>Square Harness saves your conversations, proofs and files in this folder on your computer.</p>
+        <div class="folder">
+          <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 7V5a1 1 0 0 1 1-1h6l2 2h10a1 1 0 0 1 1 1v11a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z M2 9h20"/></svg>
+          <code id="workspace"></code>
+          <button id="choose-folder">Change…</button>
+        </div>
+        <p id="folder-warning" class="warning" hidden></p>
+        <h3>Local tools</h3>
+        <details id="tex-box" class="tool" open>
+          <summary>
+            <span class="tile tex" aria-hidden="true">T<span>e</span>X</span>
+            <span><strong>LaTeX</strong><small class="tex-line"></small></span>
+          </summary>
+          <div class="indent">
+            <p id="tex-legacy" hidden>Earlier versions enabled TinyTeX by default. Your installation stays on disk. Enable downloads to use it again.</p>
+            <p>Enabling TinyTeX lets Square install or update it now and on future launches, and download missing packages when you compile. The initial download is 55–70 MB and uses about 250–350 MB on disk.</p>
+            <div class="row">
+              <button id="tex-enable" type="button" hidden>Enable TinyTeX downloads</button>
+              <button id="tex-system" type="button" hidden>Use system LaTeX</button>
+              <button id="tex-again" type="button" hidden>Reinstall TinyTeX</button>
+            </div>
+          </div>
+        </details>
+        <div class="tool row">
+          <span class="tile lab" aria-hidden="true">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M9 3h6M10 3v6L4 19q-1 2 2 2h12q3 0 2-2L14 9V3M8 14h8"/></svg>
+          </span>
+          <span><strong>Python Lab</strong><small class="lab-line"></small></span>
+        </div>
+        <details class="tool">
+          <summary>
+            <span class="tile network" aria-hidden="true">
+              <svg class="icon" viewBox="0 0 24 24"><path d="M12 2l8 3v6q0 7-8 11Q4 18 4 11V5Z M9 12l2 2 4-5"/></svg>
+            </span>
+            <span><strong>Network settings</strong><small id="ca-file"></small></span>
+          </summary>
+          <div class="indent">
+            <p>If your institution inspects secure connections, choose the PEM certificate your IT team provides.</p>
+            <button id="choose-ca">Choose certificate…</button>
+            <button id="clear-ca" hidden>Use default</button>
+          </div>
+        </details>
+        <div class="actions"><button id="setup-continue" class="primary forward">Continue</button></div>
+      </section>
+
+      <section data-view="access" hidden>
+        <h2>Choose a provider</h2>
+        <p>Your provider receives your questions and the files you share. Web research also sends queries to outside sources.</p>
+        <fieldset id="providers" aria-label="Model provider">
+          <label><input type="radio" name="provider" value="openrouter">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h3c6 0 6-7 12-7h4m-4-3 4 3-4 3M5 12c6 0 6 7 12 7h4m-4-3 4 3-4 3"/></svg>
+            <span>OpenRouter<small>Browser or API key</small></span>
+          </label>
+          <label><input type="radio" name="provider" value="mistral">
+            <img src="mistral.svg" width="24" height="24" alt="">
+            <span>Mistral AI<small>API key</small></span>
+          </label>
+        </fieldset>
+        <div id="account" hidden>
+          <strong id="access-status"></strong>
+          <small id="access-details"></small>
+          <div id="catalog" hidden>
+            <label for="model">Starting model</label>
+            <select id="model"></select>
+            <small id="model-note"></small>
+          </div>
+          <p id="access-warning" class="warning" hidden></p>
+          <div class="row">
+            <button id="refresh-models">Refresh models</button>
+            <button id="check-credit">Check credit</button>
+            <button id="replace-key">Replace key</button>
+            <button id="forget-access">Forget key</button>
+          </div>
+        </div>
+        <div id="connect" hidden>
+          <label for="key-storage">API key storage</label>
+          <select id="key-storage" aria-describedby="storage-note">
+            <option value="keychain">System keychain</option>
+            <option value="session">Until I quit Square</option>
+            <option value="file">Private file (unencrypted)</option>
+          </select>
+          <small id="storage-note" aria-live="polite"></small>
+          <div id="router">
+            <p>Use an <a href="https://openrouter.ai/settings/credits" data-link>account with credit</a>. Square Harness requests zero data retention on this route.</p>
+            <form id="oauth-form" autocomplete="off">
+              <div class="row">
+                <label>Suggested limit (USD)<input id="oauth-limit" type="number" min="1" max="999999" step="1" value="10"></label>
+                <label>Key lifetime
+                  <select id="oauth-expiration">
+                    <option value="7-days">7 days</option>
+                    <option value="30-days">30 days</option>
+                    <option value="90-days" selected>90 days</option>
+                    <option value="180-days">180 days</option>
+                    <option value="1-year">1 year</option>
+                    <option value="never">No expiry</option>
+                  </select>
+                </label>
+              </div>
+              <button id="connect-openrouter" type="submit" class="primary forward">Connect OpenRouter</button>
+              <button id="cancel-oauth" type="button" hidden>Cancel sign-in</button>
+            </form>
+            <button class="link" id="toggle-key" aria-controls="paste-form" aria-expanded="false">Use an OpenRouter API key</button>
+          </div>
+          <p id="direct" hidden>Connect to see the models available with your key. Mistral’s prices and data policy apply.</p>
+          <form id="paste-form" autocomplete="off" hidden>
+            <label><span id="key-label"></span>
+              <input id="paste-key" type="password" required autocomplete="off" autocapitalize="off" spellcheck="false">
+            </label>
+            <small><a id="get-key" data-link>Get an API key</a></small>
+            <button id="paste-save" type="submit" class="primary">Validate and connect</button>
+          </form>
+        </div>
+        <p id="progress" role="status" hidden></p>
+        <button id="open-work" class="primary forward" hidden>Open workspace</button>
+        <div class="actions">
+          <button id="access-setup" class="link back">Workspace</button>
+          <button id="offline" class="link">Open without a model</button>
+        </div>
+      </section>
+
+      <section data-view="starting" role="status" hidden>
+        <div class="pulse"></div>
+        <h2>Opening your workspace…</h2>
+        <p>The first launch after installation can take a little longer.</p>
+        <p class="tex-line" hidden></p>
+      </section>
+      <section data-view="pausing" role="status" hidden>
+        <div class="pulse"></div>
+        <h2>Saving your progress…</h2>
+        <p>Running jobs pause at a checkpoint so you can resume them later. This can take up to half a minute.</p>
+      </section>
+      <section data-view="crashed" hidden>
+        <h2>Square Harness stopped</h2>
+        <p id="failure" class="error"></p>
+        <details><summary>Last log lines</summary><pre id="log-tail"></pre></details>
+        <div class="actions">
+          <button id="crash-setup">Settings</button>
+          <button id="crash-log">Show log</button>
+          <button id="restart" class="primary">Start again</button>
+        </div>
+      </section>
+      <p class="error" id="error" role="alert" hidden></p>
+      <small id="build-info" hidden></small>
+    </div>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>

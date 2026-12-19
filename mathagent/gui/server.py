@@ -45,8 +45,7 @@ from ..explore_samples import MAX_EXPLORE_SAMPLES
 from ..ledger import _directory
 from ..proof import MAX_ADD_ROUNDS, MAX_ADD_TOKENS
 from ..model_limits import HOSTED_DS4, UNLIMITED_SECONDS
-from ..openrouter import MODEL_CHOICES, model_choices
-from .. import images, memory, notes, questions, quotes, revisions
+from .. import images, memory, notes, questions, quotes, revisions, texlive
 from ..literature import DOC_ID, UNLIMITED_SOURCE
 from . import effort, personalization, projects, runs, store, texsync
 from .agent_views import RUN_STATUS
@@ -298,7 +297,11 @@ def _office_pages():
 @route('GET', '/api/status')
 def status(h, body):
     hub, args = h.server.hub, h.server.hub.args
-    api_profile = getattr(args, 'api_profile', 'default')
+    desktop = getattr(args, 'desktop_runtime', False)
+    # Ordinary servers advertise their launch limits. Each choice carries its own limits below.
+    scoped = desktop or getattr(args, 'api_profile', None) == 'mistral'
+    defaults = hub.model_args() if scoped and args.model else args
+    compiler = texlive.compiler() if desktop else shutil.which('latexmk')
     out = {'version': VERSION, 'build': build_id(), 'instance': hub.bus.instance, 'seq': hub.bus.seq,
            'workspace': str(hub.root), 'model': args.model, 'host': args.host, 'backend': args.backend,
            'model_default': bool(getattr(args, 'model_default', False)),
@@ -306,16 +309,18 @@ def status(h, body):
            # Whether Word and Excel files can be shown as pages (local isolated renderer).
            'office_pages': _office_pages(),
            # Each model carries the limits its forms start from: a job is then created with that model's figures.
-           'model_choices': ([{**choice, 'defaults': _defaults(hub.model_args(choice['id']))} for choice in model_choices()]
-                             if api_profile == 'openrouter' else []),
+           'model_choices': [{**choice, 'defaults': _defaults(hub.model_args(choice['id']))}
+                             for choice in hub.model_choices()],
            'allow_python': bool(args.allow_python), 'lan': not h.server.loopback,
            'concurrency': hub.limits(),
-           'thinking': hub.thinking if api_profile in HOSTED_DS4 else None,
-           'defaults': _defaults(args),
+           'thinking': hub.thinking,
+           'defaults': _defaults(defaults),
            'ollama': hub.models(), 'root': str(hub.base),
            'workspace_path': '' if hub.root == hub.base else hub.root.relative_to(hub.base).as_posix(),
-           'read': store.load_settings(hub.root)['read'], 'latex': shutil.which('latexmk') is not None,
+           'read': store.load_settings(hub.root)['read'], 'latex': compiler is not None,
            'recent': store.recent_folders(hub.base)}
+    if desktop:
+        out['python_lab'] = hub.sandbox.capability()
     if os.environ.get('SH_DEEPINFRA_QUOTA_FILE'):
         from ..hosted_quota import quota_status
         out['tester_allowance'] = quota_status()
@@ -328,7 +333,7 @@ def status(h, body):
 @route('POST', '/api/thinking')
 def thinking_save(h, body):
     hub = h.server.hub
-    if getattr(hub.args, 'api_profile', 'default') not in HOSTED_DS4:
+    if hub.thinking is None:
         raise ValueError('This API profile does not support selectable reasoning levels')
     return {'thinking': hub.set_thinking(body.get('level'))}
 
@@ -930,7 +935,9 @@ def chat_route(h, body, id):
                                        reasoning_effort=body.get('reasoning_effort'), upload_ids=_files(body, 'upload_ids'),
                                        button=button, quotes=quotes.checked(body.get('quotes')),
                                        quote_only=_files(body, 'quote_only') if 'quote_only' in body else None,
-                                       notes_anchor=notes.checked_anchor(body.get('notes')))
+                                       notes_anchor=notes.checked_anchor(body.get('notes')),
+                                       **({'desktop_submission': body} if h.server.hub.desktop_command is not None
+                                          and body.get('desktop_submission') else {}))
     return {'ok': True, 'chain': posted['chain'], 'task': posted['task'].summary(),
             'waiting_for_reply': posted['waiting_for_reply']}
 
@@ -1979,9 +1986,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.error(400, 'Invalid JSON body' if isinstance(exc, (json.JSONDecodeError, RecursionError)) else str(exc))
         try:
             # Only saved jobs may restore a model retired from the picker.
-            if isinstance(body, dict) and body.get('model') is not None and self.server.hub.args.api_profile == 'openrouter':
-                if not isinstance(body['model'], str) or body['model'] not in MODEL_CHOICES:
-                    raise ValueError('This model is unavailable. Choose a model from the current menu.')
+            if isinstance(body, dict) and body.get('model') is not None:
+                self.server.hub.validate_new_model(body['model'])
             if isinstance(body, dict) and path.startswith(('/api/chats', '/api/proofs', '/api/research')):
                 keys = ('online', 'literature') if path == '/api/proofs' else ('online',)
                 if any(_flag(body, key) is False for key in keys):
@@ -2198,7 +2204,7 @@ def bind(host, port, hub, token):
     raise OSError(f'Cannot listen on {host} ports {port}–{port + 9}: {error}. Choose another --gui-port.')
 
 
-def serve(args):
+def serve(args, *, desktop_command=None):
     root = Path(args.workspace).expanduser().resolve(strict=True)
     if not root.is_dir():
         raise ValueError('Workspace must be a directory')
@@ -2211,8 +2217,10 @@ def serve(args):
     if not base.is_dir() or not root.is_relative_to(base):
         raise ValueError('--gui-root must be a folder that contains the --workspace folder')
     args.workspace, args.gui_root = root, base
+    if getattr(args, 'desktop_runtime', False) and args.gui_host != '127.0.0.1':
+        raise ValueError('The desktop app requires loopback.')
     token = workspace_token(base)
-    hub = Hub(args)
+    hub = Hub(args, desktop_command=desktop_command)
     hub.folder_lock = folder_lock(root)
     hub.start_memory()
     server = bind(args.gui_host, args.gui_port, hub, token)
