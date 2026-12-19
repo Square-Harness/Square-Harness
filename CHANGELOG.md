@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The typo check's rule step no longer proposes the slips its readings correct anyway: a wrong article, a doubled
+  word, a sentence starting in lowercase, "(See" in mid-sentence, a paragraph without its period and fourteen English
+  expressions ("depends of", "an other"…). On a test paper the readings corrected each of them 5 times out of 5, and
+  the model check of the rules' proposals has half as much to read. The rules stay for what a reading does not show:
+  labels, punctuation at the end of displays, spaces before punctuation, two spellings of one term, compound hyphens.
 - The typo check no longer uses LanguageTool unless the interface is started with `--languagetool` (or
   `SQUARE_LANGUAGETOOL=on`) where it is installed. On 36 benchmark runs the model found 396 of 397 seeded slips
   without it, while it holds 0.6 to 0.8 GiB of memory for each interface that uses it. The report no longer says that

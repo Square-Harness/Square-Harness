@@ -297,3 +297,23 @@ class TickBindingOtherTables(unittest.TestCase):
         cells = self.ROWS['p'][0]['cells']
         line = '| ' + ' | '.join(typocheck.cell(c['text'], c['code']) for c in cells) + ' | \u2610 |'
         self.assertEqual(list(self.bind('| Place | Text | Suggested | \u2610 |\n|---|---|---|---|\n' + line + '\n')), ['2'])
+
+
+class RuleStep(unittest.TestCase):
+    """The rules propose what a reading of the words does not show, and nothing a reading corrects."""
+
+    PAPER = ['\\documentclass{article}', '\\begin{document}',
+             'The rate depends of the gap, and this gives a element of the the domain. it is more easier to see.',
+             'This concludes the first part of the argument .',
+             'We use a second order scheme for the flow.',
+             '\\begin{equation}\\label{eq:a}', '  x = y', '\\end{equation}',
+             '\\begin{equation}\\label{eq:a}', '  y = z', '\\end{equation}',
+             'By \\eqref{eq:b} the bound holds.', '\\end{document}']
+
+    def test_what_a_reading_corrects_has_no_rule(self):
+        found = typolint.lint(self.PAPER, group=False)
+        self.assertEqual([f for f in found if f['start_line'] == 3], [])
+
+    def test_what_a_reading_does_not_show_is_found(self):
+        rules = {f['rule'] for f in typolint.lint(self.PAPER, group=False)}
+        self.assertLessEqual({'space-before-punctuation', 'phrase', 'duplicate-label', 'undefined-reference'}, rules)

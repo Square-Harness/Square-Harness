@@ -3445,7 +3445,20 @@ each line its language once (babel, polyglossia, `\selectlanguage`, the
 `otherlanguage` environment, Markdown front matter, else the frequent short words
 of a paragraph) and the job saves it as runs (`typo_lanes['languages']`). The
 rules that do not depend on the language run everywhere; the rules on words are
-English and run on the lines in English only. No other language gets rules on
+English and run on the lines in English only. The rule step is kept for what
+the readings do not show, and for nothing else (measured Dec 2026 on a paper
+with one slip per rule, 5 typo checks, and on 37 checks of four papers,
+`c/typo-probes/rules` outside the repository): label facts (the models are
+told to leave labels to the program), punctuation at the end of a display and
+a space before punctuation (the readings compare words: a change of spacing
+alone, or inside a display, is not an edit), two spellings of one term across
+the paper (a reading sees one unit), compound hyphens the readings leave as
+style. The rules for slips a reading corrects were removed: a wrong article, a
+doubled word, a lowercase sentence start, "(See" in mid-sentence, a paragraph
+without its period and fourteen English expressions; the readings corrected
+each 5 times out of 5 and none of these rules had ever found a place a reading
+had not, while each of their findings was one more proposal for the model
+check. Do not add a rule for a slip a reading corrects. No other language gets rules on
 words: a French pack was tried and removed (Dec 2026), since on a seeded French
 paper the readings and LanguageTool found every place it found, and each pack is
 a linter to maintain. The language reading's prompt (`fix_prompt`) is one general instruction for

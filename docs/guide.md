@@ -2059,9 +2059,10 @@ references to the assembled text.
     `\selectlanguage`, Markdown front matter), else from its words; an abstract
     in English in a French paper is read as English.
   - On a TeX or Markdown source that fits in one call, three readings run:
-    rules without a model (a display that ends without its period, an undefined
-    label, two spellings of one term and, on English text only, a doubled word
-    or a wrong article), the language read twice in small units, paragraph by
+    rules without a model (an undefined or duplicate label, a display that
+    ends without its period, a space before a comma, two spellings of one term
+    and, on English text only, a compound adjective without its hyphen), the
+    language read twice in small units, paragraph by
     paragraph, with each correction given a second look by a model in its
     paragraph, and the formulas read part by part with the paper's notation in
     view (the notation itself is compared across the whole paper), shown as
