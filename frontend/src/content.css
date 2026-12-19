@@ -721,3 +721,36 @@ div.queued-note > span > span { margin-left: 0.3em; }
 .tick-cell .task-box { width: 15px; height: 15px; margin: 0; vertical-align: -2px; cursor: pointer; accent-color: var(--ink); }
 .tick-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 10px 0 4px; }
 .tick-bar .field-hint { margin: 0; }
+
+/* Questions on a card (components/QuestionCard.tsx): the open card under the reply that asked, one question at a
+   time; the closed card, a list to unfold; and what the user gave, in their message. */
+.question-card { display: flex; flex-direction: column; gap: 12px; margin: 10px 0 4px; padding: 14px 16px; border: 1px solid var(--line-strong); border-radius: var(--r-card); background: var(--paper-2); max-width: var(--measure); }
+.question-place { color: var(--text-2); font: var(--small); }
+.question { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.question-text > :first-child { margin-top: 0; }
+.question-text > :last-child { margin-bottom: 0; }
+.question-options { display: flex; flex-direction: column; gap: 6px; }
+.question-option { display: flex; align-items: flex-start; gap: 10px; width: 100%; padding: 8px 12px; border: 1px solid var(--line-strong); border-radius: var(--r-control); background: var(--paper); color: var(--text); font: var(--ui); text-align: left; cursor: pointer; }
+.question-option:hover:not(:disabled) { border-color: var(--ink); }
+.question-option-on { border-color: var(--ink); background: var(--ink-soft); box-shadow: inset 0 0 0 1px var(--ink); }
+.question-option:disabled { cursor: default; opacity: .7; }
+.question-option-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.question-option-label { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; font-weight: 600; }
+.question-option-description { color: var(--text-2); font: var(--small); }
+.question-tick { flex: none; display: grid; place-items: center; width: 18px; height: 18px; margin-top: 1px; border: 1.5px solid var(--line-strong); border-radius: 50%; background: var(--paper); color: var(--on-ink); }
+.question-tick-multi { border-radius: 4px; }
+.question-tick-on { border-color: var(--ink); background: var(--ink); }
+.question-recommended { padding: 0 6px; border-radius: 999px; background: var(--green-soft); color: var(--green-text); font: var(--small); font-weight: 600; }
+.question-field { resize: vertical; font: var(--ui); }
+.question-send { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.question-send .error-note { margin: 0; }
+.question-card-closed { color: var(--text-2); font: var(--ui); }
+.question-list { margin: 0; padding-left: 20px; }
+.question-list > li > :first-child { margin-top: 0; }
+.given-answers { display: flex; flex-direction: column; gap: 8px; margin: 0; }
+/* The question recalled above an answer is the Assistant's: muted, so that the user's own words stand out. */
+.given-answer dt > .prose { color: var(--text-2); }
+.given-answer dt > :first-child, .given-answer dd > :first-child { margin-top: 0; }
+.given-answer dt > :last-child, .given-answer dd > :last-child { margin-bottom: 0; }
+.given-answer dd { display: flex; flex-direction: column; gap: 2px; margin: 2px 0 0; }
+.given-choice { font-weight: 600; }

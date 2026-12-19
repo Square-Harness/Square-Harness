@@ -147,6 +147,17 @@ type ChatSubmission = {
   /** In the conversation of Markdown notes: the block asked about (its lines, and its text as the viewer showed it). */
   notes?: NotesAnchor
 }
+/** A question the Assistant put on a card under its reply with ask_user (components/QuestionCard.tsx;
+ * mathagent/questions.py): its form, and the options of a choice (none for an answer to write). */
+export type AskedQuestion = {
+  question: string
+  type: 'single_choice' | 'multiple_choice' | 'text'
+  options: { label: string; description: string; recommended: boolean }[]
+}
+/** What the user gave for one question of a card: the indices of the options chosen and their own words. */
+export type QuestionAnswer = { choices: number[]; text: string }
+/** The answers to a card, one per question in order, with the transcript index of the reply that holds the card. */
+export type CardAnswers = { reply: number; items: QuestionAnswer[] }
 /** A passage quoted in a message, with the user's comment on it (possibly empty): either a passage of a reply of the
  * Assistant (the reply's index in the transcript, the passage as the interface showed it, formulas as their TeX), or a
  * passage of a text file shown in the viewer (FileQuote). */
@@ -748,6 +759,10 @@ export type TranscriptItem = AgentOrigin & {
   typo_rows?: import('./tickTables').TickRows
   /** A message of the user: the passages of earlier replies it quoted (Reply). */
   quotes?: ReplyQuote[]
+  /** A reply that put questions to the user: its card. */
+  questions?: AskedQuestion[]
+  /** A message of the user that answered a card: what they gave; `content` holds the labels chosen and their words. */
+  answers?: CardAnswers
   /** A message asked from Markdown notes: the notes, and the lines of the block it is about (`quoted`: that block was
    * no longer in the notes when the turn started). A message saved when passages of any text file could be asked
    * about holds those passages instead, [line, column] bounds: shown as where it was asked, nothing more. */
@@ -1276,6 +1291,9 @@ export const api = {
    * refused because work is going on. */
   route: (id: string, message: ChatSubmission, mode_call?: { mode: RouteMode; start: number; effort?: EffortLevel }) =>
     post<{ ok: boolean; task?: TaskSummary | null; chain?: string; waiting_for_reply?: boolean }>(`/api/chats/${id}/route`, { ...message, mode_call }),
+  /** Send what the user gave on the open card of questions of an Assistant conversation: it is the whole message. */
+  answer: (id: string, answers: CardAnswers, settings: { model?: string; reasoning_effort?: ThinkingLevel | 'none' }) =>
+    post<{ ok: boolean; task?: TaskSummary | null; chain?: string; waiting_for_reply?: boolean }>(`/api/chats/${id}/route`, { answers, ...settings }),
   index: (scope: { chat?: string; project?: string }) => indexPage('/api/index?' + new URLSearchParams(scope).toString()),
   chatExperiment: (chat: string, job: string) => get<{ answer: string; status: string; run_status?: string; error?: unknown; stop_reason?: string; limits?: unknown; stdout_tail?: string; seconds?: number }>(`/api/chats/${chat}/experiments/${job}`),
   chatCheck: (chat: string, job: string) => get<{ answer: string; status: string }>(`/api/chats/${chat}/checks/${job}`),

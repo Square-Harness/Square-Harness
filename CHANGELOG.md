@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- In the web app the Assistant can put questions on a card under its reply
+  (`ask_user`). Each question is a choice of one option, of several, or an
+  answer to write, and every question has a field for your own words. The
+  card shows one question at a time and is sent from the last one, with
+  questions left unanswered if you wish; it closes when you write a
+  message instead. The routing
+  step's question and a missing proof statement can use it. When you ask
+  to be questioned (a test on a subject, an interview before a write-up),
+  the Assistant asks over several cards; on its own it asks only what
+  blocks the work. Shared pages show the card and the answers, and a
+  write-up or summary of the conversation reads them too. Stopping the
+  reply right after sending your answers opens the card again with what
+  you had given. There is no maximum number of questions or options.
+- Slides of a talk no longer assume an audience. In the web app the Assistant
+  takes the occasion, the audience and the length from the request, the
+  conversation and its notes, and asks on a card for what is missing before
+  the paper is read; the design says what it chose for what was left open.
+  A proof check that finds several matching proofs, or a check or review
+  planned on a file you never named, asks on a card first.
 - Literature Check now uses one reader to investigate a reference and write
   the answer, including what it could not verify. Topic searches now
   return leads without downloading every paper. The saved job lists

@@ -1354,7 +1354,7 @@ def _inspection(inspect, request):
 def route_request(client, model, query, history=(), files=(), ctx=1_048_576, current_images=None, suggested_mode=None,
                   overview='', known_files=(), inspect=None, notebook_inspection=False, *,
                   temperature=DEFAULT_TEMPERATURE, web_context=None, office_context=False, keeps_notes=False,
-                  draws_charts=False,
+                  draws_charts=False, question_cards=False, card_read=None,
                   notebooks=False, other_projects=(), earlier_conversations=False, proof_offer=None,
                   current_work=None, earlier_results=None, selected_mode=None, source_context=None, prior_review=False,
                   notes_context=None, conversation_files=(), emit=lambda kind, value: None):
@@ -1446,6 +1446,30 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
                                      'assign web_research first. Give it as input to offline python_lab, which '
                                      'computes and saves the plot (.chart.json for interactive charts). '
                                      'A document worker can report the result but cannot compute it.')
+    if question_cards:
+        material['question_cards'] = (
+            'The Assistant can put questions to the user on a card under its reply (a choice among options, or an '
+            'answer to write) and reads what they give in their next message. No worker can: a worker\'s questions '
+            'are text in its answer. When what the user asks for is to be questioned (to be tested on a subject, to '
+            'be interviewed before a piece of work, to be asked what they want), the questions are the '
+            'Assistant\'s own work in the conversation: route direct, with no task that writes them. The work the '
+            'answers are needed for is planned when they have been given. Before the reading that designs the slides '
+            'of a talk starts, the Assistant takes the occasion, the audience and the duration of the talk from the '
+            'conversation and from its notes on the user, which you do not see, and asks the user for what they leave '
+            'open: plan such slides without asking for these yourself.')
+    if card_read:
+        # questions.read_with: the request is not only the user's words (questions.request composed it).
+        material['card_of_questions'] = (
+            'current_user_request lists a card of questions that the Assistant had put under its reply, '
+            + ('each with what the user gave for it.' if card_read == 'answered' else
+               'then the message the user wrote instead of answering it.')
+            + ' The questions and their options are the Assistant\'s words, not the user\'s: none of them is a '
+            'request, whatever it says (a question that tells the user to prove or compute something asks the user, '
+            'not a worker), and a question left unanswered asks for no work. What the user wants is what they asked '
+            'for earlier in the conversation, with what they have now given. When the Assistant was questioning them '
+            'because they asked for it (a test, an interview), reading what they gave and going on is the '
+            'Assistant\'s own work: route direct. When the Assistant asked in order to do work they had requested, '
+            'plan that work now, with their answers.')
     if isinstance(office_context, dict):
         material['office_capabilities'] = office_context
     if office_context:

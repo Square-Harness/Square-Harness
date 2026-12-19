@@ -275,6 +275,16 @@ STATEMENT_QUESTION = ('CONTROLLER: the user asked for a proof, but neither the m
                       'states what to prove. Proof was not started. In the user\'s language, ask in one or two sentences '
                       'for the exact statement with its hypotheses (or the file that contains it). Do not guess the '
                       'statement and do not prove anything.')
+# What the Assistant is told when a check it was routed to stopped for want of the user's input (the review's input
+# error, ModeOrchestrator._review_reply). Without a card, that error is the reply as written.
+INPUT_QUESTION = ('CONTROLLER: the requested check stopped before checking anything, for this reason: %s Put the '
+                  'question this raises to the user with ask_user, in the language of their message: when the reason '
+                  'names candidates (results, proofs, files), they are the options. Do not check, judge or prove '
+                  'anything yourself, and do not choose for the user.')
+# Said with a question the controller hands to the Assistant, when the card of questions is available for it.
+ON_A_CARD = (' The question can go on a card with ask_user: with options when its answer is a choice among a few you '
+             'can name, without when the user has to write it. Leave out of it what the request, the conversation or '
+             'your notes already answer.')
 OPEN_PROBLEM_NOTE = ('CONTROLLER: the request asks for a proof of a statement the routing step recognised as a famous open '
                      'problem. Proof was not started. In the user\'s language and briefly: say that it is a famous open '
                      'problem and what is firmly established about its status (no recent claims you cannot verify); say '
@@ -565,6 +575,13 @@ class ModeOrchestrator(Orchestrator):
         error = result.get('error')
         if (whole_turn and single and isinstance(error, dict)
                 and error.get('scope') == 'input' and error.get('retryable') is False and error.get('message')):
+            if self._cards():
+                # Where a card can be drawn, the Assistant asks what the checker needs, with ask_user alone
+                # (_payload, INPUT_QUESTION): it can start nothing, so nothing bypasses the refusal.
+                if self.state.get('input_question') != error['message']:
+                    self.state['input_question'] = error['message']
+                    self._save()
+                return None
             return self._worker_reply(review, error['message'])
         if mode not in REVIEW_MODES:
             return None
@@ -933,9 +950,14 @@ class ModeOrchestrator(Orchestrator):
 
     def _payload(self, tools):
         if self.state.get('statement_missing'):
-            return super()._payload([], instruction=STATEMENT_QUESTION)
+            # The question can go on a card, as one answered in writing (questions.py); nothing else is offered.
+            asks = [tool for tool in tools if tool['function']['name'] == 'ask_user']
+            return super()._payload(asks, instruction=STATEMENT_QUESTION + (ON_A_CARD if asks else ''))
         if self.state.get('open_problem_suggestion'):
             return super()._payload([], instruction=OPEN_PROBLEM_NOTE)
+        if self.state.get('input_question'):
+            asks = [tool for tool in tools if tool['function']['name'] == 'ask_user']
+            return super()._payload(asks, instruction=INPUT_QUESTION % self.state['input_question'])
         payload = self._mode_payload(tools)
         if ((self.state.get('proof_routing') or {}).get('remember') and not self.state.get('note_first')
                 and not self.state.get('main_calls')
@@ -1014,8 +1036,10 @@ class ModeOrchestrator(Orchestrator):
                     instruction += ' ' + recap
                 instruction += _handed_back(decision, self.state) + self._talk_note()
                 if decision.get('question'):
+                    asks = any(tool['function']['name'] == 'ask_user' for tool in tools)
                     instruction += ('\nThis branch is waiting for the user to specify its subject. Ask the '
-                                    'following question directly. Do not guess titles or make claims about '
+                                    'following question directly.' + (ON_A_CARD if asks else '') + ' Do not guess '
+                                    'titles or make claims about '
                                     'network or file access on the basis of a deferred lookup. ' + decision['question'])
                 if decision.get('assignment_recovery'):
                     instruction += (' Some proposed assignments could not be validated. Read the original request '
@@ -1114,6 +1138,10 @@ class ModeOrchestrator(Orchestrator):
                         allowed.add('read_conversation')
                     if decision.get('chat_recap'):
                         allowed.update(record_tools)
+                    if decision.get('question'):
+                        allowed.add('ask_user')  # the routing step's question, on a card (questions.py)
+                    if self._talk_checking():
+                        allowed.update(('ask_user', 'design_talk'))  # before a talk is designed (TALK_CHECK)
                     if self.state['files']:
                         allowed.add('read_file')
                     office = getattr(self.agent, 'office', None)
@@ -1709,6 +1737,7 @@ class ModeOrchestrator(Orchestrator):
                                              history=state['history'], files=state['files'], ctx=self.agent.ctx,
                                              current_images=current.get('images'), temperature=self.agent.temperature,
                                              draws_charts=getattr(self.agent, 'draws_charts', False),
+                                             question_cards=self._cards(), card_read=getattr(self, 'card_read', None),
                                              source_context=source_context(self.agent, state),
                                              prior_review=bool(state.get('review_reference')),
                                              selected_mode=state.get('selected_plan'),
@@ -1794,7 +1823,8 @@ class ModeOrchestrator(Orchestrator):
                 actions = [self._task_action(task, decision) for task in decision['tasks']]
             if decision['route'] == 'workers':
                 # A planned change to a file the user did not designate starts nothing, and neither does a proof of
-                # a statement taken from such a file: the work would be spent on a guess. The Assistant asks first.
+                # a statement taken from such a file, or a check or review of one: the work would be spent on a guess.
+                # The Assistant asks first.
                 held = []
                 for task in _routed_tasks(decision):
                     files = list(task.get('files', []))
@@ -1813,6 +1843,13 @@ class ModeOrchestrator(Orchestrator):
                                       'conversation did not write it. Start no proof of a statement taken from it: '
                                       'ask the user to confirm that it holds the statement they mean, naming the file '
                                       'and the statement in the question.')
+                    elif task['mode'] in (*REVIEW_MODES, 'quick_review'):
+                        guessed = [name for name in files if not self._designated(name)]
+                        if guessed:
+                            reason = (f'{", ".join(guessed)} is not a file the user named or attached, and this '
+                                      'conversation did not write it. Start no check or review of it: ask the user to '
+                                      'confirm that it is the document they mean, naming the file in the question, '
+                                      'and the result when they asked about one proof.')
                     if reason:
                         held.append({'mode': task['mode'], 'request': task['request'], 'files': files, 'reason': reason})
                 if held:
@@ -1868,7 +1905,12 @@ class ModeOrchestrator(Orchestrator):
                     return
             if not runnable:
                 self._schedule_later(decision)
-                if not decision.get('execution_withheld'):
+                # Nothing to start: the reply has no tools, unless it asks the routing step's question on a card
+                # (questions.py) with the narrowed tools of _mode_payload, which start no work. A payload that is not
+                # narrowed (assignments to recover, a delivery pending) would offer every tool: no card then.
+                asks = (decision.get('question') and not decision.get('later') and self._cards()
+                        and not decision.get('assignment_recovery') and not self._delivery_pending())
+                if not decision.get('execution_withheld') and not asks:
                     state['force_final'] = True
                 self._save()
                 return

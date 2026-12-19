@@ -34,7 +34,7 @@ from .router import (CODE_SCOPE, DELIVERABLE_SCOPE, EFFORTS, LEGACY_EFFORTS, JOB
                      WORKER_SUCCESS, effort_for, previous_web_context, previous_web_objective)
 from .prompts import PROJECT_SCOPE, with_notebook_evidence
 from .review_position import bounded_json
-from . import charts, memory, notes, self_knowledge, texcheck
+from . import charts, memory, notes, questions, self_knowledge, texcheck
 from .tools import OFFICE_SUFFIXES, is_project_notebook, schema, source_suffix
 from .model_limits import output_limit, input_limit, is_ds4, HOSTED_DS4, ProviderChanged
 
@@ -271,7 +271,8 @@ evade it. Use an available independent capability or explain the blocker.
 """
 
 # Keys the conversation loop puts on messages (2.6, 3.5 of the stage-2 specification); never sent to a model.
-LOOP_KEYS = ('chain', 'foreign', 'work_update', 'for_call')
+# `questions`: the card of the reply that called ask_user (questions.py), validated when the call ran.
+LOOP_KEYS = ('chain', 'foreign', 'work_update', 'for_call', 'questions')
 
 # A step of the interface's conversation loop: delegated work runs in the background (stage 2). The text is assembled
 # for each call from the tools offered in it (background_policy): a sentence about a tool is sent only with that tool,
@@ -431,7 +432,7 @@ DOCUMENT_HAND_BACK = ('The file was written, with a TODO note where the objectiv
 # slides about an attached document. The story is what makes a talk: the brief asks for it before anything else.
 SLIDES_BRIEF = """Read the attached document in full and design a talk about it. Another worker will write the slides from your design: write no slides and no LaTeX.
 
-The user's request, at the end, gives the duration, the audience and whatever else they want. When it names no audience, take mathematicians who are not specialists of the topic: they know analysis and probability at the level of a first year of a PhD, and none of the words of the field. Where the request itself gives the message, the story, the plan or the frames of the talk, keep them as they are (the same frames in the same order, their titles word for word) and fill each of them in from the document: do not replace, rename, add or split them. Follow what the request says the audience wants or does not want to see.
+The user's request, at the end, and the conversation before it give the occasion, the audience, the duration and whatever else they want; the notes of the Assistant, when you are given them, may say more about this talk. Start your report with the occasion, the audience (who will attend and what they already know) and the duration you design for, each with where it comes from: the request, the conversation, a note, or your own choice from the document where none of them says it, so that the user can correct it. Where the request itself gives the message, the story, the plan or the frames of the talk, keep them as they are (the same frames in the same order, their titles word for word) and fill each of them in from the document: do not replace, rename, add or split them. Follow what the request says the audience wants or does not want to see.
 
 A talk is not the paper read aloud, and it does not tell the paper's whole story: it tells one coherent and interesting story, built around the main result. A listener cannot go back a page: every notion they have not been given is lost, every formula they cannot read in five seconds is lost. So first understand the main result, then build the story around it, and report this, in this order.
 
@@ -506,7 +507,8 @@ SLIDES_ASKED_OUTPUT = 200  # tokens: the answer is one boolean
 # What the Assistant is told after a reading that designed a talk, and while a design awaits the user's answer.
 SLIDES_DESIGNED = (
     '\nTHE TALK IS DESIGNED AND NO SLIDE IS WRITTEN YET: the design is in the result above and on its card. Reply in '
-    'the language of the user\'s message, from the design alone and adding nothing to it: the message of the talk in '
+    'the language of the user\'s message, from the design alone and adding nothing to it: the occasion, audience and '
+    'duration it is made for, saying which of them the design chose itself; the message of the talk in '
     'one sentence, its story in a few short sentences, then the frames in their order, each by its headline and a few '
     'words on what it shows (the backup frames in one line). End by asking whether to write the slides from this '
     'design (a button under your reply answers yes), and say that changes can be asked for first. Write no slide and '
@@ -520,6 +522,24 @@ SLIDES_AWAITED = (
     'with mode explore, talk "redesign", the same files and the user\'s message as the request; the new design is then '
     'shown and the question asked again. When the message is about something else, answer it as usual and leave talk '
     'out.\n')
+# What the Assistant is told before the reading that designs a talk starts, where it can put a card
+# (Orchestrator._slides_steps, _slides_note), besides what its step has to do otherwise. The design depends on facts
+# only the user knows; the brief gives no default for them. The Assistant asks for what is missing, or starts the
+# reading with design_talk.
+TALK_CHECK = (
+    '\nTHE USER ASKS FOR THE SLIDES OF A TALK about %(files)s, and nothing has designed it yet. A reading of the '
+    'document designs the talk before any slide is written: its story, its level, its language and its number of '
+    'frames. The design is then shown to the user, who accepts it or asks for changes before any slide is written, so '
+    'a choice of the design that does not suit them costs them one answer there. What the design cannot choose well is '
+    'what only the user knows and what shapes all of it: the occasion (a seminar, a conference, a defence, a lecture), '
+    'who will attend and what they already know, and how long the speaker has. Take these from the request, the '
+    'conversation and your notes; a note about the user in general (their field, the students they teach) does not say '
+    'who will attend this talk. When one of them is still unknown, ask the user for it with ask_user, and for nothing '
+    'the design can choose. When they are known, or the user has been asked and left them open, call design_talk: the '
+    'reading starts with the whole conversation, and its design says what it chose.\n')
+DESIGN_TALK = schema('design_talk', 'Start the reading that designs the talk the user asked for. It reads the document, '
+                     'the conversation and your notes; its design is shown to the user before any slide is written.',
+                     {})
 # The closing of a reply that delivers a LaTeX file: the user can change it, and the conversation goes on with their version.
 TEX_ITERATE = (
     '\nTHE LATEX FILE IS THE USER\'S TO EDIT: in addition to the limit above, end your reply with one short sentence, in '
@@ -751,7 +771,7 @@ class WorkerInterrupted(AgentError):
 # (Orchestrator._read_sources, gui.memory_review).
 RECORD_TOOLS = frozenset({'memory', 'read_conversation', 'read_result', 'file_changes', 'list_index', 'read_index',
                           'pause_run', 'stop_run', 'resume_run', 'propose_run', 'start_run', 'schedule_run',
-                          'cancel_run'})
+                          'cancel_run', 'ask_user', 'design_talk'})
 # The tools that act on planned runs (stage 3): run after the batch's other calls (Orchestrator._complete_pending).
 PLANNED_TOOLS = ('propose_run', 'start_run', 'schedule_run', 'cancel_run')
 DUE_NOTE = ('Scheduled work is due. Start it now with start_run, writing in request what it needs from these '
@@ -1031,6 +1051,11 @@ class Orchestrator:
                 # Notes and earlier conversations are read again with the memory tool, never from this archive:
                 # an archived copy would reach workers and feedback reports under another tool's name.
                 continue
+            if item['role'] == 'tool' and item.get('tool_name') == 'ask_user':
+                # The card it showed is read in full with a message of the user (questions.request), never in the
+                # Assistant's own earlier reply: given its card there as text, the model wrote its next card as text
+                # too. Listed as an archived source, this one-line result sent it to read that instead of going on.
+                continue
             if item['role'] == 'tool' or (item['role'] == 'assistant' and len(item.get('content', '').encode()) > getattr(getattr(self.agent, 'workspace', None), 'result_chars', 6000)):
                 text = self._conversation_text(item)
                 archived.append({'index': index, 'tool': item.get('tool_name'),
@@ -1303,6 +1328,10 @@ class Orchestrator:
                                 'when the user asks for it.', copy.deepcopy(run), ['run']))
         for tool in self._planned_tools():
             tools.append(tool)
+        if self._cards():
+            tools.append(copy.deepcopy(questions.TOOL))
+        if self._talk_checking():
+            tools.append(copy.deepcopy(DESIGN_TALK))  # the check before a talk is designed (TALK_CHECK)
         if self._slides_design() and self._slides_designed_now() is None and not self.state.get('required_mode'):
             tools[0]['function']['parameters']['properties']['talk'] = {
                 'type': 'string', 'enum': list(TALK_CHOICES), 'description':
@@ -1447,6 +1476,73 @@ class Orchestrator:
         self._started_runs += 1
         if (getattr(self, 'run_tools', None) or {}).get('step_kind') == 'first':
             self.state['expires_proposals'] = True
+
+    def _cards(self):
+        """Whether this turn can put questions on a card (questions.py): only where an interface draws the card and
+        sends the answers back (the web app sets ask_questions); a skill the user picked with @ runs as asked."""
+        return bool(getattr(self, 'ask_questions', False)) and not self.state.get('required_mode')
+
+    def _ask_user(self, args, pending):
+        """ask_user (questions.py): the questions are validated once, here, and kept on the message that made the
+        call (`questions`, which the step's commit copies to its transcript item). The call is alone in its round,
+        and the turn ends after that round (`_asked`)."""
+        if isinstance(pending.get('result'), dict):
+            return copy.deepcopy(pending['result'])  # Resumed: shown once.
+        if 'ask_user' not in {item['function']['name'] for item in self._tools()}:
+            raise ValueError('ask_user is not available in this step')
+        asked = questions.validated(args)
+        call_id = pending['call'].get('id')
+        message = next(m for m in reversed(self.state['messages']) if m.get('role') == 'assistant'
+                       and any(call.get('id') == call_id for call in m.get('tool_calls') or ()))
+        if len(message['tool_calls']) != 1:
+            raise ValueError('Call ask_user alone, as the only call of its round: make the other calls first, or '
+                             'after the answers.')
+        result = {'status': 'shown', 'note': 'The card is under your reply. The answers come in the user\'s next '
+                                             'message.'}
+        with self._state_lock:
+            message['questions'] = asked
+            self.state['asked'] = call_id
+            if self._talk_checking():
+                # The talk waits for the answers, which start a turn of their own: a later step of this one (a result
+                # that wakes it while the card is open) neither checks the talk again nor starts its design.
+                self.state['talk_asked'] = True
+            pending['result'] = copy.deepcopy(result)
+            self._save()
+        return result
+
+    def _asked(self):
+        """The end of a turn that put questions to the user: its reply is the text written with the ask_user call,
+        possibly none, and its card that message's `questions`. A reply with text is the turn's answer like any
+        other (finished reviews shown, delivered work recorded)."""
+        call_id = self.state.pop('asked')
+        message = next(m for m in reversed(self.state['messages']) if m.get('role') == 'assistant'
+                       and any(call.get('id') == call_id for call in m.get('tool_calls') or ()))
+        answer = message.get('content') or ''
+        if answer.strip():
+            self._show_reviews(answer)
+            self._record_replies()
+        self.agent.history = self.conversation_history()
+        for item in self.agent.history:
+            item.pop('thinking', None)
+        return self._finish('complete', answer)
+
+    def _design_talk(self, args, pending):
+        """design_talk (TALK_CHECK): the Assistant has what the design of the talk depends on, or the user left it
+        open. The controller starts the reading once this round is complete (_slides_steps), as it does without the
+        check."""
+        if isinstance(pending.get('result'), dict):
+            return copy.deepcopy(pending['result'])  # Resumed: the reading is started once, by _slides_steps.
+        if 'design_talk' not in {item['function']['name'] for item in self._tools()}:
+            raise ValueError('design_talk is not available in this step')
+        if args:
+            raise ValueError('design_talk takes no arguments')
+        result = {'status': 'starting', 'note': 'The reading that designs the talk starts now, in the background. Its '
+                                                'design comes back in a later message, to be shown to the user.'}
+        with self._state_lock:
+            self.state['talk_ready'] = True
+            pending['result'] = copy.deepcopy(result)
+            self._save()
+        return result
 
     def _planned_call(self, name, args, pending):
         """propose_run, schedule_run, cancel_run (4.1). A proposal is kept in the state and written at the step's
@@ -1934,6 +2030,8 @@ class Orchestrator:
             parts.append(notes.assistant_policy(self.state['notes']['path']))
         if 'read_guide' in names:
             parts.append(POLICY_SELF)
+        if 'ask_user' in names:
+            parts.append(questions.POLICY)
         if 'file_changes' in names:
             parts.append(self.agent.file_versions.context())
         if self.state.get('writeup_targets'):
@@ -2564,8 +2662,11 @@ class Orchestrator:
         return ''
 
     def _slides_note(self, tools):
-        """What the Assistant is told about a talk in the making: after this turn's reading, to show the design and
-        ask; while a design awaits the user's answer, how that answer is carried out."""
+        """What the Assistant is told about a talk in the making: before its reading starts, what the design depends
+        on (TALK_CHECK); after this turn's reading, to show the design and ask; while a design awaits the user's
+        answer, how that answer is carried out."""
+        if self._talk_checking() and any(tool['function']['name'] == 'design_talk' for tool in tools):
+            return TALK_CHECK % {'files': ', '.join(self._slides_documents())}
         designed = self._slides_designed_now()
         if designed is not None:
             answer = (designed.get('result') or {}).get('answer')
@@ -2575,6 +2676,13 @@ class Orchestrator:
                 or any(c['action']['mode'] == 'writeup' for c in self.state['children'])):
             return ''
         return SLIDES_AWAITED % {'files': ', '.join(design['documents']), 'list': json.dumps(design['files'], ensure_ascii=False)}
+
+    def _talk_checking(self):
+        """Whether a talk awaits the Assistant's check before its design (TALK_CHECK, _slides_steps): the Assistant has
+        neither started the design (design_talk) nor put a card to the user in this turn, whose answers then start a
+        turn of their own."""
+        state = self.state
+        return bool(state.get('talk_check') and not state.get('talk_ready') and not state.get('talk_asked'))
 
     def _slides_steps(self, allow_tools):
         """Slides about an attached document take two steps, with the user's word between them, and the controller
@@ -2598,6 +2706,13 @@ class Orchestrator:
         else:
             documents = self._slides_documents()
             if not documents or not self._slides_free() or (design and set(documents) <= set(design['files'])):
+                return False
+            if self._cards() and not state.get('talk_ready'):
+                # Where the Assistant can put a card, it first checks what the design depends on (TALK_CHECK): it
+                # asks the user, which ends the turn, or calls design_talk, and the next call here starts the reading.
+                if not state.get('talk_check'):
+                    state['talk_check'] = True
+                    self._save()
                 return False
             call_id = state['id'] + '_slides_explore'
             others, templates = self._slides_others(documents)
@@ -2956,6 +3071,10 @@ class Orchestrator:
                     pending['result'] = copy.deepcopy(result)
                     self._save()
                 return result
+            if name == 'ask_user':
+                return self._ask_user(args, pending)
+            if name == 'design_talk':
+                return self._design_talk(args, pending)
             if name == 'read_guide':
                 if (set(args) - {'part'} != {'section'} or name not in {item['function']['name'] for item in self._tools()}):
                     raise ValueError('read_guide requires the section to read, and optionally its part')
@@ -4269,6 +4388,8 @@ class Orchestrator:
                                              and last.get('final_recovery') is not True)
             if handoff is not None:
                 return handoff
+            if self.state.get('asked'):
+                return self._asked()  # resumed after its ask_user round: the turn ends as it would have
             self._take_wake()
             self._start_due(exact_only=True)  # exact records start as saved, without a model call (3.4)
             if (self._started_runs and not self.state.get('due')
@@ -4332,6 +4453,8 @@ class Orchestrator:
                 if assistant.get('tool_calls'):
                     self._prepare_calls(assistant)
                     self._complete_pending(allow_tools=tools_enabled)
+                    if self.state.get('asked'):
+                        return self._asked()
                     if self._started_runs and not self.state.get('due'):
                         return self._finish('waiting')
                     if not tools_enabled:

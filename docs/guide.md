@@ -1301,6 +1301,29 @@ chat. The Assistant chooses the tools and starts the necessary work, including
 a calculation in Python Lab. If a necessary input is missing, it can ask
 for that input. See [Python Lab and the sanity check](#python-lab-and-the-sanity-check).
 
+**Questions on a card.** In the web app the Assistant can put its questions on
+a card under its reply. The card shows one question at a time, with its place
+in the list. Click the option you choose (several when the question allows it),
+or write your own answer in the field under the options; you can also add a
+note to a choice there. **Next** leads to the following question and
+**Previous** goes back. **Send** is on the last question: it sends what you
+gave, even when some questions are left unanswered.
+To answer in your own way, write a message as usual: the card closes and the
+Assistant reads your message with the questions it had asked. A closed card
+stays in the conversation as a line you can unfold, and your message shows each
+question you answered with your answer. Answers being given survive a reload
+of the tab. If you stop the reply right after sending your answers, the card
+opens again with what you had given, so that you can change it and send again.
+
+The Assistant asks little on its own: only what it cannot find in the
+conversation, in your files or in its notes about you, when a wrong guess would
+cost you more than the question. When a proof check cannot tell which proof you
+mean (a paper with several), or the planned work would read a file you never
+named, the Assistant asks on a card before anything runs. If you want questions, ask for them: to be tested on a chapter before
+an exam, or to be asked what you want before a paper is written. It then asks
+as many as that needs, over several cards, until you stop. Tell it if you want
+more questions before work starts, or none.
+
 **Reply to a passage.** Select part of a reply with the mouse (or the keyboard,
 or a touch screen's handles) and a **Reply** button appears under it. Click it:
 a bubble recalls the passage on one line (its lines a space apart, its end
@@ -2124,7 +2147,10 @@ Turns rough notes, a draft, a PDF or the results of a conversation into a LaTeX
 document in your own style: an article, cleaned-up notes, lecture notes, an
 exercise sheet, an exam, one part of a paper (an introduction, a section), or the
 slides of a talk (a Beamer presentation: attach the paper as a PDF or a `.tex`
-file and its figures as images; the Assistant has the paper read first, shows
+file and its figures as images; in the web app the Assistant first takes the
+occasion, the audience and the length of the talk from your request, the
+conversation and its notes about you, and asks on a card for what they leave
+open; it has the paper read next, shows
 you the plan of the talk, and writes the slides once you agree: press **Yes,
 write the slides** under its reply, or answer in your own words, with the
 changes you want or to ask for another plan; when your request already lists the

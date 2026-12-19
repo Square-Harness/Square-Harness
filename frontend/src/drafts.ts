@@ -32,6 +32,21 @@ export function saveDraftQuotes(chat: string | null, quotes: unknown[]) {
   } catch { /* private mode or a full store: the quotes live only on the page */ }
 }
 
+/** The answers being given on a card of questions (components/QuestionCard.tsx), kept the same way, per card: the
+ * conversation and the transcript index of the reply that asked. */
+const answersKey = (chat: string, reply: number) => PREFIX + 'answers:' + chat + ':' + reply
+
+export function loadDraftAnswers(chat: string, reply: number): unknown {
+  try { return JSON.parse(sessionStorage.getItem(answersKey(chat, reply)) || 'null') } catch { return null }
+}
+
+export function saveDraftAnswers(chat: string, reply: number, answers: unknown[] | null) {
+  try {
+    if (answers) sessionStorage.setItem(answersKey(chat, reply), JSON.stringify(answers))
+    else sessionStorage.removeItem(answersKey(chat, reply))
+  } catch { /* private mode or a full store: the answers live only on the page */ }
+}
+
 /** Said when the drafts are cleared: what the page holds of them (quoteDrafts.ts) goes too. */
 export const DRAFTS_CLEARED = 'square-drafts-cleared'
 
