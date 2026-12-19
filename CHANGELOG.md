@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.4.0 — 2026-12-19
+
 - Revise can fill in missing information in a file that Document just
   created, even when the request started with a limited file selection.
   If you edit the file in the meantime, your changes stay in place.

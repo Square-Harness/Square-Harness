@@ -283,7 +283,7 @@ propose a simpler version first.
 
 ### Release version
 
-The current release is 1.3.2. Before deploying a new application revision,
+The current release is 1.4.0. Before deploying a new application revision,
 compare it with the last version shipped. Give each new live release a
 distinct version. Increment the patch number for fixes alone (1.2.1 to
 1.2.2). For new features, increment the minor number and reset the patch

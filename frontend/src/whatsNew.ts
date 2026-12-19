@@ -9,6 +9,11 @@ export type NewsAction = 'personalization' | 'new-project'
 export type NewsItem = { title: string; text: string; action?: { label: string; opens: NewsAction } }
 
 export const WHATS_NEW: Record<string, NewsItem[]> = {
+  '1.4.0': [
+    { title: 'Question cards', text: 'Choose an answer or write your own. The Assistant can ask about the audience and length before starting a talk or a write-up.' },
+    { title: 'Notebooks and source files', text: 'Open a Jupyter notebook to see its cells, equations and saved outputs. Attach and revise UTF-8 source files in more languages.' },
+    { title: 'Research on selected pages', text: 'Give the Assistant the pages you want it to use. See which findings they support and which questions remain open.' },
+  ],
   '1.3.2': [
     { title: 'Literature Check', text: 'Verify a quotation or check pasted references and attached bibliographies together. See the evidence for each finding.' },
     { title: 'Research posters', text: 'Attach a paper and ask for a poster. Review the plan before Write-Up creates the PDF.' },
