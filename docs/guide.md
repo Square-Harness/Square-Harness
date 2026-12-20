@@ -2919,8 +2919,12 @@ creating a file or uploading it again. When you ask the Assistant to change
 it, Revise creates a working copy in its own directory in your folder
 (or the project's folder) with the source and its saved assets. Further edits
 use your current copy. If the folder compiler cannot use the saved bundle,
-the original download remains available. When several write-ups could
-match, identify the one you want by title.
+the original download remains available. You can identify a write-up by
+its title or download name. If a folder file has the same name, give its
+full path to edit that file, or refer to the Write-up card to edit the draft.
+To change both, identify each document and say what to change in each.
+If the Assistant cannot tell which file you mean, it can ask for confirmation
+before editing.
 
 Saving an edit, compiling or replying to a passage in the viewer also creates
 a copy when needed. The viewer then uses that file and builds its PDF there. A write-up

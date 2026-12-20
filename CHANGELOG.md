@@ -2,11 +2,12 @@
 
 ## Unreleased
 
-- A request to change "the .tex file" or "the document" right after a
-  Write-up now goes to that Write-up, also when the folder holds a file on
-  the same subject: the Assistant is told the Write-up's title, its file
-  name and whether it compiles, and a Write-up resumed from its page counts
-  once.
+- The Assistant sees a Write-up's title, download name and compilation
+  result so it can distinguish the draft from a similar file in the folder.
+  A resumed job appears once with its latest status.
+- The Assistant can reconsider a folder file you did not select before
+  asking for confirmation. Correcting a mistaken choice keeps separate
+  edits to other files in the plan.
 
 ## 1.4.0 — 2026-12-19
 

@@ -5471,7 +5471,7 @@ class Hub:
                 'run': record.get('id'), 'mode': record.get('skill'),
                 'skill': store.ROUTE_NAMES.get(record.get('skill'), record.get('skill') or 'Work'),
                 'request': record.get('request') or '',
-                'outcome': result.get('outcome') or (continued or {}).get('outcome') or result.get('status') or 'finished',
+                'outcome': result.get('outcome') or result.get('status') or (continued or {}).get('outcome') or 'finished',
                 'job': job}
             if writeup_targets is not None and (job := self._delivered_writeup(chat, record)):
                 if copies is None:
