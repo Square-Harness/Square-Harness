@@ -239,7 +239,7 @@ def _storage(root, create=False):
 _HELD = contextvars.ContextVar('feedback_held_secrets', default=None)
 
 
-def _held_secrets(root=None, extra=()):
+def _held_secrets(root=None, extra=(), *, public_request=False):
     """Exact values of the credentials this server holds, whatever their syntax.
 
     Prefix-less keys (DeepInfra) and the interface token match no pattern, and the recommended
@@ -259,12 +259,19 @@ def _held_secrets(root=None, extra=()):
         readers.extend((_webhook, lambda: (feedback_slack.settings() or ('',))[0]))
     if root and token.exists():
         readers.append(lambda: _read(token, 4096).decode('ascii', 'replace'))
+    credentials = {os.environ.get(name, '').strip()
+                   for name in ('BRAVE_SEARCH_API_KEY', 'SEMANTIC_SCHOLAR_API_KEY')}
     for read in readers:
         try:
-            values.add(read() or '')
+            credentials.add((read() or '').strip())
         except Exception:  # A missing or invalid credential is simply not held.
             pass
-    return tuple(sorted({value.strip() for value in values if len(value.strip()) >= 8}, key=len, reverse=True))
+    # Redaction avoids short incidental environment values. For outbound requests check
+    # every credential loaded by a configured reader, including short ones.
+    held = {value.strip() for value in values | credentials if len(value.strip()) >= 8}
+    if public_request:
+        held.update(credentials - {''})
+    return tuple(sorted(held, key=len, reverse=True))
 
 
 @contextlib.contextmanager

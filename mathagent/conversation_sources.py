@@ -19,14 +19,15 @@ def without_web_links(text):
     return _WEB_LINK.sub(' ', text)
 
 
-def instruction_prose(query, *, keep_quoted_urls=False, mask_literals=False):
+def instruction_prose(query, *, keep_quoted_urls=False, mask_literals=False, quoted_object=None):
     """Hide quoted material. A length-preserving mask keeps offsets into the original request."""
     def omit(match):
         return ' ' * len(match[0]) if mask_literals else ' '
 
     def quoted(match):
         content = match.group()[1:-1].strip()
-        if keep_quoted_urls and re.fullmatch(r'https?://[^\s<>]+', content, re.I):
+        if ((keep_quoted_urls and re.fullmatch(r'https?://[^\s<>]+', content, re.I))
+                or (quoted_object and quoted_object(content, match.start(), match.end()))):
             return ' ' + match[0][1:-1] + ' '
         return omit(match)
 

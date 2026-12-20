@@ -44,6 +44,7 @@ BACKEND_VERSION = 'literature-v1'
 CROSSREF_FIELDS = ('DOI,title,subtitle,author,issued,published-print,published-online,type,container-title,'
                    'publisher,volume,issue,page,is-referenced-by-count,reference,abstract,link')
 CATALOG_PAGE = 100  # maximum supported search page
+MAX_URL_CHARS = 4000  # public HTTPS transport, including the encoded query and provider fields
 EXA_SEARCH = 'https://mcp.exa.ai/mcp?tools=web_search_advanced_exa'
 QUOTA_HOSTS = {'api.semanticscholar.org': 'semantic_scholar', 'api.crossref.org': 'crossref',
                'api.zbmath.org': 'zbmath', 'export.arxiv.org': 'arxiv', 'arxiv.org': 'arxiv',
@@ -318,7 +319,7 @@ def source_page(lines, source_id, fields, start_line, end_line, start_column, ca
 def match_page(lines, query, source_id, fields, offset, limit, cap, annotate):
     if type(offset) is not int or offset < 0 or limit is not None and (type(limit) is not int or limit <= 0):
         raise LiteratureError('Use a nonnegative match offset and a positive limit', code='invalid_arguments')
-    result = {**fields, 'query': query, 'matches': [], 'total_matches': 0, 'next_offset': None, 'truncated': False}
+    result = {**fields, 'matches': [], 'total_matches': 0, 'next_offset': None, 'truncated': False}
     room = cap - len(json.dumps(result, ensure_ascii=False)) - 30
     total, full = 0, False
     for hit in line_matches(lines, query):
@@ -337,6 +338,9 @@ def match_page(lines, query, source_id, fields, offset, limit, cap, annotate):
         raise LiteratureError('One matching excerpt exceeds the remaining evidence budget', code='web_budget_exhausted')
     following = offset + len(result['matches'])
     result.update(total_matches=total, next_offset=following if following < total else None, truncated=following < total)
+    # The caller already has the query. Reserve room for matches and their citations first.
+    if len(json.dumps({**result, 'query': query}, ensure_ascii=False)) <= cap:
+        result['query'] = query
     return result
 
 
@@ -1055,6 +1059,10 @@ class LiteratureTools:
     @staticmethod
     def _fit_result(result, cap):
         value = json.dumps(result, ensure_ascii=False)
+        if len(value) > cap and 'results' in result and 'query' in result:
+            # The exact query is already in the tool arguments and the cache.
+            result = {k: v for k, v in result.items() if k != 'query'}
+            value = json.dumps(result, ensure_ascii=False)
         if len(value) > cap:
             # Source identity is immutable. Shorten descriptive fields first,
             # then omit whole low-ranked records rather than clipping titles,
@@ -1167,16 +1175,18 @@ class LiteratureTools:
     def _check_public(self, text):
         """Keep held credentials and local paths out of discovery and every HTTP hop."""
         from .gui.feedback import _held_secrets
+        # A local path may be quoted or follow punctuation. A public URL's own
+        # /users/ segment after its hostname is not an absolute file path.
         fields = (text, unquote(text), unquote_plus(text))
-        if (any(secret in field for secret in _held_secrets(self.root) for field in fields)
-                or any(re.search(r'(?:^|[\s="\'(@])(?:/(?:Users|home)/[^/\s]+/|[A-Z]:\\Users\\|file://)', field, re.I)
+        if (any(secret in field for secret in _held_secrets(self.root, public_request=True) for field in fields)
+                or any(re.search(r'(?<![\w.-])/(?:Users|home)/[^/\s]+/|[A-Z]:\\Users\\|file://', field, re.I)
                        for field in fields)):
             raise LiteratureError('Use public search terms and URLs only. Omit local paths and credentials.',
                                   code='invalid_arguments')
 
     def _query(self, query, limit):
-        if not isinstance(query, str) or not query.strip() or len(query) > 500:
-            raise LiteratureError('Provide a nonempty search query up to 500 characters')
+        if not isinstance(query, str) or not query.strip():
+            raise LiteratureError('Provide a nonempty search query', code='invalid_arguments')
         if type(limit) is not int or limit < 1:
             raise LiteratureError('Search limit must be a positive integer')
         return query.strip()
@@ -1228,11 +1238,15 @@ class LiteratureTools:
         self._write(parts, json.dumps(result, ensure_ascii=False))
         return result
 
-    def search_papers(self, query, provider='arxiv', limit=5, sort='relevance', offset=0):
+    def _catalogue_query(self, query, limit):
         query = self._query(query, limit)
         self._check_public(query)
         if self._registry_excluded(query):
             raise LiteratureError('The user excluded this source from the current request.', code='source_access_denied')
+        return query
+
+    def search_papers(self, query, provider='arxiv', limit=5, sort='relevance', offset=0):
+        query = self._catalogue_query(query, limit)
         if limit > CATALOG_PAGE:
             raise LiteratureError(f'Catalog search pages accept up to {CATALOG_PAGE} results')
         if provider not in PROVIDERS:
@@ -1423,8 +1437,8 @@ class LiteratureTools:
 
     def arxiv_search(self, query, *, limit=25, newest=False, categories=()):
         """An arXiv search for controller code: up to 50 records, optionally limited to categories (math.AP, ...)."""
-        query = ' '.join(str(query or '').split())[:300]
-        if not query or type(limit) is not int or not 1 <= limit <= 50:
+        query = self._catalogue_query(query, limit)
+        if limit > 50:
             raise LiteratureError('Give a query and a limit from 1 to 50')
         cats = [c for c in categories if isinstance(c, str) and re.fullmatch(r'[a-z\-]+(?:\.[A-Za-z\-]+)?', c)]
         expression = arxiv_query(query)
@@ -1632,8 +1646,8 @@ class LiteratureTools:
 
     def zbmath_search(self, query, *, limit=25):
         """A zbMATH Open search for controller code: up to 50 records, with their open reference lists."""
-        query = ' '.join(str(query or '').split())[:300]
-        if not query or type(limit) is not int or not 1 <= limit <= 50:
+        query = self._catalogue_query(query, limit)
+        if limit > 50:
             raise LiteratureError('Give a query and a limit from 1 to 50')
 
         def fetch():
@@ -2794,7 +2808,11 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
             return target.read_text(encoding='utf-8'), 'pypdf subprocess'
 
     def _url(self, url):
-        if not isinstance(url, str) or len(url) > 4000 or any(ord(c) < 33 for c in url) or '\\' in url:
+        if isinstance(url, str) and len(url) > MAX_URL_CHARS:
+            raise LiteratureError(f'The complete HTTPS URL has {len(url)} characters. This transport accepts '
+                                  f'at most {MAX_URL_CHARS}. Shorten the URL or split the search query.',
+                                  code='invalid_arguments')
+        if not isinstance(url, str) or any(ord(c) < 33 for c in url) or '\\' in url:
             raise LiteratureError('Invalid public HTTPS URL')
         try:
             parts = urlsplit(url)

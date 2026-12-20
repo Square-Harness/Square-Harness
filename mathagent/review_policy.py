@@ -336,12 +336,15 @@ LOCATE_SCHEMA = {
 }
 
 
-def locate_quick_proof_schema(numbers):
+def locate_quick_proof_schema(numbers, mentions=()):
     properties = {
         'requested_number': {'type': 'string', 'enum': ['', *sorted(numbers)]},
         'qualifier': {'type': 'string'},
         'matches': {'type': 'array', 'maxItems': 2, 'items': LOCATE_SCHEMA},
     }
+    if mentions:
+        properties = {'context_mentions': {'type': 'array', 'items': {'type': 'string', 'enum': sorted(mentions)}},
+                      **properties}
     return {'type': 'object', 'additionalProperties': False, 'required': list(properties), 'properties': properties}
 
 
@@ -360,10 +363,10 @@ Give a range for each listed proof, from its opening line to its last step. A on
 and ends on the same line. Return no ranges if the boundaries are unclear."""
 
 LOCATE_QUICK_PROOF_POLICY = """Identify proofs matching the request in the numbered source.
-Give the requested statement's printed number in requested_number. Exclude numbers of prerequisites.
-When a different statement is mentioned, identify the requested one by its own number or qualifier.
-For qualifier, copy
-the user's exact words selecting a section, label, title or subject beyond the type and number.
+In context_mentions list references that the request uses as background or prerequisites.
+In requested_number copy only the number the user gives for the target, even if absent from the source.
+Leave it empty when the user selects the target by subject, even if the source numbers it.
+For qualifier, copy the user's exact words selecting a section, label, title or subject beyond the type and number.
 Use an empty string for each missing field. Never infer a printed TeX number from statement order.
 Return no matches for a missing or unidentifiable result, both candidates for an ambiguous request,
 or up to two independent conclusions in source order for a general request. Consider prose and flawed proofs.

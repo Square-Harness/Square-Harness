@@ -111,6 +111,12 @@ def reviewed_proof(result, expected='proved'):
 WORKER_SUCCESS = ('complete', 'candidate_complete', 'reviewed', 'answered', 'listed')
 
 
+def input_ids(task):
+    """Wait for every predecessor in after, but pass only these results in plan order."""
+    order = set(task.get('order_only') or ())
+    return [key for key in task.get('after') or () if key not in order]
+
+
 def evidence_ready(mode, value, expected='proved'):
     """Whether a task produced a successful result for a strict dependency. A write-up that ends as a draft
     (`partial`) has still delivered its document when it compiled: what waits for it (a typo check, a review) reads

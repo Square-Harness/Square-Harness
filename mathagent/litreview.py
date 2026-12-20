@@ -31,7 +31,7 @@ from .author_names import latin_key, surname as _surname
 from .jsonutil import complete_fields, loads, loads_single
 from .ledger import _atomic_write, _bytes
 from .literature import ARXIV_ID, UNLIMITED_SOURCE, LiteratureError, _fold, _crossref_title
-from .markdown_tex import map_prose
+from .markdown_tex import map_citations, map_prose
 from .model_limits import is_ds4, substantive_output, UNLIMITED_SECONDS, HOSTED_DS4
 from .deepinfra import (DeepInfraGenerationError, DeepInfraRefusal, DeepInfraSilentStart, generation_window,
                         refusal_notices, rejected_before_inference)
@@ -343,6 +343,9 @@ MARKER = re.compile(r'^(?:\[([^\]\s]{1,24})\]\s*|(\d{1,3})[.)](?:\s+|$))(.*)$')
 # Citation tokens in model prose: [@n], [@n, Theorem 1.2], [@n; @m] (or with commas), {@n} for the authors' names,
 # and a bare @n, which is read as [@n]. One pass, left to right, so a bracket is matched before the @ inside it.
 TOKENS = re.compile(r'(\s?)\[([^\[\]\n]*@\d+[^\[\]\n]*)\]|\{@(\d+)\}|(?<![\w@{])@(\d+)\b')
+# Restricted surveys use only explicit [@n] nodes. Preserve the earlier grammar for old jobs.
+SURVEY_CITATION = re.compile(r'\[([ \t]*@[^\[\]\r\n]*)(\]|(?=[\[\r\n]|\Z))')
+SOURCE_CITATION = re.compile(r'\[(?:doc-[\w-]+|[MSPT]\d+)(?::L\d+(?:-L?\d+)?)?\]')
 
 
 def _list(value):
@@ -371,6 +374,22 @@ def _citation_ids(text):
             yield int(match.group(3) or match.group(4))
         else:
             yield from (n for n, _ in _citation(match.group(2)) or [])
+
+
+def _survey_entries(node):
+    if node[2]:
+        try:
+            entries = _citation(node[1])
+        except ValueError:  # Too many digits to represent a work number.
+            return None
+        if entries and all(not label or '@' not in label for _, label in entries):
+            return entries
+
+
+def _citation_text(items):
+    if all(locator is None for _, locator in items):
+        return '[' + ', '.join(str(k) for k, _ in sorted(set(items))) + ']'
+    return '[' + '; '.join(f'{k}, {locator}' if locator else str(k) for k, locator in items) + ']'
 
 
 def _has_locator(locator, text):
@@ -5470,10 +5489,7 @@ class ReviewRunner(SurveyRunner):
                 items = [(number(n), locator) for n, locator in parts_ or [] if n in selected]
                 if not items:
                     return ''
-                lead = match.group(1) or ''
-                if all(locator is None for _, locator in items):
-                    return lead + '[' + ', '.join(str(k) for k, _ in sorted(set(items))) + ']'
-                return lead + '[' + '; '.join(f'{k}, {locator}' if locator else str(k) for k, locator in items) + ']'
+                return (match.group(1) or '') + _citation_text(items)
             n = int(match.group(3))
             if n not in selected:
                 return 'the authors'
@@ -5494,20 +5510,35 @@ class ReviewRunner(SurveyRunner):
             rendered = body
         else:
             order = []
-            _, token = self._citation_renderer(order, set(s['selected']), set())
-            rendered = map_prose(body, lambda prose: TOKENS.sub(token, prose))
+            selected = set(s['selected'])
+            number, token = self._citation_renderer(order, selected, set())
+            if s['survey']['version'] == 2:
+                def render(node):
+                    entries = _survey_entries(node)
+                    if not entries or any(n not in selected for n, _ in entries):
+                        return node[0]
+                    return _citation_text([(number(n), label) for n, label in entries])
+
+                rendered = map_prose(body, lambda prose: map_citations(prose, SURVEY_CITATION, render))
+            else:
+                rendered = map_prose(body, lambda prose: TOKENS.sub(token, prose))
         if issues := self._survey_issues():
             rendered = '> **Partial review.** ' + '. '.join(issues) + '.\n\n' + rendered
         s['delivered_sections'] = len(re.findall(r'^## ', rendered, re.M)) or 1
-        return self._append_references([rendered.strip(), ''], order, True, len(order))
+        if s['survey']['version'] != 2:
+            rendered = rendered.strip()
+        return self._append_references([rendered, ''], order, True, len(order))
 
     def _survey_citations(self, text):
-        refs, errors, omitted = [], [], []
+        refs, errors, omitted, sources = [], [], [], []
         review = self.state['survey']
         shown = set(review.get('works_shown', [])) if review['version'] == 2 else None
 
         def validate(m):
-            entries = _citation(m[2]) if m[2] is not None else [(int(m[3] or m[4]), None)]
+            if shown is not None:
+                entries = _survey_entries(m)
+            else:
+                entries = _citation(m[2]) if m[2] is not None else [(int(m[3] or m[4]), None)]
             if not entries:
                 errors.append('Malformed citation ' + m[0])
                 return m[0]
@@ -5523,17 +5554,31 @@ class ReviewRunner(SurveyRunner):
                     omitted.append(f'@{n}, {label}')
                     label = None
                 kept.append(f'@{n}, {label}' if label else f'@{n}')
+            if shown is not None:
+                return '[' + '; '.join(kept) + ']'
             return (m[1] or '') + '[' + '; '.join(kept) + ']' if m[2] else m[0]
 
+        def link_error():
+            issue = 'Use [@n] for citations. Remove malformed markers and links.'
+            if issue not in errors:
+                errors.append(issue)
+
         def check(prose):
-            prose = TOKENS.sub(validate, prose)
-            if re.search(r'https?://|\]\(|\[\s*@', TOKENS.sub('', prose)):
-                errors.append('Use [@n] for citations. Remove malformed markers and links.')
-            if re.search(r'\[(?:M\d+|doc-[\w-]+|S[\w-]+|[PT]\d+)(?::L\d+(?:-L?\d+)?)?\]', prose):
-                errors.extend(issue for issue in self._citation_issues(prose) if '[' in issue)
+            if shown is not None:
+                prose = map_citations(prose, SURVEY_CITATION, validate)
+                map_citations(prose, SOURCE_CITATION, lambda m: sources.append(m[0]) or m[0])
+                if re.search(r'https?://', prose):
+                    link_error()
+            else:
+                prose = TOKENS.sub(validate, prose)
+                if re.search(r'https?://|\]\(|\[\s*@', TOKENS.sub('', prose)):
+                    link_error()
+                sources.extend(SOURCE_CITATION.findall(prose))
             return prose
 
-        text = map_prose(text, check)
+        text = map_prose(text, check, on_link=link_error)
+        if sources:
+            errors.extend(issue for issue in self._citation_issues('\n'.join(sources)) if '[' in issue)
         # A nonempty search can return only irrelevant papers. Lack of a
         # primary citation is reported as partial even if the reader agrees.
         return text, refs, errors, omitted
@@ -5704,7 +5749,10 @@ class ReviewRunner(SurveyRunner):
         if out[-1]:
             out.append('')  # the note is a paragraph of its own, not the end of the last reference
         out += [self._survey_footer() if s.get('survey') else self._about(len(order)), '']
-        return '\n'.join(out).strip() + '\n'
+        document = '\n'.join(out)
+        if (s.get('survey') or {}).get('version') == 2:
+            return document.strip('\r\n') + '\n'  # Preserve an initial indented code block.
+        return document.strip() + '\n'
 
     def _empty_review(self):
         phase = self.state.get('phase')

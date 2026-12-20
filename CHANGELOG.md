@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- An in-place edit must agree with the requested destination. A plan for a
+  separate copy cannot use an in-place edit as its writer. A single request
+  can authorize several originals. Duplicate editors for one file in a
+  batch are refused. Separate tasks keep their own images and templates.
+- Correcting a survey to a chat reply no longer leaves a spurious file
+  request. Scholarly searches preserve long queries and report oversized
+  URLs before sending them.
+- Writers can wait for a reviewed proof, a refutation or either result.
+  Correcting a missing outcome preserves the other writers’ prerequisites.
+- Proof checks distinguish a numbered statement from a prerequisite.
+  Paused proofs from the previous version can resume with their allowances.
+- Joining drafts preserves distinct mathematical statements and editions.
+  Beamer assembly follows the supplied frames without inserting a title page.
+  Code examples keep literal citation-like text.
+
 - A selected skill can use a specific project notebook and read attached
   Word and Excel files. Pasting code no longer selects a skill.
 - Quick Review can check an argument without a proof heading. A follow-up

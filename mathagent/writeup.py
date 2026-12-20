@@ -19,8 +19,7 @@ import copy
 from collections import Counter
 from difflib import SequenceMatcher
 from functools import cache
-from . import images
-from . import texlive
+from . import images, manuscript, texlive
 import hashlib
 from html import unescape
 from importlib.resources import files
@@ -68,6 +67,7 @@ SOURCE_BUNDLE_BYTES = 100_000_000
 _FOLDER_WARNING = 'Could not save to the folder. The files are available for download.'
 _GRAPHIC = re.compile(r'(?<!\\)(?:\\\\)*\\includegraphics\*?\s*(?:\[[^\]]*\]\s*)?\{([^{}]+)\}')
 _CITE = re.compile(r'\\(?:no|paren|text|auto|foot|super)?cite[pt]?\*?\s*(?:\[[^\]]*\]\s*){0,2}\{([^{}]*)\}')
+_BIBITEM = re.compile(r'(\\bibitem\s*(?:\[[^\]]*\]\s*)?\{)([^{}]+)\}')
 _BIB_ENTRY = re.compile(r'@\s*([A-Za-z]+)\s*\{\s*([^,\s{}]+)\s*,', re.M)
 _LOADED = r'\\(?:usepackage|RequirePackage)\s*(?:\[[^\]]*\]\s*)?\{[^}]*\b(?:%s)\b[^}]*\}'
 # Missing figures are drawn as framed placeholders: the document compiles, and the gap shows.
@@ -1366,7 +1366,8 @@ SLIDES_WRITING = (
     'explanation. Use \\section for parts of the talk and \\begin{frame}{headline} ... \\end{frame} for frames. '
     'State the scope of each result, preserving its hypotheses. Identify any special case or simplification. '
     'Choose proof detail, examples and transitions for the listeners.\n'
-    'TITLE FRAME. The first frame is the title frame; write it yourself, after the comment line % TITLE FRAME, as '
+    'TITLE FRAME. Follow the brief on whether to include a title frame. If included, write it as the first frame '
+    'after the comment line % TITLE FRAME, as '
     '\\begin{frame}[plain]: a row of logos (\\logoplaceholder[whose logo] for each institution, until the author puts '
     'the image files), then a blank line, the title ({\\usebeamerfont{title}\\usebeamercolor[fg]{title}\\inserttitle\\par}), '
     'the speaker in bold, the co-authors, the institutions in small type, then the event, the place and the date. What '
@@ -1493,7 +1494,7 @@ SLIDES_CITATIONS = ('Do not use \\cite. Cite a work on the frame that uses it, b
                     'line in \\footnotesize at the bottom of that frame: [n] First author et al., year (one or two '
                     'authors by their names), as the material gives them. Number the works in the order the talk first '
                     'cites them, whatever their numbers in the paper: the first is [1], a work cited again keeps its '
-                    'number. At most two references on a frame, none on the opening frames. Never cite a work the '
+                    'number. Keep references legible. Never cite a work the '
                     'material does not give, and never invent a bibliographic detail.')
 # The look of a presentation written without a theme of the user's: an accent colour for titles, key terms and blocks,
 # an alert colour for the point of a frame, and a template (how the frame title, the blocks and the foot are set).
@@ -2460,14 +2461,14 @@ def _freeze(text, theorems=(), inline=True):
     legend, counts, shared, out, at, spans = {}, {}, {}, [], 0, []
     for start, end, kind in sorted(taken):
         original = text[start:end]
-        if kind == 'M' and normal(original) in shared:
-            token = shared[normal(original)]
+        if kind == 'M' and original in shared:
+            token = shared[original]
         else:
             counts[kind] = counts.get(kind, 0) + 1
             token = f'{opening}{kind}{counts[kind]}{closing}'
             legend[token] = {'kind': kind, 'text': original}
             if kind == 'M':
-                shared[normal(original)] = token
+                shared[original] = token
         out += [text[at:start], token]
         spans.append((start, end))
         at = end
@@ -2610,7 +2611,7 @@ def unique_name(name, taken):
     """`name` with a letter added (b, c...) until it is not in `taken`; `taken` is updated."""
     suffix, joint = 'b', '' if re.fullmatch(r'[A-Za-z@]+', name) else '-'
     while f'{name}{joint}{suffix}' in taken:
-        suffix = chr(ord(suffix) + 1)
+        suffix = chr(ord(suffix) + 1) if len(suffix) == 1 and suffix < 'z' else suffix + 'b'
     taken.add(f'{name}{joint}{suffix}')
     return f'{name}{joint}{suffix}'
 
@@ -2670,11 +2671,21 @@ def splice_texts(texts):
     entries, changes). A label defined in an earlier text is renamed in the later one, whose own references follow
     it; a command defined twice the same way is defined once; defined differently, it is renamed in the later text
     (\\name becomes \\nameB) and its definition kept beside the first. BibTeX entries written in the texts are united:
-    one work under two keys takes the first key; two works under one key: the second is renamed. `changes`:
-    {name: [what was changed]}."""
-    labels, macros, keys, works = set(), {}, {}, {}
+    identical entries share a key. Entries with distinct metadata keep distinct keys, including editions.
+    Manual bibliography items retain their positions. Each change is recorded by filename."""
+    labels, macros, keys, works = set(), {}, set(), {}
     out, definitions, kept, changes = [], [], [], {}
+    # Reserve original keys before renaming a collision, including citations to missing entries.
+    prepared, reserved = [], set()
     for name, body, defined in texts:
+        entries, body = bibtex_entries(body)
+        active = '\n'.join(manuscript._active_tex(body.split('\n')))
+        manual = [m[2].strip() for m in _BIBITEM.finditer(active)]
+        reserved.update(k.strip() for m in _CITE.finditer(active) for k in m[1].split(','))
+        reserved.update(manual)
+        reserved.update(key for key, _ in entries)
+        prepared.append((name, body, defined, entries, manual))
+    for name, body, defined, entries, manual in prepared:
         notes = changes.setdefault(name, [])
         own = [label.strip() for label in _LABEL.findall(_uncommented(body))]
         clash = {label: unique_name(label, labels | set(own)) for label in dict.fromkeys(own) if label in labels}
@@ -2693,25 +2704,40 @@ def splice_texts(texts):
                 macros[new] = meaning
                 definitions.append(definition)
                 notes.append(f'\\{command} is defined differently here: renamed \\{new} in this text')
-        entries, body = bibtex_entries(body)
         recited = {}
+        # A local citation cannot disambiguate two definitions under the same key.
+        entries = list(dict.fromkeys(entries))
+        local = manual + [key for key, _ in entries]
+        if len(set(local)) != len(local):
+            raise WorkerInputError(f'{name} defines a bibliography key more than once. Give each work a unique key.')
+        for key in manual:
+            if key in keys:
+                recited[key] = unique_name(key, reserved)
+                notes.append(f'bibliography item {key} renamed {recited[key]}')
+            keys.add(recited.get(key, key))
+        if recited:
+            # Offsets in the active TeX mask point back into the original, including after comments.
+            active = '\n'.join(manuscript._active_tex(body.split('\n')))
+            for match in reversed(list(_BIBITEM.finditer(active))):
+                if match[2].strip() in recited:
+                    body = body[:match.start(2)] + recited[match[2].strip()] + body[match.end(2):]
         for key, entry in entries:
-            title = re.search(r'title\s*=\s*[{"](.+?)[}"]\s*,?\s*$', entry, re.I | re.M)
-            identity = sorted(entry_identifiers(entry)) or (['title:' + ' '.join(re.sub(r'[^a-z0-9 ]', ' ', title.group(1).lower()).split())]
-                                                            if title else ['key:' + key])
-            known = next((works[i] for i in identity if i in works), None)
+            # bibtex_entries already validated the header. Only the key can differ in an exact copy.
+            kind, fields = entry.partition('{')[0], entry.partition(',')[2]
+            identity = (kind, fields)
+            known = works.get(identity)
             if known:
                 if known != key:
                     recited[key] = known
-                    notes.append(f'citation {key} is {known} (the same work)')
+                    notes.append(f'citation {key} is {known} (identical entry)')
                 continue
-            if key in keys:  # another work under a key already used
-                recited[key] = unique_name(key, set(keys))
+            if key in keys:
+                recited[key] = unique_name(key, reserved)
                 notes.append(f'citation key {key} names another work here: renamed {recited[key]}')
-                entry = entry.replace(key, recited[key], 1)
                 key = recited[key]
-            keys[key] = identity
-            works.update({i: key for i in identity})
+                entry = kind + '{' + key + ',' + fields
+            keys.add(key)
+            works[identity] = key
             kept.append((key, entry))
         if recited:
             body = recite(body, recited)
@@ -2858,21 +2884,39 @@ def settle_notation(rows, texts, main, request=''):
     return plan, questions, turned
 
 
-def duplicate_blocks(texts, theorems=()):
-    """Statements and displays that appear in two texts: [(i, token of i, j, token of j)], the texts frozen as
-    freeze does; two blocks are the same when their normalised text, labels aside, agrees at 0.9 or more."""
-    frozen = [freeze(text, theorems, inline=False) for text in texts]
-    content = lambda value: normal(_LABEL.sub('', value['text']))
-    pairs = []
-    for i, (_, first) in enumerate(frozen):
-        for j in range(i + 1, len(frozen)):
-            for a, value in first.items():
-                if value['kind'] not in 'SD' or len(content(value)) < 30:
+def duplicate_blocks(texts, theorems=(), protected=()):
+    """Possible replacements, (keeper index, token, other index, token). Only an exact copy can surrender its
+    frozen token, and only to a unique citation target. A label inside a block must occupy the same position
+    (e.g. the same row of an align). Whether the two occurrences serve the same purpose is the writer's call."""
+    counts = Counter(k.strip() for text in texts for k in _LABEL.findall(_uncommented(text)))
+    groups = {}
+    for i, text in enumerate(texts):
+        # An inactive example or a macro body cannot supply a citation target.
+        # With inline tokens disabled each token has exactly one source span.
+        active = '\n'.join(manuscript._active_tex(text.split('\n')))
+        _, legend, spans = _freeze(text, theorems, inline=False)
+        for (token, block), (start, end) in zip(legend.items(), spans, strict=True):
+            raw = block['text']
+            if block['kind'] not in 'SD' or active[start:end] != raw:
+                continue
+            labels = list(_LABEL.finditer(raw))
+            if len(labels) > 1:
+                continue
+            label, key = '', raw
+            if labels:
+                m = labels[0]
+                label = m[1].strip()
+                if not label or counts[label] != 1:
                     continue
-                for b, other in frozen[j][1].items():
-                    if other['kind'] == value['kind'] and SequenceMatcher(None, content(value), content(other)).ratio() >= 0.9:
-                        pairs.append((i, a, j, b))
-                        break
+                prefix, suffix = raw[:m.start()], raw[m.end():]
+                # A label on the opening environment may be absent from an unlabelled copy.
+                key = prefix + suffix if re.fullmatch(r'\\begin\{[^{}]+\}', prefix) else (prefix, suffix)
+            groups.setdefault(key, []).append((i, token, label))
+    pairs = []
+    for copies in groups.values():
+        i, a, target = max(copies, key=lambda x: (x[2] in protected, bool(x[2])))
+        if target:
+            pairs.extend((i, a, j, b) for j, b, label in copies if i != j and label not in protected)
     return pairs
 
 
@@ -3397,7 +3441,8 @@ def parse_edits(text):
     heads = list(_EDIT.finditer(text))
     edits = []
     for head, following in zip(heads, heads[1:] + [None]):
-        new = text[head.end():following.start() if following else len(text)].strip('\n')
+        # A rebuttal can follow an accepted edit. Its explanation is never part of the author's text.
+        new = _REBUTTAL.split(text[head.end():following.start() if following else len(text)], 1)[0].strip('\n')
         new = re.sub(r'(?m)^\d+\| ?', '', re.sub(r'\n```\s*$', '', new))
         first, last = int(head.group(2)), int(head.group(3) or head.group(2))
         if first <= last:
@@ -4249,16 +4294,22 @@ class WriteupRunner(ResearchRunner):
 
     def _take_bibtex(self, body):
         """The body without the BibTeX the model wrote. With the author's .bib it is dropped; without, an entry
-        is kept for the made bibliography only when the material gives its identifier and the text cites it."""
+        is kept for the made bibliography only when the material gives its identifiers and the text cites it."""
         entries, body = bibtex_entries(body)
+        entries = list(dict.fromkeys(entries))
+        if len(dict(entries)) != len(entries):
+            raise WorkerInputError('The draft assigns the same bibliography key to different entries. '
+                                   'Give each work a unique key before resolving its citations.')
         supplied = self._templates_in(('.bib',))
         catalog = any(source.get('catalog') for source in supplied)
         aliases = {}
         if supplied and entries:
-            known = [(key, entry_identifiers(text)) for source in supplied for key, text in bibtex_entries(source['content'])[0]]
+            known = [(key, entry_identifiers(text, editions=True)) for source in supplied
+                     for key, text in bibtex_entries(source['content'])[0]]
             keys = {key for key, _ in known}
             for key, text in entries:
-                matches = {name for name, ids in known if ids.intersection(entry_identifiers(text))}
+                requested = entry_identifiers(text, editions=True)
+                matches = {name for name, ids in known if requested and requested <= ids}
                 if key not in keys and len(matches) == 1:
                     aliases[key] = matches.pop()
         if aliases or catalog:
@@ -4281,18 +4332,22 @@ class WriteupRunner(ResearchRunner):
             if note not in self.state['warnings']:
                 self.state['warnings'].append(note)
             return body
-        material = entry_identifiers(' '.join(source['content'] for source in self._notes_in()))
+        material = entry_identifiers(' '.join(source['content'] for source in self._notes_in()), editions=True)
         cited = {key.strip() for match in _CITE.finditer(_uncommented(body)) for key in match.group(1).split(',')}
         kept = {entry['key']: entry for entry in self.state.get('bibliography') or []}
         dropped = []
         for key, text in entries:
-            if key in cited and material.intersection(entry_identifiers(text)):
+            identifiers = entry_identifiers(text, editions=True)
+            if key in cited and identifiers and identifiers <= material:
+                if key in kept and entry_identifiers(kept[key]['text'], editions=True) != identifiers:
+                    raise WorkerInputError(f'The bibliography key {key} already identifies another work or edition. '
+                                           'Use a distinct key for the new citation.')
                 kept[key] = {'key': key, 'text': text}
             elif key in cited:
                 dropped.append(key)
         self.state['bibliography'] = list(kept.values())
         if dropped:
-            note = ('BibTeX entries dropped because the material gives no identifier for them (their citations stay '
+            note = ('BibTeX entries dropped because the material does not verify their identifiers (citations stay '
                     'unresolved): ' + ', '.join(dropped) + '.')
             if note not in self.state['warnings']:
                 self.state['warnings'].append(note)
@@ -5701,40 +5756,18 @@ class WriteupRunner(ResearchRunner):
         parts = self.state['parts']
         spliced = [i for i, p in enumerate(parts) if p.get('file')]
         tasks = [{'kind': 'notation'}] if len(spliced) > 1 else []
+        # Keep the author's labels (other documents may use them) and the skeleton's fixed targets.
+        skeleton = self.state.get('skeleton') or {}
+        protected = {x['label'] for kind in ('items', 'equations') for x in skeleton.get(kind) or []}
+        if self.state.get('sources'):
+            protected.update(self._material_labels())
         removals = {}
-        for i, a, j, b in duplicate_blocks([parts[k]['body'] for k in spliced], self.state.get('theorems') or []):
-            keep, drop = self._duplicate_keeper(spliced[i], a, spliced[j], b)
-            removals.setdefault(drop[0], []).append({'token': drop[1], 'kept': keep})
-        # The main theorem stated again in the author's introduction (in other words, so no text matches it): it
-        # becomes its statement in words there, citing the theorem where the skeleton states it (rule I4).
-        main = next((i for i in (self.state.get('skeleton') or {}).get('items') or [] if i.get('role') == 'main'), None)
-        theorems = self.state.get('theorems') or []
-        if main:
-            legends = {k: freeze(parts[k]['body'], theorems, inline=False)[1] for k in spliced}
-            home = next(((k, token) for k in spliced for token, value in legends[k].items()
-                         if value['kind'] == 'S' and re.search(r'\\label\s*\{' + re.escape(main['label']) + r'\}', value['text'])), None)
-            intro = next((k for k in spliced if parts[k].get('frame') == 'introduction'), None)
-            if home and intro is not None and intro != home[0]:
-                for token, value in legends[intro].items():
-                    if (value['kind'] == 'S' and re.match(r'\\begin\{(?:theorem|thm)\*?\}', value['text'])
-                            and token not in [r['token'] for r in removals.get(intro, [])]):
-                        removals.setdefault(intro, []).append({'token': token, 'kept': home})
+        for i, a, j, b in duplicate_blocks([p['body'] for p in parts], self.state.get('theorems') or [], protected):
+            if i in spliced and j in spliced:
+                removals.setdefault(j, []).append({'token': b, 'kept': [i, a]})
         tasks += [{'kind': 'duplicates', 'part': index, 'remove': items} for index, items in removals.items()]
         tasks += [{'kind': 'bridges', 'part': index} for index in spliced if parts[index].get('spliced')]
         return tasks
-
-    def _duplicate_keeper(self, i, a, j, b):
-        """(kept, removed) of a block two texts both state, each as (part index, token): kept where the skeleton states
-        it (the text of the section its label belongs to), else in the earlier text."""
-        parts, skeleton = self.state['parts'], self.state.get('skeleton') or {}
-        frozen = {k: freeze(parts[k]['body'], self.state.get('theorems') or [], inline=False)[1] for k in (i, j)}
-        label = lambda k, token: next(iter(_LABEL.findall(frozen[k][token]['text'])), '').strip()
-        home = {s['label']: s.get('file') for s in skeleton.get('sections') or []}
-        where = {x['label']: home.get(x['section']) for x in (skeleton.get('items') or []) + (skeleton.get('equations') or [])}
-        for (k, token), (other, other_token) in (((i, a), (j, b)), ((j, b), (i, a))):
-            if where.get(label(k, token)) == parts[k].get('file') and where.get(label(other, other_token)) != parts[other].get('file'):
-                return (k, token), (other, other_token)
-        return (i, a), (j, b)
 
     def _stitch(self):
         """One call per step for what is new in an assembled document (_stitch_tasks), each answer under its guard;
@@ -5806,31 +5839,48 @@ class WriteupRunner(ResearchRunner):
         return {'result': 'applied' if counts else 'nothing to change', 'reason': '; '.join(questions[:3])}
 
     def _stitch_duplicates(self, task, part):
-        """A statement or display another text states where the skeleton places it: the model edits the few lines
-        around it (_frozen_edits), replacing it by a sentence that refers to the kept one (a theorem repeated in an
-        introduction: its statement in words, with the reference); the guard lets that one token go in that edit and
-        nothing else. The removed block's label then points to the kept one."""
-        legend = freeze(part['body'], self.state.get('theorems') or [], inline=False)[1]
-        others = {i: freeze(self.state['parts'][i]['body'], self.state.get('theorems') or [], inline=False)[1]
-                  for i in {item['kept'][0] for item in task['remove']}}
-        problems, mapping = [], {}
-        for item in task['remove']:
-            kept = others[item['kept'][0]].get(item['kept'][1], {'text': ''})['text']
-            label = next(iter(_LABEL.findall(kept)), '').strip()
-            dropped = next(iter(_LABEL.findall(legend.get(item['token'], {}).get('text', ''))), '').strip()
-            if label and dropped:
-                mapping[dropped] = label
-            cite = f' (\\ref{{{label}}} or \\eqref{{{label}}})' if label else ''
-            problems.append({'token': item['token'], 'quote': item['token'],
-                             'problem': f'{item["token"]} states again what the document states elsewhere' + cite,
-                             'instruction': f'replace the line of {item["token"]} by one sentence that refers to it{cite}: '
-                                            'a theorem repeated in an introduction becomes its statement in words, with '
-                                            'the reference; keep every other token'})
-        text, applied, refused = self._frozen_edits(part['body'], problems, 'this text, which is part of a longer document')
+        """Recheck the current copies: a saved job can have old similarity-based tasks, and notation or a
+        previous edit can change the text or its token numbers. A skipped issue keeps the original block."""
+        parts, theorems = self.state['parts'], self.state.get('theorems') or []
+        current = next((t['remove'] for t in self._stitch_tasks()
+                        if t['kind'] == 'duplicates' and t['part'] == task['part']), [])
+        candidates = [item for item in current if item in task['remove']]
+        if not candidates:
+            return {'result': 'kept', 'reason': 'no matching copy with a unique reference'}
+        legends = {i: freeze(parts[i]['body'], theorems, inline=False)[1]
+                   for i in {task['part']} | {item['kept'][0] for item in candidates}}
+        problems, mapping, sources = [], {}, {}
+        for item in candidates:
+            i, other = item['kept']
+            token = item['token']
+            target = _LABEL.search(legends[i][other]['text'])[1].strip()
+            dropped = _LABEL.search(legends[task['part']][token]['text'])
+            if dropped:
+                mapping[dropped[1].strip()] = target
+            sources[parts[i]['file']] = parts[i]['body']
+            problems.append({'token': token, 'quote': token, 'target': target,
+                             'problem': f'{token} also appears in {parts[i]["file"]} at {target}.',
+                             'instruction': f'Only if redundant in context, replace {token} with a sentence citing '
+                                            f'{target}. Otherwise skip this issue.'})
+        comparison = ('\n\nCompare the assumptions and meaning in both texts against the request. Keep intentional '
+                      'repetitions and uncertain cases.\n\nREQUEST:\n' + self.state.get('goal', '')
+                      + '\n\nOTHER TEXTS FOR COMPARISON:\n'
+                      + '\n\n'.join(f'{name}:\n{body}' for name, body in sources.items()))
+        try:
+            text, applied, refused = self._frozen_edits(part['body'], problems, part['file'], comparison)
+        except WorkerInputError as exc:
+            if exc.code != 'context_overflow':
+                raise
+            return {'result': 'kept', 'reason': 'the comparison does not fit the model context'}
         if not applied:
-            return {'result': 'refused', 'reason': '; '.join(refused[:3]) or 'no edit'}
-        part['body'] = retarget(text, {old: new for old, new in mapping.items()
-                                       if not re.search(r'\\label\s*\{' + re.escape(old) + r'\}', text)})
+            return {'result': 'refused' if refused else 'kept', 'reason': '; '.join(refused[:3])}
+        remaining = {k.strip() for k in _LABEL.findall(_uncommented(text))}
+        redirects = {old: new for old, new in mapping.items() if old not in remaining}
+        revised = [retarget(text if p is part else p['body'], redirects) for p in parts]
+        if redirects.keys() & set(reference_keys(_uncommented('\n'.join(revised)))):
+            return {'result': 'refused', 'reason': 'an unresolved reference to the removed block'}
+        for p, body in zip(parts, revised):
+            p['body'] = body
         return {'result': 'applied', 'removed': applied, 'reason': '; '.join(refused[:3])}
 
     def _stitch_bridges(self, part):
@@ -5851,7 +5901,7 @@ class WriteupRunner(ResearchRunner):
         part['body'] = text
         return {'result': 'applied' if applied else 'refused', 'applied': applied, 'reason': '; '.join(refused[:3])}
 
-    def _frozen_edits(self, text, problems, what):
+    def _frozen_edits(self, text, problems, what, comparison=''):
         """(text, applied, refused): one revise_section call on `text` with its mathematics frozen, answering
         `problems` ([{problem, instruction, quote}]) by line edits, each under frozen_guard. Used for the author's
         introduction (_frame_edits) and the bridges of an assembled document."""
@@ -5867,8 +5917,9 @@ class WriteupRunner(ResearchRunner):
                           in label_targets(others, self.state.get('theorems') or []).items())[:6000]
         instruction = (f'Fix the issues below in {what} by edits, as the system message says. It is the author\'s text: '
                        'change only what an issue asks. Its mathematics is frozen: each formula, display, statement and '
-                       'heading is a token (listed below) that an edit keeps as it is and writes no mathematics around.'
-                       '\n\nISSUES TO FIX:\n' + listing + ('\n\n' + self._skeleton_text() if skeleton else '')
+                       'heading is a token (listed below). Keep each token unless its issue permits replacing it '
+                       'with a reference. Write no mathematics outside the tokens.'
+                       '\n\nISSUES TO FIX:\n' + listing + comparison + ('\n\n' + self._skeleton_text() if skeleton else '')
                        + '\n\nLABELS OF THE DOCUMENT:\n' + known + '\n\nTOKENS:\n' + legend_text(legend)
                        + '\n\nTEXT (with line numbers):\n' + numbered(frozen))
         remaining = remaining_limit(self.state['settings'], 'max_tokens', self.state['tokens_charged'])
@@ -5891,8 +5942,18 @@ class WriteupRunner(ResearchRunner):
                 continue
             after = lines[:a] + edit['text'].split('\n') + lines[b:]
             # A problem may name the one token its edit may remove (a duplicate); nothing else may go.
-            token = problems[edit['issue'] - 1].get('token')
-            leaving = gone | ({token} if token and token not in '\n'.join(after) else set())
+            issue = problems[edit['issue'] - 1]
+            token = issue.get('token')
+            if token:
+                old = '\n'.join(manuscript._active_tex(lines[a:b]))
+                new = '\n'.join(manuscript._active_tex(edit['text'].split('\n')))
+                if token not in old or token in edit['text'] or issue['target'] not in reference_keys(new):
+                    refused.append('the edit did not replace the copy with a reference to its target')
+                    continue
+                if _LABEL.findall(old) != _LABEL.findall(new) or any(t in old and t not in new for t in legend if t != token):
+                    refused.append('the edit changed a label or hid another token')
+                    continue
+            leaving = gone | ({token} if token else set())
             reason = frozen_guard(_drop_tokens(frozen, leaving), '\n'.join(after),
                                   {k: v for k, v in legend.items() if k not in leaving}, (), allowed, keys)
             if not reason:
@@ -6090,20 +6151,10 @@ class WriteupRunner(ResearchRunner):
         if beamer and '\\fitpicture' in preamble:
             body = plain_slide_text(fit_slide_pictures(body))
             body = self.state['body'] = untitled_blocks(body) if '{pointbox}' in preamble else body
-        if beamer:  # the title is a frame; a presentation has no abstract
-            front = ''
-            # The writer makes the title frame (speaker, institutions, event, logos); without one, a frame of placeholders.
-            # (Recognised by what only a title frame holds, or as a first frame that is plain: its marker over another
-            # frame, such as the collaborators, is no title frame.)
-            first = re.search(r'\\begin\{frame\}(\[[^\]]*\])?', _uncommented(body))
-            # The writer numbers citations (B13). Renumbering inferred brackets can give two works the same mark.
+        if beamer:
+            # A title frame belongs to the writer's plan. Adding one here can violate an exact frame count.
+            front, title_line = '', ''
             body = self.state['body'] = logo_row(body)
-            written = ((first and 'plain' in (first.group(1) or ''))
-                       or re.search(r'\\(?:titlepage|maketitle|inserttitle|logoplaceholder)\b', _uncommented(body)))
-            title_line = '' if written else (
-                '\\begin{frame}[plain]\n\\centering\n{\\usebeamerfont{title}\\usebeamercolor[fg]{title}\\inserttitle\\par}\n'
-                '\\vspace{1.2em}{\\large\\textbf{[Speaker]}}\\par\\vspace{0.6em}[Institution]\\par\\vspace{0.6em}'
-                '[Event, place, date]\n\\end{frame}\n')
         laid_out = self._poster() and not template and '\\makeposterhead' in preamble
         if laid_out:  # one page that the controller lays out; the head is made of \title and the head's commands
             front, title_line = '', ''
@@ -6768,7 +6819,7 @@ class WriteupRunner(ResearchRunner):
         cited = [key.strip() for match in _CITE.finditer(_uncommented(body)) for key in match.group(1).split(',')
                  if key.strip() and key.strip() != '*']
         known = ({key for key, *_ in self._bibliography()} | {e['key'] for e in self.state.get('bibliography') or []}
-                 | set(re.findall(r'\\bibitem\s*(?:\[[^\]]*\])?\{([^}]+)\}', body)))
+                 | {m[2].strip() for m in _BIBITEM.finditer(_uncommented(body))})
         return list(dict.fromkeys(key for key in cited if key not in known))
 
     def _figure_folders(self):

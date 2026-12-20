@@ -264,7 +264,15 @@ class ProofTurns:
         for search in searches:
             outcome = (f'not run or failed ({_short(search["error"], 80)})' if search.get('error') else
                        f'{search.get("records", 0)} records' if search.get('records') else 'no records')
-            lines.append(f'{provider}: {_short(search.get("query") or "(query not recorded)", 160)} → {outcome}')
+            # A refusal may protect private text. Compact successful replies
+            # point back into the original argument list instead of repeating it.
+            index = search.get('query_index')
+            queries = arguments.get('queries') or [arguments.get('query')]
+            query = search.get('query')
+            if type(index) is int and isinstance(queries, list) and 0 <= index < len(queries):
+                query = queries[index]
+            label = '(query withheld)' if search.get('error') else _short(query or '(query not recorded)', 160)
+            lines.append(f'{provider}: {label} → {outcome}')
         titles = [r.get('title') for r in value.get('results') or [] if isinstance(r, dict) and r.get('title')]
         if titles:
             lines.append('  first records: ' + '; '.join(_short(t, 90) for t in titles[:3]))
@@ -299,9 +307,11 @@ class ProofTurns:
                 found = json.loads(item.get('result') or '{}')
             except ValueError:
                 found = {}
-            target = (arguments.get('query') or arguments.get('title') or arguments.get('identifier_or_url')
+            failed = isinstance(found, dict) and found.get('error')
+            target = ('(query withheld)' if failed else
+                      arguments.get('query') or arguments.get('title') or arguments.get('identifier_or_url')
                       or arguments.get('author') or '')
-            outcome = ('failed' if isinstance(found, dict) and found.get('error') else
+            outcome = ('failed' if failed else
                        f'{len(found["results"])} records' if isinstance(found, dict) and isinstance(found.get('results'), list)
                        else 'done')
             provider = arguments.get('provider')

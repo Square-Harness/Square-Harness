@@ -20,7 +20,8 @@ SEARCH = {'type': 'function', 'function': {
     'name': 'search_papers',
     'description': (
         'Search scholarly records for several queries at once. Results are merged with found_by giving the '
-        'zero-based query positions. Use next_search_offset as search_offset with unchanged arguments to read '
+        'zero-based positions in searches. A query_index refers to a zero-based input position. '
+        'Use next_search_offset as search_offset with unchanged arguments to read '
         'more merged results, then next_offset as offset for the next provider page of each query. '
         'also_found identifies a previously returned work with additional matching queries. '
         'Read a source before relying on it. If needed, try another formulation or provider.'),
@@ -182,7 +183,9 @@ class ProofDesk:
         shown = {r.get('also_found') or _record_key(r): r['found_by'] for r in page.get('results', [])}
         # Preserve reply order. An earlier provider page can be continued after a later
         # one has already issued a cursor. Resume reconstructs the same order from the journal.
-        pages.append((arguments.get('offset', 0), page.get('next_search_offset'), shown))
+        # A retry of a failed sibling could insert hits before an issued cursor.
+        failures = {i: s['error'] for i, s in enumerate(page.get('searches', ())) if s.get('error')}
+        pages.append((arguments.get('offset', 0), page.get('next_search_offset'), shown, failures))
 
     def _search(self, arguments):
         """Run each query in turn through the paper library and merge the records they found."""
@@ -204,17 +207,24 @@ class ProofDesk:
         if type(offset) is not int or offset < 0:
             raise ValueError('offset must be a nonnegative integer')
         pages = self._search_pages.get(self._search_key(arguments), ())
-        if start and not any(previous == offset and cursor == start for previous, cursor, _ in pages):
-            raise ValueError('Use next_search_offset with the same queries, provider, ordering and page.')
+        failures = {}
+        if start:
+            failures = next((errors for previous, cursor, _, errors in reversed(pages)
+                             if previous == offset and cursor == start), None)
+            if failures is None:
+                raise ValueError('Use next_search_offset with the same queries, provider, ordering and page.')
         if self.literature.result_room() < 100:
             raise ValueError('Literature output budget exhausted; use existing evidence.')
         searches, found = [], {}
         unique = {}
-        for query in queries:
-            unique.setdefault(' '.join(query.split()), query.strip())
-        for query in unique.values():
-            search = {'query': query}
+        for index, query in enumerate(queries):
+            unique.setdefault(' '.join(query.split()), (index, query.strip()))
+        for position, (index, query) in enumerate(unique.values()):
+            search = {}
             searches.append(search)
+            if position in failures:
+                search.update(query_index=index, error=failures[position])
+                continue
             try:
                 if self.literature.online:
                     self._check_text([unquote_plus(query)])
@@ -224,10 +234,12 @@ class ProofDesk:
             except (LiteratureError, ValueError) as exc:
                 value = {'error': str(exc)}
             if value.get('error'):
-                search['error'] = value['error']
+                if start:
+                    raise ValueError('A page used for this cursor is unavailable. Restart with search_offset 0.')
+                search.update(query_index=index, error=value['error'])
                 continue
             records = value.get('results') or []
-            search.update(records=len(records), offset=value['offset'], next_offset=value['next_offset'])
+            search.update(query=query, records=len(records), offset=value['offset'], next_offset=value['next_offset'])
             for record in records:
                 key = _record_key(record)
                 if key is None:
@@ -238,7 +250,7 @@ class ProofDesk:
         # A cursor indexes the merge as of the first reply at this provider offset.
         # Deduplicating against later reads could move an unseen hit behind that cursor.
         seen = {}
-        for previous, _, shown in pages:
+        for previous, _, shown, _ in pages:
             if previous == offset:
                 break
             if previous < offset:
@@ -251,18 +263,40 @@ class ProofDesk:
             else:
                 found[key] = {'also_found': key, 'found_by': sorted(origins | earlier)}
         # Works found by more queries first, then in the order they were found.
-        results = sorted(found.values(), key=lambda r: -len(r['found_by']))
-        # Keep whole records when possible. Fit the cursor as well as the page itself.
+        ordered = sorted(found.items(), key=lambda pair: -len(pair[1]['found_by']))
+        # Keep issued positions stable, but skip works delivered since then on any other page.
+        # Report only new provenance for a work that the reader already has.
+        delivered = {}
+        for previous, _, shown, _ in pages:
+            if previous != offset:
+                for key in shown.keys() & found.keys():
+                    delivered.setdefault(key, set()).update(shown[key])
+        remaining = []
+        for position, (key, record) in enumerate(ordered[start:], start):
+            if key in delivered:
+                origins = set(record['found_by'])
+                if origins <= delivered[key]:
+                    continue
+                record = {'also_found': key, 'found_by': sorted(origins | delivered[key])}
+            remaining.append((position, record))
         reply = {'provider': provider, 'searches': searches, 'search_offset': start}
 
         def page(end):
-            value = dict(reply, results=results[start:end])
-            if end < len(results):
-                value.update(next_search_offset=end, results_omitted=len(results) - end)
+            value = dict(reply, results=[record for _, record in remaining[:end]])
+            if end < len(remaining):
+                value.update(next_search_offset=remaining[end][0], results_omitted=len(remaining) - end)
             return value
 
-        low, high = min(start + 1, len(results)), len(results)
+        low, high = min(1, len(remaining)), len(remaining)
         room = self.literature.result_room()
+        # A long query must not crowd out its own first hit or its siblings. The
+        # exact argument is already in the tool call. Never repeat rejected text.
+        if len(json.dumps(page(low), ensure_ascii=False)) > room:
+            for (index, query), search in zip(unique.values(), searches):
+                pointer = {'query_index': index}
+                if 'query' in search and len(json.dumps(pointer)) < len(json.dumps({'query': query}, ensure_ascii=False)):
+                    del search['query']
+                    search.update(pointer)
         while low < high:
             end = (low + high + 1) // 2
             if len(json.dumps(page(end), ensure_ascii=False)) > room:

@@ -49,15 +49,26 @@ def page_candidates(query):
 def paper_candidates(query):
     """Literal, public scholarly identifiers from this user's instruction, including exact editions."""
     from .literature import ARXIV_ID
-    prose = instruction_prose(query, mask_literals=True)
     # Whole identifiers only. Never lift a substring from another URL, a filename or a query parameter.
     prefix, end = r'(?<!\S)[(\[<]*', r'(?=[)\]>,;.!:]*($|\s))'
-    arxiv = r'(?:arxiv:\s*|https?://(?:www\.)?arxiv\.org/(?:abs|pdf|html)/)'
-    doi = r'(?:doi:\s*|https?://(?:dx\.)?doi\.org/)?'
+    arxiv = r'(?:arxiv:\s*|https?://(?:www\.)?arxiv\.org/(?:abs|pdf|html)/)(' + ARXIV_ID.pattern + r')(?:\.pdf)?'
+    doi = r'(?:doi:\s*|https?://(?:dx\.)?doi\.org/)?(10\.\d{4,9}/[-._:a-z0-9/]*[a-z0-9])'
+    flags = re.I | re.ASCII
+
+    def quoted_paper(content, start, stop):
+        # The quotes must enclose just the object. Preserve its original outer boundaries.
+        while start and query[start - 1] in '([<':
+            start -= 1
+        return ((not start or query[start - 1].isspace()) and re.compile(end, flags).match(query, stop)
+                and re.fullmatch(arxiv + '|' + doi, content, flags))
+
+    prose = instruction_prose(query, mask_literals=True)
+    if any(c.isalnum() for c in prose):
+        prose = instruction_prose(query, mask_literals=True, quoted_object=quoted_paper)
     ids = set()
-    for m in re.finditer(prefix + arxiv + '(' + ARXIV_ID.pattern + r')(?:\.pdf)?' + end, prose, re.I | re.ASCII):
+    for m in re.finditer(prefix + arxiv + end, prose, flags):
         ids.add('arxiv:' + m[1].lower())
-    for m in re.finditer(prefix + doi + r'(10\.\d{4,9}/[-._:a-z0-9/]*[a-z0-9])' + end, prose, re.I | re.ASCII):
+    for m in re.finditer(prefix + doi + end, prose, flags):
         value = m[1].lower()
         if value.startswith('10.48550/arxiv.'):
             number = value.removeprefix('10.48550/arxiv.')
@@ -355,6 +366,8 @@ def apply_source_plan(agent, state, decision, *, inspection=False):
         planned = [name for task in [*(plan.get('tasks') or ()), *(plan.get('later') or ())] if isinstance(task, dict)
                    for name in [*(task.get('files') or ()), task.get('target')]
                    if isinstance(name, str) and '://' not in name and not images.is_image(name)]
+        if plan.get('statement_files_explicit'):
+            planned.extend(name for name in plan['statement_files'] if not images.is_image(name))
         workspace.pin_files(list(dict.fromkeys([*documents, *planned])), selected_only=True)
     elif (getattr(workspace, 'standing_selection', False) and decision.get('web_scope') in ('exception', 'release')
           and getattr(workspace, 'selection_can_expand', False)):

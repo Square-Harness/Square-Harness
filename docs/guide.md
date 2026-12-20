@@ -200,8 +200,8 @@ In an Assistant conversation the selected model decides which jobs your request
 needs. If the model supports it, a text-only classification and a simple check
 of a proof target skip the separate reasoning step. Kimi uses low reasoning
 for these two decisions. When the model checks
-whether independent jobs share a prerequisite, asks to inspect a file,
-receives images or corrects a plan, it uses the
+whether independent jobs share a prerequisite, confirms the subject of
+an investigation, inspects a file, receives images or corrects a plan, it uses the
 selected reasoning level. You can still select a skill explicitly or ask for a direct reply.
 
 Each file can use different results. For example, when you request two notes with
@@ -209,6 +209,13 @@ separate proofs, each note can start as soon as its own proof passes review.
 A note that needs both proofs waits for both. You can also supply the argument
 yourself or refer to a saved result. Selecting `@revise` or `@document` fixes
 the writing skill while leaving room for the jobs that must run first.
+
+If you want a note whichever way a claim is settled, you can ask for either
+a proof or a counterexample. To keep the original file, ask for a separate
+copy. Attaching a file or choosing a skill alone does not authorize an
+in-place edit. One instruction can authorize changes to several originals.
+The Assistant checks each destination and can ask which file to change
+if the request is unclear.
 
 You can limit research to the supplied sources, rule out online lookup for
 one answer, or keep that restriction for the conversation. A worker can have
@@ -2045,8 +2052,10 @@ How it works: **solve → verify → repair**.
 
 1. The solver may give a proof, construct a rigorous counterexample or identify
    the precise step it could not justify. It chooses how to investigate the
-   statement. Either role can read cached papers, search scholarly sources online,
-   and run an isolated Python experiment when the
+   statement. Both roles can read cached papers and search scholarly sources
+   online. Search terms may include mathematical notation. If the encoded
+   URL is too long, the search reports the limit so the model can split the
+   query. Both roles can run an isolated Python experiment when the
    automatic numerical sandbox is available. Proof shares its job allowance across
    computations. Setting a number for `sanity.max_runs` in the sandbox configuration adds an
    explicit run count across both roles, including after resume. A straightforward proof can finish
@@ -2406,6 +2415,9 @@ references to the assembled text.
   through different lenses: line by line, adversarially, the results it uses.
   When an attached proof is written in prose, the checker can locate its
   statement and argument by line before running the same verification passes.
+  A result mentioned as a prerequisite can be different from the one
+  you want checked. If the checker cannot tell them apart, it asks you to
+  identify the result before reviewing it.
   If a number occurs in several sections, include the section or quote the
   statement. For TeX, a label is especially useful. The number estimated
   from the source can differ from the printed number. To supply the numbers
@@ -2560,8 +2572,9 @@ open; it has the paper read next, shows
 you the plan of the talk, and writes the slides once you agree: press **Yes,
 write the slides** under its reply, or answer in your own words, with the
 changes you want or to ask for another plan; when your request already lists the
-frames and what each one shows, the slides are written at once from your plan;
-when you ask for other work in the same message, such as a proof or a picture the
+frames and what each one shows, the slides are written at once from your plan.
+You can specify whether that plan includes a title frame.
+When you ask for other work in the same message, such as a proof or a picture the
 talk uses, that work is done first and the talk is planned after it; work you
 ask for on the finished slides, such as a typo check, starts by itself once
 they are written), or a research poster for a
@@ -3163,9 +3176,14 @@ its arrow”); Revise then edits the file in place and compiles it again.
 
 ### Revise
 
-Changes a file of your folder when you ask for a change to it: fix a bug,
-rename a variable, complete or shorten a section, make a proof more detailed,
-reorganise notes, translate a passage or the whole file. Revise keeps the
+Say which file you want changed and whether you want a separate copy.
+The Assistant checks a proposed change against your instructions even
+when you have attached the file or named it in your message.
+When the destination is unclear, the Assistant can ask you to confirm it.
+
+Revise can fix a bug, rename a variable, complete or shorten a section,
+make a proof more detailed, reorganise notes or translate a passage or
+the whole file. Revise keeps the
 document: its plan stays, and the change takes its style from the text around
 it. When you ask for another document (a 15-minute talk turned into a
 50-minute one for specialists, a talk reorganised around its applications, a

@@ -55,7 +55,7 @@ from ..source_tasks import (RESTRICTIONS, apply_source_plan, exclude_file, explo
 from ..explore_samples import MAX_EXPLORE_SAMPLES, combined_reading
 from ..proof_routing import resolve_source_scope
 from ..mode_calls import ModeOrchestrator
-from ..router import JOB_MODES, reviewed_proof
+from ..router import JOB_MODES, input_ids, reviewed_proof
 from ..orchestrator import (DEFAULT_ACTIONS, MAIN_PREDICT, TALK_DESIGN, WRITEUP_NEEDS, WorkerInterrupted, assistant_transport,
                             check_assistant_transport, talk_kind, talk_step, web_report_fields)
 from ..numerics import PythonSandbox
@@ -1888,7 +1888,7 @@ class Hub:
             planned = store.planned_action(record)
             task = record.get('plan_id') or rid
             after = list(record.get('after') or ())
-            planned['execution_grant'] = card_grant(task, planned, [k for k in after if k not in record.get('order_only', ())])
+            planned['execution_grant'] = card_grant(task, planned, input_ids(record))
             fields = {'action': planned, 'plan_id': task}
             if not record.get('frozen'):
                 fields.update(self._scheduled_settings(model, reasoning_effort))
@@ -5600,9 +5600,8 @@ class Hub:
                 result = writer.get('value') or writer.get('result') or {}
                 entry['manuscript'] = {'job_id': (writer.get('job') or {}).get('id'),
                                        'sha256': result.get('document_sha256')}
-            entry['inputs'] = [rid for rid in record.get('after') or ()
-                               if rid != manuscript and rid not in (proof or {}).get('runs', ())
-                               and rid not in record.get('order_only', ())]
+            entry['inputs'] = [rid for rid in input_ids(record)
+                               if rid != manuscript and rid not in (proof or {}).get('runs', ())]
             entry['requires'] = list(record.get('requires') or ())
             if record.get('proof_outcomes'):
                 entry['proof_outcomes'] = dict(record['proof_outcomes'])

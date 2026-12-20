@@ -467,7 +467,9 @@ def run_worker(host, parent, budget, action, child, save):
     with state_lock:
         child.setdefault('turn_id', parent.state.get('id'))
         child.setdefault('batch_id', child['turn_id'])
-    context = child['context']
+    # A resumed worker can have a checkpoint from before the controller scoped image references.
+    plan = parent.state.get('proof_routing') or {}
+    context = images.worker_context(child['context'], action.get('files', ()), plan)
     numerical_assignment = routed_python_task(parent.state, action)
     if mode == 'python_lab' and child.get('execution_task'):
         from .proof_routing import execution_matches
@@ -482,7 +484,6 @@ def run_worker(host, parent, budget, action, child, save):
     selected_files = host.check_files([f for f in action.get('files', []) if f not in docs and not (delivery and f == target)],
                                       image_refs=image_refs) + docs
     files = [name for name in selected_files if not images.is_image(name)]
-    plan = parent.state.get('proof_routing') or {}
     workspace = parent.agent.workspace
     parent_library = getattr(workspace, 'literature', None)
     inherited = getattr(parent_library, 'assigned_sources', None)

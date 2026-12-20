@@ -403,6 +403,31 @@ def bind(agent, refs):
     return frozen
 
 
+def worker_context(context, files, plan, *, scheduled=False):
+    """The task's frozen images, including the references on individual messages and older checkpoints."""
+    excluded = {item['source'] for item in plan.get('source_roles', ()) if item['role'] == 'excluded'}
+    exact = scheduled or plan.get('route') == 'workers' or plan.get('statement_files_explicit')
+    if not exact and not excluded:
+        return context
+
+    def allowed(name):
+        return name not in excluded and (not exact or name in files)
+
+    def scoped(item):
+        if not isinstance(item, dict) or not isinstance(item.get('images'), list):
+            return item
+        return {**item, 'images': [ref for ref in item['images']
+                                   if isinstance(ref, dict) and allowed(ref.get('name'))]}
+
+    result = scoped(context.copy())
+    if isinstance(context.get('files'), list):
+        result['files'] = [f for f in context['files'] if allowed(f)]
+    for key in ('messages', 'history'):
+        if isinstance(context.get(key), list):
+            result[key] = [scoped(item) for item in context[key]]
+    return result
+
+
 def restore(agent, state):
     return bind(agent, state.get('images', []))
 

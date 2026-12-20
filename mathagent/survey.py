@@ -577,7 +577,8 @@ class SurveyRunner(ResearchRunner):
             s['phase'] = 'read'
             return
         self._survey_turns.clear()
-        text = result['text'].strip()
+        # A leading indent can make the first line a code block, including literal citation examples.
+        text = result['text'].strip('\r\n') if not audit and review['version'] == 2 else result['text'].strip()
         if audit:
             review.setdefault('audits', []).append(text)
             if text.rstrip('.').strip() == 'APPROVE':

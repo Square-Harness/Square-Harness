@@ -12,6 +12,7 @@ from urllib.parse import quote
 
 from markdown_it import MarkdownIt
 from markdown_it.rules_block.table import escapedSplit, getLine, table
+from markdown_it.rules_inline import StateInline, html_inline, link
 from markdown_it.tree import SyntaxTreeNode
 
 
@@ -128,10 +129,10 @@ def _display_block(state, first, last, silent):
     return True
 
 
-def _inline_literals(line):
-    """Ranges of inline math and code, in the unrendered Markdown."""
+def _inline_literals(line, state=None):
+    """Ranges in the original source. Links and HTML matter only to citation editing."""
     pos = 0
-    for m in re.finditer(r'\\.|\$\$?|`+', line):
+    for m in re.finditer(r'\\.|\$\$?|`+|<|\[', line):
         if m.start() < pos:
             continue
         if m[0] in _DELIMITERS:
@@ -143,28 +144,45 @@ def _inline_literals(line):
         elif m[0].startswith('`'):
             close = re.search(r'(?<!`)' + m[0] + r'(?!`)', line[m.end():])
             end = m.end() + close.end() if close else None
+        elif state and m[0] in ('<', '['):
+            state.pos = m.start()
+            if m[0] == '[':
+                if not link(state, True):
+                    continue
+                yield m.start(), state.pos, True
+                pos = state.pos
+                continue
+            if not html_inline(state, True):
+                continue
+            end = state.pos
+            literal = re.match(r'<(code|pre|kbd|samp|math|script|style|textarea)(?=[\s>])', line[m.start():end], re.I)
+            if literal:
+                close = re.compile(r'</' + literal[1] + r'\s*>', re.I).search(line, end)
+                end = close.end() if close else len(line)
         else:
             continue
         if end:
-            yield m.start(), end
+            yield m.start(), end, False
             pos = end
 
 
-def map_prose(text, transform):
-    """Edit citation syntax in place, preserving literal Markdown and source offsets."""
+def map_prose(text, transform, *, on_link=None):
+    """Edit prose in place. Keep literal spans and existing Markdown links intact."""
+    block = '\n' in text or '\r' in text or re.match(r'    | {0,3}(?:\t|```|~~~)', text)
+    if not block and '<' not in text and '](' not in text:
+        return ''.join(_prose_parts(text, transform, None, on_link))
+    md, env = MarkdownIt('commonmark', {'inline_definitions': True}), {}
+
     def inline(chunk):
-        pieces, pos = [], 0
-        for start, end in _inline_literals(chunk):
-            pieces.extend((transform(chunk[pos:start]), chunk[start:end]))
-            pos = end
-        return ''.join(pieces) + transform(chunk[pos:])
+        state = StateInline(chunk, md, env, []) if '<' in chunk or '](' in chunk or env.get('references') else None
+        return ''.join(_prose_parts(chunk, transform, state, on_link))
 
-    if '\n' not in text and '\r' not in text and not text.startswith(('    ', '\t', '```', '~~~')):
+    if not block:
         return inline(text)
     lines = re.findall(r'[^\r\n]*(?:\r\n?|\n|\Z)', text)
     pieces, pos = [], 0
-    for token in MarkdownIt('commonmark').parse(text):
-        if token.type in ('fence', 'code_block'):
+    for token in md.parse(text, env):
+        if token.type in ('fence', 'code_block', 'definition'):
             start, end = token.map
             pieces.append(inline(''.join(lines[pos:start])))
             pieces.extend(lines[start:end])
@@ -172,10 +190,36 @@ def map_prose(text, transform):
     return ''.join(pieces) + inline(''.join(lines[pos:]))
 
 
+def _prose_parts(chunk, transform, state, on_link):
+    pos = 0
+    for start, end, is_link in _inline_literals(chunk, state):
+        if is_link and on_link:
+            on_link()
+        yield transform(chunk[pos:start])
+        yield chunk[start:end]
+        pos = end
+    yield transform(chunk[pos:])
+
+
+def map_citations(prose, syntax, render):
+    """An explicit bracket node starts outside an identifier, subscript or Markdown escape."""
+    previous = -1
+
+    def replace(node):
+        nonlocal previous
+        start = node.start()
+        if start and start != previous and (prose[start - 1].isalnum() or prose[start - 1] in '_\\!)]}'):
+            return node[0]
+        previous = node.end()  # Consecutive citations are distinct nodes.
+        return render(node)
+
+    return syntax.sub(replace, prose)
+
+
 def _mask_pipes(line, marker):
     """The table parser splits rows before its inline parser can recognize math."""
     spans, pos = [], 0
-    for start, end in _inline_literals(line):
+    for start, end, _ in _inline_literals(line):
         spans.extend((line[pos:start], line[start:end].replace('|', marker)))
         pos = end
     return ''.join(spans) + line[pos:]

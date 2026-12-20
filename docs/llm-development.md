@@ -479,8 +479,8 @@ interface and verify the version in the wheel, CLI, status API and start page.
   and continuation instructions. Its SHA-256 is saved in every proof job.
   Resume refuses an unrecognized changed hash (`proof.py`, `_provenance`/`resume`).
   Change the file only deliberately, together with `proof.POLICY_VERSION` and a
-  migration rule. Policy 16 (no literature review from a Proof) accepts saved policies
-  7 through 15 only with their exact recognized
+  migration rule. Policy 17 asks the solver to identify a selected statement
+  by content and label. It accepts saved policies 7 through 16 only with their exact recognized
   hashes (`RECOGNIZED_POLICY_HASHES`), records old/new versions and hashes
   in `policy_migrations` and the report, and updates the active policy version
   and hash. Keep all numeric allowances, sources, candidates and completed calls;
@@ -1635,7 +1635,11 @@ interface and verify the version in the wheel, CLI, status API and start page.
     regression must be repaired before publication.
     `Draft.refused` gives each rejected change a stable ID. A successful
     `edit_document` or `write_document` clears only the outstanding `retry_ids`
-    it names, and only if the working copy changes. The model judges whether
+    it names when the working copy changes. An immediate replay on the
+    resulting version is idempotent. A replay or full-version confirmation
+    can acknowledge a refusal only through the same complete operation or a
+    retry ID linked during the successful change. Matching replacement text
+    alone cannot identify the original passage. The model judges whether
     its correction addresses those edits. Outstanding refusals, interruption,
     a net reversal or `UNFINISHED` (including during TeX repair) leave the
     original intact. A requested change the file no longer calls for (its
@@ -2046,6 +2050,26 @@ interface and verify the version in the wheel, CLI, status API and start page.
   sampled every 0.2 s (one file is capped by RLIMIT_FSIZE). Tests:
   `SQH_REQUIRE_PYTHON=1 cargo test -p sqh-sandbox` from `desktop/` (one test per
   escape); CI runs them on both Macs and Ubuntu 22.04/24.04 with a plain Python.
+
+### Checking source and output fidelity
+
+- Quick Review distinguishes a result identifier from a prerequisite. Check
+  the located statement against the source map. When all the numbers are
+  background and the requested subject is a paraphrase, verify it separately
+  against the statement before reviewing the proof. A literal numbered
+  heading in active plain prose can identify a result even in a TeX file.
+  A guessed counter cannot.
+- In a joined Write-up, compare exact active TeX before proposing a duplicate
+  for removal. Keep unverified or protected occurrences and recheck saved
+  proposals. Preserve the cited edition, update references across parts,
+  and keep a genuine citation to any retained copy. An explicit frame plan
+  controls the presentation, including its title frame.
+- For Web evidence and restricted Literature, parse explicit source labels
+  outside literal code and math. Check visible records and destinations
+  separately from rendering. Exercise saved versions and generated files.
+- Size notebook entries from the rendered text in the active context
+  allowance. A worker sees only complete entries. The Assistant can search
+  omitted notes and read them by path. Record only revisions actually shown.
 
 ### Generality and overfitting
 
@@ -3125,9 +3149,13 @@ for a specific Check through `request_evidence`; they cannot start a Literature
 Review (`proof_turns.REQUEST` offers `kind: check` only, and
 `proof_support._evidence` answers a saved `literature` request as unavailable).
 A Proof's `search_papers` (`proof_tools.SEARCH`) takes up to eight `queries` in one call,
-runs them in turn through the paper library, merges the records (`found_by`), and does not
-run a query with TeX markup or a relation sign (`proof_tools.FORMULA`; `L^2` and `Tr(A)`
-are accepted). Each new solver or verifier call starts with the searches made earlier in the
+runs them through the paper library and merges the records. Preserve TeX and
+relation signs. The HTTPS transport checks the complete encoded URL against
+its 4,000-character limit. Report an oversized URL without shortening the query.
+`found_by` indexes the returned searches. A compact result or a refusal
+uses `query_index` to identify the original argument without repeating it.
+Keep rejected text out of the search summary.
+Each new solver or verifier call starts with the searches made earlier in the
 proof that its own history does not show, including those inside its reference checks
 (`ProofTurns.search_log`); the model decides what to search next. The merged results of a search and
 this log each take at most the room of one tool reply, which follows the model's context (`tools.result_budget`).
@@ -4013,11 +4041,10 @@ same time: a 15-minute talk to rework for 50 minutes went to Revise in 15 of 20 
 planned a slides write-up and called it a change to the file, which the rule "a file_change is a revise of
 that file" turned into a Revise), a talk to reorganise and a draft to rebuild as one paper in 20 of 20; now a
 write-up in 20 of 20, 20 of 20 and 20 of 20, while a typo, a section to tighten and a part to rewrite stay
-Revise in 20 of 20. A decision that calls the result of a revise a new file and names that revise as its
-producer is accepted as it is when it gives no other file name (`undelivered`): asked again for "a writer",
-the routing step turned the translation of a talk into a slides write-up. It still does in 6 runs of 20 (5 of
-20 before these changes), when its plan names a second file for the translation: no worker writes a
-translated copy beside the original.
+Revise in 20 of 20. Earlier routing accepted a new file assigned to Revise
+when the destination was absent or matched the source. That preserved some
+translations but could overwrite a source requested only for a copy. Apply
+the same output contract to a translation as to any other edit.
 
 Requests that do not say what they want. The routing step asks, with one clarify task that offers the few
 possible results, when a request gives a situation or asks for help without saying what to produce and results
@@ -5761,6 +5788,33 @@ The following checks also apply before writing.
   A plan that fails this starts nothing (`ModeOrchestrator._complete_routing`
   holds every task, `UndesignatedFile`), and the Assistant asks the user to
   confirm the file.
+- Routing policy 42 matches each runnable Revise to one file_change on a
+  distinct original before checking permission. Resolve paths first. A
+  conflicting output_name or a new_file assigned to Revise requires a
+  correction. Count the compiled PDF with its TeX source when both have
+  the same writer and proof requirement. Leave an independent request for
+  clarification pending without losing an unambiguous edit.
+- Check proposed in-place changes together. Attachment,
+  mention, prior delivery and permission to read are insufficient on their
+  own. Pass the full request to the planner and the edit check. Require
+  one decision per proposed original. Distinguish an edit the user has
+  authorized after required work from one awaiting the user’s decision.
+  Require a matching line for a grant and zero in both other cases. When literals are present, verify the cited action outside
+  them on that line. An incomplete check authorizes nothing. Replanning
+  cannot repair it. During recovery group new targets in the same batch,
+  reject conflicting writers for one original and reuse previous decisions,
+  including denials. A repair of a Document output from this same turn still needs
+  its exact receipt and digest. A dedicated notes conversation has its
+  own fixed destination.
+- When a task proposes a project notebook, confirm the requested sources
+  independently from the user's message and eligible project identities
+  before reading. Reuse the decision across plan corrections. The worker
+  rechecks availability and the frozen content digest on resume.
+- Carry explicit empty inputs through Proof preparation and worker startup.
+  A selected template belongs to its assigned writer. Filter both the image
+  list and references in messages when handing off or restoring a worker.
+  A task downstream of an isolated survey or ordering dependency receives
+  its assigned inputs without regaining the parent transcript.
 
 The decision lists the requested replies, new files and file changes in
 `deliverables`. For worker plans, `_bind_replies` checks each reply's
@@ -5771,10 +5825,15 @@ user messages and pauses can proceed while a group waits for a contributor.
 Buffer visible text on streams that can delegate and discard a delegation's
 provisional answer. Answer-only streams retain incremental display.
 `proof_routing.undelivered` matches each file to one task,
-using its `producer` when given and the target of an edit. A calculation
+using its `producer` when given and the target of an edit. When a task
+that cannot write files corrects its unnamed output to a reply, honor the
+correction. Keep separate writers, named outputs and edits. A calculation
 counts only for an output assigned to it. Office outputs use the Assistant's
-own tools. Check text files even on a direct route. A clarification, a
-message about current work or a turn left to the Assistant to plan is exempt.
+own tools. Check text files even on a direct route. A question or a
+message about existing work can leave outputs pending. Every edit that
+can actually start still needs its matching file change. The parent
+checks unresolved file suggestions against the user's request and
+completed work before taking action. A draft can be mistaken.
 
 The controller passes `_designated` to the router. A proposed folder
 revision that would need confirmation gets feedback in the existing
@@ -5888,10 +5947,20 @@ edge waits for completion without passing the result. Carry source isolation
 through any later task that must stay independent. Persist a dependency on
 a running job by its ID in the current conversation. Resolve launch and
 completion under the same lock. Keep a proposed job pending until accepted.
-For a required Proof result the planner can accept a proof, a refutation or
-either. Validate the reviewed text, outcome and saved digest in both the
-interactive and background paths. Older success requirements still need a
-proof. A stop with outstanding work must expose its reason.
+For each required Proof result a writer must specify which reviewed
+conclusions it can publish, including for a running or saved Proof.
+Use require_proved, require_refuted or require_either. A generic success
+condition leaves this choice open. Use the existing correction pass and
+carry every writer’s required inputs and explicit outcome choices across
+the correction. Match task identities using both drafts before applying
+defaults. A revision of a unique path can be reworded after inspection.
+Validate the reviewed text, outcome and saved digest in both the
+interactive and background paths. Older saved jobs without an outcome
+still require a proof. A stop with outstanding work must expose its reason.
+
+Investigate takes a subject and an empty task list. Use the selected
+reasoning effort when confirming the subject before a research run. A
+well-defined subject can leave both the question and its answer open.
 
 Check routing changes with synthetic requests and saved decisions outside
 the repository. Compare repeated router calls on the same inputs, including
@@ -5923,7 +5992,11 @@ literature search with private material must have a public topic grounded
 in the current user instruction. Keep private comparison local. Preserve
 provider queries, cursors and receipts. Check outbound values against the
 credentials held by the application. A parameter name alone cannot identify
-a credential.
+a credential. Check even short configured credentials on public requests.
+For quoted papers retain the identifier and edition as choices, with no
+automatic access. When continuing a merged Proof search, preserve issued
+positions across intervening reads. Skip works already seen on another
+page and report new query provenance separately.
 The reader can construct a public URL, including a query, under the same
 transport, redirect, site access and size limits as any other URL. Discovery
 gives no citation authority. A later attempt sees a bounded list of leads and

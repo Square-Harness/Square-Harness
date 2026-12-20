@@ -412,7 +412,7 @@ def _load(folder, name):
     return meta, body, hashlib.sha256(raw.encode()).hexdigest()
 
 
-def notes(folder):
+def notes(folder, *, include_text=False):
     """The notes of one scope, oldest first, so that a new note changes only the end of the list."""
     if not _folder(folder):
         return []
@@ -423,6 +423,8 @@ def notes(folder):
                 meta, body, revision = _load(folder, path.name)
             except (OSError, ValueError):
                 continue
+            if include_text:
+                meta['text'] = body
             found.append({**meta, 'chars': len(body), 'revision': revision})
     return sorted(found, key=lambda note: (note['created'], note['name']))
 
@@ -930,10 +932,11 @@ class Memory:
     def _text(self, scope):
         return self.own[scope] if scope in self.own else self._other(scope)['notes']
 
-    def _entries(self, scope):
+    def _entries(self, scope, *, include_text=False):
         if self._closed(scope):
             return []
-        return [(f'{ROOT}/{scope}/notes/{note["name"]}.md', note) for note in notes(self._folder(scope))]
+        return [(f'{ROOT}/{scope}/notes/{note["name"]}.md', note)
+                for note in notes(self._folder(scope), include_text=include_text)]
 
     def _talks(self, scope):
         """The earlier conversations of a scope, newest first, each with the path it has in the tree: the start of
@@ -1008,13 +1011,29 @@ class Memory:
         self._refresh()
         if not self.scopes:
             return '' if worker else '\n\n'.join(part for part in (f'({self._unavailable()}.)', self.others_context()) if part)
-        rows = [(scope, path, note) for scope in self.scopes for path, note in self._entries(scope)]
+        # Read text and revision together. Charge the indentation of the actual rendered body.
+        rows = [(path, note) for scope in self.scopes for path, note in self._entries(scope, include_text=True)]
+        headers = {path: self._listed(path, note) for path, note in rows}
+        bodies = {path: '\n'.join('    ' + line for line in note.pop('text').splitlines()) for path, note in rows}
+        complete = {path: len(headers[path]) + len(bodies[path]) + 2 for path, note in rows}
+        if worker:
+            # Workers cannot open notes. Only a complete entry consumes space or becomes a seen revision.
+            room = chars - len(WORKER) + 1
+            full = set()
+            for path, note in sorted(rows, key=lambda row: (complete[row[0]], row[1]['modified'])):
+                if complete[path] > room:
+                    break
+                room -= complete[path]
+                full.add(path)
+                self._saw(path, note)
+            lines = [line for path, note in rows if path in full for line in (headers[path], bodies[path])]
+            return WORKER + '\n'.join(lines) if lines else ''
         here = 'project' if 'project' in self.scopes else 'user'
         # The other projects by name and path: a request that names one is then one view away. Without this list a
         # live run answered that no such notebook existed.
-        others = [] if worker else [f'{ROOT}/projects/{slug}/{OWN["project"]} — {project["name"]}'
-                                    for slug, project in self._others().items()]
-        talks = [] if worker else self._talks(here)
+        others = [f'{ROOT}/projects/{slug}/{OWN["project"]} — {project["name"]}'
+                  for slug, project in self._others().items()]
+        talks = self._talks(here)
         side, named, recent = chars // 4, [], []
         for line in others:
             if side < len(line) + 1:
@@ -1049,66 +1068,55 @@ class Memory:
             open_ = [slug for slug, project in self._others().items() if project['id'] not in self.closed]
             if open_:
                 suffix.append(OTHER_TALKS.format(example=f'{ROOT}/projects/{open_[0]}/{TALKS}'))
-        room = chars - len(WORKER if worker else CONTEXT) + 1
+        room = chars - len(CONTEXT) + 1
+
         def omitted(count):
             return (f'[{count} more notes are not listed: search {ROOT}, or view {ROOT}/user/notes'
                     + (f' or {ROOT}/project/notes' if 'project' in self.scopes else '') + ']')
         closed = ' [text not shown: open it]'
-        listed, full, whole = set(), {}, 0
-        costs = {path: len(self._listed(path, note)) + len(closed) + 1 for scope, path, note in rows}
-        by_size = sorted(rows, key=lambda row: (row[2]['chars'], row[2]['modified']))
-        if not worker:
-            # Keep expandable indexes when listing every project and conversation
-            # would consume the space needed even for the note directory.
-            if sum(len(line) + 1 for line in suffix) + sum(costs.values()) > room:
-                suffix = []
-                if others:
-                    suffix.append(f'[{len(others)} other projects: view {ROOT}/projects]')
-                if talks:
-                    suffix.append(f'[{len(talks)} earlier conversations: view {ROOT}/{here}/{TALKS}]')
-            room -= sum(len(line) + 1 for line in suffix)
+        listed, full = set(), set()
+        # Showing a very short note can be cheaper than telling the Assistant to open it.
+        costs = {path: min(complete[path], len(header) + len(closed) + 1) for path, header in headers.items()}
+        by_size = sorted(rows, key=lambda row: (len(bodies[row[0]]), row[1]['modified']))
+        # Keep expandable indexes when listing every project and conversation
+        # would consume the space needed even for the note directory.
+        if sum(len(line) + 1 for line in suffix) + sum(costs.values()) > room:
+            suffix = []
+            if others:
+                suffix.append(f'[{len(others)} other projects: view {ROOT}/projects]')
+            if talks:
+                suffix.append(f'[{len(talks)} earlier conversations: view {ROOT}/{here}/{TALKS}]')
+        room -= sum(len(line) + 1 for line in suffix)
         if sum(costs.values()) > room:
-            if not worker:
-                room -= len(omitted(len(rows))) + 1
+            room -= len(omitted(len(rows))) + 1
             share = room // 2
-            for scope, path, note in by_size:
-                cost = costs[path] + note['chars'] + 1
+            for path, note in by_size:
+                cost = complete[path]
                 if cost > share:
-                    break
+                    continue
                 share -= cost
-                whole += note['chars'] + 1
+                room -= cost
                 listed.add(path)
-            room -= sum(costs[path] for path in listed) + whole  # their lines, and their texts set aside
-        for scope, path, note in sorted(rows, key=lambda row: row[2]['modified'], reverse=True):
-            if path in listed:
+                full.add(path)
+        for path, note in sorted(rows, key=lambda row: row[1]['modified'], reverse=True):
+            if path in listed or room < costs[path]:
                 continue
-            if room < costs[path]:
-                break
             room -= costs[path]
             listed.add(path)
-        room += whole
-        for scope, path, note in (row for row in by_size if row[1] in listed):
-            if note['chars'] + 1 > room + len(closed):
-                break  # the shortest text left does not fit: none does
-            try:  # it is indented line by line
-                body = '\n'.join('    ' + row for row in read(self.scopes[scope], note['name'] + '.md')['text'].splitlines())
-            except (OSError, ValueError):
-                continue  # deleted since it was listed
-            if len(body) + 1 <= room + len(closed):
-                full[path] = body
-                room -= len(body) + 1 - len(closed)
-        for scope, path, note in rows:
-            if path in (full if worker else listed):
-                self._saw(path, note)
-        if worker:
-            lines = [line for scope, path, note in rows if path in full for line in (self._listed(path, note), full[path])]
-            return WORKER + '\n'.join(lines) if lines else ''
+        for path, note in by_size:
+            if path in listed and path not in full:
+                cost = complete[path] - costs[path]
+                if cost <= room:
+                    full.add(path)
+                    room -= cost
         lines = []
-        for scope, path, note in rows:
-            if path in full:
-                lines += [self._listed(path, note), full[path]]
-            elif path in listed:
-                lines.append(self._listed(path, note) + closed)
+        for path, note in rows:
+            if path in listed:
+                self._saw(path, note)
+                if path in full:
+                    lines += [headers[path], bodies[path]]
+                else:
+                    lines.append(headers[path] + closed)
         if len(listed) < len(rows):
             lines.append(omitted(len(rows) - len(listed)))
         lines += suffix

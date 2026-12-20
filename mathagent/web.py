@@ -994,7 +994,7 @@ class WebTools:
                 fields = ' '.join(str(link.get(k) or '') for k in ('text', 'url', 'location_precision')).casefold()
                 if link.get('url') and all(word in fields for word in words):
                     found.append(link)
-            result = {**self._source(metadata), 'query': query, 'total_matches': len(found),
+            result = {**self._source(metadata), 'total_matches': len(found),
                       'links': [], 'next_offset': None}
             room = self._cap() - len(json.dumps(result, ensure_ascii=False)) - 64
             for link in found[offset:offset + (limit or 10)]:
@@ -1008,6 +1008,8 @@ class WebTools:
                 room -= size
             end = offset + len(result['links'])
             result['next_offset'] = end if end < len(found) else None
+            if len(json.dumps({**result, 'query': query}, ensure_ascii=False)) <= self._cap():
+                result['query'] = query
             return result
         def annotate(hit):
             hit['links'] = []
@@ -1069,6 +1071,8 @@ class WebTools:
         # long search result must not become a false budget-exhausted error.
         cap = self._cap()
         size = lambda: len(json.dumps(result, ensure_ascii=False))
+        if size() > cap:
+            result.pop('query', None)  # Already in the tool arguments and the cache.
         while size() > cap:
             descriptions = [r for r in result.get('results', []) if r.get('description')]
             if descriptions:
@@ -1076,6 +1080,9 @@ class WebTools:
                 record['description'] = record['description'][:len(record['description']) // 2]
                 record['description_truncated'] = True
             elif result.get('results'):
+                if len(result['results']) == 1:
+                    raise WebError('The first search result exceeds the remaining evidence budget.',
+                                   code='web_budget_exhausted')
                 result['results'].pop()
                 result['results_omitted'] = result.get('results_omitted', 0) + 1
                 result['next_offset'] = offset + len(result['results'])

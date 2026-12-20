@@ -189,8 +189,8 @@ class Draft:
         string, integer = {'type': 'string'}, {'type': 'integer'}
         retries = {'type': 'array', 'items': integer, 'description':
                    'Only on a correction, list the IDs of refused changes this edit actually fixes. '
-                   'If the correction just succeeded without its ID, repeat it with that ID. A corrected anchor '
-                   'can be acknowledged when the same replacement was newly inserted once on the same draft.'}
+                   'Include the ID when changing the anchor. An exact replay on the resulting version '
+                   'can confirm only the same operation or an ID already linked to it.'}
         result = [
             schema('read_document', f'Read numbered lines of your working copy of {self.name}, with your changes so far. '
                    'Without end_line, as much as fits; a longer excerpt says where to continue.',
@@ -212,15 +212,6 @@ class Draft:
             result.append(schema('look_document', LOOK_NOTE + f' At most {self.max_looks} in a run.',
                                  {'line': integer}, ['line']))
         return result
-
-    @staticmethod
-    def _replacement(before, arguments):
-        """A missing anchor can be corrected while retaining the same verifiable, nonempty replacement."""
-        new = arguments.get('new_text')
-        if isinstance(new, str) and new:
-            new = new.replace('\r\n', '\n')
-            if new not in before:
-                return sha256(before.encode()), sha256(new.encode())
 
     def execute(self, name, arguments):
         modifying = name in ('edit_document', 'write_document')
@@ -265,11 +256,9 @@ class Draft:
                     raise ValueError('The edit did not change the working copy.')
                 self.changed = True
                 confirmed = set(retries)
-                confirmed.update(i for i, (op, _) in self._refused_edits.items() if op == operation)
-                if self.refused and name == 'edit_document' and (replacement := self._replacement(before, arguments)):
-                    matches = [i for i, (_, wanted) in self._refused_edits.items() if wanted == replacement]
-                    if len(matches) == 1 and self.text.count(arguments['new_text'].replace('\r\n', '\n')) == 1:
-                        confirmed.update(matches)
+                # Identical inserted text can belong to a different paragraph. Only the complete
+                # operation or a correction identifying its refusal while it changes the draft counts.
+                confirmed.update(i for i, op in self._refused_edits.items() if op == operation)
                 self._receipt = operation, confirmed, sha256(self.text.encode())
                 for i in retries:
                     del self.refused[i]
@@ -286,12 +275,7 @@ class Draft:
                 for i in retries:
                     self.refused[i] = str(exc)
                     if operation and i not in self._refused_edits:
-                        wanted = None
-                        if name == 'edit_document':
-                            old = arguments.get('old_text')
-                            if isinstance(old, str) and old and old.replace('\r\n', '\n') not in before:
-                                wanted = self._replacement(before, arguments)
-                        self._refused_edits[i] = operation, wanted
+                        self._refused_edits[i] = operation
                 return (f'Tool error: {exc} Correct this change with edit_document or write_document using '
                         f'retry_ids={retries}. Nothing will be saved until all refused changes are fixed. '
                         f'Outstanding IDs: {list(self.refused)}.')
@@ -1094,10 +1078,9 @@ def instructions(name, lines, check_note='', look=False, slides=''):
             'a wrong result, an error), trace the reported behaviour through the code by hand, on the user\'s own '
             'example when there is one, before concluding. If you still cannot find its cause, say what you examined '
             'and that you did not find it. Never answer that the file already works.'
-            ' When you have finished, briefly say what you changed. Only if you left a requested content change '
-            'out, add a final line "UNFINISHED: " followed by that change and its reason. A requested change that the '
-            'file no longer calls for (the passage it names is no longer there, or already says what was asked) is not '
-            'left out: for each, add instead a final line "NOT NEEDED: " followed by that change and why. The '
+            ' Report completion only for the changes delegated to you in this file. Briefly say what you changed. '
+            'For each delegated change you omitted, add a final line "UNFINISHED: " with the change and reason. '
+            'If the passage is gone or already says what was asked, use "NOT NEEDED: " instead and explain why. The '
             'controller reports validation and compilation separately.')
 
 

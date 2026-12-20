@@ -3256,6 +3256,9 @@ class Orchestrator:
             # receipts or private manuscript via the parent's accumulated conversation.
             child['context'] = {'query': args['request'], 'history': [], 'messages': [], 'messages_scope': 'current_turn',
                                 'files': files, 'images': [ref for ref in child['context']['images'] if ref['name'] in files]}
+        from . import images
+        child['context'] = images.worker_context(child['context'], files, self.state.get('proof_routing') or {},
+                                                 scheduled=bool(pending.get('plan_id')))
         if args['mode'] == notes.MODE:
             # The notes asked from and the block asked about.
             child['context']['notes'] = {key: self.state['notes'][key] for key in ('path', 'place')}
