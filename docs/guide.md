@@ -1786,6 +1786,20 @@ card shows the work and its answer appears in the conversation. You can follow u
 about a source or ask a mathematical question about the result. Use Literature
 for a scholarly survey of published results and Check for a particular reference.
 
+When you need a particular formula or table, ask for the passage and its
+source. The Web and paper readers keep common fractions, powers and indices,
+table columns and indented examples. An unfamiliar formula may be marked
+`[unreadable MathML]`. Check important expressions against the original.
+The readers use the static page and can miss content that depends on a
+browser. If a bibliography is missing from the index, the Assistant can
+select its heading in the page, in any language.
+
+You can also ask to read the abstract and version history on an arXiv
+page, including when a paper has been withdrawn. The Assistant can cite
+that page as metadata. Claims about the body of the paper still require
+a readable copy. Public TeX, BibTeX, Markdown, Sage and Atom files can be
+read as text. The reader runs no code from them.
+
 A **Partial report** in amber means you can read some findings. Open the card
 to see which questions remain unanswered or which checks failed. For example,
 the Assistant may have read a calendar but only seen a preview of one event

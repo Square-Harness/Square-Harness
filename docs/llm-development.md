@@ -1052,9 +1052,22 @@ interface and verify the version in the wheel, CLI, status API and start page.
   unreadable one is left out of the child's files, with a warning in the
   conversation and `files_left_out` on the child and in the tool result.
 - **Web retrieval.** HTML parsing and extraction check the workflow deadline.
-  Ordinary webpages consult cached per-origin robots.txt through the standard
-  library's prefix-rule parser, within the same HTTPS, request and time bounds.
-  This does not implement full wildcard/longest-match robots semantics.
+  Ordinary webpages consult per-origin robots.txt under the normal HTTPS,
+  request, size and time limits. `robots.Robots` combines matching product
+  groups, falls back to wildcard groups and handles path wildcards, a final
+  `$`, percent escapes and the longest match. An equal match favors Allow.
+  See [RFC 9309](https://www.rfc-editor.org/rfc/rfc9309.html). A missing
+  policy permits access. Explicit access refusals (401, 403, 407, 451),
+  rate limits, server failures and incomplete transfers block the request.
+  Size limits for persisting a policy do not limit how much of a valid
+  response is checked. Keep the shared arXiv gate and its metering in place.
+  Check model-supplied public searches, request bodies and the addresses the
+  application requests with `secret_in`: a key the server holds or a
+  credential by its precise shape. A word such as token or password beside a
+  value is ordinary text. A redirect target is the server's address, with its
+  own signed tokens, and is not checked. Web search keeps its earlier pattern
+  for private paths and credential assignments. Local searches within
+  documents and pages stay local.
 - **TeX source archives.** `arxiv_source.extract_source` reads tar/gzip payloads
   into memory only: never use `extract`, `extractall`, a shell unpacker, TeX or
   Python from the source. Validate physical headers before semantic tar parsing,
@@ -1178,8 +1191,12 @@ interface and verify the version in the wheel, CLI, status API and start page.
   Jobs in a backend share host pacing and respect robots crawl delays.
   An interactive check (`LiteratureTools.urgent`) takes precedence over
   waiting reviews within its local queue. See [shared arXiv access](#shared-arxiv-access)
-  for cross-process pacing and rate-limit recovery. Plain-HTTP arXiv, doi.org
-  and zbMATH links are upgraded to HTTPS (`upgrade_url`); no other host is.
+  for cross-process pacing and rate-limit recovery. The paper reader
+  upgrades direct HTTP links to arXiv, doi.org and zbMATH (`upgrade_url`).
+  Web links and HTTP redirect targets can try their HTTPS counterparts
+  (`https_url`). All requests still require validated public HTTPS, including
+  at every redirect. Encode Unicode paths and queries once and keep existing
+  escapes. A pending, partial or short response cannot supply a complete page.
   `lookup_identifier` reads one DOI (Crossref, else the doi.org handle API, whose
   404 means the DOI does not exist) or arXiv ID (the export API, with comment,
   journal reference and latest version). The legacy verifier opens identifiers
@@ -6097,6 +6114,49 @@ Only native tool calls run. The stream withholds possible control text
 until the answer is available. If a standalone invocation occupies the
 entire answer, apply the existing empty-answer recovery. Preserve literal
 examples, fenced code and quotations.
+
+Web, paper and article-only reads share the bounded HTML tree and line
+renderer. Paper identification and article selection stay separate from
+rendering. Exclude hidden subtrees before selecting content and indexing
+links. Only explicit attributes and inline styles are available. An
+`aria-hidden` subtree may still be visible on screen. A block the page hides
+with `display: none` or `hidden` (a pop-up table, a tab, a collapsed section)
+is often shown when the reader opens it: render it, and report its lines as
+`hidden_lines` in the page metadata, `read_page`, `search_page` and the
+`open_url` preview. It never selects the readable region, establishes an
+article body or adds to the menu and media links; its own links keep their
+lines. A hidden inline element or cell stays out. Preserve whitespace in
+`pre` blocks and separate terms from definitions. For HTML and LaTeXML tables,
+a cell hidden by visibility or accessibility markup still reserves its
+columns. An inline grid with spans needs placement even when small.
+
+`html_math` reads one representation of a formula. Use supplied alternatives
+(`alttext`, then the TeX in Wikipedia's `data-mw`) and TeX annotations, then
+supported MathML structure. Keep superscripts and
+subscripts explicit. Mark unsupported layouts as unreadable. A missing
+formula cannot by itself establish an article body. Read inline `math/tex`
+scripts as text only. Never run or retrieve scripts.
+
+Use bibliography markup where present. When a section is missed, the model
+can pass a heading's start line as `heading_line` to `read_references`.
+Without a detected bibliography it lists the headings, continued with
+`heading_offset`. The returned blocks are a partial reading of that section. Keep source
+ranges and coverage visible. Avoid guessing the section from translated words.
+
+`open_url(arxiv_abstract=true)` reads an arXiv abstract directly. A missing
+paper can also fall back to its requested abstract. The separate cache key
+cannot replace an edition. Only unambiguous markers in the visible downloads
+panel establish withdrawal status. Keep abstracts, feeds, bibliography data
+and programs out of manuscript evidence, including in Survey and Review.
+
+Decode public text from the byte-order mark first, then the HTTP label and
+applicable XML declaration or HTML meta element. Keep declared text inert,
+including TeX, BibTeX, Markdown, Sage and Atom. New public document
+editions bind the extractor, requested and final URLs and media type to the content hashes.
+The Web index includes the document ID and its own reader version.
+On a legacy cache hit, select a permitted, usable representation before
+re-extracting from verified bytes. Never spend an HTTP request to migrate it.
+Preserve retrieval time, original documents and old page IDs for citations.
 
 The reader keeps JSON, CSV and TSV as untrusted text with their original
 bytes and decoded text hashed separately. Split lines for display only.
