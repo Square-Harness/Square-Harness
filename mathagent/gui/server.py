@@ -42,6 +42,7 @@ from ..agent import AgentError
 from ..mode_calls import validated_mode_call
 from ..orchestrator import TURN_BUTTONS
 from ..explore_samples import MAX_EXPLORE_SAMPLES
+from ..jsonutil import utf8_json
 from ..ledger import _directory
 from ..proof import MAX_ADD_ROUNDS, MAX_ADD_TOKENS
 from ..model_limits import HOSTED_DS4, UNLIMITED_SECONDS
@@ -2024,6 +2025,8 @@ class Handler(BaseHTTPRequestHandler):
             raise
         except OSError as exc:
             return self.error(400, _os_message(exc))
+        except store.NameRefused as exc:  # the interface asks for another name, offering this one
+            return self.json(400, {'error': str(exc), 'code': 'invalid_name', 'suggestion': exc.suggestion})
         except (ValueError, AgentError) as exc:
             return self.error(400, str(exc))
         except Exception as exc:  # report, never crash the handler thread silently
@@ -2081,7 +2084,10 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def json(self, status, value):
-        body = json.dumps(value, ensure_ascii=False).encode('utf-8')
+        try:
+            body = utf8_json(value)
+        except ValueError:  # Never copy a failed response or its contents into the error or server logs.
+            status, body = 500, b'{"error": "The server could not encode this response as UTF-8 JSON."}'
         self.send_bytes(status, body, 'application/json; charset=utf-8', [('Cache-Control', 'no-store')])
 
     def error(self, status, message, html=False):

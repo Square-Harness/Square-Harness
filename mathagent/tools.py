@@ -50,6 +50,38 @@ MAX_BYTES = 20 * 1024 * 1024  # Same per-file storage guard as GUI uploads.
 MAX_RESULT = 6000
 
 
+def text_name(name):
+    """Names decoded with surrogateescape can be opened locally but not sent as UTF-8 to the UI or model."""
+    try:
+        name.encode('utf-8')
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def shown_name(name):
+    """Show surrogateescaped bytes as \\xNN, escaping literal backslashes and line breaks too."""
+    return ''.join(f'\\x{ord(c) - 0xdc00:02x}' if '\udc80' <= c <= '\udcff' else repr(c)[1:-1] for c in name)
+
+
+def _listing_rows(names, skipped, width):
+    """One row per path, except when even a page of its own needs a continuation. Never split a byte escape."""
+    for paths, display, label in ((names, str, ''), (sorted(skipped), shown_name, '[Not valid UTF-8, rename to use] ')):
+        for path in paths:
+            line = label + display(path)
+            if len(line) <= width:
+                yield line
+                continue
+            line = label
+            for char in path:
+                part = display(char)
+                if len(line) + len(part) + len(' [path continues]') > width:
+                    yield line + ' [path continues]'
+                    line = label + '[continued] '
+                line += part
+            yield line
+
+
 def result_budget(ctx):
     """One paged tool reply in characters. Leave most of the window for sources, prior turns and output.
 
@@ -231,16 +263,21 @@ def unregister_source(root, path, data):
         _source_marker(owner, Path(path).absolute()).unlink(missing_ok=True)
 
 
-def numbered_name(name, number):
-    """Keep the original extension, including a compound archive extension, when a file name is taken."""
+def copy_name_parts(name):
+    """Stem, extension and starting number shared by publication and lookup of existing copies."""
     path = Path(name)
     if not path.suffix and source_suffix(path):
         # A re-upload of Makefile-2 must still be a recognized build file.
         stem, _, previous = path.name.partition('-')
-        return f'{stem}-{number + max(0, int(previous or 1) - 1)}'
+        return stem, '', max(1, int(previous or 1))
     suffix = ''.join(path.suffixes[-2:]) if name.lower().endswith('.tar.gz') else path.suffix
-    stem = name[:-len(suffix)] if suffix else name
-    return f'{stem}-{number}{suffix}'
+    return name.removesuffix(suffix), suffix, 1
+
+
+def numbered_name(name, number):
+    """Keep the original extension, including a compound archive extension, when a file name is taken."""
+    stem, suffix, start = copy_name_parts(name)
+    return f'{stem}-{start + number - 1}{suffix}'
 
 
 def numbered_names(base):
@@ -468,10 +505,12 @@ def workspace_overview(workspace, max_files=None, max_chars=None, title_seconds=
     max_chars = workspace.result_chars if max_chars is None else max_chars
     found = []
     for folder, dirs, names in os.walk(root, followlinks=False):
-        dirs[:] = sorted(d for d in dirs if not d.startswith('.') and d not in SKIP and not (Path(folder) / d).is_symlink())
+        # A name that is not valid UTF-8 cannot be sent to the model: left out here; list_files says so when asked.
+        dirs[:] = sorted(d for d in dirs if not d.startswith('.') and d not in SKIP and text_name(d)
+                         and not (Path(folder) / d).is_symlink())
         for name in names:
             path = Path(folder) / name
-            if (name.startswith('.') or path.is_symlink() or is_project_notebook(path)
+            if (name.startswith('.') or not text_name(name) or path.is_symlink() or is_project_notebook(path)
                     or path in workspace.excluded_files
                     or (source_suffix(path) not in allowed and path not in workspace.pinned)):
                 continue
@@ -641,37 +680,64 @@ class Workspace:
             self.encodings.pop(p, None)
         return value
 
-    def files(self, suffixes=None):
+    def files(self, suffixes=None, *, skipped=None):
+        """Only list_files collects skipped paths, and only from this walk under the current selection."""
         allowed = TEXT if suffixes is None else suffixes
         if not allowed or self.selected_files_only:
             return
+
+        def usable(path, marker=''):
+            if path in self.excluded_files:
+                return False
+            if text_name(path.name):
+                return True
+            if skipped is not None:
+                skipped.add(path.relative_to(self.root).as_posix() + marker)
+            return False
+
         for folder, dirs, files in os.walk(self.root, followlinks=False):
             if self.cancelled():
                 raise KeyboardInterrupt
+            base = Path(folder)
             dirs[:] = sorted(d for d in dirs if not d.startswith('.') and d not in SKIP
-                             and not (Path(folder) / d).is_symlink())
+                             and not (base / d).is_symlink() and usable(base / d, '/'))
             for name in sorted(files):
-                p = Path(folder) / name
+                p = base / name
                 if (name.startswith('.') or source_suffix(p) not in allowed or p.is_symlink()
-                        or p in self.excluded_files or is_project_notebook(p)):
+                        or is_project_notebook(p) or not usable(p)):
                     continue
                 yield p
+
+    def _visible_pins(self, skipped=None):
+        """Pinned paths bypass discovery, so check the entire relative name, including its folders."""
+        for path in self.pinned - self.excluded_files:
+            name = path.relative_to(self.root).as_posix()
+            if text_name(name):
+                yield path
+            elif skipped is not None:
+                skipped.add(name)
 
     def list_files(self, offset=0, limit=None):
         if type(offset) is not int or offset < 0 or (limit is not None and (type(limit) is not int or limit < 1)):
             raise ValueError('Use a nonnegative file offset and a positive optional page limit')
         # Include individually pinned file types even if their group is disabled for the wider workspace.
-        paths = sorted(self.pinned | set(self.files(self.readable))) if not self.selected_files_only else sorted(self.pinned)
-        names = [str(p.relative_to(self.root)) for p in paths]
+        skipped = set()
+        paths = set(self._visible_pins(skipped)).union(self.files(self.readable, skipped=skipped))
+        names = (p.relative_to(self.root).as_posix() for p in sorted(paths))
+        # Count displayed rows, including skipped names, with stable boundaries even if the caller changes limit.
+        cursor = '\n[Continue list_files with offset={}]'
+        width = self.result_chars - len(cursor.format(sys.maxsize))
         selected, size = [], 0
-        for name in names[offset:offset + limit if limit is not None else None]:
-            if selected and size + len(name) + 1 > self.result_chars - 300:
-                break
-            selected.append(name)
-            size += len(name) + 1
-        next_offset = offset + len(selected)
-        suffix = (f'\n[Continue list_files with offset={next_offset}]' if next_offset < len(names) else '')
-        return ('\n'.join(selected) or '(no readable files at this offset)') + suffix
+        for index, row in enumerate(_listing_rows(names, skipped, width)):
+            if index < offset:
+                continue
+            if len(selected) == limit or size + len(row) > width:
+                if not selected:
+                    raise ValueError('The context cannot hold this listing and its cursor')
+                return '\n'.join(selected) + cursor.format(index)
+            selected.append(row)
+            size += len(row) + 1
+        return '\n'.join(selected) or '(no readable files at this offset)'
 
     def _document_lines(self, p, deadline=None, needle=None):
         if p.suffix.lower() != '.pdf':
@@ -733,10 +799,11 @@ class Workspace:
         deadline = time.monotonic() + 10
         # PDFs are searched in their local text extraction (as read_file reads them): pinned ones,
         # and all readable ones when the user allows PDFs. Nothing is uploaded.
-        pdfs = [] if self.literature is None else [q for q in self.pinned if q.suffix.lower() == '.pdf']
+        pins = set(self._visible_pins())
+        pdfs = [] if self.literature is None else [q for q in pins if q.suffix.lower() == '.pdf']
         if self.literature is not None and '.pdf' in self.readable:
             pdfs += [q for q in self.files({'.pdf'}) if q not in pdfs]
-        line_pins = {p for p in self.pinned if p.suffix.lower() not in OFFICE_SUFFIXES}
+        line_pins = {p for p in pins if p.suffix.lower() not in OFFICE_SUFFIXES}
         paths = sorted(set(self.files(self.readable - {'.pdf'})) | line_pins | set(pdfs))
         scope = ''
         if path is not None:

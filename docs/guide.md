@@ -1159,8 +1159,19 @@ refused with a short message and the buttons redraw to the current state.
   Attach a source and PDF together in one message to keep their names
   together. They still need a verified build for source navigation.
   Empty files are refused, and so is a `.pdf`
-  that is not a PDF (a LaTeX file named `.pdf`) or is cut short. Dropped files
-  stay private to the draft while you preview or remove them. They appear
+  that is not a PDF (a LaTeX file named `.pdf`) or is cut short.
+  Uploads preserve letters and combining marks in any script. Square composes
+  accents where possible and converts nonbreaking spaces to ordinary spaces.
+  If a name needs another change, for example because it contains a comma,
+  starts with a dot or is too long, you can accept a suggestion, type a new
+  name or skip that file. Once you choose **Save with this name**, wait for the
+  result before continuing. Folder names can include punctuation such as commas.
+
+  The file browser skips files and folders whose names are not valid UTF-8.
+  When the Assistant lists the files it can access, it can also report skipped
+  names with unreadable bytes shown as `\xNN`. Rename them on disk to use them.
+
+  Dropped files stay private to the draft while you preview or remove them. They appear
   in the folder when the message is sent. A rejected send keeps the
   attachments available for retry in the same draft. If another file takes
   the displayed name before you send, remove and reattach the draft file to
@@ -2918,8 +2929,12 @@ creating a file or uploading it again. When you ask the Assistant to change
 it, Revise creates a working copy in its own directory in your folder
 (or the project's folder) with the source and its saved assets. Further edits
 use your current copy. If the folder compiler cannot use the saved bundle,
-the original download remains available. When several write-ups could
-match, identify the one you want by title.
+the original download remains available. You can identify a write-up by
+its title or download name. If a folder file has the same name, give its
+full path to edit that file, or refer to the Write-up card to edit the draft.
+To change both, identify each document and say what to change in each.
+If the Assistant cannot tell which file you mean, it can ask for confirmation
+before editing.
 
 Saving an edit, compiling or replying to a passage in the viewer also creates
 a copy when needed. The viewer then uses that file and builds its PDF there. A write-up
