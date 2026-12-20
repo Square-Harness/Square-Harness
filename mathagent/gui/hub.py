@@ -1039,7 +1039,7 @@ class Hub:
             # start (Hub.loop_idle).
             self._schedule_review(finished.origin_chat)
 
-    def _hold_slot(self, task, budget, waiting=None, resumed=False):
+    def _hold_slot(self, task, budget, worker, waiting=None, resumed=False):
         """Give an Assistant turn a task slot before its first worker starts.
 
         Until then the turn only makes model calls, which the inference pool
@@ -1084,6 +1084,9 @@ class Hub:
                     if withdrawn:
                         self._publish_queue()
                     raise KeyboardInterrupt
+                if worker.cancel.is_set():
+                    # Other workers may share this wait. The turn withdraws any unused request when it ends.
+                    return
 
     def _hold_run_slot(self, handle):
         """A run's task slot (4.5): held from its admission to its end, FIFO with other work, a resumed run ahead of
@@ -4979,7 +4982,7 @@ class Hub:
                         'reasoning_effort': task.reasoning_effort, 'concurrency': concurrency})
                 return self.runs.delegate_blocking(
                     task, chat_id, action, child,
-                    hold=lambda: self._hold_slot(task, budget, lambda: capture.emit(
+                    hold=lambda worker: self._hold_slot(task, budget, worker, lambda: capture.emit(
                         'progress', 'Waiting for a free task slot to start a worker…'), resumed=resume),
                     work=lambda handle: self._assistant_worker(task, root, chat_id, parent, budget, action, child, save,
                                                                source_request, checkpoint_lock, run=handle))
@@ -5076,6 +5079,15 @@ class Hub:
                 history = [{'role': i['role'], 'content': i.get('content', ''),
                             **({'images': copy.deepcopy(i.get('images', []))} if i['role'] == 'user' else {})}
                            for i in context['transcript'] if i.get('role') in ('user', 'assistant') and not i.get('discarded')]
+
+            def paused():
+                checkpoint()
+                if not task.killed:  # Hub._run closes a stopped investigation with its report.
+                    notice = 'Investigation paused.' if parent.state.get('investigation') else self.PAUSE_NOTICE
+                    store.append_items(root, chat_id, [{'role': 'notice', 'content': notice,
+                                                        'time': store._now(), 'chain': chain_id}])
+                self.bus.publish('chat_saved', chat=chat_id)
+
             try:
                 result = parent.run(query, files=files, history=history, state=previous, wake=wake)
                 if result.get('status') == 'handoff' and result['mode'] == 'investigate':
@@ -5112,11 +5124,7 @@ class Hub:
                         raise
                 return {'status': 'waiting', 'answer': ''}
             except KeyboardInterrupt:
-                checkpoint()
-                if not task.killed:  # a stopped turn gets its own notice when it is closed (Hub._run)
-                    store.append_items(root, chat_id, [{'role': 'notice', 'content': self.PAUSE_NOTICE,
-                                                        'time': store._now(), 'chain': chain_id}])
-                self.bus.publish('chat_saved', chat=chat_id)
+                paused()
                 raise
             except AgentError as exc:
                 exhausted = isinstance(exc, AssistantBudget) or budget.remaining_tokens <= 0 or budget.remaining_seconds <= 0
@@ -5128,6 +5136,12 @@ class Hub:
                     checkpoint()
                     self.bus.publish('chat_saved', chat=chat_id)
                     return {'status': 'complete', 'answer': parent.state['answer']}
+                # WorkerInterrupted can also mean a retryable failure. Check the parent
+                # cancellation flag before attributing the pause to the provider.
+                if parent.state.get('investigation') and task.cancel.is_set():
+                    parent.state['status'] = 'interrupted'
+                    paused()
+                    raise KeyboardInterrupt from exc
                 parent.state['status'] = 'budget_exhausted' if exhausted else 'failed' if permanent else 'interrupted'
                 parent.state.setdefault('warnings', []).append(str(exc))
                 checkpoint(ending=exhausted or permanent)

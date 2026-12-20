@@ -911,6 +911,7 @@ export type Chat = {
   investigation?: { id: string; phase: string; statement: string; reading?: string; approved: boolean; can_stop: boolean; current: boolean; usage?: AssistantBudget | null
     synthesis?: string; synthesis_steps?: string[]; target_reviews?: string[]
     corrections?: { id: string; statement: string; review: string | null }[]
+    related?: { id: string; statement: string; review: string }[]
     ceiling: { tokens?: number; input_tokens?: number; seconds?: number; requests?: number; chars?: number } | null
     tasks: { id: string; mode: string; objective: string; after: string[]; status: string
       effort?: string; claim?: string; child_id?: string | null; job_id?: string | null; reason?: string | null }[]

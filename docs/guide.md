@@ -2015,7 +2015,12 @@ experiments are available through Explore when the numerical sandbox is enabled.
 An investigation that explicitly asks for prior literature includes a
 reference check or literature review in its plan.
 
-Pause saves the investigation. If Explore has already run a numerical check,
+To stop just one worker, ask the Assistant to stop that step. Independent
+steps can finish and the investigation writes its report automatically.
+The **Stop** button ends all work in the conversation. The investigation
+reports what it found using the evidence saved so far.
+
+**Pause** saves the investigation. If Explore has already run a numerical check,
 its result remains available on Resume, including checks without figures. **Resume** continues the saved plan. **Stop and
 report** finishes a paused run using its existing evidence, even when the model
 is offline. If the model does not answer while the plan is being prepared, the
@@ -2035,11 +2040,14 @@ direction for later work. As findings arrive, the investigation drafts an answer
 in the conversation and revises it using the newer evidence. A draft that is
 finished when another step completes is shown at once and revised next. A
 report requested while a revision was pending says which finished steps its
-answer was written without. Finished findings
-are readable immediately, including while a revision is being written. The
-right-hand notebook lets you read a literature review or an exploration alongside
-the answer. If the writing allowance runs out, the completed findings and the
-latest saved answer remain available. Select **@writeup** with nothing after it for a separate LaTeX summary.
+answer was written without. You can read each finding as soon as it is ready.
+Scroll within an exploration or literature review to read the whole result.
+If the original is unavailable, the panel identifies any partial excerpt
+kept in an older report. The right-hand notebook also lets you read the
+result alongside the answer. Proof reviews appear beside the statements
+examined, separately from the research answer. If the writing allowance runs
+out, the completed findings and the latest saved answer remain available.
+Select **@writeup** with nothing after it for a separate LaTeX summary.
 
 When a Proof solver or verifier asks for literature, it can use papers already
 read in the same investigation. It checks the relevant passages against the new

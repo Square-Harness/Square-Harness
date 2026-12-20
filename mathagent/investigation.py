@@ -439,15 +439,11 @@ def report(state):
         lines += ['', '### Original request', '', inv['query']]
     # The framing model worded this statement and no user confirmed it.
     lines += ['', '### Proposed statement', '', target['statement'], '', 'SHA-256 ' + target['sha256']]
-    corrected = corrected_statements(inv)
-    for v in corrected:
-        lines += ['', f"### Corrected statement {v['id']}", '', v['statement'], '', 'SHA-256 ' + v['sha256'],
+    corrected = {v['id'] for v in corrected_statements(inv)}
+    variants = [(v, 'Corrected' if v['id'] in corrected else 'Related') for v in inv.get('variants', ())]
+    for v, kind in variants:
+        lines += ['', f"### {kind} statement {v['id']}", '', v['statement'], '', 'SHA-256 ' + v['sha256'],
                   '', 'Relation to the proposed statement: ' + v['relation'], '', v['reason']]
-    related = [v for v in inv.get('variants', ()) if v not in corrected]
-    if related:
-        lines += ['', '### Related statements']
-        for v in related:
-            lines += ['', f"**{v['id']}** ({v['relation']}) · {v['sha256']}", v['statement'], v['reason']]
     lines += ['', '### Work and evidence', '']
     receipts = {d['case_for']: d for d in inv.get('decisions', ()) if d.get('case_for')}
     exact_reviews = []
@@ -486,9 +482,9 @@ def report(state):
         lines.append('No model-reviewed proof or refutation of this exact statement is recorded.')
     else:
         lines.append('The plan was not started, so no work examined this statement.')
-    for v in corrected:
+    for v, kind in variants:
         slot = inv['tasks'][v['task']]
-        lines += ['', f"### Status of corrected statement {v['id']}", '']
+        lines += ['', f"### Status of {kind.lower()} statement {v['id']}", '']
         if proof_scope(slot, target, v)['review']:
             lines += ['• ' + slot['entry_line'], 'This is the saved model review outcome for this exact statement. '
                       'A formal certificate requires separate verification.']
