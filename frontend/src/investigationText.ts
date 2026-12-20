@@ -65,12 +65,24 @@ export function readInvestigationReport(content: string) {
   if (!content.startsWith(head + '\n')) return null
   const sections = new Map<string, string>()
   const names = /\n### (Research answer|Original request|Selected question|Confirmed statement|Proposed statement|(?:Corrected|Related) statement v\d+|Related statements|Model-declared variants|Work and evidence|Status of the (?:confirmed|proposed) target|Status of (?:corrected|related) statement v\d+)\n/g
+  // The answer and request can quote an entire earlier report. The controller
+  // appends the current proposal, then its variants, work and verdicts.
+  const headings = [...content.matchAll(names)]
+  const titles = headings.map(m => m[1])
+  const evidence = titles.lastIndexOf('Work and evidence')
+  const proposal = evidence < 0 ? -1 : Math.max(
+    titles.lastIndexOf('Proposed statement', evidence), titles.lastIndexOf('Confirmed statement', evidence))
+  const intro = ['reason', 'Selected question', 'Research answer', 'Original request']
   let start = head.length, section = 'reason'
-  for (const m of content.matchAll(names)) {
-    // The controller places the selection before the answer and original request.
-    if (m[1] === 'Selected question' && section !== 'reason') continue
+  for (const [i, m] of headings.entries()) {
+    const name = m[1]
+    if (i < proposal && intro.indexOf(name) <= intro.indexOf(section)) continue
+    if (name === 'Selected question' && section !== 'reason') continue
+    if (name.startsWith('Status of ') && i <= evidence) continue
+    if ((name.startsWith('Corrected statement ') || name.startsWith('Related statement ')) &&
+      (proposal < 0 || i <= proposal || i >= evidence)) continue
     sections.set(section, content.slice(start, m.index).trim())
-    section = m[1]; start = m.index + m[0].length
+    section = name; start = m.index + m[0].length
   }
   sections.set(section, content.slice(start).trim())
   const work: ReportStep[] = []
@@ -116,8 +128,13 @@ export function readInvestigationReport(content: string) {
       const id = name.slice(prefix.length)
       const status = sections.get('Status of ' + kind.toLowerCase() + ' statement ' + id) || ''
       const digest = digestLine.exec(text)
+      // The verdict repeats the Proof entry from the step that examined this claim.
+      const step = work.find(step => step.mode === 'prove' && step.claim === id)
+      const reviewed = digest && step ? reviews(status).filter(review =>
+        step.job === review.job && step.evidence.some(entry =>
+          entry.kind === 'P' && entry.job === review.job && entry.label === review.label)) : []
       return { id, statement: (digest ? text.slice(0, digest.index) : text).trim(),
-        note: digest ? text.slice(digest.index + digest[0].length).trim() : '', reviewed: reviews(status), missingReview: noReview(status) }
+        note: digest ? text.slice(digest.index + digest[0].length).trim() : '', reviewed, missingReview: noReview(status) }
     })
   }
   // Older reports grouped all related statements in one block.

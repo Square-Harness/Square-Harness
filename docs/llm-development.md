@@ -2894,7 +2894,9 @@ The report gives such a correction (`corrected_statements`) its own sections,
 "Corrected statement vN" and "Status of corrected statement vN", and the
 interface leads with it when no Proof examined the proposal.
 Give each related statement its own corresponding sections and check its
-review against the exact claim and digest. Keep reading older grouped
+review against the exact claim and digest. Requests and answers can quote
+earlier reports. Read variant verdicts only from the current report and
+match them to the Proof step, claim, job and indexed outcome. Keep reading older grouped
 `Related statements` sections and their saved review footers. Save new
 syntheses as writer prose alone so later drafts and conversions receive that
 same text. The scrollable reader shows the original Explore or Literature
