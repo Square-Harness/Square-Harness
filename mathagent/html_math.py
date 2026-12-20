@@ -2,6 +2,7 @@
 # Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 """Read a single mathematical representation as inert source text in both HTML readers."""
+import json
 import re
 
 
@@ -14,6 +15,20 @@ _VARIANTS = {'bold': 'mathbf', 'double-struck': 'mathbb', 'script': 'mathcal', '
 
 def _media_type(value):
     return value.partition(';')[0].strip().lower()
+
+
+def supplied_tex(attrs):
+    """The TeX a page gives for a whole <math> element: its alttext, or the source in Parsoid's data-mw
+    (Wikipedia: {"name": "math", "body": {"extsrc": ...}}), which its MathML has no annotation for."""
+    if tex := attrs.get('alttext', '').strip():
+        return tex
+    try:
+        data = json.loads(attrs.get('data-mw') or 'null')
+    except ValueError:
+        return ''
+    body = data.get('body') if isinstance(data, dict) and data.get('name') == 'math' else None
+    tex = body.get('extsrc') if isinstance(body, dict) else None
+    return tex.strip() if isinstance(tex, str) else ''
 
 
 def is_tex_script(node):
@@ -98,7 +113,7 @@ def _row(parts):
 def _mathml(node):
     node.check()
     tag = _tag(node)
-    if tag == 'math' and (text := node.attrs.get('alttext', '').strip()):
+    if tag == 'math' and (text := supplied_tex(node.attrs)):
         return text
     if tag in ('semantics', 'math'):
         containers = [node]

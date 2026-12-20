@@ -16,7 +16,7 @@ import textwrap
 import unicodedata
 from urllib.parse import urljoin, urlsplit
 
-from .html_math import SCRIPTS, is_tex_script, math_text, suppress_preview
+from .html_math import SCRIPTS, is_tex_script, math_text, supplied_tex, suppress_preview
 from .literature import (LiteratureError, MAX_BYTES, MAX_TEXT, _digest, _schema, arxiv_abstract_id,
                          decode_page, https_url, match_page, source_page)
 from .worker_errors import WorkerInputError
@@ -40,6 +40,9 @@ _CELLS = frozenset({'td', 'th'})
 _STRUCTURE = frozenset({'section', 'article', 'main', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'pre', 'table',
                         'dl', 'dt', 'dd', 'details', 'summary'})
 _GROUPS = frozenset({'thead', 'tbody', 'tfoot'})
+# Containers a page can hide until the reader opens them: a pop-up, a tab, a collapsed section or table row.
+# A hidden piece of a sentence (an accessible copy of a formula drawn beside it) is never shown in that sentence.
+_REVEALABLE = (_BLOCK | _STRUCTURE | _GROUPS | {'ul', 'ol', 'figure'}) - {'br'}
 _LINE = 180  # Width of a wrapped text line.
 # The HTML table model's bounds for a cell's span; browsers clamp to the same values. A row is at most as wide
 # as one cell can be: wider spans hold no text and only cost time.
@@ -320,7 +323,10 @@ class _Node:
             classes = self.classes
             self.tag = next((name for token, name in _TABULAR.items() if token in classes), tag)
         visibility = _visibility(self.attrs)
-        self.invisible = visibility != 'visible'
+        # Read a region the page hides until it is opened and report its lines. A hidden cell stays out:
+        # a browser lays out the row without it.
+        self.concealed = visibility == 'removed' and self.tag in _REVEALABLE
+        self.invisible = visibility != 'visible' and not self.concealed
         self.blank_cell = visibility == 'hidden' and self.tag in _CELLS
         self._menu = tag == 'nav' or bool(self.classes & _HIDDEN_CLASSES)
         self.children = []
@@ -339,17 +345,18 @@ class _Node:
             yield current
             current = current.parent
 
-    def walk(self, *, navigation=False):
+    def walk(self, *, navigation=False, shown=False):
         self.check()
-        if self.hidden(navigation=navigation):
+        if self.hidden(navigation=navigation, shown=shown):
             return
         yield self
         for child in self.children:
             if isinstance(child, _Node):
-                yield from child.walk(navigation=navigation)
+                yield from child.walk(navigation=navigation, shown=shown)
 
-    def hidden(self, *, navigation=False):
-        return (self.invisible or self.tag in _HIDDEN and not is_tex_script(self)
+    def hidden(self, *, navigation=False, shown=False):
+        """`shown` also hides regions the page shows only when opened: they never select or classify a page."""
+        return (self.invisible or shown and self.concealed or self.tag in _HIDDEN and not is_tex_script(self)
                 or not navigation and self._menu)
 
     def bibliography(self):
@@ -360,14 +367,14 @@ class _Node:
     def alternative(self):
         return self.attrs.get('alt', '') if self.tag == 'img' else math_text(self)
 
-    def text(self, *, report_gaps=True):
+    def text(self, *, report_gaps=True, shown=False):
         # Keep whitespace across inline markup until the entire label is built.
         # Styling inside a word or identifier must not create another token.
         pieces = []
 
         def collect(node):
             node.check()
-            if node.hidden():
+            if node.hidden(shown=shown):
                 return
             alternative = (node.alternative() if report_gaps or node.tag == 'img'
                            else math_text(node, unreadable=''))
@@ -450,7 +457,7 @@ class _HTMLPage(HTMLParser):
         self.nodes += 1
         if tag not in _VOID:
             self.stack.append(node)
-        if tag == 'math' and node.attrs.get('alttext', '').strip():
+        if tag == 'math' and supplied_tex(node.attrs):
             # The readable TeX alternative replaces its entire MathML tree.
             # Counting every hidden MathML node rejected otherwise bounded papers.
             self.math_skip = 1
@@ -489,7 +496,7 @@ class _HTMLPage(HTMLParser):
             children.append(data)
 
     def content_root(self):
-        nodes = list(self.root.walk())
+        nodes = list(self.root.walk(shown=True))
         # Event programmes and news indexes often contain one <article> per item.
         # In that case the whole main region (or body) is the readable source.
         articles = [n for n in nodes if n.tag == 'article']
@@ -510,7 +517,9 @@ class _HTMLPage(HTMLParser):
         lines, buffer, anchor_segments, active_anchors = [], [], [], []
         tables = []  # Open tables, innermost last, each with its shape, the row spans carried down and its row group.
         spans = []  # [first line, last line, rows] of each data table read one row per line, in page order.
-        buffered_chars = emitted = placed = 0
+        hidden = []  # [first line, last line] of each outermost region the page hides until it is opened.
+        buffered_chars = emitted = placed = written = 0
+        hiding = hidden_in_pre = False
 
         def emit(new):
             nonlocal emitted
@@ -529,12 +538,13 @@ class _HTMLPage(HTMLParser):
                 raise WebError('The page\'s tables exceed the 4 MB text limit.', code='unsupported_document')
 
         def append(value):
-            nonlocal buffered_chars
+            nonlocal buffered_chars, written
             self.check()
             buffer.append(value)
             if value:
                 anchor_segments.extend((anchor, buffered_chars, buffered_chars + len(value)) for anchor in active_anchors)
             buffered_chars += len(value)
+            written += bool(value.strip())
 
         def flush(cells=None, table=None, *, pre=False):
             nonlocal buffered_chars
@@ -632,6 +642,7 @@ class _HTMLPage(HTMLParser):
         def render(node, row=None, pre=False):
             # `row` is the data row being read: (its table, its cells so far). Blocks, and the cells of a layout
             # table, start a new line; inside a data row they only separate words, as does a nested table's text.
+            nonlocal hiding, hidden_in_pre
             if node.hidden():
                 if node.blank_cell and row is not None and tables[-1]['node'] is row[0]:
                     append(' ')
@@ -639,6 +650,9 @@ class _HTMLPage(HTMLParser):
                 return
             if node.tag in SCRIPTS and not node.text():
                 return
+            opened = node.concealed and not hiding
+            if opened:
+                hiding, before = True, written
             if node.tag == 'table':
                 data, width, headed = _table_shape(node)
                 tables.append({'node': node, 'data': data, 'width': width, 'headed': headed, 'carried': {},
@@ -696,9 +710,20 @@ class _HTMLPage(HTMLParser):
                 if done['lines']:
                     spans.append(list(done['lines']))
             node.end = max(node.start, len(lines) + bool(buffer))
+            if opened:
+                hiding = False
+                if written > before:
+                    if pre:
+                        hidden_in_pre = True  # Its lines are known once the whole preformatted block is laid out.
+                    else:
+                        hidden.append([node.start, node.end])
+            if literal and hidden_in_pre:
+                hidden.append([node.start, node.end])
+                hidden_in_pre = False
 
         render(root)
         flush()
+        self.hidden_lines = [[first, min(last, len(lines))] for first, last in hidden if first <= len(lines)]
         return lines, spans
 
     def extract(self, source_url):
@@ -816,7 +841,7 @@ class _HTMLPage(HTMLParser):
         # Keep menu and media destinations available even when the readable
         # article excludes them. They have no line citation in the article.
         seen = {link['url'] for link in links}
-        for node in self.root.walk(navigation=True):
+        for node in self.root.walk(navigation=True, shown=True):
             media = node.tag in ('iframe', 'video', 'audio') or (
                 node.tag == 'source' and node.parent.tag in ('video', 'audio'))
             if not media and (node.tag != 'a' or node.start):
@@ -876,17 +901,21 @@ class WebTools:
                                     'description': 'Only for index_cursor. Returns one index entry without the page.'},
                      'index_offset': integer, 'index_column': integer}, ['url']),
             _schema('read_page', 'Read exact cached page lines and nearby hyperlinks. Use next_line and next_column to '
-                    'read further ranges when truncated.', {'page_id': string, 'start_line': integer, 'end_line': integer, 'start_column': integer}, ['page_id']),
-            _schema('search_page', 'Search cached passages for a literal phrase. With in_links=true, find links '
+                    'read further ranges when truncated. hidden_lines lists ranges [first, last] that the page displayed '
+                    'only when the reader opened them, such as a pop-up table or a collapsed section.',
+                    {'page_id': string, 'start_line': integer, 'end_line': integer, 'start_column': integer}, ['page_id']),
+            _schema('search_page', 'Search cached passages for a literal phrase. A match or an open_url preview can carry '
+                    'hidden_lines, as in read_page. With in_links=true, find links '
                     'across the entire page index by words in their label or URL, including navigation and embedded_media.',
                     {'page_id': string, 'query': string, 'in_links': {'type': 'boolean'},
                      'offset': integer, 'limit': integer}, ['page_id', 'query']),
             _schema('read_references', 'Read all detected bibliography entries by pagination, including sources '
                     'without links. For an undetected bibliography in any language, select its heading with '
                     'heading_line from open_url (start_line). Keep the selection when using next_start and '
-                    'next_column. Concatenate reference_json fragments. Check coverage_complete.',
+                    'next_column. When none is detected, the result lists the headings; continue the list with '
+                    'heading_offset. Concatenate reference_json fragments. Check coverage_complete.',
                     {'page_id': string, 'start': integer, 'limit': integer, 'start_column': integer,
-                     'heading_line': integer}, ['page_id']),
+                     'heading_line': integer, 'heading_offset': integer}, ['page_id']),
             next(copy.deepcopy(s) for s in self.literature.schemas() if s['function']['name'] == 'search_web'),
         ]
 
@@ -928,7 +957,12 @@ class WebTools:
     @staticmethod
     def _structure(metadata):
         return {key: metadata[key] for key in ('headings', 'links', 'references', 'reference_coverage', 'tables', 'reference_blocks',
-                'source_format', 'source_files', 'source_files_total', 'source_warnings') if key in metadata}
+                'hidden_lines', 'source_format', 'source_files', 'source_files_total', 'source_warnings') if key in metadata}
+
+    @staticmethod
+    def _hidden_lines(metadata, first, last):
+        """The ranges of lines in first..last that the page displayed only when the reader opened them."""
+        return [lines for lines in metadata.get('hidden_lines', ()) if lines[0] <= last and lines[1] >= first]
 
     def open_url(self, url, link_offset=0, heading_offset=0, index_kind=None, index_offset=0, index_column=1,
                  arxiv_abstract=False):
@@ -994,6 +1028,8 @@ class WebTools:
                     metadata[key] = document[key]
             if source_kind == 'html' and parser.reference_blocks:
                 metadata['reference_blocks'] = parser.reference_blocks
+            if source_kind == 'html' and parser.hidden_lines:
+                metadata['hidden_lines'] = parser.hidden_lines
             metadata['structure_sha256'] = _digest(json.dumps(self._structure(metadata), ensure_ascii=False, sort_keys=True))
             serialized = json.dumps(metadata, ensure_ascii=False)
             if len(serialized.encode()) > META_BYTES:
@@ -1045,6 +1081,8 @@ class WebTools:
         room = self._cap() - len(json.dumps(result, ensure_ascii=False)) - 256
         if not link_offset and not heading_offset and lines and room > 1200:
             preview = source_page(lines, page_id, {}, 1, min(6, len(lines)), 1, min(1600, room // 2))
+            if hidden := self._hidden_lines(metadata, 1, preview['end_line']):
+                preview['hidden_lines'] = hidden
             result['preview'] = preview
             room -= len(json.dumps(preview, ensure_ascii=False)) + 16
             media = [link for link in metadata['links'] if link.get('location_precision') == 'embedded_media']
@@ -1134,6 +1172,8 @@ class WebTools:
         base = {**self._source(metadata), 'links': [], 'headings': [], 'structure_truncated': False,
                 'evidence_kind': 'untrusted_cached_web_extraction'}
         page = source_page(lines, page_id, base, start_line, end_line, start_column, self._cap())
+        if hidden := self._hidden_lines(metadata, start_line, page['end_line']):
+            page['hidden_lines'] = hidden
         room = self._cap() - len(json.dumps(page, ensure_ascii=False))
         for key in ('links', 'headings'):
             for item in metadata[key]:
@@ -1177,6 +1217,8 @@ class WebTools:
             result['next_offset'] = end if end < len(found) else None
             return result
         def annotate(hit):
+            if hidden := self._hidden_lines(metadata, hit['line'], hit['end_line']):
+                hit['hidden_lines'] = hidden
             hit['links'] = []
             room = max(0, self._cap() - len(json.dumps(hit, ensure_ascii=False)) - 512)
             for link in metadata['links']:
@@ -1226,10 +1268,12 @@ class WebTools:
             add(start, end)
         return entries
 
-    def read_references(self, page_id, start=1, limit=None, start_column=1, heading_line=None):
+    def read_references(self, page_id, start=1, limit=None, start_column=1, heading_line=None, heading_offset=0):
         if (type(start) is not int or start < 1 or type(start_column) is not int or start_column < 1
                 or limit is not None and (type(limit) is not int or limit < 1)):
             raise WebError('Use a positive start, column and optional entry count.', code='invalid_arguments')
+        if type(heading_offset) is not int or heading_offset < 0:
+            raise WebError('Use a nonnegative heading offset.', code='invalid_arguments')
         metadata, lines = self._page(page_id)
         references, coverage = metadata['references'], metadata['reference_coverage']
         if heading_line is not None:
@@ -1248,8 +1292,11 @@ class WebTools:
             result['heading_line'] = heading_line
         room = self._cap() - len(json.dumps(result, ensure_ascii=False)) - 48
         if not total and heading_line is None and metadata['headings']:
+            if heading_offset > len(metadata['headings']):
+                raise WebError('Heading offset is beyond this page.', code='invalid_arguments')
             result['headings'] = []
-            for index, heading in enumerate(metadata['headings']):
+            for index in range(heading_offset, len(metadata['headings'])):
+                heading = metadata['headings'][index]
                 self.literature._remaining_timeout()
                 item = {'start_line': heading['start_line'], 'title': heading['title']}
                 size = len(json.dumps(item, ensure_ascii=False)) + 2

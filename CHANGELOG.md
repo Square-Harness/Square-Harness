@@ -9,6 +9,11 @@
 - The readers handle accented addresses, more text formats and older encodings.
   They can read an arXiv abstract separately from the paper and report incomplete
   downloads. Web and Literature share checks for private queries and site access.
+- Web pages keep tables and sections shown only when opened (a pop-up, a tab, a
+  collapsed section); the reader is told which lines these are. Wikipedia
+  formulas are read from their TeX source.
+- The robots.txt reader now applies wildcard rules. Some downloads, such as
+  GitHub release files, are refused: attach the file instead.
 
 ## 1.4.0 — 2026-12-19
 

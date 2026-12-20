@@ -724,10 +724,10 @@ def _zbmath_record(r):
 def _withdrawal_status(root, revision):
     """Only credit unambiguous evidence in the visible downloads panel for this revision."""
     states = set()
-    for node in root.walk(navigation=True):
+    for node in root.walk(navigation=True, shown=True):
         if node.tag not in ('li', 'a') or not any('full-text' in parent.classes for parent in node.ancestors()):
             continue
-        if node.tag == 'li' and node.text() == 'Withdrawn':
+        if node.tag == 'li' and node.text(shown=True) == 'Withdrawn':
             states.add(True)
         if node.tag == 'a' and node.attrs.get('href') == '/pdf/' + revision:
             states.add(False)
@@ -867,7 +867,8 @@ class _HTMLText:
         def visit(node, active=False, marked=False):
             nonlocal heading
             self.check()
-            if node.hidden():
+            # A region the page shows only when it is opened is read, but cannot establish a manuscript.
+            if node.hidden(shown=True):
                 return False
             if node.tag in self._CONTAINERS:
                 if not marked and ('articleBody' in node.attrs.get('itemprop', '').split()
@@ -876,11 +877,11 @@ class _HTMLText:
                 if not active and (marked or node.tag == 'article'):
                     active, heading = True, None
             if active and node.tag in self._HEADINGS:
-                title = node.text()
+                title = node.text(shown=True)
                 section = marked or node.tag != 'h1' and self._BODY_HEADING.match(title)
                 heading = bool(section and not self._FRONT_BACK.match(title) and not self._ACCESS.search(title))
                 return False
-            children = [c for c in node.children if not isinstance(c, str) and not c.hidden()]
+            children = [c for c in node.children if not isinstance(c, str) and not c.hidden(shown=True)]
             if any(visit(child, active, marked) for child in children):
                 return True
             paragraph = node.tag == 'p' and (heading or marked and (self.arxiv or heading is None))
@@ -888,10 +889,10 @@ class _HTMLText:
                     and not any(c.tag in (*self._CONTAINERS, *self._HEADINGS, 'p') for c in children))
             if not active or not (paragraph or leaf) or node in self.page.stack:
                 return False
-            text = node.text(report_gaps=False)
+            text = node.text(report_gaps=False, shown=True)
             if not self.arxiv:
                 return bool(re.search(r'\w', text) and not self._ACCESS.search(text))
-            for child in node.walk():
+            for child in node.walk(shown=True):
                 if child.tag in ('a', 'object', 'embed', 'iframe'):
                     ref = child.attrs.get('href') or child.attrs.get('data') or child.attrs.get('src') or ''
                     if ref.partition('#')[0].partition('?')[0].lower().endswith('.pdf'):
@@ -935,7 +936,7 @@ class _ArxivArticleText(_HTMLText):
         root = _Node('document', check=self.check)
         selected = set()
         self.container, self.depth = None, 0
-        for node in self.page.root.walk():
+        for node in self.page.root.walk(shown=True):
             if not self.matches(node.tag, node.attrs) or any(a in selected for a in node.ancestors()):
                 continue
             selected.add(node)
@@ -1215,23 +1216,17 @@ class LiteratureTools:
         return data.decode('utf-8') if data is not None else None
 
     def _check_public(self, text):
-        """Check model-supplied data before discovery and again at each outbound address.
+        """Refuse a query, request body or address that this application would send with a credential in it.
 
-        Keep this independent of manuscript and selected-page guards. Authentication headers
-        are supplied by the transport, never part of a public query.
+        A key this server holds, or a credential by its precise shape (`secret_in`). Names such as token or
+        password next to a value are not credentials by themselves. Keep this independent of manuscript and
+        selected-page guards. Authentication headers are supplied by the transport, never part of a public query.
         """
         from .gui.feedback import secret_in
-        # A home directory at the start of a field is private. The same path on a public
-        # hostname is a normal web address. Check both URL and form encoding for held keys.
+        # Check both URL and form encoding for held keys.
         decoded = unquote(text)
-        fields = '\n'.join(dict.fromkeys((text, decoded, unquote_plus(text))))
-        if (secret_in(fields, root=self.root)
-                or re.search(r'(?:^|[\s="\'(@])(?:/(?:Users|home)/[^/\s]+/|[A-Z]:\\Users\\|file://)', fields, re.I)
-                or re.search(r'(?:^|[^\w]|_)(?:api[-_]?key|access[-_]?token|secret[-_]?key|password|'
-                             r'authorization|private[-_]?key)["\']?\s*[:=]\s*\S', fields, re.I)
-                or re.search(r'(?:^|[^\w]|_)(?:token\s*=|["\']token["\']\s*:)\s*\S', fields, re.I)
-                or re.search(r'\bBearer\s+(?=[a-z0-9._~+/-]*[0-9._~+/-])[a-z0-9._~+/-]{8,}', fields, re.I)):
-            raise LiteratureError('Use public search terms and URLs only. Omit local paths and credentials.',
+        if kind := secret_in('\n'.join(dict.fromkeys((text, decoded, unquote_plus(text)))), root=self.root):
+            raise LiteratureError(f'Not sent: the search terms or address contain {kind}. Remove it.',
                                   code='invalid_arguments')
 
     def _query(self, query, limit):
@@ -3089,7 +3084,8 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
                 return status, response_headers, b''
             length = response_headers.get('content-length', '')
             if length.isdigit() and int(length) > max_bytes:
-                raise LiteratureError(f'Response exceeds the {max_bytes:,} byte download limit.', code='document_too_large')
+                raise LiteratureError(f'The document is larger than the {max_bytes / 1_000_000:g} MB download limit. Attach a smaller part '
+                                      '(a chapter or section) or download it yourself and attach it.', code='document_too_large')
             encoding = response_headers.get('content-encoding', 'identity').lower()
             if encoding not in ('', 'identity', 'gzip'):
                 raise LiteratureError('Unsupported response compression')
@@ -3113,13 +3109,15 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
                     break
                 downloaded += len(chunk)
                 if downloaded > max_bytes:
-                    raise LiteratureError(f'Response exceeds the {max_bytes:,} byte download limit.', code='document_too_large')
+                    raise LiteratureError(f'The document is larger than the {max_bytes / 1_000_000:g} MB download limit. Attach a smaller part '
+                                          '(a chapter or section) or download it yourself and attach it.', code='document_too_large')
                 if decoder is not None:
                     chunk = decoder.decompress(chunk, max_bytes + 1 - size)
                 chunks.append(chunk)
                 size += len(chunk)
                 if size > max_bytes:
-                    raise LiteratureError(f'Response exceeds the {max_bytes:,} byte download limit.', code='document_too_large')
+                    raise LiteratureError(f'The document is larger than the {max_bytes / 1_000_000:g} MB download limit. Attach a smaller part '
+                                          '(a chapter or section) or download it yourself and attach it.', code='document_too_large')
             if ('transfer-encoding' not in response_headers and length.isdigit() and downloaded != int(length)
                     and status not in (204, 304)):
                 raise LiteratureError('The source returned an incomplete response.', code='source_unavailable')
@@ -3228,6 +3226,8 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
             self._check_public(payload)
             post['post_body'] = payload.encode()
             headers.update({'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream'})
+        # The address this application sends. A redirect target is the server's own address, including its signed tokens.
+        self._check_public(url)
         original_host = self._url(url).hostname
         if allowed_hosts is not None and original_host not in allowed_hosts:
             raise LiteratureError('Source download host is outside the permitted arXiv origins')
@@ -3252,7 +3252,6 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
                 self._check_source_urls(reached=(url,))
             else:
                 self._check_source_urls(url, robots=not _robots)
-            self._check_public(url)
             if guard := getattr(self, 'outbound_guard', None):
                 guard(url)  # Includes redirects, before robots.txt, network access and HTTP budget reservation.
             self._remaining_timeout()

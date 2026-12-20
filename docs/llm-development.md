@@ -1021,9 +1021,12 @@ interface and verify the version in the wheel, CLI, status API and start page.
   rate limits, server failures and incomplete transfers block the request.
   Size limits for persisting a policy do not limit how much of a valid
   response is checked. Keep the shared arXiv gate and its metering in place.
-  Check model-supplied public searches and outgoing addresses for held
-  credentials, explicit credential assignments and private paths. Do this
-  before network access and repeat it for redirects. Local searches within
+  Check model-supplied public searches, request bodies and the addresses the
+  application requests with `secret_in`: a key the server holds or a
+  credential by its precise shape. A word such as token or password beside a
+  value is ordinary text. A redirect target is the server's address, with its
+  own signed tokens, and is not checked. Web search keeps its earlier pattern
+  for private paths and credential assignments. Local searches within
   documents and pages stay local.
 - **TeX source archives.** `arxiv_source.extract_source` reads tar/gzip payloads
   into memory only: never use `extract`, `extractall`, a shell unpacker, TeX or
@@ -5998,20 +6001,28 @@ Web, paper and article-only reads share the bounded HTML tree and line
 renderer. Paper identification and article selection stay separate from
 rendering. Exclude hidden subtrees before selecting content and indexing
 links. Only explicit attributes and inline styles are available. An
-`aria-hidden` subtree may still be visible on screen. Preserve whitespace in
+`aria-hidden` subtree may still be visible on screen. A block the page hides
+with `display: none` or `hidden` (a pop-up table, a tab, a collapsed section)
+is often shown when the reader opens it: render it, and report its lines as
+`hidden_lines` in the page metadata, `read_page`, `search_page` and the
+`open_url` preview. It never selects the readable region, establishes an
+article body or adds to the menu and media links; its own links keep their
+lines. A hidden inline element or cell stays out. Preserve whitespace in
 `pre` blocks and separate terms from definitions. For HTML and LaTeXML tables,
 a cell hidden by visibility or accessibility markup still reserves its
 columns. An inline grid with spans needs placement even when small.
 
 `html_math` reads one representation of a formula. Use supplied alternatives
-and TeX annotations, then supported MathML structure. Keep superscripts and
+(`alttext`, then the TeX in Wikipedia's `data-mw`) and TeX annotations, then
+supported MathML structure. Keep superscripts and
 subscripts explicit. Mark unsupported layouts as unreadable. A missing
 formula cannot by itself establish an article body. Read inline `math/tex`
 scripts as text only. Never run or retrieve scripts.
 
 Use bibliography markup where present. When a section is missed, the model
 can pass a heading's start line as `heading_line` to `read_references`.
-The returned blocks are a partial reading of that section. Keep source
+Without a detected bibliography it lists the headings, continued with
+`heading_offset`. The returned blocks are a partial reading of that section. Keep source
 ranges and coverage visible. Avoid guessing the section from translated words.
 
 `open_url(arxiv_abstract=true)` reads an arXiv abstract directly. A missing
