@@ -41,6 +41,8 @@ def review_tool(scopes=('user', 'project')):
         'description': 'Read and keep the Assistant\'s notes, as files under /memories. view reads a note or lists a '
                        f'folder. create writes a new note at {folders}, with a one-line description (what the note '
                        'says), a type and its text. str_replace replaces one exact passage of a note (and its description, when given). '
+                       f'A description, given to create or str_replace, holds at most {memory.DESCRIPTION_CHARS} characters. '
+                       'A note\'s <name> holds only lower-case letters, digits and hyphens. '
                        'Every create and str_replace gives user_words: words copied exactly from one of the user\'s '
                        'messages of the stretch, which state what the note keeps.',
         'parameters': {'type': 'object', 'additionalProperties': False, 'required': ['command'], 'properties': {
