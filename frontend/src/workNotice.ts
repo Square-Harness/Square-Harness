@@ -15,6 +15,8 @@ const TOOLS: Record<string, string> = {
   search_web: 'Searching the web', web_lookup: 'Looking up a public source',
   open_url: 'Opening the source page', read_page: 'Reading the source page', search_page: 'Finding a passage on the page',
   run_python: 'Running a calculation', sanity_check: 'Testing examples', run_experiment: 'Testing examples',
+  run_shell: 'Requesting a desktop command', shell_status: 'Checking a desktop command',
+  github_read: 'Checking GitHub',
   replace_text: 'Revising the document', write_file: 'Writing the document',
   read_document: 'Reading the file', search_document: 'Finding a passage in the file', edit_document: 'Changing the file',
   write_document: 'Rewriting the file', check_document: 'Checking the changed file', look_document: 'Looking at the page',

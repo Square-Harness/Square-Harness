@@ -16,8 +16,8 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, build_opener, ProxyHandler
 
 from . import images
-from .agent import AgentError, Ollama, _NoModelRedirects
-from .jsonutil import loads_strict
+from .agent import AgentError, ModelNotDispatched, Ollama, _NoModelRedirects
+from .jsonutil import loads_strict, utf8_json
 
 
 MAX_SSE_BYTES = 4 * 1024 * 1024
@@ -270,7 +270,7 @@ class OpenAICompatible:
 
     def _request_url(self, url, data=None, *, optional=False):
         request = Request(url,
-                          data=None if data is None else json.dumps(data, ensure_ascii=False).encode(),
+                          data=None if data is None else utf8_json(data, ModelNotDispatched),
                           headers={'Content-Type': 'application/json', 'Accept': 'text/event-stream' if data else 'application/json'})
         try:
             return self.opener.open(request, timeout=self.timeout)
@@ -334,20 +334,20 @@ class OpenAICompatible:
         return count
 
     def _cached_token_count(self, request):
-        key = hashlib.sha256(json.dumps(request, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+        key = hashlib.sha256(utf8_json(request, ModelNotDispatched, sort_keys=True)).hexdigest()
         cached = self._token_count_cache.get(key)
         if cached is not None and cached[1] == getattr(self, 'observed_context_tokens', None):
             return cached[0]
         return None
 
     def _remember_token_count(self, request, count):
-        key = hashlib.sha256(json.dumps(request, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+        key = hashlib.sha256(utf8_json(request, ModelNotDispatched, sort_keys=True)).hexdigest()
         if len(self._token_count_cache) >= 8:
             self._token_count_cache.clear()
         self._token_count_cache[key] = (count, getattr(self, 'observed_context_tokens', None))
 
     def _payload(self, payload):
-        if getattr(self, 'image_refs', None) and not images.supported(getattr(self, 'profile', None), payload.get('model')):
+        if getattr(self, 'image_refs', None) and not images.supported(self, payload.get('model')):
             raise AgentError(images.UNSUPPORTED)
         options = payload.get('options', {})
         data = {'model': payload['model'], 'messages': _messages(payload['messages']),
@@ -386,6 +386,7 @@ class OpenAICompatible:
     # local servers, whose scheduler may hold a started request for a long time; set by hosted profiles.
     stall_seconds = None
     detect_repetition = False
+    normalize_delta = None  # A provider may encode text and thinking as typed blocks.
 
     @staticmethod
     def _sse(response, deadline=None):
@@ -526,6 +527,8 @@ class OpenAICompatible:
                     # co-located deltas before an error in that same frame.
                     for choice in chunk.get('choices') or []:
                         delta = choice.get('delta') if isinstance(choice, dict) else None
+                        if self.normalize_delta and isinstance(delta, dict):
+                            self.normalize_delta(delta)
                         if _has_output(delta, calls):
                             now = time.monotonic()
                             if trace is not None:

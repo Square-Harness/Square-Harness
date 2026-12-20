@@ -4,7 +4,7 @@
 import { readAhead } from '../chatAhead'
 import { useEffect, useRef, useState } from 'react'
 import { api, ApiError, type Account, type ChatListItem, type TaskSummary, type TesterAllowance } from '../api'
-import { activeTasks, assistantStep, chatWork, concurrencyLimits } from '../concurrency'
+import { activeTasks, assistantStep, chatWork, commandActivity, concurrencyLimits } from '../concurrency'
 import { chatDeleteBlocked } from '../chatDeletion'
 import { ago, count, elapsed, findFolded, plural } from '../format'
 import { MODES } from '../modes'
@@ -319,6 +319,8 @@ function assistantRowState(chat: ChatListItem, app: AppState, now: number, work:
   const since = (stamp?: string | null) => stamp ? ', ' + elapsed(now / 1000 - Date.parse(stamp) / 1000) : ''
   // Without its page state, the reply's own Task says so (not a job's, whatever runs beside it).
   const step = assistantStep(app.snapshot, chat.id)
+  const command = commandActivity(step?.live)
+  if (command) return command
   const stepLive = state ? !!state.step?.live : !!step
   if (stepLive) return { variant: 'running' as const, text: 'Answering' + (state?.step?.started_at ? since(state.step.started_at)
     : step ? ', ' + elapsed(now / 1000 - step.task.started) : '') }
@@ -625,7 +627,7 @@ function WorkspacePanel({ about, account }: { about: boolean; account: Account |
   if (!status) return null
   const allowance = status.tester_allowance
   const reachable = status.ollama.reachable
-  const installed = status.ollama.models.includes(status.model)
+  const installed = status.ollama.models.includes(app.selectedModel?.id ?? status.model)
   const ollama = status.backend === 'ollama'
   // The saved status says nothing while the harness itself cannot be reached.
   const offline = app.connection === 'reconnecting'
@@ -633,6 +635,7 @@ function WorkspacePanel({ about, account }: { about: boolean; account: Account |
   const modelNote = offline ? 'Harness not reachable' : !reachable ? (ollama ? 'Ollama is not reachable' : 'The model server is not reachable')
     : !installed ? (ollama ? 'Model is not installed' : 'Model is not served') : 'Model ready'
   const modelHint = offline ? 'Check that square-harness --gui is still running; this page reconnects by itself.'
+    : status.defaults.api_profile === 'mistral' ? 'Check your Mistral connection and refresh the list of models.'
     : !reachable ? (ollama ? 'Start ollama serve, then reload.' : 'Start the model server, then reload.')
     : ollama ? `Run ollama pull ${status.model}.` : `Serve ${status.model}, or restart with --model.`
   // A conversation that is only answering (no specialist yet) holds no place.
@@ -641,7 +644,7 @@ function WorkspacePanel({ about, account }: { about: boolean; account: Account |
   return (
     <footer className="workspace">
       <div className="model-card">
-        {app.selectedModel && status.model_choices ? <ModelPicker choices={status.model_choices} selected={app.selectedModel} /> : <>
+        {app.selectedModel && status.model_choices ? <ModelPicker choices={status.model_choices} selected={app.selectedModel} profile={status.defaults.api_profile} /> : <>
           <span className={'model-dot' + (ready ? ' model-ok' : ' model-bad')} aria-hidden="true" />
           <span className="model-text" title={`${status.model} at ${status.host}: ${modelNote}`}>
             <span className="model-name">{!reachable && status.model_default ? 'No model connected' : status.model.split('/').pop()}</span>

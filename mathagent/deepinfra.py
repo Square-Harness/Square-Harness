@@ -36,6 +36,8 @@ from . import images
 from .agent import AgentError, ModelNotDispatched
 from .backends import (MeasuredStreamCancellation, OpenAICompatible, ProviderStreamError, RepetitionLoop,
                        SilentStreamStart, StalledStream, StreamDeadline, ToolStreamError)
+from .call_policy import CONTEXT_MARGIN
+from .jsonutil import utf8_bytes, utf8_json
 from .model_limits import HOSTED_DS4, MODEL_OUTPUT_TOKENS
 
 
@@ -542,10 +544,12 @@ def _retry_delay(header, attempt=0):
     return seconds if seconds <= LONGEST_RETRY_AFTER else None
 
 
-def read_api_key(key_file_env='DEEPINFRA_API_KEY_FILE', key_env='DEEPINFRA_API_KEY', display='DeepInfra'):
-    """Read a private file without following its final symlink, or an env key."""
+def read_api_key(key_file_env='DEEPINFRA_API_KEY_FILE', key_env='DEEPINFRA_API_KEY', display='DeepInfra', *, pasted=None):
+    """Validate a pasted key, an owned private file (no symlinks), or an environment key."""
     path = os.environ.get(key_file_env)
-    if path:
+    if pasted is not None:
+        key = pasted.strip() if isinstance(pasted, str) else ''
+    elif path:
         try:
             descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
             with os.fdopen(descriptor, 'rb') as source:
@@ -561,6 +565,8 @@ def read_api_key(key_file_env='DEEPINFRA_API_KEY_FILE', key_env='DEEPINFRA_API_K
     else:
         key = os.environ.get(key_env, '').strip()
     if not key or len(key) > 16_384 or any(ord(char) <= 32 or ord(char) >= 127 for char in key):
+        if pasted is not None:
+            raise AgentError(f'Enter a valid {display} API key without spaces.')
         raise AgentError(f'Set {key_file_env} to a private API-key file, or {key_env}')
     return key
 
@@ -589,6 +595,7 @@ class DeepInfra(OpenAICompatible):
     tokenize_path = '/v1/tokenize'  # None: the token count is always the byte estimate
     key_file_env, key_env, loopback_env = 'DEEPINFRA_API_KEY_FILE', 'DEEPINFRA_API_KEY', 'DEEPINFRA_ALLOW_LOOPBACK'
     default_model = MODEL
+    provider_reasoning = False  # When true, use the provider's default and omit the effort selector.
     model_ids = {MODEL: MODEL, LEGACY_MODEL: LEGACY_MODEL}  # model name in Square Harness -> model name on the wire
     tolerate_repeated_finish = False  # a provider that repeats an empty finish frame to carry usage (backends._stream)
     require_terminal_usage = True
@@ -601,7 +608,7 @@ class DeepInfra(OpenAICompatible):
     def default_base_url(cls):
         return 'https://' + cls.origin_host + cls.api_path
 
-    def __init__(self, host=None, timeout=600):
+    def __init__(self, host=None, timeout=600, *, api_key=None):
         host = host or self.default_base_url()
         parsed = urlsplit(host.rstrip('/'))
         try:
@@ -627,11 +634,12 @@ class DeepInfra(OpenAICompatible):
         if self.tokenize_url is None:
             self._tokenize_supported = False
         self._origin = (parsed.scheme, parsed.hostname, port or (443 if parsed.scheme == 'https' else 80))
-        self.reasoning_effort = os.environ.get('SH_DEEPINFRA_REASONING_EFFORT', 'high')
-        if self.reasoning_effort not in {'none', 'low', 'high', 'max'}:
+        self.reasoning_effort = None if self.provider_reasoning else os.environ.get('SH_DEEPINFRA_REASONING_EFFORT', 'high')
+        if not self.provider_reasoning and self.reasoning_effort not in {'none', 'low', 'high', 'max'}:
             raise AgentError('DeepSeek reasoning effort must be none, low, high or max')
         self.service_tier = self._read_service_tier()
-        self._api_key = read_api_key(self.key_file_env, self.key_env, self.display)
+        # Launcher validation receives an unsaved key over stdin, never through argv or the environment.
+        self._api_key = read_api_key(self.key_file_env, self.key_env, self.display, pasted=api_key)
         self.observed_context_tokens = CONTEXT_TOKENS
         self.input_token_count_method = f'{self.display} preflight estimate'
         self._counted_prompts = {}  # fingerprint of a sent request -> the prompt tokens its provider reported
@@ -677,11 +685,10 @@ class DeepInfra(OpenAICompatible):
             raise AgentError(f'Refused to send {self.display} credentials outside approved API endpoints')
         headers = {'Content-Type': 'application/json',
                    'Accept': 'text/event-stream' if parsed.path.endswith('/chat/completions') else 'application/json'}
-        # Catalog reads are public. Inference-only scoped JWTs are rejected by
-        # this endpoint if supplied, although they work for generation.
+        # Only omit the key for explicitly public routes. Some catalogs require account access.
         if parsed.path not in set(self.public_routes):
             headers['Authorization'] = 'Bearer ' + self._api_key
-        request = Request(url, data=None if data is None else json.dumps(data, ensure_ascii=False).encode(),
+        request = Request(url, data=None if data is None else utf8_json(data, ModelNotDispatched),
                           headers=headers)
         completion = parsed.path.endswith('/chat/completions')
         deadline = generation_deadline(self.timeout)
@@ -813,11 +820,12 @@ class DeepInfra(OpenAICompatible):
         if type(cap) is not int or not 0 < cap <= MAX_OUTPUT_TOKENS:
             raise AgentError(f'{self.display} needs an explicit output cap between 1 and {MAX_OUTPUT_TOKENS}')
         data['max_tokens'] = cap
-        effort = ('none' if not payload.get('think', True) else
-                  payload.get('reasoning_effort') or self.reasoning_effort)
-        if effort not in {'none', 'low', 'high', 'max'}:
-            raise AgentError('DeepSeek reasoning effort must be none, low, high or max')
-        data['reasoning_effort'] = effort
+        if not self.provider_reasoning:
+            effort = ('none' if not payload.get('think', True) else
+                      payload.get('reasoning_effort') or self.reasoning_effort)
+            if effort not in {'none', 'low', 'high', 'max'}:
+                raise AgentError('DeepSeek reasoning effort must be none, low, high or max')
+            data['reasoning_effort'] = effort
         for message in data['messages']:
             if 'reasoning' in message:
                 message['reasoning_content'] = message.pop('reasoning')
@@ -841,9 +849,16 @@ class DeepInfra(OpenAICompatible):
         """Whether this model reasons even in a call that asks for none (see mathagent.openrouter)."""
         return False
 
+    def _reasoning_room(self, payload, data, context, output):
+        """Expand an answer-only cap for a model that cannot turn reasoning off."""
+        room = context - self._byte_bound(payload, data) - CONTEXT_MARGIN
+        if room < output and not getattr(self, 'image_refs', None):
+            room = context - self._estimated_prompt(payload, data) - CONTEXT_MARGIN
+        return max(data['max_tokens'], min(output, room))
+
     @staticmethod
     def _bytes(value):
-        return len(json.dumps(value, ensure_ascii=False).encode('utf-8'))
+        return len(utf8_json(value, ModelNotDispatched))
 
     def _bounded_input_tokens(self, payload, data):
         """The input tokens of a validated nonthinking title or routing call; CONTEXT_TOKENS for any other call."""
@@ -942,7 +957,8 @@ class DeepInfra(OpenAICompatible):
             # The reported count already holds the tools, the answer format and the framing of the prefix. Earlier
             # reasoning is the one part a provider may leave out of a prompt and another may keep: it is added.
             new = data['messages'][size:]
-            replayed = sum(len(str(message.get('reasoning_content') or '').encode()) for message in data['messages'][:size])
+            replayed = sum(len(utf8_bytes(str(message.get('reasoning_content') or ''), ModelNotDispatched))
+                           for message in data['messages'][:size])
             self.input_token_count_method = (f'{self.display} reported count of the first {size} messages plus a UTF-8 '
                                              'byte and framing estimate of the rest (tokenizer unavailable)' + image_method)
             return counted + replayed + self._bytes(new) + self._framing(new) + image_allowance
@@ -982,7 +998,8 @@ class DeepInfra(OpenAICompatible):
             if payload.get('_start_seconds') is None:
                 # A silent accepted stream is closed and replaced instead of waiting minutes for the provider's
                 # own error. Prefill of a long prompt comes first: about 2,500 input tokens a second.
-                size = sum(len(str(m.get('content') or '').encode()) for m in payload.get('messages') or [])
+                size = sum(len(utf8_bytes(str(m.get('content') or ''), ModelNotDispatched))
+                           for m in payload.get('messages') or [])
                 payload = {**payload, '_start_seconds': START_SECONDS + size / 3 / 2500}
             for event in self._generation(payload):
                 if event.get('done'):
@@ -993,13 +1010,13 @@ class DeepInfra(OpenAICompatible):
         """Only reuse counts under the same request template and routing policy."""
         template = {k: data[k] for k in ('model', 'tools', 'tool_choice', 'response_format', 'reasoning',
                                          'reasoning_effort', 'provider') if k in data}
-        digest = hashlib.sha256(json.dumps(template, sort_keys=True, ensure_ascii=False).encode())
+        digest = hashlib.sha256(utf8_json(template, ModelNotDispatched, sort_keys=True))
         prints = []
         for index, message in enumerate(data['messages']):
             if index == 0 and isinstance(message.get('content'), str):
                 # A resent request starts with extra spaces (see _payload); the prompt is otherwise the same.
                 message = {**message, 'content': message['content'].lstrip(' ')}
-            digest.update(json.dumps(message, sort_keys=True, ensure_ascii=False).encode())
+            digest.update(utf8_json(message, ModelNotDispatched, sort_keys=True))
             prints.append(digest.copy().hexdigest())
         return prints
 

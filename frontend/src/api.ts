@@ -108,7 +108,7 @@ export type Project = {
 
 export type FeedbackCategory = 'bug' | 'suggestion' | 'math'
 export type FeedbackImage = { name: string; mime: string; data: string }
-export type FeedbackConfig = { enabled: boolean; delivery_configured: boolean; delivery_mode?: 'slack_files' | 'webhook' | 'saved'; max_images: number; max_image_bytes: number }
+export type FeedbackConfig = { enabled: boolean; desktop?: boolean; delivery_configured: boolean; delivery_mode?: 'slack_files' | 'webhook' | 'saved'; max_images: number; max_image_bytes: number }
 export type FeedbackPreview = { files: { name: string; size: number }[]; size: number; omissions?: { name: string; reason: string }[]; scope?: string; redacted?: boolean }
 export type FeedbackResult = { id: string; status: 'delivered' | 'saved'; delivery_error?: string; archive_url: string }
 export type FileUpload = { path: string; upload_id?: string; size?: number; image?: ImageRef; note?: string }
@@ -147,6 +147,17 @@ type ChatSubmission = {
   /** In the conversation of Markdown notes: the block asked about (its lines, and its text as the viewer showed it). */
   notes?: NotesAnchor
 }
+/** A question the Assistant put on a card under its reply with ask_user (components/QuestionCard.tsx;
+ * mathagent/questions.py): its form, and the options of a choice (none for an answer to write). */
+export type AskedQuestion = {
+  question: string
+  type: 'single_choice' | 'multiple_choice' | 'text'
+  options: { label: string; description: string; recommended: boolean }[]
+}
+/** What the user gave for one question of a card: the indices of the options chosen and their own words. */
+export type QuestionAnswer = { choices: number[]; text: string }
+/** The answers to a card, one per question in order, with the transcript index of the reply that holds the card. */
+export type CardAnswers = { reply: number; items: QuestionAnswer[] }
 /** A passage quoted in a message, with the user's comment on it (possibly empty): either a passage of a reply of the
  * Assistant (the reply's index in the transcript, the passage as the interface showed it, formulas as their TeX), or a
  * passage of a text file shown in the viewer (FileQuote). */
@@ -350,10 +361,10 @@ export type CardRunState = {
 
 export type LiveStep =
   | { type: 'call'; thinking: string; text: string }
-  | { type: 'tool' | 'result' | 'notice'; text: string; progress?: boolean }
+  | { type: 'tool' | 'result' | 'notice'; text: string; progress?: boolean; command_phase?: 'pending' | 'running' }
   | { type: 'experiment'; item: TranscriptItem }  // a sandbox run's files, shown as soon as they exist
 
-export type LiveTurn = { chat: string; kind: 'message' | 'review'; user: string; steps: LiveStep[]; mode?: 'explore' | 'free' | 'check' }
+export type LiveTurn = { chat: string; chain?: string; kind: 'message' | 'review'; user: string; steps: LiveStep[]; mode?: 'explore' | 'free' | 'check' }
 
 export type AgentOrigin = {
   child_id?: string; card_index?: number; turn_id?: string; batch_id?: string
@@ -362,6 +373,11 @@ export type Activity = AgentOrigin & {
   kind: 'notice' | 'tool' | 'result'; text: string; time: number; job?: string; id?: string | null
 }
 export type AgentStatus = 'scheduled' | 'waiting' | 'running' | 'finished' | 'failed' | 'stopped'
+export type WebDiagnostics = {
+  issues: { code: string; sources?: string[]; count?: number }[]
+  limitations?: string[]
+  retained?: number
+}
 export type Agent = {
   id: string; turn_id: string; batch_id: string; mode: string; objective: string; effort: string
   status: AgentStatus; card_index: number | null; job_id: string | null; answer_id: string | null
@@ -369,6 +385,7 @@ export type Agent = {
   allowance: number | null; usage: { input_tokens?: number; output_tokens?: number; seconds?: number; requests?: number }
   error: { code: string; scope?: string; retryable?: boolean; message?: string } | null
   outcome: string; timeline: Activity[]
+  web_diagnostics?: WebDiagnostics
   /** The skill working for this agent right now: a Proof's reference check. */
   using?: { mode: string; role?: string | null } | null
   /** The run behind this lane (its effective state), when the conversation has runs. */
@@ -755,6 +772,10 @@ export type TranscriptItem = AgentOrigin & {
   typo_rows?: import('./tickTables').TickRows
   /** A message of the user: the passages of earlier replies it quoted (Reply). */
   quotes?: ReplyQuote[]
+  /** A reply that put questions to the user: its card. */
+  questions?: AskedQuestion[]
+  /** A message of the user that answered a card: what they gave; `content` holds the labels chosen and their words. */
+  answers?: CardAnswers
   /** A message asked from Markdown notes: the notes, and the lines of the block it is about (`quoted`: that block was
    * no longer in the notes when the turn started). A message saved when passages of any text file could be asked
    * about holds those passages instead, [line, column] bounds: shown as where it was asked, nothing more. */
@@ -766,6 +787,8 @@ export type TranscriptItem = AgentOrigin & {
   started_at?: string
   ended_at?: string
   error_code?: string
+  native_status?: string
+  web_diagnostics?: WebDiagnostics
   role: 'user' | 'assistant' | 'tool' | 'review' | 'notice' | 'route' | 'experiment'
   /** In an Assistant conversation: the chain (the message at work) this item belongs to. */
   chain?: string
@@ -894,6 +917,7 @@ export type Chat = {
   assistant_status?: 'queued' | 'running' | 'paused' | 'complete' | 'incomplete' | 'budget_exhausted' | 'failed'
   investigation?: { id: string; phase: string; statement: string; reading?: string; approved: boolean; can_stop: boolean; current: boolean; usage?: AssistantBudget | null
     synthesis?: string; synthesis_steps?: string[]; target_reviews?: string[]
+    corrections?: { id: string; statement: string; review: string | null }[]
     ceiling: { tokens?: number; input_tokens?: number; seconds?: number; requests?: number; chars?: number } | null
     tasks: { id: string; mode: string; objective: string; after: string[]; status: string
       effort?: string; claim?: string; child_id?: string | null; job_id?: string | null; reason?: string | null }[]
@@ -931,7 +955,7 @@ export type Artifact = {
   stream?: { text: string; thinking: string; tool_calls: ToolCall[]; done: boolean; stats: Record<string, unknown> }
 }
 
-export type WorkspaceFile = { path: string; size: number; kind: 'text' | 'image' | OfficeFormat; updated_at?: string }
+export type WorkspaceFile = { path: string; size: number; kind: 'text' | 'image' | OfficeFormat; updated_at?: string; needs_attachment?: boolean }
 /** One folder of the workspace for the file explorer: its subfolders and the files the model can be given. */
 /** A file as the viewer shows it; text and digest only for text kinds (the digest guards a save). */
 export type CitedDocument = {
@@ -1139,16 +1163,15 @@ export const api = {
   kill: (task: string) => post<{ task: TaskSummary }>('/api/task/kill', { task }),
   decide: (id: string, approve: boolean) => post<{ ok: boolean }>(`/api/approvals/${id}`, { approve }),
   files: () => get<{ files: WorkspaceFile[]; truncated?: boolean }>('/api/files'),
-  /** Every listed file below the interface root, with paths relative to it (the explorer's search). */
-  filesEverywhere: () => get<{ files: WorkspaceFile[]; truncated?: boolean }>('/api/files?scope=root'),
-  /** Copy files of other folders (paths relative to the interface root) into the open folder, or a project's folder,
-   *  to attach them; each result gives the copy's path relative to the open folder, or an error. */
-  copyFiles: (paths: string[], project_id?: string) =>
-    post<{ files: { source: string; path?: string; copied?: boolean; error?: string }[] }>('/api/files/copy', { paths, project_id }),
+  /** Picker search includes files that still need explicit attachment. Paths are relative to the interface root. */
+  filesEverywhere: () => get<{ files: WorkspaceFile[]; truncated?: boolean }>('/api/files?scope=root&picker=1'),
+  /** Attach the current version. Files outside the workspace are copied into it or its project folder. */
+  copyFiles: (paths: string[], workspace_path: string, project_id?: string) =>
+    post<{ files: { source: string; path?: string; copied?: boolean; error?: string }[] }>('/api/files/copy', { paths, workspace_path, project_id }),
   /** Delete files the file explorer lists (paths relative to the interface root); each one says whether it was deleted. */
   deleteFiles: (paths: string[]) => post<{ files: { path: string; deleted: boolean; error?: string }[] }>('/api/files/delete', { paths }),
   /** One folder below the interface root; paths are relative to the root, not to the open folder. */
-  browse: (path = '') => get<FolderFiles>('/api/files/browse?path=' + encodeURIComponent(path)),
+  browse: (path = '') => get<FolderFiles>('/api/files/browse?picker=1&path=' + encodeURIComponent(path)),
   /** One file for the viewer, by its path relative to the interface root. */
   document: (id: string, chat?: string | null, lines?: { start: number; end: number }) => {
     const query = chat && lines ? '?' + new URLSearchParams({ chat, start: String(lines.start), end: String(lines.end) }) : ''
@@ -1229,14 +1252,17 @@ export const api = {
   memoryImportSave: (target: { scope: 'user' | 'project'; project: string | null; notes: MemoryProposal[] }) =>
     post<{ saved: number }>('/api/memory/import/save', target),
   memoryExport: () => zip('/api/memory/export', {}),
-  /** `pending`: dropped on a message box, so the file stays only once that message is sent. */
-  upload: async (file: File, project_id?: string | null, pending = false) => {
-    const response = await apiFetch('/api/files/upload?name=' + encodeURIComponent(file.name) + (project_id ? '&project_id=' + encodeURIComponent(project_id) : '') + (pending ? '&pending=1' : ''), {
+  /** `pending`: dropped on a message box, so the file stays only once that message is sent. `name`: the name the
+   * user typed after the server refused the file's own (NameDialog); a stray UTF-16 half, which cannot be sent,
+   * goes as U+FFFD, which the server refuses with its reason. */
+  upload: async (file: File, project_id?: string | null, pending = false, name = file.name) => {
+    const sendable = name.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '\uFFFD')
+    const response = await apiFetch('/api/files/upload?name=' + encodeURIComponent(sendable) + (project_id ? '&project_id=' + encodeURIComponent(project_id) : '') + (pending ? '&pending=1' : ''), {
       method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file,
     })
     const data = await response.json().catch(() => ({}))
     if (!response.ok) {
-      throw new ApiError(response.status, data.error || response.statusText)
+      throw new ApiError(response.status, data.error || response.statusText, data && typeof data === 'object' ? data : null)
     }
     return data as FileUpload
   },
@@ -1283,12 +1309,15 @@ export const api = {
   cancelQueued: (task: string) => post<{ task: TaskSummary }>(`/api/queue/${task}/cancel`),
   /** Send a message to an Assistant conversation: saved at once and read by the conversation's next step, never
    * refused because work is going on. */
-  route: (id: string, message: ChatSubmission, mode_call?: { mode: RouteMode; start: number; effort?: EffortLevel }) =>
-    post<{ ok: boolean; task?: TaskSummary | null; chain?: string; waiting_for_reply?: boolean }>(`/api/chats/${id}/route`, { ...message, mode_call }),
+  route: (id: string, message: ChatSubmission, mode_call?: { mode: RouteMode; start: number; effort?: EffortLevel }, desktop_submission?: string) =>
+    post<{ ok: boolean; task?: TaskSummary | null; chain?: string; waiting_for_reply?: boolean }>(`/api/chats/${id}/route`, { ...message, mode_call, desktop_submission }),
+  /** Send what the user gave on the open card of questions of an Assistant conversation: it is the whole message. */
+  answer: (id: string, answers: CardAnswers, settings: { model?: string; reasoning_effort?: ThinkingLevel | 'none' }) =>
+    post<{ ok: boolean; task?: TaskSummary | null; chain?: string; waiting_for_reply?: boolean }>(`/api/chats/${id}/route`, { answers, ...settings }),
   index: (scope: { chat?: string; project?: string }) => indexPage('/api/index?' + new URLSearchParams(scope).toString()),
   chatExperiment: (chat: string, job: string) => get<{ answer: string; status: string; run_status?: string; error?: unknown; stop_reason?: string; limits?: unknown; stdout_tail?: string; seconds?: number }>(`/api/chats/${chat}/experiments/${job}`),
   chatCheck: (chat: string, job: string) => get<{ answer: string; status: string }>(`/api/chats/${chat}/checks/${job}`),
-  savedChatAnswer: (chat: string, answer: string) => get<{ answer: string; status: string }>(`/api/chats/${chat}/answers/${answer}`),
+  savedChatAnswer: (chat: string, answer: string) => get<{ answer: string; status: string; web_diagnostics?: WebDiagnostics }>(`/api/chats/${chat}/answers/${answer}`),
   revision: (chat: string, revision: string) => get<Revision>(`/api/chats/${chat}/revisions/${revision}`),
   /** Refused (409, REVISION_CHANGED in the message) when the file changed since, unless `force`. With `block` and
    * `expected` (the Revision's digest), only that changed block is put back, refused (409) when the file changed since

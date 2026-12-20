@@ -361,6 +361,18 @@ function stepLine(name: string, args: Record<string, unknown>, receipt: Record<s
   if (name === 'stop_run') return all ? 'Stopped all the work' : 'Stopped a worker'
   if (name === 'resume_run') return all ? 'Resumed the paused work' : 'Resumed a worker'
   if (name === 'delegate') return `Started the ${worker(args.mode)}` + (field(args.effort) ? ` · ${field(args.effort)} effort` : '')
+  if (name === 'run_shell') return 'Desktop command · ' + field(args.command)
+  if (name === 'shell_status') return 'Checked a desktop command'
+  if (name === 'github_read') {
+    const labels: Record<string, string> = {
+      list_issues: 'List issues', list_prs: 'List pull requests', view_issue: 'View issue', view_pr: 'View pull request',
+      list_repos: 'List repositories', search_repos: 'Search repositories', view_repo: 'View repository',
+    }
+    const action = field(args.action)
+    const target = field(args.repo) || field(args.query) || field(args.owner)
+    const number = typeof args.number === 'number' ? '#' + args.number : ''
+    return ['GitHub', Object.hasOwn(labels, action) && labels[action], target + number].filter(Boolean).join(' · ')
+  }
   const text = (key: string) => field(args[key])
   const short = (value: string, n = 80) => value.length > n ? value.slice(0, n - 1) + '…' : value
   switch (name) {
@@ -373,6 +385,8 @@ function stepLine(name: string, args: Record<string, unknown>, receipt: Record<s
     case 'run_python': return 'Ran Python on this computer'
     case 'read_skill_reference': return 'Read how to compute in the sandbox'
     case 'read_guide': return 'Read the Square Harness guide'
+    case 'design_talk': return 'Started the design of the talk'
+    case 'start_writeup': return 'Started the planned write-up'
     case 'read_file': return 'Read ' + (text('path') || 'a file')
     case 'write_file': return 'Prepared ' + (short(text('path')) || 'a file') + ' for your approval'
     case 'replace_text': return 'Prepared a change to ' + (short(text('path')) || 'a file') + ' for your approval'
@@ -410,19 +424,20 @@ function stepLine(name: string, args: Record<string, unknown>, receipt: Record<s
   return words.charAt(0).toUpperCase() + words.slice(1)
 }
 
-/** What a step found, when it reads as text: the answer of a web lookup (Markdown) or what a computation printed.
- * Other results are the harness's own data; their line says enough. */
+/** What a step found, when it reads as text: the answer of a web lookup (Markdown), or what a computation or a desktop
+ * command printed. Other results are the harness's own data; their line says enough. */
 export function stepFound(call: ToolCall, result?: string): { markdown?: string; output?: string } | null {
   const receipt = receiptOf(result)
   const name = call.function?.name
   if (name === 'web_lookup' && typeof receipt.answer === 'string' && receipt.answer.trim()) return { markdown: receipt.answer }
   const sandbox = receipt.sandbox_result as Record<string, unknown> | undefined
-  const printed = name === 'execute_python' ? sandbox?.stdout : name === 'run_python' ? receipt.stdout : undefined
+  const printed = name === 'execute_python' ? sandbox?.stdout : name === 'run_python' ? receipt.stdout
+    : name === 'run_shell' ? (receipt.output as Record<string, unknown> | undefined)?.output : undefined
   return typeof printed === 'string' && printed.trim() ? { output: printed } : null
 }
 
 /** Bookkeeping steps whose result is internal data: the label is enough, no raw body. */
-export const QUIET_TOOLS = new Set(['read_result', 'propose_run', 'start_run', 'schedule_run', 'cancel_run', 'pause_run', 'stop_run', 'resume_run', 'read_guide', 'read_conversation', 'list_index', 'read_index', 'read_experiment', 'inspect_office', 'create_office'])
+export const QUIET_TOOLS = new Set(['read_result', 'propose_run', 'start_run', 'schedule_run', 'cancel_run', 'pause_run', 'stop_run', 'resume_run', 'read_guide', 'design_talk', 'start_writeup', 'read_conversation', 'list_index', 'read_index', 'read_experiment', 'inspect_office', 'create_office'])
 
 /** The model's reasoning, folded: a brain, its length, and its first line in grey to say what it is about. */
 export function Thinking({ text, live }: { text: string; live?: boolean }) {

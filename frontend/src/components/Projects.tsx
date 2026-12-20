@@ -9,6 +9,7 @@ import { goStart, parse, useRoute } from '../router'
 import { ErrorNote, Modal } from './common'
 import { Markdown } from './Markdown'
 import { MoreIcon, NotesIcon, PlusIcon, ProjectIcon, TrashIcon } from './Icons'
+import { uploadAsking } from './NameDialog'
 import { bytes, plural } from '../format'
 
 const SHOWN = 6
@@ -82,6 +83,7 @@ export function ProjectSelector({ value, onChange, disabled = false }: { value: 
 /** The files saved in the project's folder, on its page: each one click from the next message. Add files saves files
  * from this device in the folder at once (the message box's own attachments wait for the message). */
 export function ProjectFiles({ project }: { project: Project }) {
+  const { status } = useApp()
   const [files, setFiles] = useState<ProjectFile[] | null>(null)
   const [truncated, setTruncated] = useState(false)
   const [error, setError] = useState('')
@@ -95,13 +97,27 @@ export function ProjectFiles({ project }: { project: Project }) {
       (reason: Error) => { if (current) setError(reason.message) })
     return () => { current = false }
   }, [project.id, changed, reload])
-  const attach = (path: string) => window.dispatchEvent(new CustomEvent('square-attach-paths', { detail: [path] }))
+  const attach = async (path: string) => {
+    const workspace = status?.workspace_path || ''
+    const source = workspace ? workspace + '/' + path : path
+    setError('')
+    try {
+      const { files: [file] } = await api.copyFiles([source], workspace, project.id)
+      if (!file.path) { setError(file.error || 'Could not attach the file.'); return }
+      const route = parse(window.location.hash)
+      if (route.project === project.id && !route.id) {
+        window.dispatchEvent(new CustomEvent('square-attach-paths', { detail: [file.path] }))
+      }
+    } catch (reason) {
+      setError((reason as Error).message)
+    }
+  }
   const add = async (chosen: File[]) => {
     if (!chosen.length) return
     setAdding(true); setError('')
     const failed: string[] = []
     for (const file of chosen) {
-      try { await api.upload(file, project.id) } catch (reason) { failed.push(`${file.name}: ${(reason as Error).message}`) }
+      try { await uploadAsking(file, project.id) } catch (reason) { failed.push(`${file.name}: ${(reason as Error).message}`) }
     }
     setAdding(false); setReload((n) => n + 1)
     if (failed.length) setError(failed.join(' '))

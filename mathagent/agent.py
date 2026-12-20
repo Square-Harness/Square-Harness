@@ -27,6 +27,33 @@ class ModelNotDispatched(AgentError):
     """The local admission check refused the request before any generation was sent."""
 
 
+def with_worker_notes(agent, send):
+    """Use the worker's private context for this attempt only, including tokenization.
+
+    A request may wait for a slot or retry at the provider. If permission changed
+    before dispatch, retry without notes and leave them out of subsequent calls.
+    """
+    notes = getattr(agent, 'notes_context', '')
+    if notes:
+        from .deepinfra import ContextWithdrawn, check_dispatch, dispatch_guard
+        gate = getattr(agent, 'notes_gate', None)
+        if gate is not None:
+            try:
+                with dispatch_guard(lambda: agent.notes_context == notes and not gate()):
+                    check_dispatch()
+                    return send(notes)
+            except ContextWithdrawn:
+                pass
+        agent.notes_context = ''
+    return send('')
+
+
+def worker_messages(messages, notes, index=1):
+    if not notes:
+        return messages
+    return [*messages[:index], {'role': 'user', 'content': notes}, *messages[index:]]
+
+
 class _NoModelRedirects(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         # Never forward a manuscript or local-only request to a redirect target.
@@ -221,6 +248,7 @@ class Agent:
                  predict=4096, think=True, mode='prove', max_rounds=None,
                  seed=None, temperature=DEFAULT_TEMPERATURE, top_p=0.95):
         self.client, self.workspace = client, workspace
+        self.handoff_schema = None
         self.model, self.ctx, self.predict = model, ctx, predict
         self.think, self.mode, self.max_rounds = think, mode, max_rounds
         self.seed, self.temperature, self.top_p = seed, temperature, top_p
@@ -257,26 +285,29 @@ class Agent:
         base = getattr(self, 'system_prompt', SYSTEM)
         system = {'role': 'system', 'content': base + '\n' + PROJECT_SCOPE + ('\nMODE: ' + instruction if instruction else '')}
         context = [{'role': 'user', 'content': value} for value in
-                   (getattr(self, 'personal_context', ''), getattr(self, 'project_context', ''),
-                    getattr(self, 'notes_context', '')) if value]
+                   (getattr(self, 'personal_context', ''), getattr(self, 'project_context', '')) if value]
         return system, context, message
+
+    def _schemas(self):
+        schemas = self.workspace.schemas()
+        return [*schemas, self.handoff_schema] if self.handoff_schema else schemas
 
     def source_fits(self, query, *, tools, minimum=MIN_CALL_OUTPUT, history=()):
         """Fit the actual fresh-turn request, including schemas, images and the current shared input allowance."""
-        from .call_policy import allocate_call, CallContextError
+        from .call_policy import CallContextError
         system, context, message = self._turn_messages(query, None)
         desired = int(min(self.predict, getattr(self.client, 'remaining_tokens', self.predict)))
         if desired < minimum:
             return False
         prior = [{key: value for key, value in row.items() if key not in ('thinking', 'reasoning', 'reasoning_content')} for row in history]
         turn = with_notebook_evidence([*prior, message], getattr(self, 'notebook_source', ''), len(prior))
-        schemas = self.workspace.schemas() if tools else []
+        schemas = self._schemas() if tools else []
         if tools and self.mode == 'explore':
             from .explore_tasks import ExploreTasks
             schemas = ExploreTasks.schemas(schemas, compact=getattr(self.workspace, 'compact_background', False))
         payload = self._payload([system, *context, *turn], schemas, self.think, desired, 0)
         try:
-            _, fit = allocate_call(self.client, payload, desired, minimum=minimum)
+            _, fit = self._allocate(payload, desired, context, minimum=minimum)
         except CallContextError:
             return False
         return fit['input_tokens'] <= getattr(self.client, 'remaining_input_tokens', float('inf'))
@@ -291,16 +322,19 @@ class Agent:
             payload['tools'] = tools
         return payload
 
-    def _drop_disabled_notes(self, context, payload=None):
-        gate = getattr(self, 'notes_gate', None)
-        if gate is not None and getattr(self, 'notes_context', '') and gate():
-            # _turn_messages puts notes last in the standing context. Only an optional lead can
-            # precede that context after the system message. Never remove an identical user message.
-            if payload is not None:
-                index = len(context) + int(bool(getattr(self, 'optional_leads', '')))
-                del payload['messages'][index]
-            context.pop()
-            self.notes_context = ''
+    def _allocate(self, payload, predict, context, *, lead=False, **limits):
+        """Count private notes, but keep every reusable fitted prompt free of them."""
+        from .call_policy import allocate_call
+
+        def fit(notes):
+            index = 1 + len(context) + int(lead)
+            messages = worker_messages(payload['messages'], notes, index)
+            fitted, allocation = allocate_call(self.client, dict(payload, messages=messages), predict, **limits)
+            if notes:
+                del fitted['messages'][index]
+            return fitted, allocation
+
+        return with_worker_notes(self, fit)
 
     def _generate(self, payload, emit, buffer_text, replay_private, context):
         """Retry one unpublished response. Tool execution and history changes belong to the caller."""
@@ -310,14 +344,16 @@ class Agent:
         def before_retry(_error):
             return fit_replay(self.client, payload, self.last_allocation)
 
+        def generate(notes):
+            index = 1 + len(context) + int(bool(getattr(self, 'optional_leads', '')))
+            request = dict(payload, messages=worker_messages(payload['messages'], notes, index))
+            return self._generate_once(request, emit, buffer_text)
+
         with generation_attempts(self.client, emit, replay=replay_private,
                                  before_retry=before_retry if replay_private else None) as attempts:
             for attempt in attempts:
                 with attempt:
-                    # Notes can be turned off during the retry delay. Drop them from the pending
-                    # request and from later tool rounds, keeping the conservative input reservation.
-                    self._drop_disabled_notes(context, payload)
-                    return self._generate_once(payload, emit, buffer_text)
+                    return with_worker_notes(self, generate)
 
     def _generate_once(self, payload, emit, buffer_text):
         assistant = {'role': 'assistant', 'content': ''}
@@ -372,7 +408,7 @@ class Agent:
         def publish(name, args, result):
             return discovery.observe(role, name, args, result)
 
-        schemas = self.workspace.schemas()
+        schemas = self._schemas()
         if tasks is not None:
             schemas = tasks.schemas(schemas, compact=getattr(self.workspace, 'compact_background', False))
         seen_tools, stalled_rounds = set(), 0
@@ -405,7 +441,7 @@ class Agent:
                     instruction, draft = update
                     system = self._turn_messages(query, instruction)[0]
                     messages.append({'role': 'user', 'content': draft})
-                    schemas = self.workspace.schemas()
+                    schemas = self._schemas()
                     if tasks is not None:
                         schemas = tasks.schemas(schemas, compact=getattr(self.workspace, 'compact_background', False))
                     tools = schemas
@@ -436,7 +472,7 @@ class Agent:
             payload = self._payload([system, *context, *messages], tools, self.think and not answer_now, predict, round_no)
             # The complete native request is counted, including tool schemas.
             # Context fitting adjusts output room, never mathematical premises.
-            from .call_policy import (allocate_call, CallContextError, prefer_different_upstream, REPETITION_RECOVERY,
+            from .call_policy import (CallContextError, prefer_different_upstream, REPETITION_RECOVERY,
                                       wire_output_cap)
             final_request = None
             excerpts_only = False
@@ -462,7 +498,6 @@ class Agent:
                                for i, item in enumerate(visible)]
                 # `notebook_source`: the notebook of another project that the request of a skill names (a worker
                 # cannot read notebooks itself), given as a tool result after the request.
-                self._drop_disabled_notes(context)
                 payload['messages'] = [system, *context,
                                        *with_notebook_evidence(visible, getattr(self, 'notebook_source', ''), user_index)]
                 if repetition_retry:
@@ -473,7 +508,7 @@ class Agent:
                     payload['messages'][-1]['content'] += ('\n\nUNVERIFIED WORKING NOTES (final excerpt of generated reasoning):\n'
                                                           + recovery_notes)
                 try:
-                    payload, allocation = allocate_call(self.client, payload, predict, explicit_cap=context_cap)
+                    payload, allocation = self._allocate(payload, predict, context, explicit_cap=context_cap)
                     if allocation['input_tokens'] > getattr(self.client, 'remaining_input_tokens', float('inf')):
                         raise CallContextError('The remaining input allowance does not cover this request.',
                                                dict(allocation, budget_resource='input_tokens'))
@@ -546,7 +581,7 @@ class Agent:
                 extra = dict(payload, messages=[payload['messages'][0], {'role': 'user', 'content': optional},
                                                 *payload['messages'][1:]])
                 try:
-                    extra, fit = allocate_call(self.client, extra, predict, explicit_cap=context_cap)
+                    extra, fit = self._allocate(extra, predict, context, lead=True, explicit_cap=context_cap)
                     if (extra['options']['num_predict'] >= payload['options']['num_predict']
                             and fit['input_tokens'] <= getattr(self.client, 'remaining_input_tokens', float('inf'))):
                         payload, allocation = extra, fit
@@ -616,6 +651,17 @@ class Agent:
             if on_first_response is not None:
                 on_first_response()
                 on_first_response = None
+            if (self.handoff_schema and self.handoff_schema in tools and len(calls) == 1
+                    and self.last_stats.get('done_reason') in ('stop', 'tool_calls')):
+                fn = calls[0].get('function', {})
+                args = fn.get('arguments')
+                if (fn.get('name') == 'return_to_assistant' and isinstance(args, dict)
+                        and set(args) == {'missing'} and isinstance(args['missing'], str) and args['missing'].strip()):
+                    # An incomplete result goes to the parent for synthesis. It never authorizes an action.
+                    self.last_stop_reason = 'The Assistant needs to check an unavailable source.'
+                    # Commit the ordinary answer path with the completed evidence trail and no dangling tool.
+                    calls = []
+                    assistant['content'] = 'Missing evidence: ' + args['missing'].strip()
             if calls:
                 assistant['tool_calls'] = calls
                 # Hosted DeepSeek consumes the preceding reasoning when continuing

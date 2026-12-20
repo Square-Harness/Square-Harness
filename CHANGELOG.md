@@ -26,6 +26,135 @@
   run numbers or raw results; a web answer or a program's output folds under
   its line.
 
+- Files and folders with invalid UTF-8 names no longer block browsing or
+  Assistant messages. The Assistant can list skipped names within the current
+  selection. Encoding errors no longer quote private text.
+- Uploads keep accents and combining marks. If a file needs a different name,
+  you can review it or skip the file before saving. New folders still accept
+  punctuation. Attaching the same file from another folder again reuses an
+  identical copy even when the name was adjusted.
+
+## 1.4.0 — 2026-12-19
+
+- Revise can fill in missing information in a file that Document just
+  created, even when the request started with a limited file selection.
+  If you edit the file in the meantime, your changes stay in place.
+- Revise keeps compatible edits saved while it works. If combining them
+  would lose a change, exceed the file size limit or fail a Python, JSON
+  or notebook syntax check, it leaves your saved file untouched.
+
+- Investigations identify the selected question and show the statement the
+  model proposed. Proof can use earlier findings to correct that formulation.
+  The report ties each review to the statement actually examined and opens
+  with a corrected statement when Proof examined it. If that decision fails,
+  Proof still examines the planned statement. Older reports also show their
+  saved evidence and the scope of each review.
+
+- Desktop packages now build automatically for Apple silicon and Linux x86_64.
+  Intel Mac test builds are available on request. Routine changes run the
+  sandbox checks without repackaging the app. Test builds reuse cached tools
+  and downloads.
+
+- Desktop can answer follow-ups while a command runs or waits for approval.
+  Checking progress leaves the original turn responsible for reporting the result.
+  Expand the command to see both its purpose and the permission decision.
+  Stopping after a command submission or a successful direct save keeps
+  the related question card answered.
+
+- Desktop checks which tasks need the main Assistant to act on the computer.
+  The destination check can recover a missing file format before writing.
+  Document can save new files in requested workspace or project subfolders
+  and verifies the published file before reporting success.
+
+- Desktop preview for macOS and Linux. Choose a work folder, connect through
+  OpenRouter or enter a direct Mistral key, or read saved work without a model.
+  The launcher bundles Python, offers TinyTeX and checks whether it can run
+  Python Lab in a local sandbox. Hosted instances with quota configuration
+  reject `--allow-python`.
+- Desktop uses system LaTeX by default. Setup says where it found LaTeX,
+  or recommends TinyTeX when there is none. Managed installs, updates and
+  missing-package downloads require consent, including on upgrade. Choose
+  the system keychain, a key until quit or a private unencrypted file.
+  Desktop feedback stays local with conversation traces off by default.
+  Setup and About identify the build and revision.
+- Desktop commands appear under the Assistant’s square. Expand a command
+  for output or choose **Stop**. Processes a script leaves running stop
+  when it ends. **Ask** is the default for new workspaces.
+  **Auto** is remembered for the workspace, home, provider and key.
+  Filtered reads and searches include hidden project files and visible
+  files elsewhere under your home folder. Auto also supports read-only
+  GitHub queries, local Git checks, isolated tests and public HTTPS
+  clones into new folders. Earlier saved choices require a fresh selection.
+  Git checks use a filtered view. **Full access** lets new eligible messages
+  run scripts as the user without individual approvals until a workspace
+  switch or quit. Commands can use files, the network, SSH agent and keyring.
+  The model provider may receive recent output in all modes.
+  Standalone server sessions have no desktop command tools.
+- Desktop chats can check local and signed-in information before delegating
+  research. GitHub reads show verified counts by state and identify partial
+  lists. Command review explains which restriction applies.
+- Pending and running commands protect their chat and project from deletion.
+  Malformed routing collections now produce a validation error before dispatch.
+- The preview uses the flat app icon and can be built with a separate
+  profile. Managed TeX waits for its own installation. Reinstallation
+  checks the tools even when the previous installation reported success.
+- The server keeps its Docker image and guide. The desktop launcher selects
+  its local Python Lab sandbox independently of the server.
+
+- In the web app the Assistant can put questions on a card under its reply
+  (`ask_user`). Each question is a choice of one option, of several, or an
+  answer to write, and every question has a field for your own words. The
+  card shows one question at a time and is sent from the last one, with
+  questions left unanswered if you wish; it closes when you write a
+  message instead. The routing
+  step's question and a missing proof statement can use it. When you ask
+  to be questioned (a test on a subject, an interview before a write-up),
+  the Assistant asks over several cards; on its own it asks only what
+  blocks the work. Shared pages show the card and the answers, and a
+  write-up or summary of the conversation reads them too. Stopping the
+  reply or encountering an error before work begins returns your answers
+  to the card for editing. Only your selections and your own words count
+  as answers when checking files and permissions. There is no maximum
+  number of questions or options.
+- Slides of a talk no longer assume an audience. In the web app the Assistant
+  takes the occasion, the audience and the length from the request, the
+  conversation and its notes, and asks on a card for what is missing before
+  the paper is read; the design says what it chose for what was left open.
+  A proof check that finds several matching proofs, or a check or review
+  planned on a file you never named, asks on a card first.
+- Before starting an investigation automatically, the Assistant checks that
+  the research subject is clear and asks for it if needed.
+- Write-ups and documents the Assistant starts now follow its notes about
+  you, as explanations already did: your conventions, your language, the readers of
+  your documents. Private notes stay out of saved request journals and
+  are checked again before each retry. Before starting a write-up in the
+  web app, the Assistant takes the audience and constraints (the course and
+  the students' level, an exam's duration, a page limit) from your request,
+  the conversation and its notes, and asks on a card only for what they leave
+  open. Explain writes at the level your request or the notes describe, and
+  otherwise, as before, for a mathematician from another field.
+
+- Web research can read just the public HTTPS pages you specify, without a
+  broader search. This includes pages that share a document identifier
+  with another format, and the sites' own redirects from those pages (such as
+  a DOI link to the publisher). It can explain conclusions supported by the
+  passages it read, even when the pages use different wording.
+- Web research adapts to the request and explains partial results. It keeps
+  findings with their qualifications and can show an address derived from
+  a cited example as text. The card distinguishes a useful partial report
+  from a search that yielded no verified report. A malformed address no
+  longer interrupts later findings. The reader checks links across open
+  questions and validates cached addresses on restricted reads. Citation
+  corrections distinguish a misplaced locator from a valid page label.
+- When work requires a successful Web result, only a complete retry of
+  the original assignment can unblock it. A partial report can still
+  inform tasks that accept partial evidence.
+  The Assistant also recovers when a model returns a standalone tool
+  invocation as its entire reply.
+- Save, attach, edit and download UTF-8 source files even when Square has
+  no language-specific support. A follow-up can reuse a filename from the
+  conversation. After editing a source elsewhere, attach its current version
+  from the workspace to keep working on the same file.
 - Long reading tasks can free room for the answer by keeping references to
   cached pages. Literature Check can reopen individual saved results on Resume
   when the whole collection would crowd out the answer.

@@ -42,7 +42,8 @@ function FeedbackDialog({ chatId, chatTitle, onClose }: { chatId: string | null;
   const [category, setCategory] = useState<FeedbackCategory>('bug')
   const [description, setDescription] = useState('')
   const [images, setImages] = useState<Image[]>([])
-  const [includeTrace, setIncludeTrace] = useState(Boolean(chatId))
+  const [traceChoice, setIncludeTrace] = useState<boolean>()
+  const includeTrace = traceChoice ?? Boolean(config && !config.desktop && chatId)
   const [preview, setPreview] = useState<FeedbackPreview | null>(null)
   const [busy, setBusy] = useState<'images' | 'capture' | 'preview' | 'download' | 'send' | null>(null)
   const [result, setResult] = useState<FeedbackResult | null>(null)
@@ -139,9 +140,10 @@ function FeedbackDialog({ chatId, chatTitle, onClose }: { chatId: string | null;
       }}>
       {result ? <div className="feedback-result" role="status">
         <h3>{result.status === 'delivered' ? 'Feedback sent' : 'Feedback saved'}</h3>
-        <p>{result.status === 'delivered' ? 'Thank you. Your feedback was delivered.' : 'Your feedback is saved on the server. Delivery has not been confirmed.'}</p>
+        <p>{config?.desktop ? 'Saved in this workspace. Download the ZIP to review it before sharing.' :
+          result.status === 'delivered' ? 'Thank you. Your feedback was delivered.' : 'Your feedback is saved on the server. Delivery has not been confirmed.'}</p>
         {result.delivery_error && <p className="muted small">{result.delivery_error}</p>}
-        <a className="btn" href={api.feedbackArchiveUrl(result.id)} download>Download submitted feedback</a>
+        <a className="btn" href={api.feedbackArchiveUrl(result.id)} download>{config?.desktop ? 'Download ZIP' : 'Download submitted feedback'}</a>
         <div className="modal-actions"><button type="button" className="btn btn-primary" onClick={onClose}>Done</button></div>
       </div> : <form onSubmit={(event) => { event.preventDefault(); void send() }}>
         <p className="muted">Report a bug, suggest an improvement, or flag a mathematical issue. Screenshots can be pasted, dropped or attached here.</p>
@@ -163,27 +165,28 @@ function FeedbackDialog({ chatId, chatTitle, onClose }: { chatId: string | null;
         </div>
         <p className="muted small">Up to three PNG, JPEG or WebP images, 3 MB each.</p>
         <div className="feedback-trace">
-          <label className="feedback-checkbox"><input type="checkbox" checked={includeTrace} disabled={!chatId || !!busy} onChange={(event) => { setIncludeTrace(event.target.checked); setPreview(null) }} />
+          <label className="feedback-checkbox"><input type="checkbox" checked={includeTrace} disabled={!config || !chatId || !!busy} onChange={(event) => { setIncludeTrace(event.target.checked); setPreview(null) }} />
             <span>Include this conversation’s trace</span></label>
-          {chatId ? <p className="muted small">{chatTitle || 'Current conversation'}. This can include messages, model thinking and tool activity. You can optionally inspect or download the trace before sending.</p>
+          {chatId ? <p className="muted small">{chatTitle || 'Current conversation'}. This can include messages, model thinking and tool activity. {config?.desktop ? 'You can review the trace before saving.' : 'You can optionally inspect or download the trace before sending.'}</p>
             : <p className="muted small">Open a conversation to include its trace. Other conversations are never attached.</p>}
+          {config?.desktop && includeTrace && <p className="warning-note">Square removes direct command arguments and results. Messages, model thinking and screenshots may still contain private information.</p>}
           {includeTrace && <>
             <div className="feedback-trace-actions"><button type="button" className="btn btn-small" disabled={!!busy} onClick={() => void inspect()}>{busy === 'preview' ? 'Reading…' : 'Preview trace files'}</button>
               <button type="button" className="btn btn-small" disabled={!!busy} onClick={() => void download()}>{busy === 'download' ? 'Preparing ZIP…' : 'Download trace ZIP'}</button></div>
             {preview && <div className="feedback-manifest"><p className="small">{preview.files.length} files · {bytes(preview.size)}</p><ul>{preview.files.map((file) => <li key={file.name}><span>{file.name}</span><span>{bytes(file.size)}</span></li>)}</ul></div>}
             {preview?.scope && <p className="muted small">{preview.scope}{preview.redacted ? '. Recognized credentials are redacted.' : ''}</p>}
             {!!preview?.omissions?.length && <div className="feedback-omissions"><p className="muted small">Not included:</p><ul>{preview.omissions.map((item, index) => <li key={index}>{item.name}: {item.reason}</li>)}</ul></div>}
-            {!preview && <p className="muted small">Preview and ZIP download are optional. You can send feedback now with the selected trace.</p>}
-            {preview && <p className="muted small">A running conversation can still change. The ZIP captures its trace when downloaded or sent.</p>}
+            {!preview && !config?.desktop && <p className="muted small">Preview and ZIP download are optional. You can send feedback now with the selected trace.</p>}
+            {preview && <p className="muted small">A running conversation can still change. The ZIP captures its trace when downloaded or {config?.desktop ? 'saved' : 'sent'}.</p>}
           </>}
         </div>
         {config && !config.enabled && <p className="warning-note">Feedback is not enabled for this installation.</p>}
-        {config?.enabled && !config.delivery_configured && <p className="muted small">Delivery is not configured. Your feedback will be saved on this server.</p>}
+        {config?.enabled && !config.delivery_configured && <p className="muted small">{config.desktop ? 'Your report stays in this workspace unless you share it.' : 'Delivery is not configured. Your feedback will be saved on this server.'}</p>}
         <ErrorNote>{error}</ErrorNote>
         {discard ? <div className="warning-note" role="alert"><p>Discard this feedback draft?</p><div className="modal-actions">
           <button type="button" className="btn" onClick={() => setDiscard(false)}>Keep editing</button><button type="button" className="btn btn-delete" onClick={onClose}>Discard draft</button>
         </div></div> : <div className="modal-actions"><button type="button" className="btn" disabled={!!busy} onClick={close}>Cancel</button>
-          <button type="submit" className="btn btn-primary" disabled={!!busy || !config?.enabled || !description.trim() || (includeTrace && !chatId)}>{busy === 'send' ? 'Sending…' : 'Send feedback'}</button></div>}
+          <button type="submit" className="btn btn-primary" disabled={!!busy || !config?.enabled || !description.trim() || (includeTrace && !chatId)}>{config?.desktop ? (busy === 'send' ? 'Saving…' : 'Save feedback') : (busy === 'send' ? 'Sending…' : 'Send feedback')}</button></div>}
       </form>}
     </div>
   </Modal>

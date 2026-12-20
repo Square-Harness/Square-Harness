@@ -7,6 +7,7 @@ import { beginUpload, dropTarget, useUploadsPending } from '../drop'
 import { useApp } from '../store'
 import { displayPath } from '../format'
 import { isImagePath } from './ImageAttachments'
+import { NameDialogHost, uploadAsking } from './NameDialog'
 
 type Toast = { id: number; text: string; error?: boolean }
 
@@ -61,7 +62,7 @@ export function DropZone() {
         for (const file of files) {
           try {
             if ((isImagePath(file.name) || file.type.startsWith('image/')) && !imageSupport.current) throw new Error('This model cannot read images. Use a vision-capable model or attach text instead.')
-            const result = await api.upload(file, target?.project_id, !!target?.staged)
+            const result = await uploadAsking(file, target?.project_id, !!target?.staged)
             if (target?.staged && !result.upload_id) throw new Error('The server did not return a draft attachment.')
             saved.push(result)
             const original = target?.project_id ? `projects/${target.project_id}/${file.name}` : file.name
@@ -136,12 +137,13 @@ export function DropZone() {
   return (
     <>
       <input ref={input} type="file" multiple hidden aria-label="Attach files or images" />
+      <NameDialogHost />
       {over && (
         <div className="drop-overlay" aria-hidden="true">
           <div className="drop-card">
             <p className="drop-title">{target?.staged ? 'Drop to attach' : `Drop to add to ${folder}`}</p>
             <p className="drop-hint">{target?.staged ? `Saved in ${folder} when you send the message` : target ? target.label : 'Files are saved in the folder; nothing is replaced.'}{project ? ` · ${project.name}` : ''}</p>
-            <p className="drop-types">.pdf .docx .xlsx .csv · .tex .sty .cls .bib .tar.gz .md .txt .log · code (.py .jl .rs .c .cpp .r .m …) · .json .ipynb .yaml .toml{status?.image_support ? ' · PNG JPEG WebP' : ''}</p>
+            <p className="drop-types">UTF-8 text and source code · LaTeX and source archives · Markdown · JSON · Jupyter · PDF · DOCX · XLSX{status?.image_support ? ' · PNG JPEG WebP' : ''}</p>
           </div>
         </div>
       )}

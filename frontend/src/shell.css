@@ -22,7 +22,7 @@
 .mode-prove { background: #2f3eb5; }
 .mode-critic { background: #a63348; } /* saved Critique conversations */
 .mode-explore { background: #24684c; }
-.mode-literature { background: #8b5912; }
+.mode-literature, .mode-web_research { background: #8b5912; }
 .mode-check { background: #694813; }
 .mode-referee, .mode-proof_check, .mode-typo { background: #694394; }
 .mode-explain { background: #566a1c; }
@@ -137,6 +137,8 @@
 .model-chevron { display: grid; color: var(--text-3); transform: rotate(-90deg); }
 .model-trigger[aria-expanded="true"] .model-chevron { transform: rotate(90deg); }
 .model-options { position: absolute; z-index: 20; bottom: calc(100% + 6px); left: 0; right: 0; overflow-y: auto; max-height: 48dvh; padding: 4px; background: var(--sheet); border: 1px solid var(--line-strong); border-radius: 10px; box-shadow: var(--shadow-lg); }
+.model-options .model-search { position: sticky; top: 0; z-index: 1; width: 100%; background: var(--sheet); }
+.model-options:has(.model-search) { scroll-padding-top: 44px; }
 .model-menu-label { margin: 4px 8px; font-size: 12px; color: var(--text-2); }
 .model-menu-privacy { margin: -2px 8px 6px; font-size: 11.5px; line-height: 1.35; color: var(--text-3); }
 .model-option { border: 0; border-radius: 6px; background: transparent; padding: 7px; }
@@ -480,6 +482,7 @@ body:has(.session-reconnect) > .modal-scrim:not(:has(.session-reconnect)) { visi
 .sq-fill { fill: currentColor; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; }
 .sq-mark { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
 .sq-reviewed { color: var(--green); }
+.sq-limited { color: var(--ochre); }
 .sq-gap, .sq-refuted, .sq-error { color: var(--red); }
 .sq-uncertain { color: var(--text-3); }
 .sq-uncertain .sq-box { stroke-dasharray: 2.2 2; }

@@ -21,7 +21,7 @@ import uuid
 
 from .jsonutil import loads_single
 from .reporting import usage_footer
-from .agent import AgentError
+from .agent import AgentError, with_worker_notes, worker_messages
 from .backends import MeasuredStreamCancellation, RepetitionLoop, TokenBudgetError
 from .literature import LiteratureError, UNLIMITED_SOURCE
 from .source_tasks import scoped_literature
@@ -33,7 +33,7 @@ from .call_policy import (allocate_call, CallContextError, interrupted_charge, p
                           retry_repeated_prompt, streamed_characters, wire_output_cap)
 from .model_limits import (input_limit, is_ds4, output_limit, substantive_output, UNLIMITED_SECONDS, check_time_change,
                            HOSTED_DS4, ProviderChanged)
-from .deepinfra import (DeepInfraGenerationError, DeepInfraRefusal, TesterAllowanceInsufficient,
+from .deepinfra import (DeepInfraGenerationError, DeepInfraRefusal, TesterAllowanceInsufficient, check_dispatch,
                         rejected_before_inference, retry_generation_call)
 from . import images
 
@@ -534,7 +534,10 @@ class ResearchRunner:
         if settings.get('api_profile', 'default') != profile:
             raise ProviderChanged(f'This job was started with --api-profile {settings.get("api_profile", "default")}; '
                                   'select it again to resume. Saved work is unchanged')
-        if profile in HOSTED_DS4:
+        if profile == 'mistral':
+            if settings.get('reasoning_effort') is not None:
+                raise ValueError('Mistral uses provider-controlled reasoning. Saved work is unchanged.')
+        elif profile in HOSTED_DS4:
             effort = settings.get('reasoning_effort')
             if effort not in {'none', 'low', 'high', 'max'}:
                 raise ValueError('Saved DS4 reasoning effort is invalid; saved work is unchanged')
@@ -1130,8 +1133,13 @@ class ResearchRunner:
 
     @retry_repeated_prompt
     @retry_generation_call
-    def _call(self, role, instruction, *, cap, tools=(), format_schema=None, trailer='', think=False, minimum_output=None,
-              top_p=None, repeated_provider=None):
+    def _call(self, role, instruction, *, worker_notes=False, **options):
+        if worker_notes:
+            return with_worker_notes(self.agent, lambda notes: self._call_once(role, instruction, notes=notes, **options))
+        return self._call_once(role, instruction, **options)
+
+    def _call_once(self, role, instruction, *, cap, tools=(), format_schema=None, trailer='', think=False,
+                   minimum_output=None, top_p=None, repeated_provider=None, notes=''):
         self._check_time()
         settings = self.state['settings']
         cap = self._call_cap(role, cap)
@@ -1162,7 +1170,8 @@ class ResearchRunner:
                   'Do not review, solve or write up its mathematics. Preserve uncertainty and missing text.'
                   if role == 'image_read' else self._system(role))
         while True:
-            payload['messages'] = self._messages(system, fixed, optional, instruction, trailer)
+            messages = self._messages(system, fixed, optional, instruction, trailer)
+            payload['messages'] = worker_messages(messages, notes)
             try:
                 payload, allocation = allocate_call(self.agent.client, payload, cap, minimum=minimum_output if minimum_output is not None else min(512, cap, getattr(self.agent, 'document_output_cap', None) or cap),
                     explicit_cap=getattr(self.agent, 'document_output_cap', None))
@@ -1205,12 +1214,12 @@ class ResearchRunner:
         if estimated > input_remaining:
             raise ResearchBudget('Input-token budget exhausted; all supplied context and tool schemas count toward the limit',
                                  resource='input_tokens')
-        # Native tool continuation belongs only to the active turn. Never copy it
-        # into request artifacts or put it back in the conversation on resume.
-        journal = payload
+        # Count the actual wire request, but never journal the Assistant's private notes
+        # or native tool continuation. Neither belongs in a saved or resumed prompt.
+        journal = dict(payload, messages=messages) if notes else payload
         if role == 'survey':
             journal = dict(payload, messages=[{k: v for k, v in m.items() if k != 'thinking'}
-                                              for m in payload['messages']])
+                                              for m in messages])
         request = self._artifact(role + '-request', json.dumps(journal, ensure_ascii=False, indent=2))
         stream_name = self._artifact(role + '-stream', '')
         call = {'role': role, 'status': 'running', 'request': request, 'stream': stream_name,
@@ -1235,6 +1244,7 @@ class ResearchRunner:
             with os.fdopen(fd, 'w', encoding='utf-8') as output:
                 last_sync = time.monotonic()
                 stream_bytes = os.fstat(output.fileno()).st_size
+                check_dispatch()
                 stream = client.stream(payload)
                 for event in self._timed_events(stream):
                     record = json.dumps(event, ensure_ascii=False) + '\n'

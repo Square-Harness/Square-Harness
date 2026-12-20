@@ -2,8 +2,9 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 import { REVIEW_PIPELINE } from './api'
-import type { Agent, AgentStatus, Chat, ProofListItem, ResearchListItem, RunSummary, TranscriptItem } from './api'
+import type { Agent, AgentStatus, Chat, ProofListItem, ResearchListItem, RunSummary, TranscriptItem, WebDiagnostics } from './api'
 import { proofLook, researchLook, type Variant } from './components/Square'
+import { plural } from './format'
 import { workerName } from './modeCalls'
 import { conversationAnswers, literatureReviewLink, literatureReviewState } from './outputs'
 import { href, PAGE_MODES, type NotebookPage, type PageMode } from './router'
@@ -20,6 +21,32 @@ export const agentSquares: Record<AgentStatus, Variant> = {
   scheduled: 'ready', waiting: 'waiting', running: 'running', finished: 'complete', failed: 'halted', stopped: 'paused',
 }
 export const skillName = workerName
+
+// Keep the run state for scheduling. A failed citation check can still leave a readable report.
+function webReport(diagnostic: WebDiagnostics) {
+  const kept = (diagnostic.retained ?? 0) > 0
+  const issues = diagnostic.issues.map(({ code, count, sources }) => {
+    let reason: string
+    switch (code) {
+      case 'unknown_label': reason = plural(sources?.length || count || 1, 'unknown citation'); break
+      case 'unverified_destination': reason = plural(count || 1, 'unverified link'); break
+      case 'passage_required': reason = 'Source reading incomplete'; break
+      case 'no_citation': reason = 'Missing citations'; break
+      case 'no_source': reason = 'No source opened'; break
+      case 'generation_incomplete': reason = 'Writing interrupted'; break
+      case 'invalid_report': reason = 'Invalid report format'; break
+      default: reason = 'Report could not be verified'
+    }
+    return { reason, sources }
+  })
+  const limit = diagnostic.limitations?.length || 0
+  const reason = issues[0]?.reason || (limit ? plural(limit, 'limitation') : '')
+  const label = [kept ? 'Partial report' : 'No verified report', reason].filter(Boolean).join(' · ')
+  const details = issues.filter(issue => issues.length > 1 || issue.sources?.length)
+    .map(({ reason, sources }) => [reason, sources?.join(', ')].filter(Boolean).join(' · '))
+  const variant: Variant = kept ? 'limited' : 'halted'
+  return { label, variant, details }
+}
 
 /** What an open run of an Assistant conversation is doing, in a few words (in Parallel work):
  * "running 3 min", "waiting for a slot", "waits for r4 (writing paper.tex)", "paused", "scheduled after r5", "due".
@@ -53,6 +80,7 @@ const summaryStages: Record<string, string> = {
 }
 export type AgentLane = Agent & {
   step: string
+  webDetails?: string[]
   stateLabel: string
   hasPreliminary: boolean
   notebook: { url: string; label: string } | null
@@ -73,6 +101,11 @@ export function deriveAgents(chat: Chat, proofs: ProofListItem[] = [], research:
     const proof = proofs.find(p => p.id === agent.job_id)
     const job = research.find(j => j.id === agent.job_id)
     const status = agent.status
+    const diagnostic = agent.web_diagnostics || item?.web_diagnostics
+    const report = agent.mode === 'web_research' && (status === 'failed' || status === 'finished')
+      && agent.error?.code !== 'worker_budget_exhausted'
+      && (!item?.native_status || ['partial', 'incomplete'].includes(item.native_status))
+      && diagnostic?.retained != null ? webReport(diagnostic) : null
     const operational = status === 'failed' || status === 'stopped'
     let look = { label: agentLabels[status], variant: agentSquares[status] }
     // A worker stopped by pausing the Assistant waits for Resume: paused, not failed. With a run, its state says it.
@@ -80,6 +113,7 @@ export function deriveAgents(chat: Chat, proofs: ProofListItem[] = [], research:
     const pausedHere = run ? run.state === 'paused'
       : status === 'stopped' && chat.assistant_status === 'paused' && chat.assistant_resumable !== false
     if (pausedHere && agent.error?.code !== 'worker_budget_exhausted') look = { label: 'Paused', variant: 'paused' }
+    else if (report) look = { label: report.label, variant: report.variant }
     else if (operational && agent.error?.code) {
       if (agent.error.code === 'worker_budget_exhausted') look = { label: 'Work limit reached', variant: 'spent' }
     } else if (status === 'finished') {
@@ -111,6 +145,7 @@ export function deriveAgents(chat: Chat, proofs: ProofListItem[] = [], research:
       : status === 'scheduled' ? look.label
       : status === 'waiting' ? 'Waiting to start'
       : pausedHere && look.variant === 'paused' ? pausedStep
+      : report ? report.label
       : operational ? (agent.error?.code === 'worker_budget_exhausted' ? '' : taskNotice(agent.error?.message || agent.outcome || '', chat.investigation?.tasks || []))
       : status === 'running' ? (nested ? [nested, latest].filter(Boolean).join(' · ') : phase || latest || 'Starting work')
       : workNotice(agent.outcome || '')
@@ -129,7 +164,7 @@ export function deriveAgents(chat: Chat, proofs: ProofListItem[] = [], research:
     // A write-up's or a review's downloads belong to its job; a Document's file has none (outputs.document).
     const documents = outputs && (documentJob || outputs.document) ? { job: documentJob || null, outputs } : null
     const page = agent.job_id && book && (PAGE_MODES as readonly string[]).includes(book) ? { mode: book as PageMode, id: agent.job_id } : null
-    return { ...agent, step, notebook, page, hasPreliminary: !!job?.has_preliminary, stateLabel: look.label,
+    return { ...agent, step, notebook, page, webDetails: report?.details, hasPreliminary: !!job?.has_preliminary, stateLabel: look.label,
       result: { ...look, outputId }, documents }
   })
 }

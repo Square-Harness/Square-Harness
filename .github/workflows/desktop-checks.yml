@@ -1,0 +1,43 @@
+name: Desktop checks
+
+on:
+  workflow_call:
+    inputs:
+      intel_only:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  sandbox:
+    name: sandbox-${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.intel_only && '["macos-26-intel"]' || '["macos-26","ubuntu-22.04","ubuntu-24.04"]') }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Numerical packages
+        run: python -m pip install numpy scipy sympy mpmath matplotlib pillow
+      - name: Run the sandbox tests
+        working-directory: desktop
+        shell: bash
+        run: |
+          rustup toolchain install 1.93.1 --profile minimal
+          rustup override set 1.93.1
+          uname -a
+          export SQH_TEST_PYTHON="$(python -c 'import os, sys; print(os.path.realpath(sys.executable))')"
+          export SQH_REQUIRE_PYTHON=1
+          cargo build --locked -p sqh-sandbox
+          scratch="$RUNNER_TEMP/probe"; mkdir -m 700 "$scratch"
+          if ! target/debug/sqh-sandbox probe --scratch "$scratch" && [ "$RUNNER_OS" = macOS ]; then
+            # Which Seatbelt rule closes what the probe found open (see the script).
+            sandbox/ci/seatbelt-diagnose.sh target/debug/sqh-sandbox "$scratch" "$SQH_TEST_PYTHON" || true
+          fi
+          cargo test --locked -p sqh-sandbox -- --test-threads 2

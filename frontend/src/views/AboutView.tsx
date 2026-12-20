@@ -31,6 +31,7 @@ const doers = (task: Task) => task.by.map((doer) => partName(doer) || `${workerN
  * conversation: the same title bar (title on the column's edge, Feedback without a frame) and the same centred column. */
 export function AboutView({ actions, onMenu }: { actions?: ReactNode; onMenu?: () => void }) {
   const app = useApp()
+  const build = (window as Window & { squareDesktopBuild?: string }).squareDesktopBuild
   const [query, setQuery] = useState('')
   const search = words(query)
   const shown = [...TASKS, SEVERAL].map((task) => {
@@ -51,6 +52,7 @@ export function AboutView({ actions, onMenu }: { actions?: ReactNode; onMenu?: (
       <div className="chat-scroll sheet paper">
       <ScrollThumb />
       <div className="sheet-inner chat-inner about-inner">
+        {build && <p className="lede"><small>{build}</small></p>}
         <p className="lede">
           Ask in your own words, in any language. The Assistant chooses how to do it: it answers itself or starts
           workers for the parts of the task, and brings their results back to the conversation.

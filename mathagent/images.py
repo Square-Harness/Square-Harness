@@ -42,6 +42,11 @@ def _fail(message):
 
 
 def supported(profile, model):
+    if not isinstance(profile, str):
+        client = _transport(profile)
+        if hasattr(client, 'supports_images'):
+            return client.supports_images(model)
+        profile = getattr(client, 'profile', None)
     if profile == 'openrouter':
         from .openrouter import SUPPORTED_MODELS
         choice = SUPPORTED_MODELS.get(model)
@@ -383,7 +388,7 @@ def bind(agent, refs):
     if not isinstance(refs, list) or len(refs) > MAX_IMAGES:
         _fail('A task may contain at most eight image snapshots')
     client = _transport(agent.client)
-    if refs and not supported(getattr(client, 'profile', None), agent.model):
+    if refs and not supported(client, agent.model):
         _fail(UNSUPPORTED)
     root = _root(agent.workspace.root) if refs else getattr(agent.workspace, 'root', None)
     frozen = [validate(root, ref) for ref in refs]

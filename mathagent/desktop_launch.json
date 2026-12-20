@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "bind_host": "127.0.0.1",
+  "ready_prefix": "Open: http://",
+  "harness_arguments": [
+    "--gui",
+    "--no-browser",
+    "--gui-host",
+    "127.0.0.1",
+    "--backend",
+    "openai",
+    "--api-profile",
+    "openrouter",
+    "--allow-remote-model",
+    "--assistant-concurrency",
+    "5"
+  ],
+  "key_file_env": "OPENROUTER_API_KEY_FILE",
+  "credential_environment": [
+    "DEEPINFRA_API_KEY",
+    "DEEPINFRA_API_KEY_FILE",
+    "DEEPINFRA_ALLOW_LOOPBACK",
+    "SH_DEEPINFRA_SERVICE_TIER",
+    "OPENROUTER_API_KEY",
+    "OPENROUTER_API_KEY_FILE",
+    "OPENROUTER_ALLOW_LOOPBACK",
+    "MISTRAL_API_KEY",
+    "MISTRAL_API_KEY_FILE",
+    "MISTRAL_ALLOW_LOOPBACK",
+    "MISTRAL_CATALOG_FILE"
+  ],
+  "hosted_environment": [
+    "SQUARE_OPENAI_THINKING_FRACTION",
+    "SQUARE_OPENAI_STRUCTURED_THINKING_FRACTION",
+    "SQUARE_OPENAI_PROFILE"
+  ],
+  "desktop_environment": {
+    "SQUARE_NUMERICS_BACKEND": "local"
+  },
+  "mistral_arguments": [
+    "--gui",
+    "--no-browser",
+    "--gui-host",
+    "127.0.0.1",
+    "--backend",
+    "openai",
+    "--api-profile",
+    "mistral",
+    "--allow-remote-model",
+    "--assistant-concurrency",
+    "5"
+  ],
+  "mistral_key_file_env": "MISTRAL_API_KEY_FILE"
+}

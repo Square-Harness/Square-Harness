@@ -50,7 +50,7 @@ def _batch_open(chat, event, records):
     return False
 
 
-def startable(chat):
+def startable(chat, *, waiting=()):
     """(chain id, [events]) of the step to start now, or None: the oldest event that can start, and every event of
     that chain that can start, in inbox order."""
     events = store.inbox(chat)
@@ -61,8 +61,13 @@ def startable(chat):
     held_any = any(state.get('held') for state in store.open_chains(chat))
 
     def can_start(event):
+        if event.get('chain') in waiting:
+            return False  # Never wake a chain in the middle of an observed native call.
         if event.get('kind') not in STARTABLE or event.get('held'):
             return False  # a message held by a pause before its first step saved anything waits for Resume all
+        if event.get('kind') == 'resume' and event.get('command_ready') and (
+                store.chain_state(chat, event.get('chain')) or {}).get('held'):
+            return False
         if event.get('kind') in RUN_EVENTS:
             state = store.chain_state(chat, event.get('chain')) or {}
             if state.get('held') or _batch_open(chat, event, records):
@@ -86,6 +91,8 @@ class ConversationLoop:
         self.hub = hub
         self._lock = threading.Lock()
         self._steps = {}        # chat id -> the live step Task
+        self._commands = {}     # (chat, chain) -> live native observation, never restored from disk
+        self._command_resumes = set()  # (chat, event) awaiting admission after a native observation
         self._deciding = set()  # chat ids whose decision thread runs
         self._again = set()     # chat ids poked while their decision ran
         self._closed = threading.Condition(self._lock)
@@ -114,6 +121,33 @@ class ConversationLoop:
         """Called by the hub when it registers a step, before the step's thread starts."""
         with self._lock:
             self._steps[chat_id] = task
+
+    def commands(self, chat_id):
+        with self._lock:
+            return {chain: wait for (chat, chain), wait in self._commands.items() if chat == chat_id}
+
+    def observed_chats(self):
+        """Keep the original workspace and project through the handoff to the resumed step."""
+        with self._lock:
+            return {chat for chat, _ in self._commands} | {chat for chat, _ in self._command_resumes}
+
+    def clear_command_resumes(self, chat_id):
+        """A pause or stop has held or removed this conversation's events."""
+        with self._lock:
+            self._command_resumes = {key for key in self._command_resumes if key[0] != chat_id}
+
+    def observe(self, chat_id, chain, wait):
+        with self._lock:
+            self._commands[chat_id, chain] = wait
+
+    def release(self, chat_id, chain, wait, *, resume=None):
+        with self._lock:
+            if self._commands.get((chat_id, chain)) is wait:
+                del self._commands[chat_id, chain]
+                if resume is not None:
+                    self._command_resumes.add((chat_id, resume))
+                return True
+            return False
 
     def step_ended(self, chat_id, task):
         with self._lock:
@@ -150,16 +184,23 @@ class ConversationLoop:
             return
         if chat.get('mode') != 'free':
             return
-        found = startable(chat)
+        found = startable(chat, waiting=self.commands(chat_id))
         if found is None:
             hub.loop_idle(chat_id)
             return
         chain, events = found
-        hub._start_step(chat_id, chain, events)
+        try:
+            hub._start_step(chat_id, chain, events)
+        finally:
+            # The step is registered or admission failed. A second command of the same
+            # chain may already have finished, so retire only the selected events.
+            if any(event.get('command_ready') for event in events):
+                with self._lock:
+                    self._command_resumes.difference_update((chat_id, event['id']) for event in events)
         if self.step_task(chat_id) is None:
             # A drop, hold or investigation handoff leaves the conversation free immediately.
             # Continue only when the head changed: a busy or unavailable request must not spin.
-            ready = startable(store.load_chat(hub.root, chat_id))
+            ready = startable(store.load_chat(hub.root, chat_id), waiting=self.commands(chat_id))
             if ready and ready[1][0]['id'] != events[0]['id']:
                 self.poke(chat_id)
 
@@ -175,7 +216,8 @@ class ConversationLoop:
                 return None
             state = store.chain_state(chat, chain_id)
             with self._lock:
-                idle = chat_id not in self._steps and chat_id not in self._deciding
+                idle = (chat_id not in self._steps and chat_id not in self._deciding
+                        and (chat_id, chain_id) not in self._commands)
                 if idle and (state is None or not store.chain_open(chat, state)
                              or (state.get('status') in ('interrupted', 'incomplete', 'running')
                                  and not store.inbox(chat) and not any(

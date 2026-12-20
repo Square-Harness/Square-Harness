@@ -3,7 +3,7 @@
 
 import { useMemo } from 'react'
 import type { Chat } from '../api'
-import { activeAgent, deriveAgents, skillName, stamp, type AgentLane } from '../agents'
+import { deriveAgents, skillName, stamp, type AgentLane } from '../agents'
 import { ago, displayPath, elapsed, plural } from '../format'
 import { openFile, openResult, openWorkPanel, type WorkSelection } from '../router'
 import { useApp, useNow } from '../store'
@@ -71,7 +71,7 @@ function AgentList({ chat }: { chat: Chat }) {
           <span className="contents-text">
             <span className="contents-name">{skillName(lane.mode)}{repeated.has(lane.mode) && lane.objective
               ? <>: <Inline mathProse limit={90}>{lane.objective}</Inline></> : null}<JobModel model={lane.model} /></span>
-            <span className="contents-status">{activeAgent(lane) || lane.status !== 'finished' ? <LaneMark lane={lane} /> : null}<span>{laneStatus(lane)}</span><LaneAttempts lane={lane} /></span>
+            <span className="contents-status">{(lane.status !== 'finished' || lane.result.variant === 'limited') && <LaneMark lane={lane} />}<span>{laneStatus(lane)}</span><LaneAttempts lane={lane} /></span>
           </span>
           {Number.isFinite(seconds) && <time className="contents-time">{elapsed(seconds)}</time>}
           <ChevronIcon size={15} />

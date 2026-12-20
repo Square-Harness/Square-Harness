@@ -13,7 +13,7 @@ import threading
 import time
 import uuid
 
-from . import briefs, documents, images, memory, notes, revisions, tikz
+from . import briefs, documents, images, memory, notes, revisions, tikz, tools
 from .agent import AgentError
 from .assistant_budget import AssistantBudget
 from .backends import TokenBudgetError
@@ -30,14 +30,14 @@ from .model_limits import (input_limit as model_input_limit, output_limit, is_ds
 from .numerics import SandboxUnavailable
 from .numerics.executor import PROTOCOL_BYTES
 from .orchestrator import (CUT_MARK, FINAL_PREDICT, POSTER, PROOF_OUTCOMES, TALK_DRAW, TALK_WRITE,
-                           calculation_context, check_calculation_inputs, talk_kind, talk_step)
+                           calculation_context, check_calculation_inputs, talk_kind, talk_step, web_report_fields)
 from .proof import ProofRunner
 from .proof_support import complete_proof_evidence
 from .refcheck import CheckRunner, nested_checker
 from .research import _read_state, _job_directory
 from .review import ReviewBase, runner_class as review_runner, runner_for_state
 from .source_tasks import exclude_urls, explore_sources, named_explore_sources, paper_candidates, pin_supplied_paper, restrict, stricter
-from .tools import CODE, ENCODING_NAMES, source_suffix
+from .tools import ENCODING_NAMES, source_suffix
 from .worker_errors import WorkerInputError, refusal_error
 from .web_research import data_sources, run_public_web, turn_date
 from .writeup import WriteupRunner, template_preamble
@@ -105,6 +105,23 @@ def _answer_tools(history, saved=None):
     return dict(experiments=experiments, checks=checks, trail=trail)
 
 
+def _web_outcome(result):
+    """Use the same description on first delivery and after a checkpoint restore."""
+    if result.get('stop_reason'):
+        return result['stop_reason']
+    if result.get('web_sources_only'):
+        return 'No verified web report.'
+    if result['status'] == 'complete':
+        return 'Web Search finished.'
+    if result['status'] == 'partial':
+        return 'Web Search finished with limitations.'
+    issues = (result.get('web_diagnostics') or {}).get('issues', ())
+    citation_issues = ('unknown_label', 'unverified_destination', 'passage_required', 'no_citation')
+    if any(item['code'] in citation_issues for item in issues):
+        return 'Some citations could not be verified.'
+    return 'Partial web report saved.'
+
+
 def _save_answer(root, chat_id, child, result, agent, ident):
     reading = child.get('literature_reading') or {}
     tools = reading.get('answer_tools') or _answer_tools(agent.history, reading.get('draft_tools'))
@@ -116,7 +133,8 @@ def _save_answer(root, chat_id, child, result, agent, ident):
                   experiments=list(dict.fromkeys(experiments)), checks=tools['checks'], trail=tools['trail'],
                   launch_project=(child['context'].get('project_snapshot') or {}).get('id'),
                   result_fields={k: result[k] for k in ('source_excerpt', 'source_coverage', 'shown_files', 'recorded_measurements',
-                                                        'experiments', 'web_sources', 'web_sources_only', 'stop_reason')
+                                                        'experiments', 'web_sources', 'web_sources_only',
+                                                        'web_diagnostics', 'web_retry_of', 'stop_reason')
                                  if k in result})
     data = _bytes(json.dumps(record, ensure_ascii=False, allow_nan=False))
     _atomic_write(_answer_path(root, chat_id, ident, create=True), data)
@@ -496,6 +514,13 @@ def run_worker(host, parent, budget, action, child, save):
         selected_files = [*files, *(name for name in selected_files if images.is_image(name))]
     if excluded_files.intersection(selected_files):
         raise WorkerInputError('A task requested a source excluded from this turn.')
+    document_source = child.get('document_source') if mode == 'revise' else None
+    if document_source:
+        # The working copy is the only access to this output. Do not pin it for general file reads.
+        if (document_source['path'] != target or target not in files or roles.get(target, 'primary') != 'primary'
+                or workspace.path(target) in workspace.excluded_files):
+            raise WorkerInputError('The saved document is no longer an allowed revision target.')
+        files.remove(target)
     for name in files:
         if name not in docs and (workspace.selected_files_only or workspace.excluded_files):
             workspace._readable(workspace.path(name, pdf=True))
@@ -530,8 +555,8 @@ def run_worker(host, parent, budget, action, child, save):
     assignment_end = len(goal)
     goal += host.project_context(context.get('project_snapshot'))
     if mode == 'document':
-        name = documents.requested_name(context['query'], action.get('output_name'))
-        goal += documents.instructions(documents.valid_format(source_suffix(name) if name else action.get('format')))
+        name = documents.document_name(action)
+        goal += documents.instructions(documents.output_format(name, action.get('format')))
     elif mode == 'tikz':
         # A drawing of the slides or the poster written beside it, or a figure the user asked for.
         goal += tikz.instructions(talk_kind(action) if talk_step(action) == TALK_DRAW else None)
@@ -599,12 +624,15 @@ def run_worker(host, parent, budget, action, child, save):
                 raise ValueError('Saved answer digest mismatch')
             incomplete = saved['status'] in ('incomplete', 'budget_exhausted')
             outcome = (saved.get('warnings') or ['The worker answer is incomplete.'])[-1] if incomplete else 'Worker answer restored.'
+            result = dict(job_id=answer_id, status=saved['status'], answer=saved['answer'],
+                          warnings=saved['warnings'], **saved.get('result_fields', {}))
+            if mode == 'web_research':
+                outcome = _web_outcome(result)
             host.update_card(child, status='failed' if incomplete else 'done', outcome=outcome,
                              native_status=saved['status'], error=outcome if incomplete else None,
-                             answer_id=answer_id, answer_sha256=answer_sha)
+                             answer_id=answer_id, answer_sha256=answer_sha, **web_report_fields(result))
             host.saved()
-            return dict(job_id=answer_id, status=saved['status'], answer=saved['answer'],
-                        warnings=saved['warnings'], **saved.get('result_fields', {}))
+            return result
     elif native and not child.get('job_id'):
         folder = 'proofs' if mode == 'prove' else 'checks' if mode == 'check' else 'research'
         directory = Path(root) / '.mathagent' / folder / native
@@ -622,6 +650,7 @@ def run_worker(host, parent, budget, action, child, save):
     if saved_document:
         # The file was saved before an interruption: it is the result, never written a second time.
         try:
+            _check_destination(root, host, child, saved_document['outputs'].get('document'))
             _verify_publication(root, saved_document['outputs'], saved_document)
         except (ValueError, OSError) as exc:
             host.update_card(child, status='failed', outcome=str(exc), error=str(exc))
@@ -634,6 +663,9 @@ def run_worker(host, parent, budget, action, child, save):
         return copy.deepcopy(saved_document['result'])
     whole_review = REVIEW_MODES.get(kind) == 'review'
     agent = host.engine('explore' if whole_review else kind)
+    if mode == 'explore' and not files and plan.get('route') == 'workers' and not parent.state.get('required_mode'):
+        # A background run has a frozen parent. Only the live host can offer a hand-back.
+        agent.handoff_schema = getattr(host, 'handoff_schema', None)
     if kind != mode:
         agent.instruction = MODES[mode]
     if mode in ('revise', 'document') and _code_file(action):
@@ -646,17 +678,18 @@ def run_worker(host, parent, budget, action, child, save):
         agent.personal_context = getattr(parent.agent, 'personal_context', '')
     if REVIEW_MODES.get(kind) == 'typos':
         agent.typo_words = getattr(parent.agent, 'typo_words', None)  # Personalization's words to keep
-    if kind == 'explore' or whole_review or REVIEW_MODES.get(kind) == 'typos':
-        # The Assistant's notes (memory.WORKER) for the workers whose answer the user reads as the reply: a
-        # convention saved in an earlier conversation holds there too (live: an Explore ignored it). The writers,
-        # the reference check and Proof build their own prompts and do not receive the notes.
+    if kind in ('explore', 'writeup', 'document') or whole_review or REVIEW_MODES.get(kind) == 'typos':
+        # The Assistant's notes (memory.WORKER) for the workers whose answer the user reads as the reply, and for
+        # the writers of a document (Write-up, Document): a convention saved in an earlier conversation holds there
+        # too (live: an Explore ignored it), and so does what the notes say of the user and of the document's
+        # readers. Revise, TikZ, the reference check and Proof build their own prompts and do not receive the notes.
         # Notes switched off leave a worker as well: one started in the round of the switch (the Assistant drops its
         # own copy only at its next request), and one already running, which asks again before each request (agent.py).
         kept = getattr(parent.agent, 'memory', None)  # not `notes`: that name is the notes module here
         gate = getattr(parent.agent, 'notes_gate', None)
         if kept is not None and kept.notes:
             gate = lambda base=kept.base, project=kept.project_id: memory.switched_off(base, project)
-        if REVIEW_MODES.get(kind) == 'typos':
+        if kind in ('writeup', 'document') or REVIEW_MODES.get(kind) == 'typos':
             # A user can also edit or forget a note while a job runs. Compare with the revisions of
             # this copy, including when a delegated run rebuilt the notes on resume.
             changed = getattr(parent.agent, 'notes_changed', None)
@@ -666,10 +699,11 @@ def run_worker(host, parent, budget, action, child, save):
             agent.notes_gate = lambda: gate is None or changed is None or gate() or changed()
         else:
             agent.notes_gate = gate
-        agent.notes_context = '' if gate is not None and gate() else getattr(parent.agent, 'notes_context', '')
+        agent.notes_context = '' if agent.notes_gate is None or agent.notes_gate() else getattr(parent.agent, 'notes_context', '')
     images.bind(agent, image_refs)
     local_files = [f for f in files if f not in docs]
-    selected_only = numerical_assignment or workspace.selected_files_only or bool(local_files) or scope == 'given_sources_only'
+    selected_only = (numerical_assignment or workspace.selected_files_only or bool(local_files or document_source)
+                     or scope == 'given_sources_only')
     agent.workspace.excluded_files.update(workspace.excluded_files)
     agent.workspace.pin_files(local_files, selected_only=selected_only)
     library = getattr(agent.workspace, 'literature', None)
@@ -679,6 +713,10 @@ def run_worker(host, parent, budget, action, child, save):
         if inherited is not None:
             library.assigned_sources.intersection_update(inherited)
         library.online = online and library.online
+        if (mode == 'web_research' and scope == 'given_sources_only'
+                and 'no_web' not in (action.get('web_restriction'), getattr(host, 'restriction', None))
+                and getattr(parent_library, 'network_available', False)):
+            library.retrieve_urls = getattr(parent_library, 'retrieve_urls', ())
         grants = plan.get('retrieve_papers') or parent.state.get('retrieve_papers')
         if (kind in ('explore', 'literature') and scope == 'given_sources_only' and isinstance(grants, list)
                 and grants and all(isinstance(item, str) for item in grants)
@@ -1053,9 +1091,13 @@ def run_worker(host, parent, budget, action, child, save):
                                     broad=True, state=child.get('web_run'), save=checkpoint_web, emit=emit,
                                     previous_topic=child['context'].get('previous_public_topic'),
                                     previous_sources=child['context'].get('previous_public_sources'),
-                                    leads=child['context'].get('web_leads'))
+                                    leads=child['context'].get('web_leads'),
+                                    require_coverage=child['context'].get('require_coverage', False))
             result['job_id'] = answer_id
-            outcome = result.get('stop_reason') or ('Web Search finished.' if result['status'] == 'complete' else 'Web Search has gaps.')
+            if child.get('web_retry_of'):
+                # Keep the assignment identity even when the retry falls short.
+                result['web_retry_of'] = child['web_retry_of']
+            outcome = _web_outcome(result)
         elif kind in ('literature', 'writeup', 'summarize') or kind in REVIEW_MODES:
             # Literature writes a review from verified records; the exact conversation sets its scope.
             # Independent review calls use the same bounded global inference pool.
@@ -1350,6 +1392,7 @@ def run_worker(host, parent, budget, action, child, save):
                              if answered else {}), outcome=outcome,
                           error=(result.get('error') or {}).get('message') or (outcome if failed else None),
                           native_status=result['status'], error_code=(result.get('error') or {}).get('code'),
+                          **web_report_fields(result),
                           **({'unchanged': True} if mode == 'revise' and result.get('unchanged') is True else {}),
                           job_id=result['job_id'] if kind not in ANSWER_MODES + ('document', 'revise', 'tikz', notes.MODE) else None,
                           **({'outputs': runner.state.get('outputs') or {}}
@@ -1409,6 +1452,24 @@ def _continue_document(agent, goal, draft, emit):
         workspace.schemas, workspace.execute = schemas, execute
 
 
+def _check_destination(root, host, child, published=None):
+    """Revalidate a planned subfolder before creating anything and before reporting success."""
+    action = child.get('action') or {}
+    if 'output_folder' not in action:
+        return
+    folder, name = documents.destination(child['context']['query'], action['output_folder'],
+                                         action.get('output_name', ''))
+    base = Path(root).resolve()
+    directory = base / host.document_folder() / folder
+    if (action['mode'] != 'document' or not directory.is_relative_to(base)
+            or directory.resolve() != directory or any(p.startswith('.') for p in directory.relative_to(base).parts)
+            or (directory.exists() and not directory.is_dir())):
+        raise ValueError('The destination must be a visible directory inside this workspace without links.')
+    if published is not None and ((base / published).parent != directory or (name and Path(published).name != name)):
+        raise ValueError('The saved file does not match the requested destination. Check the file before retrying.')
+    return directory
+
+
 def _write_document(host, agent, action, goal, emit, child, state_lock, save, root):
     """The Document worker: the model writes the whole file as its answer (continued when it stops at its length
     limit), a LaTeX file is compiled and repaired, and the file is saved as a new file where the user's uploads go.
@@ -1417,11 +1478,13 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
     if child.get('creating_document'):
         record = revisions.load(root, host.chat_id, child['creating_document'])
         return _publish_document(root, host, child, record, state_lock, save)
-    requested = documents.requested_name(child['context']['query'], action.get('output_name'))
     figure = action['mode'] == 'tikz'
+    _check_destination(root, host, child)
+    requested = (documents.requested_name(child['context']['query'], action.get('output_name'))
+                 if figure else documents.document_name(action))
     if figure and requested and Path(requested).suffix.lower() != '.tex':
         requested = None
-    fmt = 'tex' if figure else documents.valid_format(source_suffix(requested) if requested else action.get('format'))
+    fmt = 'tex' if figure else documents.output_format(requested, action.get('format'))
     output_cap = output_limit(agent, 'assistant_final', 16384)
     agent.predict = min(output_cap, agent.document_output_cap or output_cap)
     agent.max_rounds = getattr(host.args, 'max_rounds', None)
@@ -1469,11 +1532,12 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
         agent.workspace.schemas, agent.workspace.execute = schemas, execute
     agent.workspace.schemas = lambda: []  # repairs only write
     compiled = original_draft = None
+    warnings = []
     try:
         if agent.last_stop_reason and not truncated:
             raise ValueError(agent.last_stop_reason)
         text, fmt = (((tikz.take_drawing if talk_step(action) == TALK_DRAW else tikz.take_figure)(answer), 'tex')
-                     if figure else documents.take_document(answer, fmt))
+                     if figure else documents.take_document(answer, fmt, warnings=warnings))
         if not text.strip():
             raise ValueError('The worker returned no figure' if figure else 'The worker returned no document')
         if fmt == 'csv':
@@ -1525,14 +1589,19 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
         raise KeyboardInterrupt
     data = text.encode('utf-8')
     pdf = compiled.get('pdf') if compiled else None
-    warnings = ['The document may be cut short: the model stopped at its length limit.'] if truncated else []
+    if truncated:
+        warnings.append('The document may be cut short: the model stopped at its length limit.')
     if fmt == 'tex' and documents.compile_note(compiled):
         warnings.append(documents.compile_note(compiled))
     if fmt in revisions.PARSED_FORMATS and original_draft is None and valid is not True:
         warnings.append(error if valid is None else f'The saved {fmt} draft failed its syntax check: {error}')
-    folder = Path(root) / host.document_folder()
     with _DOCUMENT_SAVE_LOCK:
+        folder = _check_destination(root, host, child) or Path(root) / host.document_folder()
         path = documents.available_path(folder, requested or documents.file_name(text, fmt), with_pdf=fmt == 'tex')
+        if 'output_folder' in action and action.get('output_name') and path.name != requested:
+            raise FileExistsError('The requested destination is already in use. No file was replaced.')
+        if tools.generic_source_name(path):
+            tools.generic_source_text(data)
         record = {'id': str(uuid.UUID(child['id'].removeprefix('child_'))), 'kind': 'creating', 'chat_id': host.chat_id,
                   'child_id': child['id'], 'path': path.relative_to(root).as_posix(), 'format': fmt,
                   'created': _now(), 'request': action['request'], 'after_sha': revisions.sha256(data),
@@ -1567,13 +1636,16 @@ def _verify_publication(root, outputs, record):
 def _publish_document(root, host, child, record, state_lock, save):
     """Finish the durable create transaction. A restart can reuse either already-published file."""
     from .tools import Workspace
-    path = Workspace(root).path(record['path'])
+    _check_destination(root, host, child, record['path'])
+    path = Workspace(root).path(record['path'], publish=True)
     if path != Path(root).resolve() / record['path']:
         raise ValueError('The destination of the saved document has changed.')
     outputs = {'document': record['path'], 'format': record['format']}
     data = revisions.blob(root, host.chat_id, record['id'], 'after')
     if data is None or revisions.sha256(data) != record['after_sha']:
         raise ValueError('The saved document version is incomplete.')
+    if tools.generic_source_name(path):
+        tools.generic_source_text(data)
     warnings = list(record['warnings'])
     pdf = path.with_suffix('.pdf')
     if record.get('after_pdf_sha'):
@@ -1598,6 +1670,7 @@ def _publish_document(root, host, child, record, state_lock, save):
                     outputs.pop('pdf')
         if 'pdf' in outputs:
             revisions.restore_build(root, host.chat_id, record, path, 'after')
+        tools.register_source(root, path, data)
         revisions.update(root, host.chat_id, record['id'], kind='create', warnings=warnings,
                          after_pdf_sha=record.get('after_pdf_sha') if 'pdf' in outputs else None)
         revisions.prune(root, host.chat_id, record['id'])  # an earlier version of a file at this path
@@ -1605,6 +1678,9 @@ def _publish_document(root, host, child, record, state_lock, save):
         _verify_publication(root, outputs, record)
     else:
         raise ValueError('The saved version does not belong to a document creation.')
+    if 'output_folder' in (child.get('action') or {}):
+        _check_destination(root, host, child, outputs['document'])
+        _verify_publication(root, outputs, record)
     text, fmt = data.decode('utf-8'), record['format']
     lines = text.count('\n')
     saved = outputs['document'] + (' and ' + outputs['pdf'] if 'pdf' in outputs else '')
@@ -1624,6 +1700,10 @@ def _publish_document(root, host, child, record, state_lock, save):
                   + ' '.join(warnings) + ' Reply with a short recap of what it contains, from this outline and the '
                   'findings you already have; never repeat its content, and state no result, value or formula that '
                   'neither gives (the document has them). Its outline:\n' + documents.outline(text, fmt))
+    if 'output_folder' in (child.get('action') or {}):
+        # Keep the effective filename next to the worker result, including after a background wake.
+        answer += (f'\nUse the published path {json.dumps(outputs["document"], ensure_ascii=False)} in commands '
+                   'and links. It supersedes any name in the assignment or example.')
     result = {'status': 'partial' if warnings else 'complete', 'answer': answer, 'job_id': None, 'warnings': warnings,
               'document': outputs['document'], 'outputs': outputs}
     if record.get('needs'):
@@ -1639,9 +1719,9 @@ def _publish_document(root, host, child, record, state_lock, save):
 
 def _code_file(action):
     """Whether a Revise or Document task writes a code file (by the file's extension, Python included)."""
-    name = action.get('target') if action.get('mode') == 'revise' else action.get('output_name')
-    suffix = source_suffix(name) if isinstance(name, str) and name else '.' + str(action.get('format') or '').lstrip('.')
-    return suffix.lower() in CODE | {'.py'}
+    name = action.get('target') if action.get('mode') == 'revise' else documents.document_name(action)
+    return documents.source_format(documents.output_format(name, action.get('format'))) or bool(
+        name and tools.generic_source_name(name))
 
 
 def _revise_document(host, agent, action, goal, emit, child, state_lock, save, root):
@@ -1651,6 +1731,9 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
     changes listed from their diff. Returns (result, outcome); nothing is written when the run does not finish."""
     target = action['target']
     path = agent.workspace.path(target)
+    source = child.get('document_source')
+    if source and path != agent.workspace.root / source['path']:
+        raise WorkerInputError('The saved document path has changed.', code='changed_source')
     pending = child.get('revision')
     if pending:
         # The file was being saved when the run stopped: finish saving the kept version, never edit it again.
@@ -1658,20 +1741,27 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
         before = revisions.blob(root, host.chat_id, record['id'], 'before')
         after = revisions.blob(root, host.chat_id, record['id'], 'after')
         if (record['path'] != target or before is None or after is None
+                or (source and record['before_sha'] != source['sha256'])
                 or revisions.sha256(before) != record['before_sha'] or revisions.sha256(after) != record['after_sha']):
             raise ValueError('The saved revision is incomplete or belongs to a different file.')
         warnings = list(record.get('warnings', pending.get('warnings', [])))
         if not record.get('published'):
             pdf = revisions.blob(root, host.chat_id, record['id'], 'after.pdf') if record.get('pdf') else None
             record, _ = _save_revision(root, host, record, path, before, after, pdf, warnings,
-                                       passed=True if record.get('check') else None, resume=True)
+                                       passed=True if record.get('check') else None, resume=True, allow_merge=not source)
+        elif source:
+            _verify_publication(root, {'document': target, 'pdf': record.get('pdf')}, record)
         revisions.prune(root, host.chat_id, record['id'])
         return _finish_revision(host, agent, action, emit, child, state_lock, save, record, before, after, warnings)
     if not revisions.is_revisable(path):
         raise ValueError(f'{target} is not a text file of this folder that can be modified here')
-    original = path.read_bytes()
+    original = revisions.revision_bytes(root, path)
     read_at = _now()  # a revision of the file saved after this is another one's (_save_revision)
-    name, fmt = path.name, source_suffix(path).lstrip('.')
+    before_sha = revisions.sha256(original)
+    if source and before_sha != source['sha256']:
+        raise WorkerInputError(f'{target} changed after it was written. Ask before revising it.', code='changed_source')
+    name = path.name
+    fmt = source_suffix(path).lstrip('.') or revisions.Versions(root, host.chat_id).saved_format(target, before_sha)
     text, encoding = revisions.decode_text(original, name)
     if encoding and '\ufffd' in text:
         # Bytes its encoding does not define were read as U+FFFD: no edit could be saved without losing them.
@@ -1680,7 +1770,6 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
                          'them. Open it in an editor, save it as UTF-8, then ask again.')
     working = text.replace('\r\n', '\n')  # the worker edits \n lines; the saved file gets its own line breaks back
     checker = revisions.Checker(path, fmt, encoding, cancel=host.cancel, image_refs=agent.image_refs)
-    before_sha = revisions.sha256(original)
     before_build = after_build = None
     pdf_path, before_pdf, before_pdf_sha = path.with_suffix('.pdf'), None, None
     keep_pdf = ''
@@ -1708,7 +1797,7 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
     # The worker is shown pages of its working copy when they can be rendered and its model reads images; each look
     # leaves images in the conversation, beside those of the task.
     sees = (checks and checker.can_look(working)
-            and images.supported(getattr(images._transport(agent.client), 'profile', None), agent.model))
+            and images.supported(agent.client, agent.model))
     looks = checker.slots if sees else 0
     if not beamer:
         looks = min(revisions.LOOKS, looks // revisions.LOOK_IMAGES)
@@ -1812,6 +1901,8 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
     after = revisions.encode_as(revisions.mixed_endings(draft.text, text), original, name)
     if len(after) > revisions.MAX_BYTES:
         raise ValueError(f'The revised {name} exceeds {revisions.MAX_BYTES // (1024 * 1024)} MiB in its saved encoding.')
+    if tools.generic_source_name(path):
+        tools.generic_source_text(after)
     pdf = checker.pdf if fmt == 'tex' and ok is True else None
     if keep_pdf:
         pdf = None
@@ -1832,7 +1923,7 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
               'added': added, 'removed': removed, 'summary': None, 'reverted': None,
               'unfinished': '', 'not_needed': revisions.not_needed(note),
               'check': ({'py': 'Python syntax check passed.', 'json': 'JSON parsed successfully.',
-                         'tex': 'LaTeX compilation passed.'}.get(fmt) if ok is True else None),
+                         'ipynb': 'JSON parsed successfully.', 'tex': 'LaTeX compilation passed.'}.get(fmt) if ok is True else None),
               'pdf': pdf_path.relative_to(agent.workspace.root).as_posix() if pdf is not None else None,
               'before_pdf_sha': before_pdf_sha,
               'after_pdf_sha': revisions.sha256(pdf) if pdf is not None else None}
@@ -1853,7 +1944,8 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
         child['revision'] = {'id': record['id'], 'warnings': warnings, 'note': note.strip()}
         save()
     try:
-        record, _ = _save_revision(root, host, record, path, original, after, pdf, warnings, checker, ok)
+        record, _ = _save_revision(root, host, record, path, original, after, pdf, warnings, checker, ok,
+                                   allow_merge=not source)
     except ValueError:
         revisions.discard(root, host.chat_id, record['id'])  # never written: not a version of the file
         with state_lock:
@@ -1891,12 +1983,14 @@ def _publish_revision(root, host, record, path, after, pdf, warnings, *, resume=
     """Finish the durable source and PDF writes. Resume may find either write already on disk. `source` and
     `expected`: the merged file to write over the file now (_save_revision), instead of `after` over the version
     before. FileExistsError when the file is not the one expected."""
-    current = revisions.sha256(path.read_bytes()) if resume else None
+    current = revisions.sha256(revisions.revision_bytes(root, path)) if resume else None
     merged = source is not None or (current is not None and current == record.get('merged_sha'))
     side = 'merged' if merged else 'after'
+    if resume and merged:
+        warnings.extend(record.get('merge_notes', ()))
     if current != record[side + '_sha']:
-        revisions.replace_file(path, after if source is None else source,
-                               record['before_sha'] if expected is None else expected)
+        revisions.replace_source(root, path, after if source is None else source,
+                                 record['before_sha'] if expected is None else expected)
     previous = (record.get('merged_from_sha') if merged else None) or record['before_sha']
     pdf_name = record.get('pdf')
     if pdf_name or record.get('format') == 'tex':
@@ -1929,18 +2023,18 @@ def _publish_revision(root, host, record, path, after, pdf, warnings, *, resume=
 MERGE_ATTEMPTS = 3  # the file saved again while a merge is written: merged again, then given up
 
 
-def _save_revision(root, host, record, path, original, after, pdf, warnings, checker=None, passed=None, *, resume=False):
-    """Publish a revision (_publish_revision). When the file changed after the worker read it: a revision of it
-    saved meanwhile (by another conversation or worker) means this one is not saved, as before; edits made by the
-    user or another program are merged into the revision line by line (revisions.merge: theirs that touch lines the
-    revision changed are dropped) and the result saved, always with a warning. The kept pair stays the worker's own
-    version, so those edits count as made since. The merge is checked like the revision (`checker`, `passed`: the
-    revision's own check passed): edits that break it are kept and reported, the PDF then shows the revision
-    without them. Returns (record, merged). ValueError when nothing was saved."""
+def _save_revision(root, host, record, path, original, after, pdf, warnings, checker=None, passed=None, *,
+                   resume=False, allow_merge=True):
+    """Publish the revision or raise ValueError on a refused save. Ordinary revisions can merge compatible
+    concurrent edits. Keep the worker's own version for the diff. Generic sources and Document handoffs
+    authorize only the selected bytes. Returns (record, merged)."""
+    if not allow_merge and path.resolve() != path:
+        raise ValueError('The saved document path has changed. The revision was not saved.')
     try:
         return _publish_revision(root, host, record, path, after, pdf, warnings, resume=resume), False
     except FileExistsError:
-        pass
+        if not allow_merge or tools.generic_source_name(path):
+            raise ValueError(f'{path.name} changed. Attach its current version before editing it.') from None
     target, name = record['path'], path.name
     if revisions.saved_since(root, target, record.get('read') or record.get('created', ''), record['id']):
         raise ValueError(f'{target} was changed by another revision while this one was being made, so this one was '
@@ -1959,24 +2053,23 @@ def _save_revision(root, host, record, path, original, after, pdf, warnings, che
             raise ValueError(f'{target} was saved in another encoding while it was being revised, so the revision '
                              'could not be merged with those edits and was not saved.')
         text, dropped = revisions.merge(old_text.replace('\r\n', '\n'), ours, theirs.replace('\r\n', '\n'))
-        data = revisions.encode_as(revisions.mixed_endings(text, old_text), original, name)
+        if dropped:
+            raise ValueError(f'The revision conflicts with edits saved to {target} near line {dropped[0][0]}. '
+                             'Your file was left unchanged. Ask again to revise the current version.')
+        data = revisions.encode_as(revisions.mixed_endings(text, theirs), current, name)
+        if len(data) > revisions.MAX_BYTES:
+            raise ValueError(f'The combined edits to {target} exceed the file size limit. Your file was left unchanged.')
         notes = [f'{name} was edited while it was being revised: those edits were merged into the revision line by '
                  'line. Check the file where they meet it: a sentence or a formula may read wrongly.']
-        if dropped:
-            # Said on its own on the card (the last warning): it names what it drops without the note before it.
-            spans = ', '.join(f'{a}' if a == b else f'{a}-{b}' for a, b in dropped[:8]) + (', ...' if len(dropped) > 8 else '')
-            one = len(dropped) == 1
-            notes.append(f'{len(dropped)} {"edit" if one else "edits"} made to {name} meanwhile touched lines the '
-                         f'revision changed and {"was" if one else "were"} dropped '
-                         f'({"line" if one and dropped[0][0] == dropped[0][1] else "lines"} {spans} of the file as it '
-                         'was edited).')
         merged_pdf = None
         checker = checker or revisions.Checker(path, record.get('format', ''), encoding, cancel=host.cancel)
         if checker.applies(text):
             ok, message = checker(text)
+            if record['format'] in revisions.PARSED_FORMATS and ok is not True:
+                raise ValueError(f'The combined edits to {target} did not pass the syntax check. {message} '
+                                 'Your file was left unchanged. Ask again to revise the current version.')
             if ok is False and passed is True:
-                notes.append(f'With those edits {name} no longer '
-                             f'{"compiles" if record.get("format") == "tex" else "parses"}: '
+                notes.append(f'With those edits {name} no longer compiles: '
                              f'{message.splitlines()[0].rstrip(". ") if message else "see the check"}. They were kept: '
                              'correct them, or revert this change.')
             elif ok is True and pdf is not None:
@@ -1990,7 +2083,7 @@ def _save_revision(root, host, record, path, original, after, pdf, warnings, che
                                          revisions.sha256(merged_pdf), checker.synctex_result)
             revisions.save_build(root, host.chat_id, record['id'], 'merged', build, merged_pdf=merged_pdf)
         record = revisions.update(root, host.chat_id, record['id'], merged_sha=revisions.sha256(data),
-                                  merged_from_sha=revisions.sha256(current),
+                                  merged_from_sha=revisions.sha256(current), merge_notes=notes,
                                   merged_pdf_sha=revisions.sha256(final_pdf) if final_pdf is not None else None)
         combined = [*warnings, *notes]  # with what the PDF write adds
         try:

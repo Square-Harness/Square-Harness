@@ -68,7 +68,7 @@ export function PlanTab({ chat }: { chat: Chat }) {
   const tasks = investigation.tasks
   const finished = tasks.filter(task => taskMark(task.status) === 'complete').length
   return <section className="work-tab-content work-plan">
-    <div className="work-section-head"><h3>Research question</h3>
+    <div className="work-section-head"><h3>Statement proposed by the model</h3>
       <span className="work-state" role="status"><Square variant={paused ? 'paused' : taskMark(investigation.phase)} size={13} /> {phase}</span>
     </div>
     {investigation.statement ? <div className="work-question"><Markdown mathProse>{investigation.statement}</Markdown></div> :
