@@ -398,6 +398,18 @@ write. A note written in a turn that had read files or web pages is marked
 conversations. The terminal neither keeps nor uses notes; it reads a project's
 notebook when you name the project.
 
+Your instructions, the memory switches and each note are files of the
+`.mathagent/memory/` folder of `--gui-root`, which you may also edit in another
+editor; a file in an older encoding (Latin-1, Windows-1252) is read as it is.
+A file the application cannot read (not text, too large, damaged) stops
+nothing: a line above every page names it and says what it means, shown when you
+come back to the page and gone once the file is fixed. Conversations go on
+without unreadable instructions, notes stay paused while the switches cannot be
+read (switching them on or off writes the file again), and a note that cannot be
+read is listed on the Memory page so that you can delete it. Instructions typed
+on the Memory page replace an instructions file that cannot be read; saving
+anything else there leaves it as it is.
+
 **After the reply.** A turn busy with the mathematics often lets a fact said in
 passing go ("I formalize everything in Lean 4, so keep that in mind"). Once the
 Assistant has no reply to write in a conversation (jobs may still work in the

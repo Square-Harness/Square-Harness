@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A hand-edited or damaged instructions file, Personalization file, memory switches file or note no longer breaks the
+  application, whose conversation list, conversations, messages and Memory page all stopped with "Cannot read proof
+  file …" or a bare JSON error. Conversations go on without what cannot be read, and a line above every page names
+  the file and says why until it is fixed. A note that cannot be read is listed on the Memory page, where it can be
+  deleted, and no longer blocks every new note of its scope. Notes stay paused while the switches cannot be read.
+  Instructions and notes saved in an older encoding (Latin-1, Windows-1252) are read.
 - A link to a file in an answer opens the file in the viewer beside the conversation; it opened the start page. A
   file the answer places as an image (a drawing's PDF) is a link to it instead of disappearing. A footnote and any
   other link to a place in the same text scroll to it instead of opening a second copy of the application, and a link

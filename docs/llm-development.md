@@ -805,7 +805,19 @@ interface and verify the version in the wheel, CLI, status API and start page.
   it. The
   standing instructions are the file `user/INSTRUCTIONS.md`;
   `personalization.json` keeps the macros and a copy of the text, from which an
-  older installation is migrated on first load. Feedback bundles
+  older installation is migrated on first load. The user may edit these files,
+  the notes and `memory/settings.json` by hand: `memory._text` reads them as any
+  user text file (`tools.decode_text`) and raises `memory.Unreadable` with the
+  path from `.mathagent` and the reason, never the proof ledger's message or an
+  absolute path. A file that cannot be read never stops a turn, a list or its own
+  repair: `personalization.load` returns defaults with `problems`,
+  `memory.load_settings` pauses notes with `problem` until the switches are set
+  again, `memory.notes(unreadable=True)` lists a broken note so that the Memory
+  page can delete it, and it blocks no other write. `personalization.save`
+  writes an unreadable instructions file only with typed instructions.
+  `Hub.preference_problems` (`GET /api/memory/problems`) feeds the interface's
+  warning line, asked again at each change and when the tab regains focus.
+  Feedback bundles
   (`feedback._redact`) and shared pages (`chat_share`) leave out the notes, their
   names, the standing context, the workers' `notes_context` and the memory tool's
   results; feedback bundles also drop `personal_context`, `memory_tool` and `frozen` at any depth,
