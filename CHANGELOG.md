@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The Assistant sees a Write-up's title, download name and compilation
+  result so it can distinguish the draft from a similar file in the folder.
+  A resumed job appears once with its latest status.
+- The Assistant can reconsider a folder file you did not select before
+  asking for confirmation. Correcting a mistaken choice keeps separate
+  edits to other files in the plan.
 - Files and folders with invalid UTF-8 names no longer block browsing or
   Assistant messages. The Assistant can list skipped names within the current
   selection. Encoding errors no longer quote private text.

@@ -1875,6 +1875,17 @@ interface and verify the version in the wheel, CLI, status API and start page.
     copy. Routing policy 38 exposes an `edit_target` for a finished Write-up
     with a matching run and download card in this chat. A handle such as
     `writeup://r3` belongs to Revise. It grants no filesystem or URL access.
+    Its row carries `document` (`Hub._writeup_document`: title, card file
+    name, whether it compiles and LaTeX's first error), which the Assistant's
+    list of targets repeats (`writeup_documents`). A download name can
+    identify a saved source only when it is unique across cards, working
+    copies and listed files, including attachments and subfolders. A
+    correction can resolve an ambiguous name to an exact path or handle.
+    Before changing a Write-up with a namesake attached, account for the
+    attachment as a separate edit or a read-only source. Corrections
+    must preserve exclusions and independent edits. New files keep
+    their requested names. Revise opens the target directly, so it drops
+    that document from `uses`. A `saved` proof still requires a Proof run.
     The turn and its background worker freeze the mapping to the job ID.
     Reading, routing, and preflight create nothing. At dispatch, verify
     ownership and the input selection again. Copy verified assets into an
@@ -5746,15 +5757,27 @@ counts only for an output assigned to it. Office outputs use the Assistant's
 own tools. Check text files even on a direct route. A clarification, a
 message about current work or a turn left to the Assistant to plan is exempt.
 
-The correction pass retains previously listed files. When a file still has
-no producer, `mode_calls._handed_back` tells the Assistant which work remains.
+The controller passes `_designated` to the router. A proposed folder
+revision that would need confirmation gets feedback in the existing
+correction pass. Preflight still checks every edit. Repeating an
+unconfirmed choice calls for clarification.
+
+The correction pass matches each named file once, before considering
+aliases, rejected targets and unnamed outputs. Task IDs bind a writer
+only within its own draft. A corrected edit can replace an unconfirmed
+path with an explicit target. It cannot consume a target already assigned
+to another edit. A TeX revision and its companion PDF still count as one
+when the producer and proof requirement agree. When a file still has no
+producer, `mode_calls._handed_back` tells the Assistant which work remains.
 `Orchestrator._delivery_pending` keeps the Assistant's tools available within
 the remaining budget and prevents a single worker's reply from closing the
 turn before the Assistant accounts for the missing work.
 
 `Hub._routing_results` lists the run ID, skill, request and outcome of each
-earlier job in `earlier_results`. Both this list and `_routing_work` keep
-full requests. On allocation failure the router can point an exact duplicate
+earlier job in `earlier_results`. A page run that resumes the same job
+replaces its predecessor's row. It inherits the previous outcome only
+when the new run supplies neither an outcome nor a status. Both this list
+and `_routing_work` keep full requests. On allocation failure the router can point an exact duplicate
 at its copy in `prior_reference_excerpts` and check the size again. Only
 the routing input changes. Distinct oversized inputs still take the
 restricted context fallback. `ModeOrchestrator._attach_used` reads the
