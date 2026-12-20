@@ -22,6 +22,7 @@ import { useDraftQuotes } from '../quoteDrafts'
 import { ESTIMATED_LINE, ESTIMATED_PLACE, placeOf, showResultPlace, type ResultPlace } from '../resultPlaces'
 import { assistantChat, citationChat, citationTarget, closeFile, closeGoneTabs, filesDeleted, href, leaveFile, openResult, openViewer, parse, REVEAL_LINES, setUnsavedFile, useRouteValue, type LineRange, type ViewerTarget } from '../router'
 import { useInFront } from '../keptTabs'
+import { folderOf } from '../links'
 import { useApp, useTick } from '../store'
 import { filePagesUrl } from '../api'
 
@@ -923,7 +924,7 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
         {file?.kind === 'markdown' && (editing
           ? <CodeEditor name={file.name} value={draft} onChange={setDraft} lines={lines} caret={caret} autoFocus={!caret}
               overlay={quoteMargin} margin={!!quoteMargin} />
-          : <NotesDocument text={draft} onEdit={(line) => { setCaret({ line }); setEditing(true) }} onToggle={tick}
+          : <NotesDocument text={draft} linkBase={folderOf(file.path)} onEdit={(line) => { setCaret({ line }); setEditing(true) }} onToggle={tick}
               cell={cell} onCell={file.editable ? (block, line) => setCell({ start: block.start, end: block.end, caret: line }) : undefined}
               onCellText={editCell} onCellClose={leaveCell}
               onAsk={notesPath ? ask : undefined} asked={asked}

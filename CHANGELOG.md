@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A link to a file in an answer opens the file in the viewer beside the conversation; it opened the start page. A
+  file the answer places as an image (a drawing's PDF) is a link to it instead of disappearing. A footnote and any
+  other link to a place in the same text scroll to it instead of opening a second copy of the application, and a link
+  the interface cannot open is shown as text.
+
 - The typo check's rule step no longer proposes the slips its readings correct anyway: a wrong article, a doubled
   word, a sentence starting in lowercase, "(See" in mid-sentence, a paragraph without its period and fourteen English
   expressions ("depends of", "an other"…). On a test paper the readings corrected each of them 5 times out of 5, and

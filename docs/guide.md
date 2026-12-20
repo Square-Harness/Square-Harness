@@ -1206,7 +1206,9 @@ refused with a short message and the buttons redraw to the current state.
   **View file**, or a double click on a file attached above the text box or in a
   message, opens the file viewer as a tab of the notebook beside the
   conversation (a document icon, the file's name and its ×); opening the same
-  file again brings its tab forward. The file keeps the notebook's width: resize
+  file again brings its tab forward. A link to a file of the folder in an answer
+  or in a Markdown file opens it the same way, and a link to a place in the same
+  text (a footnote) scrolls to it. The file keeps the notebook's width: resize
   it by its left edge, up to 75% of the window, and keep writing your message
   while you read. Going to another tab and back keeps the file as it was: a PDF
   is not loaded or drawn again and keeps its page and zoom, and the editor keeps

@@ -4676,6 +4676,17 @@ figures and charts represented by Markdown image nodes (`placedArtifacts`).
 The published reader uses the same chart component. It resolves file IDs only
 against its snapshot manifest and reads published files without credentials.
 
+Links in rendered Markdown go where `links.ts` (`linkTarget`) sends them, and
+nowhere else: a web or mail address opens in a new tab; a path relative to the
+open folder opens in the viewer beside the conversation (`openViewer`,
+`viewerHref`), whose server checks the path as for any file; a Markdown file's
+own links start from its folder (`Markdown`'s `linkBase`); a sandbox run's file
+goes to `/api/artifacts`; `#id` scrolls to that place in the same `.prose` text
+(footnotes) without changing the address. Any other target is shown as its
+text, never as a link to an empty address, which would open the start page. An
+image source that names such a file, but not a run's figure or chart, becomes a
+link to it.
+
 The series colours are the eight `--chart-*` tokens of `Chart.css`, in a fixed
 order, with separate light and dark steps. They were checked for colour-vision
 separation and contrast against `--sheet` in both themes. A chart never has
