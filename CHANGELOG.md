@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- A write-up that does not compile is repaired with its whole document in
+  view, preamble included, so an error that LaTeX reports far from its cause,
+  such as an unusual character in the running head, can now be fixed. Such a
+  repair changes only the LaTeX setup around the text: the abstract, the
+  bibliography, the end of the document and your own notation stay as they
+  are, the title can be corrected but not removed, and a change it makes to
+  the title is reported. An answer that is not the whole document is refused.
+- The write-up's writer now writes the title itself in LaTeX, with a short
+  form for the running heads or the slide footline when the document class
+  prints one. The plan's plain-text short title is no longer pasted into the
+  document, which could stop it from compiling. A write-up whose writer gave
+  no title takes the plan's title, as before.
+- A write-up repair answered with a sentence and a fenced block keeps only
+  the corrected LaTeX, and a repair that returns the document unchanged is
+  not compiled again.
+- The same holds for LaTeX documents and figures made by Document: a repair
+  that answers with the whole document replaces the document instead of being
+  pasted into it (when it was asked for one passage, only if it changes nothing
+  else), keeps your text after `\end{document}`, an unchanged answer is not
+  compiled again, and a fenced answer or an empty preamble note no longer ends
+  up in the file.
 - The memory tools now say that a note's description holds at most 200 characters, and a refused description is told
   its length. The model learned the limit only from the refusal and overshot it again when correcting, so the
   background memory review could run out of rounds, keep the stretch and send the same too-long note after the next

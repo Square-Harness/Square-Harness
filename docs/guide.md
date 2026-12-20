@@ -2830,8 +2830,12 @@ How it works:
 4. The document is compiled with `latexmk` when it is installed, in a temporary
    folder, without shell escape and with restricted file access; your own
    `latexmkrc` is not read. If it does not
-   compile, one repair call fixes the reported errors (passage by passage for a
-   long document). A repair that changes more than LaTeX (a label, a citation,
+   compile, repair calls fix the reported errors: passage by passage, then, if
+   that does not help, one call that reads and corrects the whole document,
+   preamble included (a fix to the LaTeX setup is kept; your template, your own
+   notation, the abstract, the bibliography and the end of the document are left
+   as they are, the title is corrected but never removed, and when the title has
+   to change, the reply says so). A repair that changes more than LaTeX (a label, a citation,
    a figure, a listing, a theorem or a display) is refused, and the errors are
    left on the document's page.
    Missing supported commands are supplied within one bounded compile allowance;

@@ -577,7 +577,7 @@ export type ReviewVariant = 'quick' | 'review' | 'journal' | 'typos' | 'explain'
 export type WriteupSection = { title: string; sources: string[]; goal: string; latex: string; complete: boolean; truncated: boolean }
 // The outline call's plan, as the controller settled it (writeup.WriteupRunner._settle_outline).
 export type WriteupPlan = {
-  kind: string; scope: 'document' | 'part'; language: string; title: string; short_title: string; instruction: string
+  kind: string; scope: 'document' | 'part'; language: string; title: string; instruction: string
   requirements: string[]; inventory: { id: string; type: string; text: string; status: string }[]
   problems: { inventory_id: string; what: string }[]; notation: { object: string; symbol: string; also_written: string }[]
   sections: { heading: string; role: string; source: 'material' | 'composed'; covers: string[]; parts: string[]; requested_by: string; purpose: string }[]
