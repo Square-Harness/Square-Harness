@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Files and folders with invalid UTF-8 names no longer block browsing or
+  Assistant messages. The Assistant can list skipped names within the current
+  selection. Encoding errors no longer quote private text.
+- Uploads keep accents and combining marks. If a file needs a different name,
+  you can review it or skip the file before saving. New folders still accept
+  punctuation. Attaching the same file from another folder again reuses an
+  identical copy even when the name was adjusted.
+
 ## 1.4.0 — 2026-12-19
 
 - Revise can fill in missing information in a file that Document just
