@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+- PDFs up to 250 MiB can be uploaded, opened, read and attached from another folder, so a scanned
+  textbook works. A large PDF is read where it is, without a second copy or loading it into memory.
+  A hosted instance behind the tester gateway still accepts uploads up to 32 MiB for now.
+- Pages of a scan whose text was recognized (OCR) are marked as such for the model, because the
+  recognized formulas are often wrong. An Explore or Document worker can look at a PDF page as an
+  image when its text is unreliable or missing, a few pages per run. The page images and the text come
+  from the same version of the file. Explore lists pages sent in completed model calls and flags an
+  unread scan even when a limit interrupts the reading. A reference check leaves the reader's pages
+  available for its next call.
+- A new terminal question can read an edited PDF. Folder searches skip named pipes and oversized PDFs
+  before reading their contents, and continue to the next file.
+- A second question about the same document reuses the provider's cache of its text, and the folder
+  overview gives the number of pages of each PDF attached to the message.
+- Scanned PDFs made of fax, JBIG2 or JPEG 2000 images now show their pages in the viewer (only the invisible
+  text layer appeared). The viewer's toolbar shows the page and goes to a page you type.
+- Answers about a PDF point to its pages and printed labels, not to lines of the extracted text.
+- The install guide lists the PDF programs the harness runs (Poppler) and what each one adds.
+- A large PDF opens in the viewer on the pages in view, fetched in pieces: a scanned book shows its first
+  page in about a second over an ordinary connection instead of after the whole download. The viewer
+  keeps the requested position on unusually tall or wide pages and follows the latest jump when you
+  zoom or resize the panel.
+- Downloads and cross-folder copies check the PDF version even when a save preserves the file size
+  and modification time. If the contents change during transfer, you may need to try again.
+- A search that cannot read a file, such as a scanned PDF without text or a
+  damaged one, now says so with the reason. The Assistant no longer reports
+  that nothing was found in a file it could not search. A PDF that takes
+  long to extract is searched in the next part of the search instead of
+  being skipped.
 - The Assistant sees a Write-up's title, download name and compilation
   result so it can distinguish the draft from a similar file in the folder.
   A resumed job appears once with its latest status.

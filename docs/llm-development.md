@@ -211,6 +211,9 @@ a page or replacing a delivered result with a marker creates no new evidence.
 If the schema itself cannot fit, keep the assignment and report the fallback.
 Crossref records retain volume, issue and page when supplied. A reader can
 scope `search_text` to a single allowed path, including on continuation.
+A wider search names each file it could not read, with the reason, instead
+of counting it as a file without matches. When time runs out while a file
+is read, the continuation starts with that file.
 
 When a delegated list has no structural markers, ask the model to
 distinguish an audit from a focused question. A confirmed list can include
@@ -386,7 +389,18 @@ interface and verify the version in the wheel, CLI, status API and start page.
   resolved to its page and its top edge (XYZ, FitH, FitBH, FitR; the page's top
   otherwise) through `convertToViewportPoint`. `onSource` (the ⌘+click) is
   given only for a PDF with a source: a folder pair (`file.pair`) or a write-up's
-  or a summary's result.
+  or a summary's result. A folder PDF over `PIECES_FROM` (8 MiB) is opened through a
+  `PDFDataRangeTransport`: the viewer fetches the byte ranges pdf.js asks for
+  (`CHUNK`, 64 KiB, measured as the best piece for scans) with `apiFetch` and
+  `cache: 'no-store'`, since Chrome's HTTP cache queues concurrent requests for one
+  URL; a refused range shows the server's reason. Its pages start at the first
+  page's size and take their own when drawn (`resize`); any layout change keeps the
+  point at the top of the view (or under a pinch) on the same page and offset, and
+  `overflow-anchor: none` leaves that to the viewer. A file whose page objects are
+  not in object streams still costs pdf.js a read of every page object at opening.
+  pdf.js loads its fax (CCITT), JBIG2 and JPEG 2000 decoders by name from `wasmUrl`: `vite.config.ts`
+  (`pdfjsDecoders`) ships the JavaScript builds and their licences under `static/pdfjs/`, as the policy
+  forbids WebAssembly. Without them a scan shows only its text layer.
 - Keep the visual identity (`theme.css`):
   - four themes (Blue, Black, White, Paper) and eight inks, set by `store.ts`
     (`applyTheme`: `data-theme`, `data-ink`; without them the system decides).
@@ -999,7 +1013,34 @@ interface and verify the version in the wheel, CLI, status API and start page.
   `.mathagent/gui-settings.json` governs implicit discovery and reading.
   `GET /api/settings` and `POST /api/settings` read and update those permissions.
   When a restricted setting predates the code group, that group starts disabled.
-  A nested workspace may allow fewer groups (`read_types`, e.g. none for the reference checker). Inferred
+  A nested workspace may allow fewer groups (`read_types`, e.g. none for the reference checker). A PDF in the
+  workspace is read up to `tools.LOCAL_PDF_BYTES` (250 MiB: scanned books); the extracted text (`MAX_TEXT`)
+  bounds the work. Check the file type and size before hashing. `source_file` opens without blocking on
+  a pipe. `tools.file_digest` reads at most the initial size and respects the search deadline.
+  Reuse the digest while the file's fingerprint is unchanged. `literature.import_local` extracts the PDF
+  in place, refuses changes during extraction and caches only the text and metadata.
+  Web downloads and other local files keep `literature.MAX_BYTES`.
+  `literature._ocr_pages` marks the pages whose extracted text is mostly invisible (Poppler's `pdftohtml`
+  omits invisible text): the recognition layer over a scanned image. `tools.PageStarts` carries them to
+  `pdf_page_label` (`[PDF page N, OCR text]`) and to the excerpt notes. Explore, Document and TikZ workers whose
+  model reads images get `view_pdf_page` (`Workspace.enable_page_views`): a page rendered from the file
+  (`pdf_figures.page_jpeg`) is shown in the next message through `Workspace.take_images`, within the request's
+  image allowance. The answer keeps no page images. `Workspace.acknowledge_page_views` records a batch only
+  after a completed model call includes it. Keep the page count from the render alongside each page.
+  `Workspace.pin_pdf` binds a reading to the SHA-256 of each PDF at first use. Check the file fingerprint
+  across extraction or rendering, even if a writer restores the original contents. A new terminal question
+  clears those bindings. A resumed reading restores them from `pdf_versions` in its checkpoint, including
+  for scans whose extracted text is empty.
+  `explore_sources` offers a scan's pages (a PDF whose extraction failed with `no_text`, never another failure)
+  whenever its call has tools, with or without other text. Its coverage record says, per source, the text
+  supplied and the pages given as images (`pages 4, 7 of 300 read as images`); the answer, the receipt, the
+  status and the checkpoint use that one record, and a source from which the model received neither text nor a
+  page leaves the reading incomplete (`UNREADABLE_SOURCES`) with the source's original error. Page images bound
+  by `images.shown` stay with the agent that asked for them: a helper on the same client inherits only the task's
+  images (`images.inherited`). Restore the caller's images before counting its next request (`images.carry`).
+  `explore_sources` puts the source text before the objective, so a second question about the same text
+  can reuse the provider's prompt cache. The folder overview gives the pages of the PDFs attached to the message
+  beside their bytes (`pdfinfo`, within `tools.PAGE_COUNT_SECONDS`, remembered per version). Inferred
   source names must exist locally and be of a readable kind; a URL or a missing
   filename is not an implicit attachment. File and
   directory responses expose pagination, including columns within long lines.
@@ -1574,7 +1615,16 @@ interface and verify the version in the wheel, CLI, status API and start page.
     409 otherwise), atomically and in the file's encoding; `GET /api/files/raw`
     sends only PDFs and PNG/JPEG/WebP images, with a fixed content type, except
     with `download=1`: any file the explorer lists (`store._listable`), as an
-    `application/octet-stream` attachment; `POST /api/files/delete` (My files'
+    `application/octet-stream` attachment; a PDF (up to `LOCAL_PDF_BYTES`) is sent from the file in pieces, or as
+    the one byte range asked for (`Handler.send_file`), as is a staged PDF's preview (from its own descriptor,
+    `Upload.shared`, which discarding or publishing the draft does not close). Pin a workspace PDF's SHA-256
+    on the open descriptor. If its fingerprint changes during a read, verify the digest again and reread the
+    affected chunk before sending it. This lets a rename leave the original download intact. A different
+    version is refused before headers or ends the transfer early. `copy_into` uses the pinned digest for
+    duplicate detection and `tools._write_all` checks the copied bytes before publication. A PDF upload is written to
+    disk as it arrives (`route(raw=...)`, `Handler._raw_body(to_file=True)`), staged and published from that file;
+    a hosted instance's tester gateway still buffers a request up to 32 MiB (`deployment/tester_gateway.MAX_BODY`);
+    `POST /api/files/delete` (My files'
     delete mode, on the user's **Delete N files**) removes each file the explorer
     lists (`store.delete_file`: `store.root_file` checks, a `_listable` type, not in a
     skipped folder, never a project's notebook, a folder or a symlink);

@@ -44,10 +44,11 @@ from ..research import PINNED_SOURCE_BYTES, _job_directory, _read_state as _read
 from ..review import READINGS_PIPELINE, variant_for_state
 from ..review_position import manuscript_has_title
 from ..review_export import review_bibtex, review_markdown
-from ..tools import (ATTACHMENT_TEXT, FALLBACK, OFFICE_SUFFIXES, READ_GROUPS, SKIP, Workspace, admitted_source,
-                     copy_name_parts, decode_text, generic_source_name, generic_source_text, is_project_notebook,
-                     is_source_archive, numbered_names, publish_new, register_source, source_bytes, source_candidate,
-                     source_suffix, text_name, unlink_if_unchanged as unlink_upload, unregister_source)
+from ..tools import (ATTACHMENT_TEXT, FALLBACK, LOCAL_PDF_BYTES, OFFICE_SUFFIXES, READ_GROUPS, SKIP, Workspace, admitted_source,
+                     content_version, copy_name_parts, decode_text, file_digest, file_fingerprint, generic_source_name,
+                     generic_source_text, is_project_notebook, is_source_archive, numbered_names, publish_new,
+                     register_source, source_bytes, source_candidate,
+                     source_file, source_suffix, text_name, unlink_if_unchanged as unlink_upload, unregister_source)
 from ..style import (delete_profile, edit_profile, list_profiles, load_choice, macro_definitions, public_profile, read_template,
                      rename_profile, save_choice, scan, set_template)
 from ..writeup import (SOURCE_BUNDLE_BYTES, TEMPLATE_SUFFIXES, before_review, delivered_bundle, delivery_folder,
@@ -4180,22 +4181,37 @@ def recent_folders(root):
     return [r for r in state.get('recent', []) if isinstance(r, str)][:8]
 
 
+def _ends(data):
+    """(its first 4000 bytes, its last 2048) of an upload given as bytes or as an open file."""
+    if isinstance(data, (bytes, bytearray)):
+        return bytes(data[:4000]), bytes(data[-2048:])
+    size = os.fstat(data.fileno()).st_size
+    return os.pread(data.fileno(), 4000, 0), os.pread(data.fileno(), 2048, max(0, size - 2048))
+
+
+def _upload_size(data):
+    return len(data) if isinstance(data, (bytes, bytearray)) else os.fstat(data.fileno()).st_size
+
+
 def _check_pdf(data):
     """Refuse a .pdf upload that is plainly not a complete PDF, before it is saved: a PDF starts with %PDF- (within
     its first kilobyte) and ends with %%EOF (a truncated download does not). Standard library only; nothing is
     parsed here, and a PDF that passes but cannot be extracted gets its reason when a job reads it."""
-    if b'%PDF-' not in data[:1024]:
-        head = data[:4000].decode('utf-8', 'replace')
+    first, last = _ends(data)
+    if b'%PDF-' not in first[:1024]:
+        head = first.decode('utf-8', 'replace')
         if re.search(r'\\(?:documentclass|begin\{|section\b|input\b)', head):
             raise ValueError('That file is not a PDF: it looks like LaTeX source. Rename it to .tex and upload it again.')
         raise ValueError('That file is not a PDF (it does not start with %PDF-).')
-    if b'%%EOF' not in data[-2048:]:
+    if b'%%EOF' not in last:
         raise ValueError('This PDF is incomplete or damaged (it has no end-of-file marker). '
                          'Download or export it again and upload the new file.')
 
 
 def upload_encoding(data):
     """The encoding a byte-order mark declares for an uploaded text ('UTF-16 little-endian'...), or ''."""
+    if not isinstance(data, (bytes, bytearray)):  # a PDF kept on disk
+        return ''
     if data.startswith(codecs.BOM_UTF16_LE):
         return 'UTF-16 little-endian'
     if data.startswith(codecs.BOM_UTF16_BE):
@@ -4215,10 +4231,15 @@ def upload_name(name, data, *, ask=True):
     if not base or base.startswith('.') or not (archive or suffix in UPLOAD_SUFFIXES or generic_source_name(base)):
         raise ValueError('Drop text, LaTeX, Markdown or code files, a TeX source archive (.tar.gz/.tgz/.tar/.gz), '
                          'PDF, DOCX or XLSX documents, or PNG/JPEG/WebP images')
-    if len(data) > UPLOAD_BYTES:
+    size = _upload_size(data)
+    if suffix == '.pdf' and size > LOCAL_PDF_BYTES:
+        raise ValueError(f'PDF files are limited to {LOCAL_PDF_BYTES // (1024 * 1024)} MiB')
+    if suffix != '.pdf' and size > UPLOAD_BYTES:
         raise ValueError('Files are limited to 20 MB')
-    if not data:
+    if not size:
         raise ValueError('That file is empty')
+    if not isinstance(data, (bytes, bytearray)) and suffix != '.pdf':
+        raise ValueError('Only a PDF is received as a file on disk')
     if suffix == '.pdf':
         _check_pdf(data)
     if suffix in OFFICE_SUFFIXES:
@@ -4283,10 +4304,11 @@ def upload_names(workspace, base, data, *, reserved=None, published=(), exact=Fa
 _UPLOAD_PAIR_LOCK = threading.Lock()
 
 
-def publish_upload(workspace, base, data, *, exact=False, published=(), root=None, sync=False):
-    """Recheck both names at admission, serialized with immediate imports and copies."""
+def publish_upload(workspace, base, data, *, exact=False, published=(), root=None, sync=False, version=None):
+    """Recheck both names at admission, serialized with immediate imports and copies. `version`: the checked
+    version of an open file `data` (tools.publish_new)."""
     if Path(base).suffix.lower() not in ('.tex', '.pdf'):
-        name, identity = publish_new(workspace, base, data, exact=exact, sync=sync)
+        name, identity = publish_new(workspace, base, data, exact=exact, sync=sync, version=version)
         if generic_source_name(name):
             path = Path(workspace).resolve() / name
             try:
@@ -4298,7 +4320,7 @@ def publish_upload(workspace, base, data, *, exact=False, published=(), root=Non
     with _UPLOAD_PAIR_LOCK:
         for name in upload_names(Path(workspace), base, data, published=published, exact=exact):
             try:
-                return publish_new(workspace, name, data, exact=True, sync=sync)
+                return publish_new(workspace, name, data, exact=True, sync=sync, version=version)
             except FileExistsError:
                 continue
         raise FileExistsError(base)
@@ -4400,7 +4422,7 @@ def view_file(base, relative, *, sheet=None, offset=0, column_offset=0, publicat
 
 def _ordinary_view(base, path, kind, size, result):
     """Pin text edits and PDF fetches to the content the viewer inspected."""
-    if kind == 'pdf' and size <= VIEW_RAW_BYTES:
+    if kind == 'pdf' and size <= LOCAL_PDF_BYTES:
         return {**result, 'sha256': file_sha(path)}
     if kind not in ('text', 'markdown'):
         return result
@@ -4530,11 +4552,7 @@ def view_document(base, root, document_id, *, content=False, chat_id=None, start
 
 
 def file_sha(path):
-    digest = hashlib.sha256()
-    with path.open('rb') as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
-            digest.update(chunk)
-    return digest.hexdigest()
+    return file_digest(path)
 
 
 def raw_file(base, relative, download=False):
@@ -4546,6 +4564,11 @@ def raw_file(base, relative, download=False):
         raise ValueError('Only the files the file explorer lists can be downloaded')
     if not download and kind not in ('pdf', 'image'):
         raise ValueError('Only PDFs and images are sent as files; other files are shown as text')
+    if kind == 'pdf':
+        # Sent from the file in pieces (a scanned book is large): the caller opens and streams it.
+        if path.stat().st_size > LOCAL_PDF_BYTES:
+            raise ValueError(f'That file is larger than {LOCAL_PDF_BYTES // (1024 * 1024)} MiB')
+        return path, 'application/octet-stream' if download else 'application/pdf', path.name
     if path.stat().st_size > VIEW_RAW_BYTES:
         raise ValueError(f'That file is larger than {VIEW_RAW_BYTES // (1024 * 1024)} MB')
     if download:
@@ -4676,26 +4699,43 @@ def copy_into(base, workspace, destination, relative):
     # Anchor every directory so a link substituted during selection cannot redirect the read.
     parent = images._directory(base, source.relative_to(base).parts[:-1])
     try:
-        data = source_bytes(source.name, UPLOAD_BYTES, dir_fd=parent)
+        # A PDF is copied from the open file, up to what the reader reads (a scanned book); other files are read.
+        pdf = not generic and source.suffix.lower() == '.pdf'
+        data = (source_file(source.name, LOCAL_PDF_BYTES, dir_fd=parent) if pdf
+                else source_bytes(source.name, UPLOAD_BYTES, dir_fd=parent))
     finally:
         os.close(parent)
-    if source.is_relative_to(workspace):
-        if not admitted_source(workspace, source, data=data):
-            register_source(workspace, source, data)
-        return source.relative_to(workspace).as_posix(), False
-    if generic:
-        generic_source_text(data)
-    upload = upload_name(source.name, data, ask=False)
-    for earlier in _copy_candidates(destination, source.name, upload):
-        try:
-            info = earlier.lstat()
-            if (stat.S_ISREG(info.st_mode) and info.st_size == len(data) and not is_project_notebook(earlier)
-                    and _listable(workspace, earlier, data=data) and source_bytes(earlier, UPLOAD_BYTES) == data):
-                return earlier.relative_to(workspace).as_posix(), False
-        except (OSError, ValueError):
-            continue
-    saved = publish_upload(destination, upload, data, root=workspace)[0]
-    return (destination / saved).relative_to(workspace).as_posix(), True
+    try:
+        if source.is_relative_to(workspace):
+            if not admitted_source(workspace, source, data=data):
+                register_source(workspace, source, data)
+            return source.relative_to(workspace).as_posix(), False
+        if generic:
+            generic_source_text(data)
+        # Pin the source before validating it. Both duplicate reuse and a new copy must match these bytes.
+        version = content_version(source, data) if pdf else None
+        upload = upload_name(source.name, data, ask=False)
+        size = version[0].st_size if pdf else len(data)
+
+        def same(earlier, info):
+            if not pdf:
+                return source_bytes(earlier, UPLOAD_BYTES) == data
+            return (file_digest(earlier, info) == version[1]
+                    and file_fingerprint(earlier.lstat()) == file_fingerprint(info))
+
+        for earlier in _copy_candidates(destination, source.name, upload):
+            try:
+                info = earlier.lstat()
+                if (stat.S_ISREG(info.st_mode) and info.st_size == size and not is_project_notebook(earlier)
+                        and _listable(workspace, earlier, data=None if pdf else data) and same(earlier, info)):
+                    return earlier.relative_to(workspace).as_posix(), False
+            except (OSError, ValueError):
+                continue
+        saved = publish_upload(destination, upload, data, root=workspace, version=version)[0]
+        return (destination / saved).relative_to(workspace).as_posix(), True
+    finally:
+        if pdf:
+            data.close()
 
 
 def _template_dir(root, name):

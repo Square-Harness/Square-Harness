@@ -1144,7 +1144,8 @@ refused with a short message and the buttons redraw to the current state.
   such as `.py .jl .rs .c .h .cpp .cc .cxx .hpp .hh .hxx .edp .idp .r .m .js .sh`,
   build files (`Makefile`, `GNUmakefile`, `Dockerfile`, `Containerfile`,
   `.mk .cmake .dockerfile`), data in `.json .yaml .toml .csv`, Jupyter notebooks (`.ipynb`),
-  and `.png .jpg` figures for write-ups, up to 20 MB). A notebook is read and
+  and `.png .jpg` figures for write-ups, up to 20 MB; a PDF up to 250 MiB, since a scanned book is large, or 32 MiB
+  on a hosted instance for now). A notebook is read and
   changed as its JSON text, with the outputs saved in it; it is never run. **Attach files** lets you
   choose any file and explains why an unsupported upload is refused. When a
   name is taken, the new file gets a number. For example, another `Makefile`
@@ -1280,7 +1281,10 @@ refused with a short message and the buttons redraw to the current state.
   without a source beside it), a write-up's or a summary's, a PDF a Python run
   saved (its link in the conversation opens it there; a click with ⌘ or Ctrl
   still opens a browser tab), the pages of a Word file, and a source file read
-  at a page, which opens at that page. Use the − and + buttons, or pinch on a
+  at a page, which opens at that page. A PDF of your folder over 8 MiB, such as a
+  scanned book, opens on the pages in view and fetches the others as you reach
+  them; pages wider than those seen so far (a landscape page) refit the zoom once
+  they appear, keeping your place. Use the − and + buttons, or pinch on a
   trackpad, to zoom (the pages follow your fingers) and the percentage button
   to fit the width. A PDF with an outline (its bookmarks: a
   LaTeX document's sections with `hyperref`) has an **Outline** button left of
@@ -1952,7 +1956,13 @@ refer to the same PDF without selecting it again. When you ask whether the
 Assistant can read it, the Assistant checks the file and can answer from an
 actual passage. If several earlier PDFs match, name the one you mean.
 When the PDF extraction preserves page breaks, the reader can cite the physical page in the file. The printed page label may differ.
-If the chosen PDF has no extractable text, supply an OCR copy or the TeX source.
+For text search in a PDF without extractable text, supply an OCR copy or the TeX source.
+Pages of a scan whose text was recognized (OCR) are marked as such in what the reader reads, because
+recognized formulas and symbols are often wrong. With a model that reads images, an Explore or Document
+worker can look at a page as an image when its text cannot be trusted or is missing, a few pages per run.
+Explore lists the pages supplied as images. If a limit stops the reading before a page reaches the model,
+the list leaves that page out. A resumed reading needs the original PDF. If you have revised it, start a
+new question to read the new version, including in the terminal.
 The reader stays with the selected documents unless you ask it to search the folder.
 Asking for a LaTeX conversion of a finished investigation uses the research
 answer shown in the chat, including when several workers contributed.
@@ -2990,7 +3000,7 @@ template, a note about the articles, and the time and token limits. A style is
 always learnt with the High limits; the form has no effort level.
 
 PDFs with selectable text provide examples of phrasing and explanation. The
-local PDF reader accepts files up to 10 MB.
+local PDF reader accepts files up to 250 MiB.
 For a scanned PDF, use an OCR copy with selectable text, the TeX source, or
 screenshots of representative pages with a vision-capable model. Supply the
 `.tex` files or a TeX source archive to teach exact macros and typesetting.
