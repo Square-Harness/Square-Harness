@@ -6,7 +6,7 @@ import json
 import re
 from urllib.parse import parse_qs, unquote_plus, urlsplit
 
-from .literature import PROVIDERS, LiteratureError, LiteratureTools, question_urls
+from .literature import CATALOG_PAGE, PROVIDERS, LiteratureError, LiteratureTools, question_urls
 from .numerics.artifacts import ExperimentStore
 from .numerics.session import normalize_code
 from .proof_policy import evidence_policy
@@ -16,23 +16,20 @@ from .source_tasks import instruction_prose, scoped_literature
 PAPER_TOOLS = ('search_papers', 'open_paper', 'search_paper', 'read_paper')
 SANDBOX_TOOLS = ('execute_python', 'read_experiment')
 MAX_QUERIES = 8  # queries in one search_papers call
-# TeX markup and relation signs: a catalogue search reads titles and abstracts, where a formula typed by the model
-# never matches. L^2, Tr(A) or a one-letter name are accepted.
-FORMULA = re.compile(r'[\\${}=<>≤≥≠]')
 SEARCH = {'type': 'function', 'function': {
     'name': 'search_papers',
     'description': (
-        'Search scholarly records for several queries at once: up to 8 short queries in plain words that together '
-        'cover the topic (synonyms, the usual name of the object or inequality, related theorems and authors). '
-        'A search reads titles, abstracts and catalogue data, not full text. arXiv returns only records that '
-        'contain every word of a query, so keep its queries to a few words. Write words, not formulas: a query with '
-        'TeX markup ($, backslash, braces) or a relation sign (=, <, >, ≤, ≥) is not run; L^2 or Tr(A) are fine. '
-        'zbMATH (au: author, ti: title words) and Crossref also find books. Duplicates are merged: each record lists '
-        'the queries that found it. Abstracts are not proof evidence; open and read a source before relying on it.'),
+        'Search scholarly records for several queries at once. Results are merged with found_by giving the '
+        'zero-based query positions. Use next_search_offset as search_offset with unchanged arguments to read '
+        'more merged results, then next_offset as offset for the next provider page of each query. '
+        'also_found identifies a previously returned work with additional matching queries. '
+        'Read a source before relying on it. If needed, try another formulation or provider.'),
     'parameters': {'type': 'object', 'additionalProperties': False, 'properties': {
         'queries': {'type': 'array', 'minItems': 1, 'maxItems': MAX_QUERIES, 'items': {'type': 'string'}},
         'provider': {'type': 'string', 'enum': list(PROVIDERS)},
-        'limit': {'type': 'integer', 'minimum': 1, 'maximum': 20, 'description': 'Records per query (default 5).'},
+        'limit': {'type': 'integer', 'minimum': 1, 'maximum': CATALOG_PAGE, 'description': 'Records per query (default 5).'},
+        'offset': {'type': 'integer', 'minimum': 0},
+        'search_offset': {'type': 'integer', 'minimum': 0},
         'sort': {'type': 'string', 'enum': ['relevance', 'newest'], 'description': 'newest: arXiv only.'}},
         'required': ['queries']}}}
 
@@ -78,6 +75,7 @@ class ProofDesk:
         self.bind_numerics()
         self.experiments = self.numerics.store if self.numerics else ExperimentStore(agent.workspace.root)
         self.requested_urls = set()
+        self._search_owner, self._search_pages = None, {}
         self.protect(private_texts)
 
     instructions = staticmethod(evidence_policy)
@@ -99,6 +97,7 @@ class ProofDesk:
         self.literature = scoped_literature(self._library, *instructions, sources=sources, restriction=restriction)
         self.assigned_documents = getattr(self.literature, 'assigned_sources', None)
         self.requested_urls = set()
+        self._search_owner, self._search_pages = None, {}
         request = original if isinstance(original, str) else goal or ''
         for url in question_urls(instruction_prose(request, keep_quoted_urls=True)):
             try:
@@ -160,6 +159,31 @@ class ProofDesk:
         except (ValueError, TypeError, OSError) as exc:
             return json.dumps({'error': str(exc)})
 
+    @staticmethod
+    def _search_key(arguments):
+        return json.dumps([arguments.get('provider', 'arxiv'), arguments.get('queries', [arguments.get('query')]),
+                           arguments.get('limit', 5), arguments.get('sort', 'relevance')])
+
+    def restore_searches(self, owner, saved):
+        """Rebuild only this role's own cursors on resume or change of attempt."""
+        if owner != self._search_owner:
+            self._search_owner, self._search_pages = owner, {}
+            for arguments, reply in saved:
+                self._remember_search(arguments, reply)
+
+    def _remember_search(self, arguments, reply):
+        try:
+            page = json.loads(reply)
+        except ValueError:
+            return
+        if not isinstance(page, dict) or 'search_offset' not in page:
+            return
+        pages = self._search_pages.setdefault(self._search_key(arguments), [])
+        shown = {r.get('also_found') or _record_key(r): r['found_by'] for r in page.get('results', [])}
+        # Preserve reply order. An earlier provider page can be continued after a later
+        # one has already issued a cursor. Resume reconstructs the same order from the journal.
+        pages.append((arguments.get('offset', 0), page.get('next_search_offset'), shown))
+
     def _search(self, arguments):
         """Run each query in turn through the paper library and merge the records they found."""
         queries = arguments.get('queries')
@@ -168,48 +192,86 @@ class ProofDesk:
         if (not isinstance(queries, list) or not 1 <= len(queries) <= MAX_QUERIES
                 or not all(isinstance(q, str) and q.strip() for q in queries)):
             raise ValueError(f'Give queries: a list of 1 to {MAX_QUERIES} nonempty search strings.')
-        unknown = set(arguments) - {'queries', 'query', 'provider', 'limit', 'sort'}
+        unknown = set(arguments) - {'queries', 'query', 'provider', 'limit', 'sort', 'offset', 'search_offset'}
         if unknown:
             raise ValueError('Unknown search_papers argument: ' + ', '.join(sorted(unknown)))
-        provider, limit = arguments.get('provider', 'arxiv'), arguments.get('limit', 5)
-        if type(limit) is not int or not 1 <= limit <= 20:
-            raise ValueError('limit is the number of records per query, from 1 to 20.')
-        options = {'provider': provider, 'limit': limit, **({'sort': arguments['sort']} if 'sort' in arguments else {})}
+        provider = arguments.get('provider', 'arxiv')
+        options = {k: arguments[k] for k in ('limit', 'sort', 'offset') if k in arguments}
+        start = arguments.get('search_offset', 0)
+        if type(start) is not int or start < 0:
+            raise ValueError('search_offset must be a nonnegative integer')
+        offset = options.get('offset', 0)
+        if type(offset) is not int or offset < 0:
+            raise ValueError('offset must be a nonnegative integer')
+        pages = self._search_pages.get(self._search_key(arguments), ())
+        if start and not any(previous == offset and cursor == start for previous, cursor, _ in pages):
+            raise ValueError('Use next_search_offset with the same queries, provider, ordering and page.')
+        if self.literature.result_room() < 100:
+            raise ValueError('Literature output budget exhausted; use existing evidence.')
         searches, found = [], {}
-        for query in dict.fromkeys(' '.join(q.split()) for q in queries):
+        unique = {}
+        for query in queries:
+            unique.setdefault(' '.join(query.split()), query.strip())
+        for query in unique.values():
             search = {'query': query}
             searches.append(search)
-            signs = sorted(set(FORMULA.findall(query)))
-            if signs:
-                search['error'] = ('Not run: write words, not a formula (remove ' + ' '.join(signs) + '). '
-                                   'For example: heat kernel upper bound Riemannian manifold.')
-                continue
             try:
                 if self.literature.online:
                     self._check_text([unquote_plus(query)])
-                value = json.loads(self.literature.execute('search_papers', {'query': query, **options}))
+                # Merge full provider pages before applying one tool reply allowance. Paging the
+                # merged results reuses the same scoped catalogue cache, including on resume.
+                value = self.literature._run_tool('search_papers', dict(query=query, provider=provider, **options))
             except (LiteratureError, ValueError) as exc:
                 value = {'error': str(exc)}
             if value.get('error'):
                 search['error'] = value['error']
                 continue
             records = value.get('results') or []
-            search['records'] = len(records)
+            search.update(records=len(records), offset=value['offset'], next_offset=value['next_offset'])
             for record in records:
                 key = _record_key(record)
                 if key is None:
                     continue
                 entry = found.setdefault(key, {**_record(record), 'found_by': []})
-                entry['found_by'].append(len(searches) - 1)
+                if not entry['found_by'] or entry['found_by'][-1] != len(searches) - 1:
+                    entry['found_by'].append(len(searches) - 1)
+        # A cursor indexes the merge as of the first reply at this provider offset.
+        # Deduplicating against later reads could move an unseen hit behind that cursor.
+        seen = {}
+        for previous, _, shown in pages:
+            if previous == offset:
+                break
+            if previous < offset:
+                for key in shown.keys() & found.keys():
+                    seen.setdefault(key, set()).update(shown[key])
+        for key, earlier in seen.items():
+            origins = set(found[key]['found_by'])
+            if origins <= earlier:
+                del found[key]
+            else:
+                found[key] = {'also_found': key, 'found_by': sorted(origins | earlier)}
         # Works found by more queries first, then in the order they were found.
         results = sorted(found.values(), key=lambda r: -len(r['found_by']))
-        reply = {'provider': provider, 'searches': searches, 'results': results,
-                 'note': 'found_by lists the positions in searches of the queries that found a record.'}
-        room = self.literature.result_chars  # one tool reply: a share of the model's context (tools.result_budget)
-        while results and len(json.dumps(reply, ensure_ascii=False)) > room:
-            results.pop()
-            reply['omitted_records'] = reply.get('omitted_records', 0) + 1
-        return json.dumps(reply, ensure_ascii=False)
+        # Keep whole records when possible. Fit the cursor as well as the page itself.
+        reply = {'provider': provider, 'searches': searches, 'search_offset': start}
+
+        def page(end):
+            value = dict(reply, results=results[start:end])
+            if end < len(results):
+                value.update(next_search_offset=end, results_omitted=len(results) - end)
+            return value
+
+        low, high = min(start + 1, len(results)), len(results)
+        room = self.literature.result_room()
+        while low < high:
+            end = (low + high + 1) // 2
+            if len(json.dumps(page(end), ensure_ascii=False)) > room:
+                high = end - 1
+            else:
+                low = end
+        reply_text = self.literature._emit(page(low))
+        self._remember_search(arguments, reply_text)
+        return reply_text
 
     def _experiment(self, experiment_id, arguments=None):
         if not experiment_id:
@@ -244,7 +306,15 @@ class ProofDesk:
             value = json.loads(result)
         except (ValueError, TypeError):
             return None
-        if not isinstance(value, dict) or value.get('error'):
+        if not isinstance(value, dict):
+            return None
+        if name == 'execute_python' and value.get('status') and value['status'] != 'ok':
+            # Expose the disposition, never the output, of an actual failed attempt.
+            record = self._experiment(value.get('experiment_id'), arguments)
+            if record and record.get('status') == value['status']:
+                return {'kind': 'experiment', 'experiment_id': record['id'], 'status': record['status']}
+            return None
+        if value.get('error'):
             return None
         if name == 'read_paper' and all(value.get(k) for k in ('passage', 'document_id', 'text_sha256', 'citation')):
             return {'kind': 'passage', **value}
@@ -254,13 +324,13 @@ class ProofDesk:
                 return None
             record = self._experiment(experiment_id)
             if record and record.get('status') == 'ok':
-                # A summary and a paged read can both establish the identity of this native run.
-                # Project the observable result into the same result allowance as the tool itself.
-                observable = self.numerics._render({'experiment_id': experiment_id, 'status': 'ok',
-                                                     'result': record.get('result'), 'stdout': record.get('stdout')})
-                observed = json.loads(observable)
+                # A summary proves identity only. Only a read of the value establishes its contents.
+                observed = {}
                 if 'text' in value and value.get('part') in ('result', 'stdout'):
-                    observed['observed_page'] = {k: value[k] for k in ('part', 'offset', 'length', 'text', 'next_offset') if k in value}
+                    if not value.get('offset') and not value.get('next_offset') and not value.get('record_truncated'):
+                        observed[value['part']] = record.get(value['part'])
+                    else:
+                        observed['observed_page'] = {k: value[k] for k in ('part', 'offset', 'length', 'text', 'next_offset') if k in value}
             else:
                 return None
         elif name == 'execute_python' and value.get('status') == 'ok' and isinstance(arguments.get('code'), str):
@@ -270,6 +340,10 @@ class ProofDesk:
             observed = {k: record[k] for k in ('result', 'stdout') if k in value}
         else:
             return None
+        if record.get('truncated'):
+            observed.pop('result', None)
+            if observed.get('observed_page', {}).get('part') == 'result':
+                observed.pop('observed_page')
         evidence = {k: record.get(k) for k in ('code', 'seed', 'parameters', 'stdout_truncated', 'stderr_truncated')}
         return {'kind': 'experiment', 'experiment_id': record['id'], 'status': 'ok', **evidence,
                 **{k: observed[k] for k in ('result', 'stdout', 'observed_page') if k in observed}}

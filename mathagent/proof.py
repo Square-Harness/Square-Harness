@@ -17,6 +17,8 @@ from pathlib import Path
 import re
 import time
 
+from markdown_it import MarkdownIt
+
 from . import __version__, briefs, images
 from .jsonutil import loads_single
 from .agent import AgentError
@@ -29,7 +31,8 @@ from .ledger import MAX_FILE_BYTES, LedgerError, ProofStore
 from .model_limits import is_ds4, HOSTED_DS4, ProviderChanged, UNLIMITED_SECONDS, check_time_change
 from .numerics.artifacts import EXPERIMENT_ID
 from .proof_tools import ProofDesk
-from .proof_turns import EXECUTION_POLICY, EXECUTION_SCHEMA, EXECUTION_SUBMIT, ProofTurns, SUBMIT, review_evidence
+from .proof_turns import (EXECUTION_POLICY, EXECUTION_SCHEMA, EXECUTION_SUBMIT, LEGACY_EXECUTION_SCHEMA,
+                          LEGACY_EXECUTION_SUBMIT, ProofTurns, SUBMIT, review_evidence)
 from .tools import result_budget
 from .proof_policy import (
     CONTINUE_POLICY, LEGACY_VERIFIER_SCHEMA, REPAIR_HISTORY_POLICY, REPAIR_POLICY,
@@ -77,10 +80,10 @@ def _validate(value, spec, path='response'):
     """Strictly validate the small review contract, independently of the server."""
     kind = spec['type']
     if kind == 'object':
-        if not isinstance(value, dict) or set(value) != set(spec['properties']):
+        if not isinstance(value, dict) or not set(spec['required']) <= set(value) <= set(spec['properties']):
             raise ValueError(f'{path}: incorrect JSON fields')
-        for key, child in spec['properties'].items():
-            _validate(value[key], child, path + '.' + key)
+        for key, item in value.items():
+            _validate(item, spec['properties'][key], path + '.' + key)
     elif kind == 'array':
         if not isinstance(value, list) or not spec.get('minItems', 0) <= len(value) <= spec.get('maxItems', math.inf):
             raise ValueError(f'{path}: invalid list')
@@ -103,7 +106,7 @@ def validate_review(text, *, schema_version=3, bounded_v3=False, execution=False
         raise ValueError('Unknown review schema version')
     schema = {1: LEGACY_VERIFIER_SCHEMA, 2: VERIFIER_SCHEMA_V2, 3: VERIFIER_SCHEMA}[schema_version]
     if execution:
-        schema = EXECUTION_SCHEMA
+        schema = LEGACY_EXECUTION_SCHEMA if execution == 'legacy' else EXECUTION_SCHEMA
     elif bounded_v3:
         schema = VERIFIER_SCHEMA_V3
     value = loads_single(text)
@@ -232,7 +235,49 @@ UNRUN_PROGRAM = ('Not accepted as a reviewed proof: a claimed program output cou
                  'and a successful recorded experiment checked by the verifier.')
 
 
-def _observed(value, experiment):
+def _observed(value, experiment, claim):
+    """Match only the observation specified, with no fallback if an explicit location is wrong."""
+    if 'result_path' in claim:
+        if 'stdout_line' in claim or 'result' not in experiment:
+            return False
+        result = experiment['result']
+        for field in claim['result_path']:
+            if isinstance(result, dict) and field in result:
+                result = result[field]
+            elif (isinstance(result, list) and len(field) <= len(str(len(result)))
+                  and re.fullmatch('0|[1-9][0-9]*', field) and int(field) < len(result)):
+                result = result[int(field)]
+            else:
+                return False
+        try:
+            return json.dumps(result, sort_keys=True) == json.dumps(json.loads(value), sort_keys=True)
+        except (ValueError, RecursionError):
+            return False
+    if 'stdout_line' in claim:
+        line = claim['stdout_line']
+        if experiment.get('stdout_truncated') or not re.search(
+                r'(?<![\w.+-])' + re.escape(value) + r'(?![\w.]|[+-]\d)', line):
+            return False
+        return line in _stdout_lines(experiment)
+    return _whole_observation(value, experiment)
+
+
+def _stdout_lines(experiment):
+    stdout = experiment.get('stdout')
+    if isinstance(stdout, str):
+        yield from stdout.splitlines()
+    page = experiment.get('observed_page') or {}
+    if page.get('part') == 'stdout':
+        text = page.get('text') or ''
+        # A partial line at either edge cannot establish a token.
+        if page.get('offset'):
+            text = text.partition('\n')[2]
+        if page.get('next_offset'):
+            text = text.rpartition('\n')[0]
+        yield from text.splitlines()
+
+
+def _whole_observation(value, experiment):
     """Match complete values, never a numeric substring, a truncated prefix or an error message."""
     def matches(raw):
         if raw is None:
@@ -246,7 +291,7 @@ def _observed(value, experiment):
             return False
 
     result = experiment.get('result')
-    if isinstance(result, (dict, list)):
+    if isinstance(result, (dict, list, str)):
         try:
             if json.dumps(json.loads(value), sort_keys=True) == json.dumps(result, sort_keys=True):
                 return True
@@ -255,44 +300,59 @@ def _observed(value, experiment):
     elif matches(result):
         return True
     stdout = experiment.get('stdout')
-    if (isinstance(stdout, str) and not experiment.get('stdout_truncated')
-            and (matches(stdout) or any(map(matches, stdout.splitlines())))):
+    if not experiment.get('stdout_truncated') and (matches(stdout) or any(map(matches, _stdout_lines(experiment)))):
         return True
-    # Page edges can cut through a value. Only use complete observations within a page.
     page = experiment.get('observed_page') or {}
-    text = page.get('text') or ''
-    if page.get('part') == 'result':
-        return not page.get('offset') and not page.get('next_offset') and matches(text)
-    if page.get('part') != 'stdout' or experiment.get('stdout_truncated'):
-        return False
-    if page.get('offset'):
-        text = text.partition('\n')[2]
-    if page.get('next_offset'):
-        text = text.rpartition('\n')[0]
-    return any(map(matches, text.splitlines()))
+    return (page.get('part') == 'result' and not page.get('offset') and not page.get('next_offset')
+            and matches(page.get('text')))
 
 
-def _execution_supported(text, claim, experiments):
+def _execution_mismatch(text, claim, experiments):
+    """Give the reviewer the failing citation field without echoing private code or output."""
     quote, value = claim['quote'], claim['value'].strip()
     if not value or value not in quote or quote not in text:
-        return False
-    blocks, index = list(_CODE_BLOCK.finditer(text)), claim['code_block']
-    if not 0 <= index <= len(blocks) or (blocks and not index and claim['experiment_id'] not in quote):
-        return False
-    # The observed value must be in the actual claim, not a literal in the source program
-    # or the prefix of a longer number cut off by the quoted span.
-    program = blocks[index - 1] if index else None
-    literal = re.compile(r'(?<![\d.+-])(?<!\d[eE])' + re.escape(value) + r'(?!\d|\.\d|[eE][+-]?\d)')
-    offsets = [m.start() for m in re.finditer(re.escape(value), quote)]
-    positions = (q.start() + offset for q in re.finditer(re.escape(quote), text) for offset in offsets)
-    if not any(literal.match(text, pos) and not (program and program.start() <= pos < program.end()) for pos in positions):
-        return False
-    return any(e['experiment_id'] == claim['experiment_id']
-               and (not program or (e.get('code') or '').strip() == program['body'].strip())
-               and _observed(value, e) for e in experiments)
+        return 'The candidate quote or its literal value is missing.'
+    # Only fences are numbered. Every block can contain source code, including
+    # indented examples and fences inside a list or quotation.
+    blocks = [t for t in MarkdownIt('commonmark').parse(text) if t.type in ('fence', 'code_block')]
+    fences = [t for t in blocks if t.type == 'fence']
+    index = claim['code_block']
+    if not 0 <= index <= len(fences) or (fences and not index and claim['experiment_id'] not in quote):
+        return 'Check the code block number or quote the experiment ID for an unlisted program.'
+    program = fences[index - 1] if index else None
+    records = [e for e in experiments if e['experiment_id'] == claim['experiment_id']]
+    if not records:
+        return 'No successful inspected run has this experiment ID.'
+    if program:
+        records = [e for e in records if (e.get('code') or '').strip() == program.content.strip()]
+        if not records:
+            return 'The cited code block differs from the recorded program.'
+    observed = [e for e in records if _observed(value, e, claim)]
+    if observed:
+        # Do not let a prefix, a program literal or a comment in another example
+        # stand in for the claimed observation. A separate block can display the
+        # output when its entire content matches the same inspected receipt.
+        starts = [0, *(m.end() for m in re.finditer(r'\r\n?|\n', text)), len(text)]
+        literal = re.compile(r'(?<![\d.+-])(?<!\d[eE])' + re.escape(value) + r'(?!\d|\.\d|[eE][+-]?\d)')
+        offsets = [m.start() for m in re.finditer(re.escape(value), quote)]
+        for match in re.finditer(re.escape(quote), text):
+            for offset in offsets:
+                pos = match.start() + offset
+                if not literal.match(text, pos):
+                    continue
+                block = next((b for b in blocks if starts[b.map[0]] <= pos < starts[b.map[1]]), None)
+                if block is None or (block is not program and value in block.content and any(
+                        _whole_observation(block.content.strip(), e) for e in observed)):
+                    return None
+        return 'The value must be complete and outside the source code.'
+    if 'result_path' in claim:
+        return 'Check the inspected JSON path, value and type. Omit stdout_line for a JSON result.'
+    if 'stdout_line' in claim:
+        return 'The complete stdout line and value were not found together.'
+    return 'Supply the inspected result_path or complete stdout_line for this observation.'
 
 
-def not_a_proof(text, review, experiments=None):
+def not_a_proof(text, review, experiments=None, *, legacy=False):
     """The controller's reason a review that found no issue still does not make ``text`` a reviewed proof, or None."""
     dependencies = [d for d in review.get('critical_dependencies') or [] if isinstance(d, dict)]
     said = ' '.join([str(review.get('explanation') or ''), *map(str, review.get('notes') or []),
@@ -307,13 +367,24 @@ def not_a_proof(text, review, experiments=None):
         return NOT_ATTEMPTED
     recorded = [e for e in experiments or () if e.get('kind') == 'experiment' and e.get('status') == 'ok'
                 and EXPERIMENT_ID.fullmatch(e.get('experiment_id') or '')]
-    missing = set(_EXPERIMENT_REFERENCE.findall(text)) - {e['experiment_id'] for e in recorded}
+    mentioned = set(_EXPERIMENT_REFERENCE.findall(text))
+    used = {c['experiment_id'] for c in review.get('execution_claims', [])}
+    known = {e['experiment_id'] for e in experiments or () if e.get('kind') == 'experiment'}
+    discarded = set()
+    for entry in review.get('discarded_experiments', []):
+        run = entry['experiment_id']
+        if (run not in mentioned & known or run in used | discarded or run not in entry['quote']
+                or entry['quote'] not in text or any(run in d['claim'] or run in d['check'] for d in dependencies)):
+            return 'Check the discarded run against its recorded ID, candidate quote and independent justification.'
+        discarded.add(run)
+    missing = mentioned - ({e['experiment_id'] for e in recorded} if legacy else used | discarded)
     if missing:
-        return 'No successful inspected experiment record for the cited ID(s): ' + ', '.join(sorted(missing))
+        return 'Account for the cited experiment(s) as used or discarded: ' + ', '.join(sorted(missing))
     if 'execution_claims' not in review and _CODE_BLOCK.search(text):
         return UNRUN_PROGRAM  # a legacy approval cannot distinguish an illustration from evidence
-    if any(not _execution_supported(text, claim, recorded) for claim in review.get('execution_claims', [])):
-        return UNRUN_PROGRAM
+    for n, claim in enumerate(review.get('execution_claims', []), 1):
+        if mismatch := _execution_mismatch(text, claim, recorded):
+            return f'{UNRUN_PROGRAM} Claim {n}. {mismatch}'
     return None
 
 
@@ -472,7 +543,11 @@ class ProofRunner:
             path = Path(name)
             if path.is_absolute():
                 path = path.resolve().relative_to(self.agent.workspace.root)
-            if path.suffix.lower() == '.pdf':
+            if path.suffix.lower() in ('.docx', '.xlsx'):
+                from .source_tasks import office_text
+                text = office_text(self.agent.workspace, str(path))
+                sources.append({'path': str(path), 'content': text, 'sha256': _digest(text)})
+            elif path.suffix.lower() == '.pdf':
                 pin_document(library.import_local(str(path))['document_id'], name=str(path))
             else:
                 try:
@@ -1178,6 +1253,9 @@ class ProofRunner:
         if cached:
             saved_request = json.loads(self.store.read_artifact(cached['request']))
             execution = saved_request.get('format') == EXECUTION_SCHEMA or EXECUTION_SUBMIT in saved_request.get('tools', [])
+            if (saved_request.get('format') == LEGACY_EXECUTION_SCHEMA
+                    or LEGACY_EXECUTION_SUBMIT in saved_request.get('tools', [])):
+                execution = 'legacy'
             if saved_request.get('format') == LEGACY_VERIFIER_SCHEMA:
                 schema_version = 1
             elif saved_request.get('format') == VERIFIER_SCHEMA_V2:
@@ -1223,10 +1301,17 @@ class ProofRunner:
             own = [e for e in self.state.get('evidence', []) if e['role'] == 'verifier'
                    and e['attempt'] == pending['index'] and e.get('primary')]
             experiments = [*primary, *(v for e in own for v in json.loads(self.store.read_artifact(e['primary'])))]
-            override = not_a_proof(candidate_text, response, experiments if self.turns.names else None) if verdict == 'no_issue_found' else None
+            override = (not_a_proof(candidate_text, response, experiments if self.turns.names else None,
+                                    legacy=execution == 'legacy') if verdict == 'no_issue_found' else None)
             if override:
                 # The model's assessment stays as written; the controller does not accept it as a proof.
                 review['controller_override'] = {'review_status': 'uncertain', 'reason': override}
+                if (execution is True and pending['review_attempt'] == 0 and self._remaining() >= minimum
+                        and (response.get('execution_claims') or _EXPERIMENT_REFERENCE.search(candidate_text))):
+                    pending.update(review_attempt=1, protocol_error=override)
+                    self.emit('notice', 'Rechecking experiment citations on the same candidate.')
+                    self._save()
+                    return
                 verdict = 'uncertain'
             candidate['review_status'] = verdict
             if verdict == 'no_issue_found':

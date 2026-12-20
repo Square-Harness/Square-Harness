@@ -360,7 +360,9 @@ Give a range for each listed proof, from its opening line to its last step. A on
 and ends on the same line. Return no ranges if the boundaries are unclear."""
 
 LOCATE_QUICK_PROOF_POLICY = """Identify proofs matching the request in the numbered source.
-requested_number is just the number of the requested statement without its type. For qualifier, copy
+Give the requested statement's printed number in requested_number. Exclude numbers of prerequisites.
+When a different statement is mentioned, identify the requested one by its own number or qualifier.
+For qualifier, copy
 the user's exact words selecting a section, label, title or subject beyond the type and number.
 Use an empty string for each missing field. Never infer a printed TeX number from statement order.
 Return no matches for a missing or unidentifiable result, both candidates for an ambiguous request,

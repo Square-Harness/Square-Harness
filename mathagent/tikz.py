@@ -15,7 +15,7 @@ message (tests on a separate description call and on a review of the rendered fi
 """
 import re
 
-from . import skill_catalog
+from . import skill_catalog, texcheck
 
 SKILL = 'tikz'
 # What a model that answers with a bare picture gets around it: the preamble the skill asks for.
@@ -40,8 +40,6 @@ PLACES = {'slides': 'the slides of a talk', 'poster': 'a research poster'}
 _FIGURE = ('What to draw', 'Paper style', 'Construction', 'The file')
 _DRAWING = ('What to draw', 'Paper style', 'Construction', 'On a slide or a poster', 'A drawing for slides or a poster')
 _RULES = ('Paper style', 'Construction', 'On a slide or a poster')
-_FENCED = re.compile(r'```[^\n`]*\n(.*?)\n```', re.S)
-_PICTURE = re.compile(r'\\begin\{(?:tikzpicture|tikzcd)\}.*\\end\{(?:tikzpicture|tikzcd)\}', re.S)
 
 
 def _sections(names, opening=True):
@@ -68,26 +66,9 @@ def drawing_rules():
     return _sections(_RULES, opening=False)
 
 
-def _answer_text(answer):
-    """The LaTeX of a worker's answer: a fenced block is taken out of the text around it (the largest one that holds
-    LaTeX), and text before the first comment or \\documentclass is dropped."""
-    text = answer.replace('\r\n', '\n')
-    blocks = [b for b in _FENCED.findall(text) if '\\begin{' in b or '\\documentclass' in b]
-    if blocks:
-        text = max(blocks, key=len)
-    start = re.search(r'^[ \t]*(?:%|\\documentclass)', text, re.M)
-    return text[start.start():] if start else text
-
-
 def take_drawing(answer):
-    """The file of a drawing for a presentation: the worker's answer (the picture alone, by the skill) inside
-    DRAWING_PREAMBLE, up to the end of its last picture. An answer that is a whole file anyway is kept as it is."""
-    text = _answer_text(answer)
-    if '\\documentclass' in text:
-        return take_figure(text)
-    end = max(text.rfind(close) + len(close) if close in text else -1 for close in ('\\end{tikzpicture}', '\\end{tikzcd}'))
-    body = (text[:end] if end > 0 else text).strip('\n')
-    return DRAWING_PREAMBLE + '\\begin{document}\n' + body + '\n\\end{document}\n'
+    """Use the presentation preamble for a fragment. Preserve its setup and all pictures."""
+    return take_figure(answer, preamble=DRAWING_PREAMBLE)
 
 
 def picture(text):
@@ -96,21 +77,14 @@ def picture(text):
     return text[start + len('\\begin{document}'):end].strip('\n') if 0 <= start < end else text.strip('\n')
 
 
-def take_figure(answer):
-    """The standalone file in the worker's answer (_answer_text), and a bare tikzpicture (or tikzcd) gets the skill's
-    preamble."""
-    text = _answer_text(answer)
-    end = text.rfind('\\end{document}')
-    if end >= 0:
-        text = text[:end + len('\\end{document}')]
-    elif '\\documentclass' not in text:
-        picture = _PICTURE.search(text)
-        if picture:
-            comments = re.match(r'(?:[ \t]*%[^\n]*\n)*', text).group(0)
-            body = picture.group(0)
-            packages = '\\usepackage{tikz-cd}\n' if '\\begin{tikzcd}' in body else ''
-            text = comments + PREAMBLE + packages + '\\begin{document}\n' + body + '\n\\end{document}'
-    return text.strip('\n') + '\n'
+def take_figure(answer, *, preamble=PREAMBLE):
+    """Keep the complete TeX payload. Wrap a fragment once, preserving its definitions and comments."""
+    source = texcheck.mask_tex(answer, lambda _: ' ')
+    if not answer.strip() or re.search(r'(?<!\\)\\documentclass\b', source):
+        return answer
+    if preamble == PREAMBLE and '\\begin{tikzcd}' in source:
+        preamble += '\\usepackage{tikz-cd}\n'
+    return preamble + '\\begin{document}\n' + answer + '\n\\end{document}\n'
 
 
 def outline(text, room=1200):

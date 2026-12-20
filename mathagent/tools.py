@@ -615,8 +615,8 @@ class Workspace:
                     return p
                 raise ValueError('Attach this text source to make the current version available.')
             if suffix in OFFICE_SUFFIXES:
-                raise ValueError('Word and Excel files are read by the Assistant in an ordinary message, '
-                                 'without a selected worker. Other tasks read text, LaTeX, Markdown, code and PDF sources.')
+                raise ValueError('Attach Word and Excel files for read-only extraction. '
+                                 'Use the Office tools for dedicated Office operations.')
             raise ValueError('Unsupported extension; use text, LaTeX, Markdown or code files, or a TeX source archive (.tar.gz/.tgz/.tar/.gz)')
         return p
 
@@ -741,8 +741,13 @@ class Workspace:
 
     def _document_lines(self, p, deadline=None, needle=None):
         if p.suffix.lower() != '.pdf':
-            text = self.text(p, deadline=deadline)
-            return (text.splitlines() if not needle or needle in text.casefold() else []), (), ''
+            if p.suffix.lower() in OFFICE_SUFFIXES:
+                from .source_tasks import office_text
+                text = office_text(self, p.relative_to(self.root).as_posix(), deadline=deadline)
+                label = 'Office extraction. '
+            else:
+                text, label = self.text(p, deadline=deadline), ''
+            return (text.splitlines() if not needle or needle in text.casefold() else []), (), label
         previous = self.literature.deadline
         if deadline is not None:
             self.literature.deadline = min(deadline, previous) if previous is not None else deadline
@@ -767,7 +772,7 @@ class Workspace:
             raise ValueError('start_column must be a positive character position on the first line')
         if type(start_line) is not int or type(end_line) is not int or not 1 <= start_line <= end_line:
             raise ValueError('Line bounds must be positive integers with start <= end')
-        p = self.path(path, pdf=True)
+        p = self.path(path, pdf=True, office=True)
         self._readable(p)
         lines, page_starts, pagination = self._document_lines(p)
         end = min(end_line, len(lines))
@@ -780,10 +785,13 @@ class Workspace:
             prefix = f'{index + 1}: ' if column == 1 else f'{index + 1} (from column {column}): '
             prefix = pdf_page_label(page_starts, index + 1, first=index + 1 == start_line) + prefix
             if len(prefix) + len(text) + 1 > remaining:
-                if selected:
+                # Office pages are one JSON line each. Use the space after the source notice
+                # for actual cells or paragraphs, with a precise cursor into that same page.
+                if selected and (p.suffix.lower() not in OFFICE_SUFFIXES or remaining <= len(prefix) + 1):
                     return result + '\n'.join(selected) + f'\n[Continue read_file at start_line={index + 1}, start_column={column}]', index
                 take = max(1, remaining - len(prefix) - 1)
-                return result + prefix + text[:take] + f'\n[Partial line; continue read_file at start_line={index + 1}, start_column={column + take}]', index
+                selected.append(prefix + text[:take])
+                return result + '\n'.join(selected) + f'\n[Partial line; continue read_file at start_line={index + 1}, start_column={column + take}]', index
             selected.append(prefix + text)
             remaining -= len(prefix) + len(text) + 1
         return result + '\n'.join(selected), end
@@ -797,18 +805,27 @@ class Workspace:
             raise ValueError('Use a positive starting line')
         hits, room, needle = [], self.result_chars - 180, pattern.casefold()
         deadline = time.monotonic() + 10
+        skipped_office = 0
+
+        def results(empty):
+            text = '\n'.join(hits) or empty
+            if skipped_office:
+                text += f'\n[Office files not searched: {skipped_office}. Read them individually.]'
+            return text
+
         # PDFs are searched in their local text extraction (as read_file reads them): pinned ones,
         # and all readable ones when the user allows PDFs. Nothing is uploaded.
         pins = set(self._visible_pins())
         pdfs = [] if self.literature is None else [q for q in pins if q.suffix.lower() == '.pdf']
         if self.literature is not None and '.pdf' in self.readable:
             pdfs += [q for q in self.files({'.pdf'}) if q not in pdfs]
-        line_pins = {p for p in pins if p.suffix.lower() not in OFFICE_SUFFIXES}
-        paths = sorted(set(self.files(self.readable - {'.pdf'})) | line_pins | set(pdfs))
+        # Word and Excel are searchable only when explicitly selected. The live reader
+        # rechecks each pin, and saved reviewers use the extraction in their own snapshot.
+        paths = sorted(set(self.files(self.readable - {'.pdf'})) | pins | set(pdfs))
         scope = ''
         if path is not None:
             # Narrow the usual search set, including the saved reader's aliases and exclusions.
-            target = self.path(path, pdf=True)
+            target = self.path(path, pdf=True, office=True)
             self._readable(target)
             if target not in paths:
                 raise ValueError('Choose a searchable file from list_files')
@@ -818,25 +835,27 @@ class Workspace:
             if self.cancelled():
                 raise KeyboardInterrupt()
             if time.monotonic() >= deadline:
-                return ('\n'.join(hits) or '(no matches in files scanned so far)') + f'\n[Search time limit; continue search_text with {scope}offset={index}, start_line={start_line if index == offset else 1}]'
+                return results('(no matches in files scanned so far)') + f'\n[Search time limit; continue search_text with {scope}offset={index}, start_line={start_line if index == offset else 1}]'
             try:
                 lines, page_starts, _ = self._document_lines(p, deadline=deadline, needle=needle)
             except (OSError, ValueError, UnicodeError):  # LiteratureError is a ValueError
                 if path is not None:
                     raise ValueError('The selected file could not be searched. Try read_file for details.') from None
+                if p.suffix.lower() in OFFICE_SUFFIXES:
+                    skipped_office += 1
                 continue
             for i in range(start_line - 1 if index == offset else 0, len(lines)):
                 line = lines[i]
                 if self.cancelled():
                     raise KeyboardInterrupt
                 if time.monotonic() >= deadline:
-                    return ('\n'.join(hits) or '(no matches in files scanned so far)') + (
+                    return results('(no matches in files scanned so far)') + (
                         f'\n[Search time limit; continue search_text with {scope}offset={index}, start_line={i+1}]')
                 if needle not in line.casefold():
                     continue
                 prefix = f'{p.relative_to(self.root)}:{i+1}: ' + pdf_page_label(page_starts, i+1, first=True)
                 if hits and len(prefix) + len(line) + 1 > room:
-                    return '\n'.join(hits) + f'\n[Continue search_text with {scope}offset={index}, start_line={i+1}]'
+                    return results('') + f'\n[Continue search_text with {scope}offset={index}, start_line={i+1}]'
                 if len(prefix) + len(line) + 1 > room:
                     # An isolated very long line is still addressable with read_file at this line and column.
                     match = re.search(re.escape(pattern), line, re.I)
@@ -847,7 +866,7 @@ class Workspace:
                     excerpt = line
                 hits.append(prefix + excerpt)
                 room -= len(hits[-1]) + 1
-        return '\n'.join(hits) or '(no matches in supported files scanned)'
+        return results('(no matches in supported files scanned)')
 
     def write_file(self, path, content):
         return self._write_file(path, content, max_bytes=MAX_BYTES)

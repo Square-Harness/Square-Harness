@@ -2,6 +2,7 @@
 
 COMMON_INSTRUCTION = (
     'Give a complete mathematical proof, or a rigorous counterexample if the statement is false. '
+    'If you choose among statements, identify the one addressed by its content and any user-facing label. '
     'Make the main argument clear, keeping routine deductions brief and concentrating '
     'detail on the essential steps. '
     'Keep overview claims within the hypotheses actually used in the argument. '

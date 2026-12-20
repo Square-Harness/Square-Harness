@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- A selected skill can use a specific project notebook and read attached
+  Word and Excel files. Pasting code no longer selects a skill.
+- Quick Review can check an argument without a proof heading. A follow-up
+  can wait for an existing run, use a reviewed counterexample or wait
+  without receiving the preceding worker's text.
+- The Assistant can return to earlier Web results, reopen a passage after
+  it leaves the context and save longer note descriptions.
+- Write-up, Document and TikZ preserve more of the submitted source and
+  report unresolved references and failed repairs. Natural-language
+  conversion requests go through the planner. Explicit commands stay local.
+
 - The Assistant sees a Write-up's title, download name and compilation
   result so it can distinguish the draft from a similar file in the folder.
   A resumed job appears once with its latest status.

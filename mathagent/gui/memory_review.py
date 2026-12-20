@@ -39,13 +39,13 @@ def review_tool(scopes=('user', 'project')):
     return {'type': 'function', 'function': {
         'name': 'memory',
         'description': 'Read and keep the Assistant\'s notes, as files under /memories. view reads a note or lists a '
-                       f'folder. create writes a new note at {folders}, with a one-line description (what the note '
+                       f'folder. create writes a new note at {folders}, with a one-line description (up to {memory.NOTE_CHARS} characters, what the note '
                        'says), a type and its text. str_replace replaces one exact passage of a note (and its description, when given). '
                        'Every create and str_replace gives user_words: words copied exactly from one of the user\'s '
                        'messages of the stretch, which state what the note keeps.',
         'parameters': {'type': 'object', 'additionalProperties': False, 'required': ['command'], 'properties': {
             'command': {'type': 'string', 'enum': list(REVIEW_COMMANDS)},
-            'path': string, 'description': string, 'type': {'type': 'string', 'enum': list(memory.TYPES)},
+            'path': string, 'description': {'type': 'string', 'maxLength': memory.NOTE_CHARS}, 'type': {'type': 'string', 'enum': list(memory.TYPES)},
             'text': string, 'old_str': string, 'new_str': string, 'user_words': string,
             'start_line': integer, 'end_line': integer, 'start_column': integer}}}}
 
@@ -59,7 +59,7 @@ def import_tool():
                        'decisions; reference: where something is), its text, and source_words copied exactly from the file.',
         'parameters': {'type': 'object', 'additionalProperties': False,
                        'required': ['description', 'type', 'text', 'source_words'], 'properties': {
-                           'description': string, 'type': {'type': 'string', 'enum': list(memory.TYPES)},
+                           'description': {'type': 'string', 'maxLength': memory.NOTE_CHARS}, 'type': {'type': 'string', 'enum': list(memory.TYPES)},
                            'text': string, 'source_words': string}}}}
 
 
@@ -194,6 +194,10 @@ def material(claim, standing, chars):
              + ('\n'.join(line for line, _ in saved.values()) if saved else '(nothing)'),
              'REMOVED BY THE USER (not to be saved again, unless a later message of the user asks for it):\n'
              + ('\n'.join(line for line, _ in gone.values()) if gone else '(nothing)')]
+    previous = claim.get('description_size')
+    if type(previous) is int and previous > memory.NOTE_CHARS:
+        parts.append(f'A previous note description was refused ({previous} characters). '
+                     f'Use at most {memory.NOTE_CHARS}. Keep the details in the note body.')
     if earlier:
         parts.append('BEFORE THE STRETCH (already read; context only):\n' + '\n\n'.join(earlier))
     parts.append('THE STRETCH TO READ:\n' + '\n\n'.join(blocks))
@@ -331,11 +335,20 @@ def _calls(agent, client, messages, tool, users, gone, execute, done, output):
                         raise ValueError(f'The user removed {path}: what it said is not to be saved again, there or '
                                          'in any other note, unless a message the user sent after removing it asks '
                                          'for it (then quote that message in user_words).')
+                    # Reject an oversized field before resubmitting a known-invalid write.
+                    description = args.get('description')
+                    if isinstance(description, str) and len(description) > memory.NOTE_CHARS:
+                        try:
+                            memory.check_description(description)
+                        except ValueError:
+                            done['description_size'] = len(memory._line(description, len(description)))
+                            raise
                 result = execute(args)
                 if args['command'] == 'view':
                     pending = True
                 else:
                     done['writes'] += 1
+                    done.pop('description_size', None)
                     # What a note holds changed: reading it again is a new question.
                     asked = {sent: command for sent, command in asked.items() if command != 'view'}
             except ValueError as exc:
@@ -389,7 +402,7 @@ def propose(agent, text):
             except ValueError:
                 refused += 1
                 continue
-            proposals.append({'description': memory._line(args['description'], memory.DESCRIPTION_CHARS),
+            proposals.append({'description': memory._line(args['description'], memory.NOTE_CHARS),
                               'type': args['type'], 'text': args['text'].strip()})
         for key, value in store._turn_usage(client.snapshot()).items():
             usage[key] = round(usage[key] + value, 1) if key == 'seconds' else usage[key] + value

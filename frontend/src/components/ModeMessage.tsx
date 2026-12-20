@@ -155,7 +155,9 @@ export function ModeMessage({ value, onChange, call, onCall, onSend, onKey, disa
       <textarea ref={input} value={value} onChange={(event) => {
         const next = event.target.value
         // A mode typed out in full counts as picked, unless the user cleared that very call.
-        const typed = typedCall(next)
+        const inputEvent = event.nativeEvent as InputEvent
+        const candidate = inputEvent.inputType === 'insertText' && inputEvent.data?.length === 1 ? typedCall(next) : null
+        const typed = candidate && event.target.selectionStart === candidate.end + 1 ? candidate : null
         const declinedHere = typed && declined.current?.mode === typed.mode && declined.current.start === typed.start
         onCall(updateCall(value, next, call) ?? (typed && !declinedHere ? typed : null))
         onChange(next)

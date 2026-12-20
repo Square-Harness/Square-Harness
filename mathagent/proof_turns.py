@@ -60,7 +60,7 @@ REQUEST = _function('request_evidence', 'Ask the coordinator for a focused refer
      'required': ['kind', 'question']})
 SUBMIT = _function('submit_review', 'Finish your independent review of this candidate. Submit this alone.', VERIFIER_SCHEMA)
 # An execution claim is a semantic decision for the verifier. Its receipts are checked by the controller.
-EXECUTION_SCHEMA = {
+LEGACY_EXECUTION_SCHEMA = {
     **VERIFIER_SCHEMA,
     'required': [*VERIFIER_SCHEMA['required'], 'execution_claims'],
     'properties': {**VERIFIER_SCHEMA['properties'], 'execution_claims': {
@@ -71,6 +71,22 @@ EXECUTION_SCHEMA = {
                            'experiment_id': {'type': 'string', 'minLength': 1},
                            'code_block': {'type': 'integer', 'minimum': 0}}}}},
 }
+LEGACY_EXECUTION_SUBMIT = _function('submit_review', SUBMIT['function']['description'], LEGACY_EXECUTION_SCHEMA)
+_CLAIMS = LEGACY_EXECUTION_SCHEMA['properties']['execution_claims']
+EXECUTION_SCHEMA = {
+    **LEGACY_EXECUTION_SCHEMA,
+    'properties': {
+        **VERIFIER_SCHEMA['properties'],
+        'execution_claims': {'type': 'array', 'items': {
+            **_CLAIMS['items'], 'properties': {
+                **_CLAIMS['items']['properties'],
+                'result_path': {'type': 'array', 'items': {'type': 'string'}},
+                'stdout_line': {'type': 'string', 'minLength': 1}}}},
+        'discarded_experiments': {'type': 'array', 'items': {
+            'type': 'object', 'additionalProperties': False, 'required': ['experiment_id', 'quote', 'reason'],
+            'properties': {key: {'type': 'string', 'minLength': 1} for key in ('experiment_id', 'quote', 'reason')}}},
+    },
+}
 EXECUTION_SUBMIT = _function('submit_review', SUBMIT['function']['description'], EXECUTION_SCHEMA)
 EXECUTION_POLICY = (
     'Return execution_claims as an empty list unless a proof step depends on an actual execution. '
@@ -78,6 +94,10 @@ EXECUTION_POLICY = (
     'execution, the code and its predicted output are illustrative and belong only in notes. '
     'For each dependency on a run, give its exact quote, the exact observed value as text in that quote, '
     'the inspected experiment_id and the 1-based fenced code_block number (0 if no corresponding block). '
+    'For a JSON observation supply result_path (field names or zero-based indices as strings) and value as '
+    'exact JSON. For a token in console output supply its complete stdout_line. '
+    'Account for each experiment ID mentioned. Only list an inspected run in discarded_experiments if no step '
+    'relies on it. Quote the mention and explain the independent justification. '
     'Without a matching receipt use "unverified" for experiment_id, mark the dependency unverified and do not '
     'validate completion.')
 READ = _function('read_proof_evidence', 'Page your saved evidence by ID, or use id=index for the available records.',
@@ -219,8 +239,8 @@ class ProofTurns:
                 break
             kept.insert(0, block)
         head = ('Searches already made in this proof (earlier attempts, the other role, and the reference checks '
-                'asked for); their results are not repeated here. Do not run the same search again: search '
-                'something new, open a source found, or work from the evidence you have.')
+                'asked for); their results are not repeated here. Continue a search, try another query, '
+                'open a source found, or work from the evidence you have.')
         if len(kept) < len(blocks):
             head += f' The {len(blocks) - len(kept)} oldest entries are omitted.'
         return head + '\n' + '\n'.join(line for block in kept for line in block)
@@ -596,6 +616,11 @@ class ProofTurns:
                             old_cancel = sandbox.cancel
                             sandbox.cancel = _Deadline(deadline, old_cancel)
                         try:
+                            if name == 'search_papers':
+                                self.desk.restore_searches((role, pending['index']), (
+                                    (e['arguments'], self.read(e['result'])) for e in records
+                                    if e['name'] == name and e.get('arguments') and e['status'] == 'complete'
+                                    and e['role'] == role and e['attempt'] == pending['index']))
                             reply = self.desk.execute(name, args, receipt_id=run_id)
                         finally:
                             if library is not None:

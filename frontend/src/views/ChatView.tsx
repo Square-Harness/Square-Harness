@@ -19,7 +19,7 @@ import { PaneFigure } from '../components/Figures'
 import { ProjectSelector } from '../components/Projects'
 import { ReasoningMenu } from '../components/ReasoningMenu'
 import { ImageGallery, isImagePath, PinnedImages } from '../components/ImageAttachments'
-import { callName, callPayload, NOTES_EXCLUDED, typedCall, validCall, type ModeCall } from '../modeCalls'
+import { callName, callPayload, NOTES_EXCLUDED, validCall, type ModeCall } from '../modeCalls'
 import { ProjectHero, ProjectLists, SkillShowcase, StartHero } from './StartPage'
 import { clampPanel, NOTEBOOK_BESIDE, useWide } from '../components/PanelResize'
 import { workPreferences } from '../panels'
@@ -202,7 +202,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   // An unsent message is kept for this conversation while the tab stays open (drafts.ts).
   const [draft, setDraft] = useState(() => kept?.draft || loadDraft(id))
   useEffect(() => { saveDraft(id, draft) }, [id, draft])
-  const [selectedCall, setSelectedCall] = useState<ModeCall | null>(() => mode === 'free' ? typedCall(draft, true) : null)
+  const [selectedCall, setSelectedCall] = useState<ModeCall | null>(null)
   const [attachments, setAttachments] = useState<string[]>(kept?.attachments || [])
   // Passages of replies, and of files in the viewer beside the conversation, quoted in the next message (Reply,
   // components/ReplyQuote.tsx, FileQuote.tsx), shared with the viewer (quoteDrafts.ts); the quote whose chip was
@@ -555,15 +555,15 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     let raw = text ?? draft
     let imageOnlyCall: ModeCall | null = null
     if (hasImages) {
-      const selected = validCall(raw, selectedCall) ? selectedCall : typedCall(raw, true)
+      const selected = validCall(raw, selectedCall) ? selectedCall : null
       const body = selected ? (raw.slice(0, selected.start) + raw.slice(selected.end)).trim() : raw.trim()
       if (!body) {
         imageOnlyCall = selected
         raw = (raw.trimEnd() ? raw.trimEnd() + '\n\n' : '') + 'Please examine the attached images.'
       }
     }
-    // A message that is only a mode name ("@writeup") is that call, picked from the menu or not.
-    const call = validCall(raw, selectedCall) ? selectedCall : imageOnlyCall || (raw.trim().match(/^@[a-z_]+$/) ? typedCall(raw, true) : null)
+    // A restored draft or pasted code carries no skill selection.
+    const call = validCall(raw, selectedCall) ? selectedCall : imageOnlyCall
     const modeCall = free && text === undefined ? callPayload(raw, call) : undefined
     const typed = modeCall ? raw : raw.trim()
     // The skill goes to the server under its engine name (@quick_review for @proof_check), which every version of the
@@ -728,7 +728,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   const sentHere = useMemo(() => sentMessages(data?.transcript || []), [data?.transcript])
   const recall = useRecall(sentHere.length ? sentHere : recentMessages(), draft, (text) => {
     setDraft(text)
-    setSelectedCall(free ? typedCall(text, true) : null)
+    setSelectedCall(null)
   })
   // Esc in the message box closes a menu only; pausing is a click on Pause.
   const boxKeys = (event: KeyboardEvent<HTMLTextAreaElement>) => recall(event)

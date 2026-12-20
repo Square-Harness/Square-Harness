@@ -523,7 +523,7 @@ def run_worker(host, parent, budget, action, child, save):
         files.remove(target)
     for name in files:
         if name not in docs and (workspace.selected_files_only or workspace.excluded_files):
-            workspace._readable(workspace.path(name, pdf=True))
+            workspace._readable(workspace.path(name, pdf=True, office=True))
     if delivery:
         # Only after checking all other inputs, open the exact document selected by this turn.
         # The worker pins it below. Do not extend the parent's selection or modify the frozen action.
@@ -670,7 +670,23 @@ def run_worker(host, parent, budget, action, child, save):
         agent.instruction = MODES[mode]
     if mode in ('revise', 'document') and _code_file(action):
         goal += '\n\n' + CODE_CHECKS  # a code file: how to check it against its source (router.CODE_CHECKS)
-    agent.notebook_source = context.get('notebook_source', '')
+    agent.notebook_source = context.get('notebook_source', '')  # legacy job
+    if action.get('notebook_ids'):
+        if action.get('execution_grant') or mode in ('web_research', 'python_lab'):
+            raise WorkerInputError('The selected notebooks are unavailable for this task.')
+        ids = action['notebook_ids']
+        if hasattr(host, 'selected_notebooks'):
+            source = host.selected_notebooks(ids, context.get('project_snapshot'))
+        elif getattr(parent.agent, 'memory', None) is not None:
+            source = parent.agent.memory.selected_notebooks(ids)
+        else:
+            raise WorkerInputError('The selected notebooks are unavailable for this task.')
+        digest = hashlib.sha256(source.encode()).hexdigest()
+        if child.setdefault('notebook_sha256', digest) != digest:
+            raise WorkerInputError('The selected project notebook changed. Start a new task with the updated version.')
+        agent.notebook_source = source
+        # Native readers rebuild their own agent from the worker's reference context.
+        context = {**context, 'notebook_source': source}
     if whole_review:
         agent.project_context = host.project_context(context.get('project_snapshot'))
     if kind in ('explore', 'writeup', 'document', 'revise', 'tikz', notes.MODE) or whole_review:
@@ -702,8 +718,9 @@ def run_worker(host, parent, budget, action, child, save):
         agent.notes_context = '' if agent.notes_gate is None or agent.notes_gate() else getattr(parent.agent, 'notes_context', '')
     images.bind(agent, image_refs)
     local_files = [f for f in files if f not in docs]
-    selected_only = (numerical_assignment or workspace.selected_files_only or bool(local_files or document_source)
-                     or scope == 'given_sources_only')
+    isolated = bool(child.get('isolate_sources'))
+    selected_only = (isolated or numerical_assignment or workspace.selected_files_only
+                     or bool(local_files or document_source) or scope == 'given_sources_only')
     agent.workspace.excluded_files.update(workspace.excluded_files)
     agent.workspace.pin_files(local_files, selected_only=selected_only)
     library = getattr(agent.workspace, 'literature', None)
@@ -744,7 +761,8 @@ def run_worker(host, parent, budget, action, child, save):
                 agent.workspace.numerics = host.bind_sandbox(skill, routed=not selected)
             except SandboxUnavailable as exc:
                 sandbox_error = f'@{mode} needs the Python sandbox on this computer. {exc}'
-    scoped = None if mode == 'web_research' or numerical_assignment else briefs.load_view(root, parent.state.get('index_view'))
+    scoped = (None if isolated or mode == 'web_research' or numerical_assignment
+              else briefs.load_view(root, parent.state.get('index_view')))
     deps = child.get('evidence_jobs', [])
     if 'evidence_jobs' not in child and kind in ('explore', 'prove'):
         # In an ordinary turn a Proof or an exploration builds on what the Assistant had
@@ -779,7 +797,7 @@ def run_worker(host, parent, budget, action, child, save):
     host.show_experiments(agent.workspace)
     if (whole_review or kind in ('explore',) + USER_MODES) and agent.workspace.numerics is not None:
         session = agent.workspace.numerics
-        if numerical_assignment:
+        if numerical_assignment or isolated:
             session.readable_experiments = set(child.get('experiment_ids', []))
         show_record = session.on_record
         def record_experiment(record):
@@ -1045,7 +1063,7 @@ def run_worker(host, parent, budget, action, child, save):
                 if allocation is not None and allocation < 256:
                     raise AssistantBudget('No budget remains for a literature check.')
                 evidence = action.get('evidence') or 'auto'
-                result = runner.start(action['request'], effort=action['effort'], reference_context=child['context'],
+                result = runner.start(action['request'], effort=action['effort'], reference_context=context,
                     job_id=native, max_requests=level['requests'], max_chars=level['chars'], source_files=local_files,
                     lookup=evidence,
                     max_tokens=allocation,
@@ -1190,12 +1208,23 @@ def run_worker(host, parent, budget, action, child, save):
                     kwargs['explain_templates'] = any(f.lower().endswith('.tex') for f in templates)
                     # The results so far, as the user saw them (this turn's finished jobs included, the
                     # request itself left out), in place of the raw history (which would fill the context twice).
-                    kwargs.update(host.writeup_inputs(parent.state, previous_markdown, kwargs['source_files']),
+                    kwargs.update(host.writeup_inputs(parent.state, previous_markdown, kwargs['source_files'],
+                                                      isolated=isolated),
                                   previous_markdown=previous_markdown, variant='summary' if mode == 'summarize' else None,
                                   scoped=True, deliver='download', ask_review=mode == 'writeup')
                 if mode not in ('writeup', 'summarize'):
                     kwargs['reference_context'] = {key: value for key, value in context.items()
                                                    if key != 'review_reference'}
+                    if mode == 'literature':
+                        from .source_tasks import public_topic
+                        # An isolated worker's query can be the delegated objective. Verify against
+                        # the original user message before pinning the public subject for resume.
+                        original = parent.state.get('query', '')
+                        reference = kwargs['reference_context']
+                        reference['public_topic'] = public_topic(original, action)
+                        if (original and original != reference.get('query')) or parent.state.get('files'):
+                            # An isolated objective can itself quote or summarize private sibling inputs.
+                            reference['private_inputs'] = True
                     if mode in ('quick_review', 'referee'):
                         kwargs.update(coverage=action.get('coverage'), target=action.get('locator') or '')
                     if 'manuscript' in child:
@@ -1682,21 +1711,22 @@ def _publish_document(root, host, child, record, state_lock, save):
         _check_destination(root, host, child, outputs['document'])
         _verify_publication(root, outputs, record)
     text, fmt = data.decode('utf-8'), record['format']
-    lines = text.count('\n')
+    count = len(text.splitlines())
+    lines = f'{count} line' + ('' if count == 1 else 's')
     saved = outputs['document'] + (' and ' + outputs['pdf'] if 'pdf' in outputs else '')
     outcome = 'Saved ' + saved + '.' + (' ' + warnings[-1] if warnings else '')
     if talk_step(child.get('action')) == TALK_DRAW:
         placed = (f'available for the {talk_kind(child["action"])}. The write-up reports any missing placements'
                   if 'pdf' in outputs else 'without a usable PDF. The write-up will report the missing drawing')
-        answer = (f'The drawing {child["action"]["talk"]["id"]} is saved as {saved} ({lines} lines of TikZ), {placed}. '
+        answer = (f'The drawing {child["action"]["talk"]["id"]} is saved as {saved} ({lines} of TikZ), {placed}. '
                   'The user sees it on its card. ' + ' '.join(warnings) + ' The reply is about the write-up: do not '
                   'describe this drawing. What it contains:\n' + tikz.outline(text))
     elif (child.get('action') or {}).get('mode') == 'tikz':
-        answer = (f'The figure is saved as {saved} ({lines} lines of TikZ). The user sees it with this result and can '
+        answer = (f'The figure is saved as {saved} ({lines} of TikZ). The user sees it with this result and can '
                   'open it. ' + ' '.join(warnings) + ' Reply in one or two sentences: what the figure shows and where '
                   'it is saved; never repeat its code. What it contains:\n' + tikz.outline(text))
     else:
-        answer = (f'The document is saved as {saved} ({lines} lines). The user sees it with this result and can open it. '
+        answer = (f'The document is saved as {saved} ({lines}). The user sees it with this result and can open it. '
                   + ' '.join(warnings) + ' Reply with a short recap of what it contains, from this outline and the '
                   'findings you already have; never repeat its content, and state no result, value or formula that '
                   'neither gives (the document has them). Its outline:\n' + documents.outline(text, fmt))

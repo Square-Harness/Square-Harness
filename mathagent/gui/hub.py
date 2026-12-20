@@ -31,7 +31,7 @@ from ..call_policy import CallContextError, wire_output_cap
 from ..conversation_sources import check_upload_mentions, conversation_sources, review_paper_urls
 from ..deepinfra import DeepInfraGenerationError, DeepInfraRefusal, TesterAllowanceInsufficient, generation_deadline
 from ..format_request import (can_recover_previous_markdown, compile_followup_request, markdown_conversion_request,
-                              package_removal_target, previous_markdown_request)
+                              previous_markdown_request)
 from ..backends import LlamaCpp, MeasuredStreamCancellation, OpenAICompatible, RepetitionLoop, abort_response, create_client
 from ..api_profiles import HOSTED_PROFILES, MLX, DeepInfra, Mistral, create_profile_client, resolve_api_profile
 from ..deepinfra import TITLE_OUTPUT_TOKENS, TITLE_SECONDS
@@ -61,7 +61,7 @@ from ..orchestrator import (DEFAULT_ACTIONS, MAIN_PREDICT, TALK_DESIGN, WRITEUP_
 from ..numerics import PythonSandbox
 from ..tools import (ATTACHMENT_TEXT, Workspace, decode_text, generic_source_name, generic_source_text,
                      is_project_notebook, is_source_archive, source_suffix)
-from ..writeup import WriteupRunner, requested_package_removal
+from ..writeup import WriteupRunner
 from ..worker_errors import WorkerInputError
 from .. import briefs, images, memory, notes, questions, quotes as reply_quotes, revisions, runtime, texcheck
 from . import effort, memory_review, office, personalization, projects, store, thinking
@@ -104,6 +104,11 @@ class _ChatWorkerHost:
     def engine(self, mode):
         return self.hub._engine(self.run or self.task, mode=mode, source_request=self.request,
                                 restriction=self.restriction)[0]
+
+    def selected_notebooks(self, ids, snapshot):
+        # A background run has a frozen parent and no live Memory tool.
+        tree = self.hub._memory(self.root, self.chat_id, snapshot, conversations=False)
+        return tree.selected_notebooks(ids)
 
     def bind_sandbox(self, skill, *, routed):
         return self.hub.sandbox.bind(skill, self.root, explicit=not routed, routed=routed, cancel=self.cancel,
@@ -163,7 +168,7 @@ class _ChatWorkerHost:
         """The drawings that tikz runs of this conversation made beside a write-up (Hub.drawings)."""
         return self.hub.drawings(self.chat_id, children, self.cancel)
 
-    def writeup_inputs(self, state, previous, material_files):
+    def writeup_inputs(self, state, previous, material_files, *, isolated=False):
         root, chat = self.root, self.chat_id
         saved = store.load_chat(root, chat)
         transcript = saved['transcript']
@@ -172,16 +177,16 @@ class _ChatWorkerHost:
         # Only user attachments (including one selected again on a later turn) have this provenance.
         attached = {Path(name) for item in transcript[:start + 1] if item.get('role') == 'user' and not item.get('discarded')
                     for name in item.get('attached_files', [])}
-        if (not material_files and not previous and state.get('images') and start < len(transcript)
+        if (not isolated and not material_files and not previous and state.get('images') and start < len(transcript)
                 and (state.get('proof_routing') or {}).get('route') != 'workers'):
             # A follow-up uses the frozen picture already in history. It is not re-attached on this turn.
             chosen = conversation_sources(state['query'], [], transcript[:start], mode='writeup')
             material_files = [name for name in chosen if images.is_image(name)]
-        material = store.turn_material(saved, start)
+        material = None if isolated or previous else store.turn_material(saved, start)
         return dict(attached_files=[name for name in material_files if Path(name) in attached],
-                    reference_records=[] if previous else store.conversation_references(root, material),
-                    conversation='' if previous else store.conversation_record(root, material),
-                    experiment_ids=[] if previous else state.get('previous_experiments') or store.conversation_experiments(material),
+                    reference_records=[] if material is None else store.conversation_references(root, material),
+                    conversation='' if material is None else store.conversation_record(root, material),
+                    experiment_ids=[] if material is None else state.get('previous_experiments') or store.conversation_experiments(material),
                     style_choice={'mode': state['conversion_style_mode']} if state.get('conversion_style_mode') else load_choice(self.base),
                     waive_needs=self.hub._handed_back(root, chat, state.get('id')))
 
@@ -1298,7 +1303,8 @@ class Hub:
                         return notes.execute(args, sources=memory_review.read_sources(claim['items']))
                 memory_review.review(agent, claim, self._review_standing(notes, snapshot, agent.ctx), execute, outcome)
                 if not task.cancel.is_set():
-                    store.finish_memory_review(root, chat_id, claim['end'], spent(), scope=claim['scope'])
+                    store.finish_memory_review(root, chat_id, claim['end'], spent(), scope=claim['scope'],
+                                               description_size=outcome.get('description_size'))
                     moved = True
             except KeyboardInterrupt:
                 pass
@@ -1315,7 +1321,8 @@ class Hub:
                            or not isinstance(exc, (AgentError, OSError)))
                 try:
                     moved = store.fail_memory_review(root, chat_id, claim['cursor'], claim['end'], spent(),
-                                                     counted=counted, scope=claim['scope'])
+                                                     counted=counted, scope=claim['scope'],
+                                                     description_size=outcome.get('description_size'))
                     recorded = True
                 except (OSError, ValueError, store.NotFound):
                     recorded = False
@@ -1752,7 +1759,8 @@ class Hub:
                     after.append(other)
             after = [other for other in dict.fromkeys(after) if other != rid]
             if not after:
-                raise ValueError('Nothing is running: start it now with delegate or start_run.')
+                raise ValueError('Scheduling needs an active predecessor. Timed starts are unavailable. '
+                                 'Nothing was scheduled or started. Respect the requested delay.')
             if rid is not None:
                 try:
                     _, record, _ = store.run_change(self.root, chat_id, rid, 'schedule', kwargs={'after': after},
@@ -1791,7 +1799,8 @@ class Hub:
             'event': spec.get('event', 'schedule'), 'action': spec['action'],
             'after': list(spec.get('after') or []), 'for': chain_id,
             'settings': settings, 'exact': bool(spec.get('exact')),
-            **{key: spec[key] for key in ('plan_id', 'plan_runs', 'after_tasks', 'requires', 'manuscript') if key in spec},
+            **{key: spec[key] for key in ('plan_id', 'plan_runs', 'after_tasks', 'requires', 'manuscript',
+                                              'order_only', 'isolate_sources', 'proof_outcomes') if key in spec},
             'origin': {'by': 'routing', 'chain': chain_id, 'task': spec.get('task')},
             'card': {'chain': chain_id}} for spec in specs], live=self.runs.live_check)
         self.bus.publish('chat_saved', chat=chat_id)
@@ -1879,7 +1888,7 @@ class Hub:
             planned = store.planned_action(record)
             task = record.get('plan_id') or rid
             after = list(record.get('after') or ())
-            planned['execution_grant'] = card_grant(task, planned, after)
+            planned['execution_grant'] = card_grant(task, planned, [k for k in after if k not in record.get('order_only', ())])
             fields = {'action': planned, 'plan_id': task}
             if not record.get('frozen'):
                 fields.update(self._scheduled_settings(model, reasoning_effort))
@@ -4403,16 +4412,12 @@ class Hub:
         compile_job = saved.get('compile_job') if resume else None
         commands = not answering and selected_mode in (None, 'writeup')
         if commands and not resume and not (files or upload_ids or queued_images):
-            remove_package = package_removal_target(content)
-            if compile_followup_request(content) or remove_package:
+            if compile_followup_request(content):
                 compile_job = store.previous_writeup_for_compile(self.root, material)
-                if compile_job and remove_package:
-                    if not requested_package_removal(store.research_state(self.root, compile_job), content):
-                        compile_job = None
         initial_style = saved.get('conversion_style_mode') if resume else None
         initial_style = initial_style or load_choice(self.base)['mode']
         if (not previous_markdown and not previous_experiments and not (files or upload_ids or queued_images)
-                and commands and previous_markdown_request(content, style_mode='auto' if resume else initial_style)):
+                and commands and previous_markdown_request(content, legacy=resume, style_mode='auto' if resume else initial_style)):
             before = store.chain_user_index(chat, chain_id) if resume else None  # R1: the request being answered
             snapshot = store.previous_writeup_source(self.root, chat, before=before, transcript=material['transcript'])
             if snapshot and 'experiment_ids' in snapshot:
@@ -4442,7 +4447,7 @@ class Hub:
                 unavailable_sources = [name for name in selected if not (self.root / name).is_file()]
                 selected = [name for name in selected if name not in unavailable_sources]
             local_conversion = bool(previous_markdown) or (commands
-                               and markdown_conversion_request(content, selected, style_mode=initial_style))
+                               and markdown_conversion_request(content, selected, style_mode=initial_style, legacy=resume))
             if not resume and commands:
                 command = content.strip()
                 if command == '/compile' and not compile_job:
@@ -4740,8 +4745,12 @@ class Hub:
                             found.update(web_sources_only=True,
                                          text='The web worker returned source records without a written summary.')
                 if record.get('skill') == 'prove':
-                    proof = record.get('value') or self._saved_proof(record) or {}
+                    proof = runs.proof_value(record, self._saved_proof)
+                    if not proof and (record.get('result') or {}).get('reviewed_digest'):
+                        return None
                     accepted = reviewed_proof(proof)
+                    if record.get('state') == 'finished' and reviewed_proof(proof, 'either'):
+                        found['reviewed_outcome'] = proof['outcome']
                     found.update(accepted=bool(accepted), text=accepted or proof.get('answer') or text,
                                  status=', '.join(f'{label} {proof[key]}' for key, label in (
                                      ('status', 'status'), ('outcome', 'outcome'), ('review_status', 'review'))
@@ -5592,8 +5601,13 @@ class Hub:
                 entry['manuscript'] = {'job_id': (writer.get('job') or {}).get('id'),
                                        'sha256': result.get('document_sha256')}
             entry['inputs'] = [rid for rid in record.get('after') or ()
-                               if rid != manuscript and rid not in (proof or {}).get('runs', ())]
+                               if rid != manuscript and rid not in (proof or {}).get('runs', ())
+                               and rid not in record.get('order_only', ())]
             entry['requires'] = list(record.get('requires') or ())
+            if record.get('proof_outcomes'):
+                entry['proof_outcomes'] = dict(record['proof_outcomes'])
+            if record.get('isolate_sources') or record.get('order_only'):
+                entry['isolate_sources'] = True
             if record.get('skill') == 'web_research':
                 # A start from the card can belong to a new turn without the original plan.
                 entry['require_coverage'] = any(record['id'] in (r.get('requires') or ()) for r in records.values())

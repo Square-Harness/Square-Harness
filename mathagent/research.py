@@ -394,7 +394,10 @@ class ResearchRunner:
             if rel.is_absolute():
                 rel = rel.resolve().relative_to(self.agent.workspace.root)
             pages = []  # the first line of each PDF page, for requests such as "explain page 4"
-            if rel.suffix.lower() == '.pdf':
+            if rel.suffix.lower() in ('.docx', '.xlsx'):
+                from .source_tasks import office_text
+                content = office_text(self.agent.workspace, str(rel))
+            elif rel.suffix.lower() == '.pdf':
                 if not self.literature:
                     raise ValueError('Local PDF reading requires the literature backend')
                 metadata = self.literature.import_local(str(rel))

@@ -31,7 +31,7 @@ import time
 import threading
 import zlib
 from weakref import WeakValueDictionary
-from urllib.parse import quote, unquote, urlencode, urljoin, urlsplit, urlunsplit
+from urllib.parse import quote, unquote, unquote_plus, urlencode, urljoin, urlsplit, urlunsplit
 from urllib.robotparser import RobotFileParser
 import xml.etree.ElementTree as ET
 
@@ -41,6 +41,8 @@ from .tools import ENCODING_NAMES, decode_text, result_budget
 from .arxiv_source import SourceArchiveError, assemble_source_manuscript, extract_source, is_source_archive
 
 BACKEND_VERSION = 'literature-v1'
+CROSSREF_FIELDS = ('DOI,title,subtitle,author,issued,published-print,published-online,type,container-title,'
+                   'publisher,volume,issue,page,is-referenced-by-count,reference,abstract,link')
 CATALOG_PAGE = 100  # maximum supported search page
 EXA_SEARCH = 'https://mcp.exa.ai/mcp?tools=web_search_advanced_exa'
 QUOTA_HOSTS = {'api.semanticscholar.org': 'semantic_scholar', 'api.crossref.org': 'crossref',
@@ -1009,8 +1011,12 @@ class LiteratureTools:
         ]
 
     def execute(self, name, args):
+        return self._emit(self._run_tool(name, args))
+
+    def _run_tool(self, name, args):
+        """Return the unformatted result. Single and batch callers must emit once per tool reply."""
         if self._remaining('returned_chars') < 100:
-            return json.dumps({'error': 'Literature returned-character budget exhausted; use existing evidence.'})
+            return {'error': 'Literature returned-character budget exhausted; use existing evidence.'}
         try:
             if name not in TOOL_NAMES:
                 raise LiteratureError('Unknown literature tool')
@@ -1030,7 +1036,7 @@ class LiteratureTools:
         except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, UnicodeError, ET.ParseError, http.client.HTTPException):
             # Third-party exceptions can embed URLs/headers; never echo them.
             result = {'error': 'Literature operation failed. Check arguments, network availability, provider access, and document format.'}
-        return self._emit(result)
+        return result
 
     def result_room(self):
         with self._budget_lock:
@@ -1097,14 +1103,14 @@ class LiteratureTools:
                     result['source_files_truncated'] = True
                 omitted = key + '_omitted'
                 result[omitted] = result.get(omitted, 0) + 1
-            if result.get('sections_omitted') and 'section_offset' in result:
-                result['next_section_offset'] = result['section_offset'] + len(result['sections'])
-            if result.get('quotes_omitted') and 'offset' in result:
-                result['next_offset'] = result['offset'] + len(result['quotes'])
-            if result.get('results_omitted') and 'search_offset' in result:
-                result['next_search_offset'] = result['search_offset'] + len(result['results'])
-            elif result.get('results_omitted') and 'offset' in result:
-                result['next_offset'] = result['offset'] + len(result['results'])
+                if result.get('sections_omitted') and 'section_offset' in result:
+                    result['next_section_offset'] = result['section_offset'] + len(result['sections'])
+                if result.get('quotes_omitted') and 'offset' in result:
+                    result['next_offset'] = result['offset'] + len(result['quotes'])
+                if result.get('results_omitted') and 'search_offset' in result:
+                    result['next_search_offset'] = result['search_offset'] + len(result['results'])
+                elif result.get('results_omitted') and 'offset' in result:
+                    result['next_offset'] = result['offset'] + len(result['results'])
             # Never offer the same cursor again when even the first hit does not fit.
             empty_page = any(result.get(key + '_omitted') and not result[key] for key in ('results', 'quotes'))
             if empty_page or size() > cap:
@@ -1158,6 +1164,16 @@ class LiteratureTools:
         data = self._read_bytes(parts, limit)
         return data.decode('utf-8') if data is not None else None
 
+    def _check_public(self, text):
+        """Keep held credentials and local paths out of discovery and every HTTP hop."""
+        from .gui.feedback import _held_secrets
+        fields = (text, unquote(text), unquote_plus(text))
+        if (any(secret in field for secret in _held_secrets(self.root) for field in fields)
+                or any(re.search(r'(?:^|[\s="\'(@])(?:/(?:Users|home)/[^/\s]+/|[A-Z]:\\Users\\|file://)', field, re.I)
+                       for field in fields)):
+            raise LiteratureError('Use public search terms and URLs only. Omit local paths and credentials.',
+                                  code='invalid_arguments')
+
     def _query(self, query, limit):
         if not isinstance(query, str) or not query.strip() or len(query) > 500:
             raise LiteratureError('Provide a nonempty search query up to 500 characters')
@@ -1168,7 +1184,9 @@ class LiteratureTools:
     def _cache_search(self, provider, query, limit, fetch, *, offset=0, window=None, cache_only=False):
         if self.assigned_sources is not None:
             raise LiteratureError('This request limits evidence to the assigned sources.')
-        key = _digest(json.dumps([provider, query, limit] + ([offset] if offset else []) + ([window] if window else [])))
+        # Older Crossref envelopes echoed the full query but searched only its first 300 characters.
+        version = ['full-query'] if provider == 'crossref' and len(query) > 300 else []
+        key = _digest(json.dumps([provider, query, limit] + ([offset] if offset else []) + ([window] if window else []) + version))
         # Distinct offsets can slice the same ranked provider page. Publish
         # it once, then let each caller read and slice its own fresh copy.
         with self._transport_lock:
@@ -1212,6 +1230,7 @@ class LiteratureTools:
 
     def search_papers(self, query, provider='arxiv', limit=5, sort='relevance', offset=0):
         query = self._query(query, limit)
+        self._check_public(query)
         if self._registry_excluded(query):
             raise LiteratureError('The user excluded this source from the current request.', code='source_access_denied')
         if limit > CATALOG_PAGE:
@@ -1716,9 +1735,7 @@ class LiteratureTools:
         uncapped; records carry open reference lists (DOIs), used to follow citations backwards."""
         if type(limit) is not int or not 1 <= limit <= 100:
             raise LiteratureError('Crossref batches hold 1 to 100 works')
-        params = {'rows': limit, 'select': 'DOI,title,subtitle,author,issued,published-print,published-online,'
-                                           'type,container-title,publisher,volume,issue,page,'
-                                           'is-referenced-by-count,reference,abstract,link'}
+        params = {'rows': limit, 'select': CROSSREF_FIELDS}
         if type(offset) is int and offset > 0:
             params['offset'] = offset
         if dois:
@@ -1727,7 +1744,8 @@ class LiteratureTools:
                 return []
             params['filter'] = ','.join('doi:' + d.replace(',', '') for d in clean)
         elif isinstance(query, str) and query.strip():
-            params['query.bibliographic'] = query.strip()[:300]
+            self._check_public(query)
+            params['query.bibliographic'] = query.strip()
         else:
             raise LiteratureError('Give a Crossref query or DOIs')
 
@@ -2239,6 +2257,7 @@ class LiteratureTools:
         if type(section_offset) is not int or section_offset < 0:
             raise LiteratureError('Give a nonnegative section offset', code='invalid_arguments')
         canonical, url, arxiv_id = self._canonical(identifier_or_url)
+        self._check_public(identifier_or_url)
         self._check_source_urls(identifier_or_url, url, identifier=canonical)
         if arxiv_id and url.startswith('https://arxiv.org/pdf/'):
             _arxiv_format = 'pdf'
@@ -3024,7 +3043,9 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
         if post_json is not None:
             if url != EXA_SEARCH:
                 raise LiteratureError('Search POST requests must use the fixed Exa search endpoint.')
-            post['post_body'] = json.dumps(post_json).encode()
+            payload = json.dumps(post_json, ensure_ascii=False)
+            self._check_public(payload)
+            post['post_body'] = payload.encode()
             headers.update({'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream'})
         original_host = self._url(url).hostname
         if allowed_hosts is not None and original_host not in allowed_hosts:
@@ -3044,6 +3065,7 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
         retries, redirects, failures = 0, 0, 0
         while True:
             host = self._url(url).hostname
+            self._check_public(url)
             if allowed_hosts is not None and host not in allowed_hosts:
                 raise LiteratureError('Source redirect left the permitted arXiv origins')
             if getattr(getattr(self, '_granted', None), 'depth', 0):

@@ -93,12 +93,15 @@ A suggested specialist is a possible owner, never an additional objective. Befor
 tasks whose work is already assigned to another. Preserve the user's terminology in the assignment,
 including abbreviations."""
 
-def reviewed_proof(result):
-    """The text of a Proof result that a writing worker may be given, or '': the Proof completed without error, its
-    review found no issue, and what it established is the claim (not its refutation). Anything else (an uncertain
-    review, issues found, attempts exhausted, a counterexample) is not a proof to write into a file."""
+def accepts_outcome(actual, expected):
+    """An old plan requiring a proof accepts only the affirmative result."""
+    return actual in ('proved', 'refuted') and expected in (actual, 'either')
+
+
+def reviewed_proof(result, expected='proved'):
+    """Only hand off a reviewed argument with the outcome required by this consumer."""
     if (isinstance(result, dict) and not result.get('error') and result.get('status') == 'candidate_complete'
-            and result.get('review_status') == 'no_issue_found' and result.get('outcome') == 'proved'
+            and result.get('review_status') == 'no_issue_found' and accepts_outcome(result.get('outcome'), expected)
             and isinstance(result.get('answer'), str)):
         return result['answer'].strip()
     return ''
@@ -108,13 +111,13 @@ def reviewed_proof(result):
 WORKER_SUCCESS = ('complete', 'candidate_complete', 'reviewed', 'answered', 'listed')
 
 
-def evidence_ready(mode, value):
+def evidence_ready(mode, value, expected='proved'):
     """Whether a task produced a successful result for a strict dependency. A write-up that ends as a draft
     (`partial`) has still delivered its document when it compiled: what waits for it (a typo check, a review) reads
     that document, and the draft itself says what is left to settle. It has not while it asks its author whether to
     review the mathematics: the user answers that question before anything else starts on the document."""
     if mode == 'prove':
-        return bool(reviewed_proof(value))
+        return bool(reviewed_proof(value, expected))
     if not isinstance(value, dict) or value.get('error'):
         return False
     if (mode in ('writeup', 'summarize') and value.get('status') == 'partial' and value.get('compiled') is True
@@ -274,7 +277,6 @@ def previous_web_context(history, current_question=None):
     if current_question is None:
         return context
     candidates = {}
-    named = set()
     for message in history[start:]:
         name = calls.get(message.get('tool_call_id'))
         if not name or message.get('role') != 'tool' or message.get('tool_name') != name:
@@ -291,30 +293,16 @@ def previous_web_context(history, current_question=None):
             url = page.get('source_url')
             if not isinstance(url, str) or not url.startswith(('https://', 'http://')):
                 continue
-            title = ' '.join(str(page.get('title') or '').split())[:180]
+            title = ' '.join(str(page.get('title') or '').split())
             # An opened redirect also verified the original address if the human names it.
             original = page.get('requested_url')
             if isinstance(original, str) and original.startswith(('https://', 'http://')) and original in current_question:
                 url = original
             candidates[url] = {'title': title, 'source_url': url}
-            if url in current_question or (title and title.casefold() in current_question.casefold()):
-                named.add(url)
-    # Select identities only. Prefer explicitly named URLs/titles, then matches in the current
-    # question. A long redirect or navigation title should not crowd out a named target.
-    words = set(re.findall(r'\w{4,}', current_question.casefold()))
-    def priority(url):
-        tokens = set(re.findall(r'\w{4,}', (candidates[url]['title'] + ' ' + url).casefold()))
-        return (url in named, len(tokens & words))
-    sources, room = [], 8000
-    for url in sorted(candidates, key=priority, reverse=True):
-        page = candidates[url]
-        size = len(url) + len(page['title']) + 32
-        if url not in named and size > room:
-            continue
-        sources.append(page)
-        room -= size
-    if sources:
-        context['previous_public_sources'] = sources
+    # Keep the ordered identities. The public reader pages them within its
+    # own context, without reranking them by words in the question.
+    if candidates:
+        context['previous_public_sources'] = list(candidates.values())
     return context
 
 

@@ -30,7 +30,7 @@ FORMAT_LABELS = {'latex': 'tex', 'markdown': 'md', 'python': 'py'}
 TITLE_BYTES = 60  # The generated filename stem uses only ASCII.
 REPAIR_ROUNDS = 3
 COMPILE_SECONDS = 60
-_FORMAT_LINE = re.compile(r'\A\s*FORMAT:[ \t]*(\S+)[ \t]*\n')
+_FORMAT_LINE = re.compile(r'\A\s*FORMAT:[ \t]*(\S+)[ \t]*\r?\n')
 _FENCE = re.compile(r'\A\s*```[^\n`]*\n(?P<body>.*)\n```\s*\Z', re.S)
 
 FORMAT_RULE = ('Choose the format that best suits what the user asked for: md (Markdown) for notes, drafts and reports, '
@@ -139,17 +139,12 @@ def report_missing(needs, arguments):
 
 
 def take_document(answer, fmt, *, warnings=None):
-    """The file in the worker's answer, and its format: a FORMAT line (chosen by the worker) is removed, and so is
-    a single code fence around the whole file."""
-    text = answer.replace('\r\n', '\n')
+    """The final answer is the file payload. Only the requested format header is transport metadata."""
+    text = answer
     declared = _FORMAT_LINE.match(text) if not fmt else None
     if declared:
         text = text[declared.end():]
         fmt = valid_format(declared.group(1))
-    fenced = _FENCE.match(text)
-    if fenced:
-        text = fenced.group('body')
-    text = text.strip('\n') + '\n'
     if not fmt:
         fmt = 'tex' if re.search(r'\\documentclass\b', text[:2000]) else 'md'
         if declared and warnings is not None:

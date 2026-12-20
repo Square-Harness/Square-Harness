@@ -12,12 +12,13 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import time
 import unicodedata
 from urllib.parse import unquote, urlsplit
 
 from .conversation_sources import instruction_prose, review_paper_urls, without_web_links
 from .router import FIXED_EFFORT
-from .tools import pdf_page_label
+from .tools import MAX_BYTES, OFFICE_SUFFIXES, pdf_page_label, source_bytes
 from .worker_errors import WorkerInputError
 
 
@@ -37,7 +38,11 @@ RESTRICTIONS = ('none', 'no_web', 'given_sources_only')
 def page_candidates(query):
     """Only addresses from the current instruction can be granted to a public reader."""
     from .literature import question_urls
-    return [url for url in question_urls(instruction_prose(query, mask_literals=True))
+    # A quoted address can be the object of an unquoted instruction. It
+    # never grants permission by itself, and the selector still sees the original.
+    outside = instruction_prose(query, mask_literals=True)
+    candidates = instruction_prose(query, mask_literals=True, keep_quoted_urls=any(c.isalnum() for c in outside))
+    return [url for url in question_urls(candidates)
             if url.lower().startswith('https://')]
 
 
@@ -179,6 +184,36 @@ def source_identities(query, files, known_files):
     return set(files) | set(known_files) | set(review_paper_urls(query))
 
 
+def instruction_evidence(query, value):
+    """Match a complete current instruction, preserving quoted objects and original offsets."""
+    prose = instruction_prose(query, mask_literals=True)
+    if not isinstance(value, str) or not any(c.isalnum() for c in value) or value not in query:
+        return ''
+    # A substring from the middle of a clause could silently omit a negation.
+    value = value.strip()
+    for match in re.finditer(re.escape(value), query):
+        # Literal objects stay inside the quoted clause. The authority
+        # itself must include words outside any pasted/quoted material.
+        outside = prose[match.start():match.end()]
+        if not any(c.isalnum() for c in outside):
+            continue
+        before, after = prose[:match.start()].rstrip(' \t'), prose[match.end():].lstrip(' \t')
+        boundary = '.,;:!?\n。！？；，'
+        if (not before or before[-1] in boundary) and (not after or after[0] in boundary or value[-1] in boundary):
+            return value
+    return ''
+
+
+def public_topic(query, task):
+    """Return only the public subject the planner traced to a current search instruction."""
+    topic = task.get('public_topic')
+    clause = instruction_evidence(query, task.get('public_instruction'))
+    if (isinstance(topic, str) and topic.strip() and topic in clause
+            and any(c.isalnum() for c in instruction_prose(clause.replace(topic, ' '), mask_literals=True))):
+        return topic.strip()
+    return ''
+
+
 def source_flags(decision, source_context, query, files, known_files=()):
     """Validate identities against supplied evidence. A role is never a grant to open an arbitrary path."""
     context = source_context or {}
@@ -198,19 +233,9 @@ def source_flags(decision, source_context, query, files, known_files=()):
         if not isinstance(name, str) or name not in listed or name in seen:
             raise ValueError('Give each source one role using its exact listed name or URL')
         seen.add(name)
-    prose = instruction_prose(query)
     def evidence(key):
-        value = decision.get(key)
-        if not isinstance(value, str) or not any(c.isalnum() for c in value) or value not in query:
-            return ''
-        # A substring from the middle of a clause could silently omit a negation.
-        value = value.strip()
-        for match in re.finditer(re.escape(value), prose):
-            before, after = prose[:match.start()].rstrip(' \t'), prose[match.end():].lstrip(' \t')
-            boundary = '.,;:!?\n。！？；，'
-            if (not before or before[-1] in boundary) and (not after or after[0] in boundary or value[-1] in boundary):
-                return value
-        return ''
+        return instruction_evidence(query, decision.get(key))
+
     if (files and any(item['role'] != 'excluded' and item['source'] in prior and item['source'] not in files
                       for item in roles) and not evidence('prior_source_instruction')):
         raise ValueError('Quote the current instruction to combine a prior attachment with this selection')
@@ -489,7 +514,55 @@ def named_explore_sources(workspace, query, known_files, assigned=()):
 _LINE_SEPARATORS = str.maketrans({char: '\n' for char in '\r\v\f\x1c\x1d\x1e\x85\u2028\u2029'})
 
 
+def office_text(workspace, filename, *, deadline=None):
+    """Use the Assistant's reader on one pinned snapshot. Preserve its native
+    paragraph/table and sheet/cell coordinates across all preview windows."""
+    from .office import MAX_FILE_BYTES, inspect_file
+
+    if getattr(workspace, 'immutable_excerpts', False):
+        # A saved job already holds its authorized extraction. Never reopen the live path on resume.
+        path = workspace.path(filename, office=True)
+        workspace._readable(path)
+        lines, _, _ = workspace._document_lines(path)
+        return '\n'.join(lines)
+    path = workspace.office_path(filename)
+    data = source_bytes(path, MAX_FILE_BYTES)
+    result = StringIO()
+    result.write(f'Office text extraction, source SHA-256 {hashlib.sha256(data).hexdigest()}.\n'
+                 'Only the text and cells below were read. Images, embedded objects, formatting and calculated '
+                 'results may be unavailable. Report relevant gaps. Do not claim a complete visual review.\n')
+    sheets = [None]
+    for sheet in sheets:
+        column = 0
+        while True:
+            offset = 0
+            while True:
+                if workspace.cancelled():
+                    raise KeyboardInterrupt
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise TimeoutError('The Office extraction exceeded the search time limit.')
+                page = inspect_file(path, sheet=sheet, offset=offset, column_offset=column, snapshot=data)
+                if sheet is None and not offset and not column:
+                    sheets.extend(page.get('sheet_names', [])[1:])
+                page.pop('sheet_names', None)
+                more = page.pop('next_offset', None)
+                right = page.pop('next_column_offset', None)
+                result.write(json.dumps(page, ensure_ascii=False, default=str, separators=(',', ':')) + '\n')
+                if result.tell() > MAX_BYTES:
+                    raise ValueError('The Office extraction exceeds the text source allowance. '
+                                     'Select a narrower range with the Office reader.')
+                if more is None:
+                    break
+                offset = more
+            if right is None:
+                break
+            column = right
+    return result.getvalue()
+
+
 def _source_text(workspace, filename):
+    if Path(filename).suffix.lower() in OFFICE_SUFFIXES:
+        return office_text(workspace, filename), ()
     path = workspace.path(filename, pdf=True)
     workspace._readable(path)
     if getattr(workspace, 'immutable_excerpts', False):
@@ -562,16 +635,15 @@ class _ExploreDocument:
         return body.getvalue()
 
 
-_NUMBERED_RESULT = re.compile(r'\b(?:theorem|theoreme|lemma|lemme|proposition|corollary|corollaire|definition)\s+(?:\d+(?:\.\d+)*|[a-z])\b')
-
-
 def _lookup_target(coverage, locator):
-    """Early completion requires an explicit narrow scope and one checkable numbered result."""
-    if coverage == 'targeted' and isinstance(locator, str):
-        target = _fold(locator.strip())
-        if _NUMBERED_RESULT.fullmatch(target):
-            return target
+    if coverage == 'targeted' and isinstance(locator, str) and locator.strip():
+        return _fold(locator.strip())
     return None
+
+
+def _contains_locator(text, target):
+    """An exact complete locator, including dotted identifiers, in any language."""
+    return re.search(r'(?<![\w.])' + re.escape(target) + r'(?!\w|\.\w)', _fold(text)) is not None
 
 
 def _located_answer(response, target, document, start, end):
@@ -584,7 +656,7 @@ def _located_answer(response, target, document, start, end):
     answer, quote = value['answer'], value['quote']
     if not isinstance(answer, str) or not answer.strip() or not isinstance(quote, str) or not quote.strip():
         return None
-    if target not in _NUMBERED_RESULT.findall(_fold(quote)) or _fold(quote.strip()).rstrip(':.') == target:
+    if not _contains_locator(quote, target) or _fold(quote.strip()).rstrip(':.') == target:
         return None
     offset = document.text.find(quote, start, end)
     if offset < 0:
@@ -646,7 +718,7 @@ def explore_sources(agent, files, goal, emit, saved, checkpoint, *, requested=No
     state = dict(saved or {'documents': identities, 'cursor': 0, 'seen': 0, 'findings': ''})
     if not saved and len(identities) == 1:
         target = _lookup_target(coverage_mode, locator)
-        if target and target in _NUMBERED_RESULT.findall(_fold(requested or '')):
+        if target and _contains_locator(requested or '', target):
             state['lookup_target'] = target
     checkpoint(state)
     # A resumed read keeps its original coverage. Old checkpoints default to a full read.
@@ -704,7 +776,7 @@ def explore_sources(agent, files, goal, emit, saved, checkpoint, *, requested=No
         if target and not final:
             instruction += (' For this localized lookup only: if this page settles the whole request, return a JSON '
                             'object with exactly "answer" and "quote". The quote must be an exact continuous passage '
-                            'of source text containing the requested numbered result and its substance. Omit added '
+                            'of source text containing the complete requested locator and its substance. Omit added '
                             'line labels from the quote. Otherwise continue recording cumulative findings.')
         notes = ('\n\nFINDINGS FROM EARLIER PAGES (fallible):\n' + state['findings']) if state['findings'] else ''
         missing = ('\nNo legible text was available from: ' + ', '.join(unreadable)) if unreadable else ''

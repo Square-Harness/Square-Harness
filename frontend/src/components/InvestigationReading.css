@@ -69,9 +69,6 @@
   .investigation-jumps button:hover { text-decoration: underline; }
 }
 
-.investigation-measurement { margin: 10px 0; padding-inline-start: 10px; border-inline-start: 2px solid var(--line-strong); }
-.investigation-measurement small { font: 600 12px/16px var(--font-ui); color: var(--text-2); }
-.investigation-measurement > .prose { margin-top: 3px; }
 .investigation-answer-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 14px; }
 .investigation-answer-head h2 { margin: 0; font: 700 clamp(22px,3vw,28px)/1.25 var(--font-text); }
 .investigation-answer-head small, .investigation-coverage { color: var(--text-2); font: 500 14px/1.45 var(--font-ui); }

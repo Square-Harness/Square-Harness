@@ -54,7 +54,7 @@ class ProofTurnTests(unittest.TestCase):
             self.assertNotIn('solver-only unfinished calculation', json.dumps(client.requests[3:]))
             self.assertIn('task_status', client.requests[5]['format']['properties'])
 
-    def test_one_search_runs_several_queries_merges_them_and_skips_formulas(self):
+    def test_one_search_runs_several_queries_merges_them_and_preserves_formulas(self):
         asked = []
 
         def catalogue(library, provider, query, limit, recent=False, offset=0):
@@ -68,12 +68,13 @@ class ProofTurnTests(unittest.TestCase):
                 reply = json.loads(desk.execute('search_papers', {'provider': 'crossref', 'queries': [
                     'heat kernel upper bound', 'L^2 estimates Tr(A) C', r'u \\in H^1 Sobolev embedding',
                     'E(u) = E(v) energy', 'heat kernel  upper bound']}))
-        # A formula is not sent; L^2, Tr(A) and a one-letter name are; a repeated query in the call runs once.
-        self.assertEqual(asked, ['heat kernel upper bound', 'L^2 estimates Tr(A) C'])
-        self.assertEqual([s.get('records') for s in reply['searches']], [2, 2, None, None])
-        self.assertTrue(all(s['error'].startswith('Not run') for s in reply['searches'][2:]))
-        self.assertEqual([r['doi'] for r in reply['results']], ['10.1000/shared', '10.1000/1', '10.1000/2'])
-        self.assertEqual(reply['results'][0]['found_by'], [0, 1])
+        # The provider decides how to handle notation. A repeated query runs once.
+        self.assertEqual(asked, ['heat kernel upper bound', 'L^2 estimates Tr(A) C',
+                                 r'u \\in H^1 Sobolev embedding', 'E(u) = E(v) energy'])
+        self.assertEqual([s.get('records') for s in reply['searches']], [2, 2, 2, 2])
+        self.assertEqual([r['doi'] for r in reply['results']],
+                         ['10.1000/shared', '10.1000/1', '10.1000/2', '10.1000/3', '10.1000/4'])
+        self.assertEqual(reply['results'][0]['found_by'], [0, 1, 2, 3])
         self.assertEqual(reply['results'][0]['authors'][-1], 'et al.')
         self.assertLessEqual(len(reply['results'][0]['abstract']), 301)
 

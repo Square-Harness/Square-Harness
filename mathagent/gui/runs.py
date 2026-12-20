@@ -17,6 +17,7 @@ them. An investigation's workers keep their child in its state.
 import collections
 import copy
 from datetime import datetime
+import hashlib
 import time
 import uuid
 
@@ -54,7 +55,7 @@ FIELDS = ('id', 'kind', 'skill', 'request', 'effort', 'files', 'model', 'origin'
           'stop_requested', 'boot', 'job', 'value', 'result', 'created_at', 'started_at', 'running_since', 'ended_at',
           'updated_at', 'seconds', 'target', 'checkpoint', 'frozen', 'usage', 'agent_view',
           'after', 'action', 'brief', 'exact', 'offer', 'version', 'plan_id', 'requires', 'proof_override', 'wait_only',
-          'manuscript_run')
+          'manuscript_run', 'proof_outcomes', 'order_only', 'isolate_sources')
 
 MESSAGES = {'final': 'This job has already ended.', 'not_paused': 'This job is not paused.',
             'not_running': 'This job is already paused.', 'already_pausing': 'This job is already pausing.',
@@ -136,21 +137,53 @@ def partial_answer(record):
             and result.get('status') in ('incomplete', 'partial') and bool(result.get('answer_id')))
 
 
-def evidence_ready(record):
+def evidence_ready(record, expected='proved'):
     """Only a successful result satisfies a requirement. The compact verdict survives consumption of value."""
-    from ..router import evidence_ready as successful
+    from ..router import accepts_outcome, evidence_ready as successful
     if not record or record.get('state') != 'finished':
         return False
     value = record.get('value')
     if not isinstance(value, dict):
         value = record.get('result') or {}
+        if record.get('skill') == 'prove':
+            if 'reviewed_outcome' in value:
+                return accepts_outcome(value['reviewed_outcome'], expected)
+            return value.get('evidence_ready') is True and accepts_outcome('proved', expected)
         if 'evidence_ready' in value:
             # Older Web retries could certify a partial report. Recheck the retained status too.
             return value['evidence_ready'] is True and (
                 record.get('skill') != 'web_research' or successful('web_research', value))
-        if record.get('skill') == 'prove':
-            return False  # A legacy summary alone cannot certify a Proof.
-    return successful(record.get('skill'), value)
+    if record.get('skill') == 'prove':
+        value = proof_value(record, None)
+    return successful(record.get('skill'), value, expected)
+
+
+def proof_digest(value):
+    """Pin the reviewed text and its direction before dropping the full run value."""
+    from ..router import reviewed_proof
+    text = reviewed_proof(value, 'either')
+    if text:
+        return hashlib.sha256((value['outcome'] + '\n' + text).encode()).hexdigest()
+
+
+def proof_value(record, saved):
+    """A later revision of the same job cannot replace the candidate that satisfied this edge."""
+    value = record.get('value')
+    if not isinstance(value, dict) and saved is not None and record.get('state') == 'finished':
+        value = saved(record)
+    digest = (record.get('result') or {}).get('reviewed_digest')
+    if digest and digest != proof_digest(value):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def proof_inputs(record, records):
+    """Preserve each Proof edge's identity even when a sibling accepts a different result."""
+    if record.get('skill') in WRITERS:
+        for rid in record.get('after') or ():
+            other = records.get(rid) or {}
+            if other.get('skill') == 'prove' and rid not in record.get('order_only', ()):
+                yield rid, other, record.get('proof_outcomes', {}).get(rid, 'proved')
 
 
 def failed_requirements(record, records):
@@ -163,7 +196,8 @@ def failed_requirements(record, records):
             if required or record.get('plan_id'):
                 missing.append(rid)
         elif other.get('reason') == 'prerequisite_failed' or (
-                required and other.get('state') in FINAL and not evidence_ready(other)):
+                required and other.get('state') in FINAL
+                and not evidence_ready(other, record.get('proof_outcomes', {}).get(rid, 'proved'))):
             missing.append(rid)
     return missing
 
@@ -176,8 +210,9 @@ def start_blocked(record, records):
     if record.get('reason') == 'prerequisite_failed' or failed_requirements(record, records):
         return True
     before = [records.get(rid) or {} for rid in record.get('after') or ()]
-    proofs = [r for r in before if r.get('skill') == 'prove'] if record.get('skill') in WRITERS else []
-    if record.get('reason') == 'predecessor_stopped' and any(not evidence_ready(r) for r in proofs):
+    proofs = list(proof_inputs(record, records))
+    if record.get('reason') == 'predecessor_stopped' and any(
+            not evidence_ready(r, expected) for _, r, expected in proofs):
         return True  # a stop is not permission to write an unreviewed argument
     if record.get('plan_id') or record.get('requires') or proofs:
         return any(r.get('state') not in FINAL for r in before)
@@ -194,24 +229,23 @@ def bound_proof(record, records, saved=None):
     from ..router import reviewed_proof
     if not isinstance(record, dict) or record.get('skill') not in WRITERS:
         return None
-    proofs = [(rid, records.get(rid) or {}) for rid in record.get('after') or []]
-    proofs = [(rid, other) for rid, other in proofs if other.get('skill') == 'prove']
+    proofs = list(proof_inputs(record, records))
     if not proofs:
         return None
     texts, status = [], None
-    for rid, other in proofs:
-        value = other.get('value')
-        if not isinstance(value, dict) and saved is not None and other.get('state') == 'finished':
-            value = saved(other)
-        value = value if isinstance(value, dict) else {}
-        text = reviewed_proof(value) if other.get('state') == 'finished' else ''
+    for rid, other, expected in proofs:
+        value = proof_value(other, saved)
+        text = reviewed_proof(value, expected) if other.get('state') == 'finished' else ''
+        if text and value['outcome'] == 'refuted':
+            text = 'Reviewed refutation of the claim:\n' + text
         if not text and status is None:
             # What the Proof ended with, as its result says it: the writer and the user are told this, not a guess.
             status = ', '.join(f'{label} {value[key]}' for key, label in (('status', 'status'), ('outcome', 'outcome'),
                                                                          ('review_status', 'review'))
                                if isinstance(value.get(key), str) and value[key]) or str(other.get('state') or 'unknown')
         texts.append(text or (value.get('answer') if isinstance(value.get('answer'), str) else '').strip())
-    return {'runs': [rid for rid, _ in proofs], 'ended': all(other.get('state') in FINAL for _, other in proofs),
+    return {'runs': [rid for rid, _, _ in proofs],
+            'ended': all(other.get('state') in FINAL for _, other, _ in proofs),
             'accepted': status is None,
             'text': '\n\n'.join(text for text in texts if text), 'status': status}
 

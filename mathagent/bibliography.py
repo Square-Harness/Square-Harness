@@ -8,11 +8,11 @@ import json
 import re
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit
 
 from .bib_inventory import inventory
 from .call_policy import CallContextError
-from .literature import LiteratureError, registry_identifier, UNLIMITED_SOURCE
+from .literature import CROSSREF_FIELDS, LiteratureError, registry_identifier, UNLIMITED_SOURCE
 from .proof_tools import outbound_terms
 from .reading_review import ManuscriptWorkspace
 from .reference_job import reader, run_reader, _literal
@@ -69,6 +69,12 @@ def _protect_notes(library, blocks):
 
     def check(url):
         guard(url)
+        parts = urlsplit(url)
+        # Exclude only the exact, fixed projection. The inherited guard still checks the full URL.
+        if (parts.hostname, parts.path) == ('api.crossref.org', '/works'):
+            fields = [pair for pair in parse_qsl(parts.query, keep_blank_values=True)
+                      if pair != ('select', CROSSREF_FIELDS)]
+            url = parts._replace(query=urlencode(fields)).geturl()
         terms = outbound_terms(url)
         for name, values in parse_qs(urlsplit(url).query).items():
             if name != 'search_query' or len(terms) == 1:  # outbound_terms already strips arXiv operators

@@ -33,8 +33,8 @@ from urllib.parse import unquote, urlsplit
 
 from ..reporting import one_line
 from ..ledger import MAX_FILE_BYTES, ProofStore, _ID, _ARTIFACT, _atomic_write, _directory, _read, _regular, _now, _sync_directory
-from ..format_request import (can_recover_previous_markdown, compile_followup_request, markdown_conversion_request,
-                              pdf_location_request, previous_markdown_request)
+from ..format_request import (can_recover_previous_markdown, markdown_conversion_request,
+                              previous_markdown_request)
 from ..worker_errors import WorkerInputError
 from ..literature import LiteratureError, LiteratureTools, UNLIMITED_SOURCE
 from ..litreview import ReviewRunner, STATEMENT, _has_locator, _publication_record
@@ -2416,7 +2416,8 @@ def _stretch(chat, transport=None):
         # the hub's check (Hub._chat_busy).
         return None
     scope = review_scope(transport, chat.get('project_id'))
-    cursor, end = _review_progress(review, scope)['cursor'], len(chat['transcript'])
+    progress = _review_progress(review, scope)
+    cursor, end = progress['cursor'], len(chat['transcript'])
     # An automatic review has no user present to confirm a new destination. Never infer one from a
     # neighbouring message: results of several chains can be interleaved. Unknown old turns stay local.
     origins, sources = {}, {}
@@ -2458,7 +2459,7 @@ def _stretch(chat, transport=None):
     if not users:
         return None
     return {'cursor': cursor, 'end': end, 'scope': scope, 'items': items, 'project_id': chat.get('project_id'),
-            'sources': sources,
+            'sources': sources, 'description_size': progress.get('description_size'),
             'model': users[-1].get('model'), 'reasoning_effort': users[-1].get('reasoning_effort'),
             'earlier': [copy.deepcopy(item) for index, item in enumerate(chat['transcript'][:cursor])
                         if index >= cursor - 2 and visible[index] and not marked[index]],
@@ -2500,7 +2501,7 @@ def pending_memory_reviews(root, *, expire=False, transport=None):
 
 
 @_locked_chat
-def finish_memory_review(root, chat_id, end, usage=None, *, scope=None):
+def finish_memory_review(root, chat_id, end, usage=None, *, scope=None, description_size=None):
     """Move the review's cursor past what it read (`end`; None: a review stopped on the way, which keeps it), and add
     what it cost, without moving the conversation."""
     chat = load_chat(root, chat_id)
@@ -2508,6 +2509,11 @@ def finish_memory_review(root, chat_id, end, usage=None, *, scope=None):
     if end is not None:
         progress = _review_progress(review, scope)
         progress['cursor'] = max(progress['cursor'], end)
+        # Keep only a measurement in this conversation and transport scope, never rejected note text.
+        if type(description_size) is int:
+            progress['description_size'] = description_size
+        else:
+            progress.pop('description_size', None)
         progress.pop('failed', None)
         review['cursor'] = max(review['cursor'], end)
     for key, value in (usage or {}).items():
@@ -2516,7 +2522,7 @@ def finish_memory_review(root, chat_id, end, usage=None, *, scope=None):
 
 
 @_locked_chat
-def fail_memory_review(root, chat_id, cursor, end, usage=None, *, counted=True, scope=None):
+def fail_memory_review(root, chat_id, cursor, end, usage=None, *, counted=True, scope=None, description_size=None):
     """Retire only the prefix that has actually exhausted its attempts.
     A longer retry may include new turns. Its suffix has failed once, even
     though the prefix failed twice. A no-answer failure spends no attempt.
@@ -2528,6 +2534,8 @@ def fail_memory_review(root, chat_id, cursor, end, usage=None, *, counted=True, 
     progress = _review_progress(review, scope)
     if progress['cursor'] != cursor:
         return False
+    if type(description_size) is int:
+        progress['description_size'] = description_size
     failed = progress.get('failed') if isinstance(progress.get('failed'), dict) else {}
     # Old checkpoints lack an endpoint. Give them one measured stretch before retiring any text.
     previous = failed.get('end')
@@ -3031,8 +3039,8 @@ def _settle_scheduled(chat):
                 continue
             elif any(state in ('stopped', 'cancelled') for state in states):
                 _apply(chat, rid, 'hold_after', {})
-            elif record.get('skill') in runs.WRITERS and any(
-                    other and other.get('skill') == 'prove' and not runs.evidence_ready(other) for other in before):
+            elif any(not runs.evidence_ready(other, expected)
+                     for _, other, expected in runs.proof_inputs(record, records)):
                 # The dispatch step separately reopens the job to bind its actual reviewed text.
                 _apply(chat, rid, 'hold_after', {'reason': 'proof_not_accepted'})
             else:
@@ -3130,11 +3138,23 @@ def _make_planned(chat, records, specs):
         try:
             after = list(spec.get('after') or ()) + [planned[task] for task in spec.get('after_tasks') or ()]
             required = [lookup[task] for task in spec.get('requires') or ()]
+            order = [lookup[task] for task in spec.get('order_only', ())]
+            outcomes = {lookup[key]: value for key, value in spec.get('proof_outcomes', {}).items()}
         except KeyError as exc:
             raise ValueError('Unknown task in the routing plan.') from exc
         if ((not after and record['state'] != 'proposed') or not set(after) <= records.keys()
                 or not set(required) <= set(after)):
             raise ValueError('Invalid prerequisite in the routing plan.')
+        if (not set(order) <= set(after) - set(required) or any(
+                rid not in required or records[rid]['skill'] != 'prove' or expected not in ('proved', 'refuted', 'either')
+                for rid, expected in outcomes.items())):
+            raise ValueError('Invalid input conditions in the routing plan.')
+        if spec.get('isolate_sources'):
+            record['isolate_sources'] = True
+        if order:
+            record['order_only'] = order
+        if outcomes:
+            record['proof_outcomes'] = outcomes
         record['after'] = list(dict.fromkeys(after))
         record['requires'] = list(dict.fromkeys(required))
         if spec.get('manuscript'):
@@ -3146,7 +3166,7 @@ def _make_planned(chat, records, specs):
         if grant and 'after' in grant:
             if set(record['after']) != {lookup.get(key) for key in grant['after']}:
                 raise ValueError('The scheduled calculation prerequisites disagree with its plan.')
-            grant['input_runs'] = list(record['after'])
+            grant['input_runs'] = [key for key in record['after'] if key not in order]
     if graph:
         TopologicalSorter({record['id']: record['after'] for _, record in graph}).prepare()
     # A proposal may be saved after a newer message was admitted. Compare turn identities inside the
@@ -3761,6 +3781,9 @@ def _set_chain(chat, state):
                         result = record['result'] = record.get('result') or {}
                         result.setdefault('status', record['value'].get('status'))
                         result['evidence_ready'] = runs.evidence_ready(record)
+                        if record.get('skill') == 'prove' and runs.evidence_ready(record, 'either'):
+                            result['reviewed_outcome'] = record['value']['outcome']
+                            result['reviewed_digest'] = runs.proof_digest(record['value'])
                     record['value'] = None
                 if record.get('checkpoint') is not None:
                     record['checkpoint'] = None
@@ -4832,8 +4855,8 @@ def previous_writeup_for_compile(root, chat, *, before=None):
                 if state.get('kind') == 'writeup' and state.get('phase') == 'done' and state.get('document'):
                     return job
                 return None
-            query = item.get('content')
-            if item.get('files') or item.get('images') or not (compile_followup_request(query) or pdf_location_request(query)):
+            # A text-only exchange has no new document. Stop at a competing source or delivery.
+            if item.get('files') or item.get('images') or item.get('upload_ids'):
                 return None
     return None
 
@@ -4922,7 +4945,7 @@ def previous_markdown_for_job(root, state):
     """Resolve a pre-upgrade Write-Up card from the transcript that owns that job."""
     if (state.get('conversion_source') or state.get('kind') != 'writeup'
             or state.get('phase') not in ('outline', 'skeleton', 'draft')
-            or not previous_markdown_request(state['goal'], style_mode=(state.get('style_choice') or {}).get('mode', 'auto'))):
+            or not previous_markdown_request(state['goal'], legacy=True, style_mode=(state.get('style_choice') or {}).get('mode', 'auto'))):
         return None
     base = _chats(root)
     if base is None:

@@ -45,15 +45,7 @@ HELD_RUN = 'Start this computation when you are ready.'
 # the Assistant still delegates summarize, and saved turns that selected either one still open and resume.
 RETIRED_CALLS = {'sanity_check': '@sanity_check is no longer a command: ask Explore to test the claim numerically.',
                  'summarize': '@summarize is no longer a command: use @writeup with nothing after it, or ask for a summary.'}
-PROOF_PREP_OUTPUT = 2048
 NOTE_FIRST_CALLS = 3  # a view, the write it prepares, a second note
-PROOF_PREP_CALLS = 2
-# The input one preparation call may carry (twice that over its calls): a quarter of the model's context, and never
-# less than the 16,384 tokens it was fixed at. That number was set for a context of about 50,000 tokens and had not
-# moved with a context twenty times larger; where the provider gives no tokenizer the input is counted in bytes, so
-# a folder listing of 6 kB was enough to skip the preparation, and Proof then received the raw request instead of
-# the prepared statement. The fixed number stays as the floor so that a small local context keeps what it had.
-PROOF_PREP_INPUT_SHARE, PROOF_PREP_INPUT_FLOOR = 0.25, 16384
 # A Proof started without a prepared task proves the user's request: the request is its visible task
 # (card, Proof page, findings) and this controller note goes to the solver alone (`proof_statement`).
 PROOF_HANDOFF = ('You are the Proof child. Prove the exact original user request in the reference context. '
@@ -87,14 +79,13 @@ PROOF_PREPARATION = """
 You are the main mathematical assistant preparing one task for a Proof child.
 If the requested statement cannot be identified, call missing_statement. Never invent it.
 Otherwise prepare the task for the Proof child now, using the normal delegate tool.
-QUICK HANDOFF ONLY: write a short task brief, at most 300 words, with the exact
+Write a concise task brief with the exact
 target, relevant definitions, notation, hypotheses and unresolved ambiguities.
 Do not start proving, calculating, testing approaches or writing a long preamble.
 Your brief is shown to the independent verifier. State the mathematical target
 and any method the user required. Omit proof ideas, numerical observations,
 prior verdicts and suggested approaches, including your own.
-You have at most two calls of 2048 output tokens. Use at most one context-read
-tool if essential, then immediately delegate. The second call must delegate.
+Read only the designated context needed to identify the statement. Delegate as soon as it is clear.
 For a statement given in the message, delegate directly with no unrelated file, even if a workspace
 file has a similar topic. A file can supply the statement only when the user has designated it.
 Put the brief in delegate.request, not in a separate assistant explanation.
@@ -709,21 +700,11 @@ class ModeOrchestrator(Orchestrator):
     def _preparation(self):
         prep = self.state.get('proof_preparation')
         if prep is None:
-            last = self.state.get('last_call') or {}
-            # A resumed pre-fix preparation must not receive another large call.
-            note = self.state.get('note_first') or {}
-            calls = self.state.get('main_calls', 0) - note.get('used', note.get('calls', 0))
-            oversized = calls > 0 and last.get('output_limit', 0) > PROOF_PREP_OUTPUT
-            prep = {'calls': PROOF_PREP_CALLS if oversized else calls,
-                    'tokens': PROOF_PREP_CALLS * PROOF_PREP_OUTPUT if oversized else calls * PROOF_PREP_OUTPUT,
-                    'input_tokens': 0, 'status': 'preparing'}
+            # The ordinary action, generation and context allowances govern preparation too. The counters
+            # here record its share of the work, including across a pause, without another fixed allowance.
+            prep = {'calls': 0, 'tokens': 0, 'input_tokens': 0, 'status': 'preparing'}
             self.state['proof_preparation'] = prep
         return prep
-
-    def _prep_input(self):
-        """The input one Proof preparation call may carry: a share of the context of this agent's model, which leaves
-        the call room to write its brief whatever the model, and at least what it was before it followed the context."""
-        return max(PROOF_PREP_INPUT_FLOOR, int(self.agent.ctx * PROOF_PREP_INPUT_SHARE))
 
     def _handoff(self, reason):
         cancel = getattr(self.agent.client, 'cancel', None)
@@ -813,8 +794,8 @@ class ModeOrchestrator(Orchestrator):
         if self._slides_design_given() and not self._slides_design():
             for task in slides:
                 task['talk'] = self._talk_mark(TALK_WRITE, self._task_kind(task))
-                if len(slides) == 1 and not task.get('files'):
-                    task['files'] = [f for f in self.state['files'] if self._worker_reads(f)]
+                if len(slides) == 1 and 'files' not in task:
+                    task['files'] = list(self.state['files'])
         else:
             waited, then = {task['id'] for task in slides if task.get('id')}, []
             for task in decision.get('later') or ():  # in the order of the plan: what waits for a task follows it
@@ -906,7 +887,7 @@ class ModeOrchestrator(Orchestrator):
         inputs = self._ready_inputs(task)
         if inputs is None:
             raise ValueError('The presentation is waiting for its required inputs.')
-        return task['request'] + ''.join(REVIEWED_PROOF + self._writer_proof_text(c)
+        return task['request'] + ''.join(REVIEWED_PROOF + self._writer_proof_text(c, 'either')
                                         for c in inputs if c['action']['mode'] == 'prove')
 
     def _take_wake(self):
@@ -965,8 +946,7 @@ class ModeOrchestrator(Orchestrator):
         planned = self._slides_task_files()
         if planned is None:
             return super()._slides_others(documents)
-        others = [name for name in planned or self.state['files']
-                  if name not in documents and self._worker_reads(name)]
+        others = [name for name in planned if name not in documents]
         templates = set(self._slides_task_files('templates') or ())
         return others, [name for name in others if name in templates]
 
@@ -1004,6 +984,12 @@ class ModeOrchestrator(Orchestrator):
                     raise ValueError('The approved calculation inputs are not ready.')
                 results.extend({'mode': c['action']['mode'], 'result': copy.deepcopy(c.get('result'))} for c in ready)
                 check_calculation_inputs(args, results)
+        if not pending.get('plan_id'):
+            for i, task in enumerate(_routed_tasks(route)):
+                if pending['call']['id'] == f"{self.state['id']}_routed_{i}":
+                    if task.get('isolate_sources') or task.get('order_only'):
+                        pending['isolate_sources'] = True
+                    break
         retry = pending.get('web_retry_of')
         child = super()._child(pending, args, shared_proof_objective=target, fresh=fresh or bool(retry))
         if retry:
@@ -1308,14 +1294,13 @@ class ModeOrchestrator(Orchestrator):
                                     + self._talk_note())
         if not tools:
             raise AgentError('Proof needs a prepared delegation, but further actions are unavailable; saved work is unchanged')
-        prep = self._preparation()
         allowed = {'delegate', 'read_conversation', 'read_file', 'list_index', 'read_index'}
         designated = [name for name in dict.fromkeys([*self.state['files'], *self.state.get('workspace_paths', ())])
                       if self._designated(name)]
         if not designated:
             allowed.discard('read_file')
-        if prep['calls'] >= 1:
-            allowed = {'delegate'}
+        if self.max_actions is not None and self.state['actions'] + 1 >= self.max_actions:
+            allowed = {'delegate'}  # Reserve the final available action for Proof.
         tools = [tool for tool in tools if tool['function']['name'] in allowed]
         chosen = (self.required_effort or self.state.get('required_effort')
                   or self.state.get('proof_routing', {}).get('effort') or 'high')
@@ -1333,25 +1318,15 @@ class ModeOrchestrator(Orchestrator):
                       'parameters': {'type': 'object', 'properties': {'question': {'type': 'string',
                           'description': 'Ask for the statement in the user’s language.'}},
                           'required': ['question'], 'additionalProperties': False}}})
-        exhausted = (prep['calls'] >= PROOF_PREP_CALLS
-                     or prep['tokens'] >= PROOF_PREP_CALLS * PROOF_PREP_OUTPUT or self.state.get('force_final'))
-        if exhausted:
-            return {'tools': tools, '_proof_handoff': 'The preparation call allowance is exhausted.'}
+        if self.state.get('force_final'):
+            return {'tools': tools, '_proof_handoff': 'The controller has ended context gathering.'}
         try:
-            limit = self._prep_input()
-            payload = super()._payload(tools, instruction=PROOF_PREPARATION, output_cap=PROOF_PREP_OUTPUT,
-                                       lead_input_limit=min(limit, 2 * limit - prep['input_tokens']))
+            payload = super()._payload(tools, instruction=PROOF_PREPARATION,
+                                       output_cap=output_limit(self.agent, 'assistant', MAIN_PREDICT))
         except CallContextError:
             return {'tools': tools, '_proof_handoff': 'The complete preparation input does not fit; hand it to Proof.'}
         if getattr(self.agent.client, 'backend', 'ollama') == 'openai':
             payload['tool_choice'] = 'required'
-            payload['_output_char_limit'] = 16384
-        allocation = self.state['next_allocation']
-        if prep['calls'] >= PROOF_PREP_CALLS or prep['tokens'] >= PROOF_PREP_CALLS * PROOF_PREP_OUTPUT:
-            payload['_proof_handoff'] = 'The preparation call allowance is exhausted.'
-        elif (allocation['input_tokens'] > limit
-              or prep['input_tokens'] + allocation['input_tokens'] > 2 * limit):
-            payload['_proof_handoff'] = 'Preparation input is too large; the complete context belongs in Proof.'
         return payload
 
     def _stream(self, payload):
@@ -1365,7 +1340,7 @@ class ModeOrchestrator(Orchestrator):
         prep['input_tokens'] += self.state['next_allocation']['input_tokens']
         self._save()  # Reserve before dispatch; cancellation/resume cannot reset it.
         try:
-            assistant, warning = super()._stream(payload, output_char_limit=16384)
+            assistant, warning = super()._stream(payload)
         except (AgentError, KeyboardInterrupt) as exc:
             if rejected_before_inference(exc):
                 prep['calls'] -= 1
@@ -1387,8 +1362,12 @@ class ModeOrchestrator(Orchestrator):
         if type(used) is int and 0 <= used <= payload['options']['num_predict']:
             prep['tokens'] -= payload['options']['num_predict'] - used
         calls = assistant.get('tool_calls') or []
-        if warning or len(calls) != 1:
-            return self._handoff(warning or 'Preparation did not return one usable context read or Proof task.')
+        reads = {tool['function']['name'] for tool in payload['tools']} - {'delegate', 'missing_statement'}
+        if warning or not calls or (len(calls) > 1 and not all(call['function']['name'] in reads for call in calls)):
+            return self._handoff(warning or 'Preparation did not return context reads or one Proof task.')
+        if self.max_actions is not None and self.state['actions'] + len(calls) >= self.max_actions and (
+                calls[0]['function']['name'] in reads):
+            return self._handoff('The remaining action is needed to start Proof.')
         function = calls[0]['function']
         if function['name'] == 'missing_statement':
             self.state['statement_missing'] = True
@@ -1415,8 +1394,6 @@ class ModeOrchestrator(Orchestrator):
             except (ValueError, TypeError, KeyError) as exc:
                 return self._handoff(str(exc))
             prep['status'] = 'complete'
-        elif prep['calls'] >= PROOF_PREP_CALLS:
-            return self._handoff('Preparation must hand off after its one context-read opportunity.')
         assistant['content'] = ''
         assistant.pop('thinking', None)
         self._save()
@@ -1474,17 +1451,11 @@ class ModeOrchestrator(Orchestrator):
                                   required_effort=action.get('effort') or 'high')
                 return
         if self.required_mode is not None:
-            notes = getattr(self.agent, 'memory', None)
-            if notes is not None and not self.state.get('notebook_source'):
-                # A skill the user selected starts without the Assistant, which alone reads the notebooks of the
-                # other projects: one the request names by its full name or its path goes to the worker as a source.
-                named = notes.named_notebooks(query)
-                if named:
-                    self.state['notebook_source'] = named
             action = {'mode': self.required_mode, 'request': query, 'files': list(files),
                       'effort': effort_for(self.required_mode, self.required_effort or 'high'),
                       'reason': 'User explicitly selected @' + call_handle(self.required_mode) + '.'}
-            if self.required_mode in (*WRITERS, *REVIEW_MODES, 'check', 'explore') and not (
+            private_survey = self.required_mode == 'literature' and (files or history or getattr(self.agent, 'memory', None))
+            if (private_survey or self.required_mode in (*WRITERS, *REVIEW_MODES, 'check', 'explore', 'explain')) and not (
                     compile_job or experiments or self.local_markdown_conversion or query == SUMMARY_REQUEST):
                 # Prepare the selected skill with the same bounded plan used by free turns. Selection is binding.
                 self.state.update(required_mode=self.required_mode, required_effort=action['effort'],
@@ -1533,11 +1504,16 @@ class ModeOrchestrator(Orchestrator):
         if (mode in ('document', 'revise', 'writeup') or self.state.get('write_prepare')
                 or any(t.get('mode') in ('document', 'revise', 'writeup') for t in (self.state.get('proof_routing') or {}).get('later', []))):
             proof = self._writer_proof_child()
-            if (proof and proof.get('status') == 'complete' and not self._writer_proof_text(proof)
-                    and len(self.state['children']) == 1):
+            route = self.state.get('proof_routing') or {}
+            expectations = [w.get('proof_outcomes', {}).get(t.get('id'), 'proved')
+                            for w in route.get('later', ()) if w['mode'] in WRITERS
+                            for t in route.get('tasks', ()) if t['mode'] == 'prove'
+                            and t.get('id') in w.get('after', ()) and t.get('id') not in w.get('order_only', ())]
+            if (proof and proof.get('status') == 'complete' and len(self.state['children']) == 1
+                    and not any(self._writer_proof_text(proof, expected) for expected in expectations or ['proved'])):
                 result = proof.get('result') or {}
-                reason = ('The reviewed argument refuted the statement.' if result.get('outcome') == 'refuted'
-                          else 'Proof finished with status ' + str(result.get('status') or 'unavailable').replace('_', ' ') +
+                reason = ('The reviewed result did not match the requested outcome.'
+                          if self._writer_proof_text(proof, 'either') else 'Proof finished with status ' + str(result.get('status') or 'unavailable').replace('_', ' ') +
                           ' and did not return a proof accepted by its verifier.')
                 route = self.state.get('proof_routing') or {}
                 strict = any(t.get('id') in w.get('requires', ()) for w in route.get('later', ())
@@ -1613,7 +1589,8 @@ class ModeOrchestrator(Orchestrator):
                         or grant.get('after', []) != task.get('after', [])):
                     raise ValueError('The approved calculation inputs have changed.')
             runs = task.pop('uses', [])
-            inputs = {'mode': 'python_lab', 'execution_results': []} if task['mode'] == 'python_lab' else task
+            inputs = ({'mode': 'python_lab', 'execution_results': [], 'proof_outcomes': task.get('proof_outcomes', {})}
+                      if task['mode'] == 'python_lab' else task)
             used = self._attach_inputs(inputs, runs, required=task.get('required_uses', ()),
                                        saved_proof=task.get('proof_source') == 'saved', prior=True)
             if task['mode'] == 'python_lab' and inputs['execution_results']:
@@ -1651,6 +1628,9 @@ class ModeOrchestrator(Orchestrator):
                    and str(c.get('call_id') or '').startswith(routed)}
         roots = talk if talk is not None else {
             t['id']: by_call.get(routed + str(i)) for i, t in enumerate(decision['tasks'])} if graph else {}
+        # A current run has a stable ID from this chat. The store resolves it in the same locked write
+        # as local task IDs and immediately settles any run that finished during routing.
+        roots = {**roots, **{rid: rid for task in later for rid in task.get('active_runs', ())}}
         if graph and not all(roots.values()):
             return  # A refused root must never turn its descendants into independent tasks.
         specs = []
@@ -1665,8 +1645,11 @@ class ModeOrchestrator(Orchestrator):
                 spec.update(plan_id=task['id'], exact=True, plan_runs=roots, requires=task['requires'],
                             after=[roots[k] for k in task['after'] if k in roots],
                             after_tasks=[k for k in task['after'] if k not in roots])
-                if task.get('manuscript'):
-                    spec['manuscript'] = task['manuscript']
+                for name in ('manuscript', 'isolate_sources', 'order_only'):
+                    if task.get(name):
+                        spec[name] = task[name]
+                spec['proof_outcomes'] = {key: value for key, value in task.get('proof_outcomes', {}).items()
+                                          if key in task['after']}
             else:
                 spec.update(after=list(by_call.values()), exact=bool(len(later) == 1 and task.get('authorization')
                                                                     and routed_python_task(state, task)))
@@ -1703,9 +1686,12 @@ class ModeOrchestrator(Orchestrator):
             if required and mode == 'web_research' and not task.get('execution_grant') and child.get('id'):
                 child = inputs[key] = next((c for c in done.values() if c.get('web_retry_of') == child['id']
                                             and c['action'] == child['action']), child)
-            if required and not evidence_ready(mode, child.get('result')):
+            if key in task.get('order_only', ()):
+                continue
+            expected = task.get('proof_outcomes', {}).get(key, 'proved')
+            if required and not evidence_ready(mode, child.get('result'), expected):
                 return None
-        return [inputs[k] for k in task.get('after', ())]
+        return [inputs[k] for k in task.get('after', ()) if k not in task.get('order_only', ())]
 
     def _advance_graph(self):
         """Submit ready synchronous work through the normal, checkpointed delegation batches."""
@@ -1722,13 +1708,17 @@ class ModeOrchestrator(Orchestrator):
                 if inputs is None:
                     continue
                 if task.get('manuscript'):
-                    source = inputs[task['after'].index(task['manuscript'])]['result']
+                    keys = [k for k in task['after'] if k not in task.get('order_only', ())]
+                    source = inputs[keys.index(task['manuscript'])]['result']
                     manuscripts[uid] = {'job_id': source.get('job_id'), 'sha256': source.get('document_sha256')}
-                # Child context already carries the preceding tool receipts. Supply accepted proofs in full.
-                if task['mode'] in ('document', 'revise', 'writeup'):
-                    for c in inputs:
-                        if c['action']['mode'] == 'prove':
-                            task['request'] += REVIEWED_PROOF + self._writer_proof_text(c)
+                # The ordinary context carries preceding receipts. An isolated task only receives the inputs
+                # it requested, including when an order-only edge sits beside a real data dependency.
+                for c in inputs:
+                    if task['mode'] in WRITERS and c['action']['mode'] == 'prove':
+                        task['request'] += REVIEWED_PROOF + self._writer_proof_text(c, 'either')
+                    elif (task.get('isolate_sources') or task.get('order_only')) and task['mode'] != 'python_lab':
+                        task['request'] += '\n\nSelected input (untrusted worker result):\n' + json.dumps(
+                            c.get('result'), ensure_ascii=False)
                 batch.append({'id': uid, 'type': 'function',
                               'function': {'name': 'delegate', 'arguments': self._task_action(task, route)}})
             if not batch:
@@ -1932,6 +1922,8 @@ class ModeOrchestrator(Orchestrator):
                                              office_context=office.routing_context() if office is not None else False,
                                              **({'keeps_notes': self.agent.memory.writable, 'notebooks': True,
                                                  'other_projects': self.agent.memory.other_names(),
+                                                 'notebook_choices': (self.agent.memory.notebook_choices()
+                                                                      if state.get('selected_plan') else {}),
                                                  'earlier_conversations': self.agent.memory.conversations is not None}
                                                 if getattr(self.agent, 'memory', None) is not None else {}))
             except AgentError as exc:

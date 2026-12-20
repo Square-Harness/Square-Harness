@@ -168,6 +168,8 @@ class Draft:
         # A retry names its own refusal, even when it needs a different anchor or a full rewrite.
         self.guard = guard
         self.refused = {}
+        self._refused_edits = {}
+        self._receipt = None  # operation, verifiable retry IDs and exact resulting draft version
         self._next_refusal = 1
         self.changed = False
         self.codec = codec  # the codec the file is saved in, or a function of the working copy's text giving it
@@ -186,7 +188,9 @@ class Draft:
     def schemas(self):
         string, integer = {'type': 'string'}, {'type': 'integer'}
         retries = {'type': 'array', 'items': integer, 'description':
-                   'Only on a correction, list the IDs of refused changes this edit actually fixes.'}
+                   'Only on a correction, list the IDs of refused changes this edit actually fixes. '
+                   'If the correction just succeeded without its ID, repeat it with that ID. A corrected anchor '
+                   'can be acknowledged when the same replacement was newly inserted once on the same draft.'}
         result = [
             schema('read_document', f'Read numbered lines of your working copy of {self.name}, with your changes so far. '
                    'Without end_line, as much as fits; a longer excerpt says where to continue.',
@@ -209,10 +213,19 @@ class Draft:
                                  {'line': integer}, ['line']))
         return result
 
+    @staticmethod
+    def _replacement(before, arguments):
+        """A missing anchor can be corrected while retaining the same verifiable, nonempty replacement."""
+        new = arguments.get('new_text')
+        if isinstance(new, str) and new:
+            new = new.replace('\r\n', '\n')
+            if new not in before:
+                return sha256(before.encode()), sha256(new.encode())
+
     def execute(self, name, arguments):
         modifying = name in ('edit_document', 'write_document')
         before = self.text
-        retries = []
+        retries, operation = [], None
         try:
             if isinstance(arguments, str):
                 arguments = json.loads(arguments or '{}')
@@ -225,17 +238,42 @@ class Draft:
             if modifying:
                 arguments = arguments.copy()
                 ids = arguments.pop('retry_ids', [])
-                if (not isinstance(ids, list) or any(type(i) is not int or i not in self.refused for i in ids)
-                        or len(ids) != len(set(ids))):
+                if name == 'edit_document':
+                    arguments.setdefault('replace_all', False)
+                operation = sha256(json.dumps([name, arguments], sort_keys=True).encode())
+                if (not isinstance(ids, list) or any(type(i) is not int for i in ids) or len(ids) != len(set(ids))):
                     raise ValueError('Give each outstanding retry ID at most once and omit retry_ids for a new edit.')
+                if self._receipt:
+                    previous, confirmed, version = self._receipt
+                    replay = operation == previous
+                    # A whole-file acknowledgement also names the resulting version exactly.
+                    confirms = name == 'write_document' and ids and arguments == {'content': before}
+                    if (replay or confirms) and sha256(before.encode()) == version:
+                        if all(i in confirmed for i in ids):
+                            for i in ids:
+                                self.refused.pop(i, None)
+                                self._refused_edits.pop(i, None)
+                            return f'Already applied to this version. Outstanding IDs: {list(self.refused)}.'
+                        return ('Tool error: the edit was already applied but does not confirm these retry IDs. '
+                                f'Outstanding IDs: {list(self.refused)}.')
+                if any(i not in self.refused for i in ids):
+                    raise ValueError('Unknown retry ID. Name only outstanding refusals.')
                 retries = ids
             value = str(getattr(self, name)(**arguments))
             if modifying:
                 if self.text == before:
                     raise ValueError('The edit did not change the working copy.')
                 self.changed = True
+                confirmed = set(retries)
+                confirmed.update(i for i, (op, _) in self._refused_edits.items() if op == operation)
+                if self.refused and name == 'edit_document' and (replacement := self._replacement(before, arguments)):
+                    matches = [i for i, (_, wanted) in self._refused_edits.items() if wanted == replacement]
+                    if len(matches) == 1 and self.text.count(arguments['new_text'].replace('\r\n', '\n')) == 1:
+                        confirmed.update(matches)
+                self._receipt = operation, confirmed, sha256(self.text.encode())
                 for i in retries:
                     del self.refused[i]
+                    self._refused_edits.pop(i, None)
                 if self.refused:
                     value = f'Outstanding IDs {list(self.refused)}. Specify retry_ids on corrections.\n' + value
             return value if len(value) <= self.result_chars else value[:self.result_chars] + '\n[TRUNCATED]'
@@ -247,6 +285,13 @@ class Draft:
                     self._next_refusal += 1
                 for i in retries:
                     self.refused[i] = str(exc)
+                    if operation and i not in self._refused_edits:
+                        wanted = None
+                        if name == 'edit_document':
+                            old = arguments.get('old_text')
+                            if isinstance(old, str) and old and old.replace('\r\n', '\n') not in before:
+                                wanted = self._replacement(before, arguments)
+                        self._refused_edits[i] = operation, wanted
                 return (f'Tool error: {exc} Correct this change with edit_document or write_document using '
                         f'retry_ids={retries}. Nothing will be saved until all refused changes are fixed. '
                         f'Outstanding IDs: {list(self.refused)}.')

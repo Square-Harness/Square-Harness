@@ -94,7 +94,7 @@ class ManuscriptWorkspace(Workspace):
             if self.literature.assigned_sources is not None:
                 self.web = None
 
-    def path(self, filename, *, pdf=False):
+    def path(self, filename, *, pdf=False, office=False):
         if not isinstance(filename, str) or Path(filename).is_absolute() or '..' in Path(filename).parts:
             raise ValueError('Use the name of a pinned manuscript file')
         path = self.aliases.get(filename, self.root / filename)

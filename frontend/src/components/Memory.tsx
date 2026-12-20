@@ -44,7 +44,7 @@ function NoteEditor({ target, onDone, beforeMove }: { target: MemoryRef; onDone:
       <label className="field">
         <span className="field-label">Description</span>
         <span className="field-hint">One line. The Assistant sees it at the start of every conversation.</span>
-        <input className="text-input" maxLength={200} value={value.description} onChange={(event) => edit({ description: event.target.value })} />
+        <input className="text-input" maxLength={4000} value={value.description} onChange={(event) => edit({ description: event.target.value })} />
       </label>
       <label className="field">
         <span className="field-label">Kind</span>

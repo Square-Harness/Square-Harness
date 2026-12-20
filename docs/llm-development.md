@@ -873,12 +873,13 @@ interface and verify the version in the wheel, CLI, status API and start page.
   project is answered by a question. The wording alone, in `POLICY`, gave 3 of 8
   right outside a project; the check gives 8 of 8, and 4 of 4 for a project named
   loosely. It decides nothing from the words of the message beyond that exact
-  lookup: keep it so. A skill forced with its handle never calls the Assistant
-  model: `mode_calls` puts `Memory.named_notebooks(query)` in
-  `state['notebook_source']`, and `agent.py` gives it to the worker through
-  `prompts.with_notebook_evidence`. That lookup is exact and has no model
-  behind it: a project named with an everyday word receives its notebook
-  whenever the word appears. With notes off (`Memory.notes_off`), whenever the
+  lookup. When a selected skill uses the planner, `Memory.notebook_choices`
+  supplies project names and IDs. Each task declares `notebook_ids`, including
+  an empty list when no notebook is needed. Resolve them at worker start
+  through `Memory.selected_notebooks`, check the content digest on restart
+  and pass the text as source material in the worker's own reference context.
+  A direct path without a planner does no automatic lookup by name.
+  With notes off (`Memory.notes_off`), whenever the
   switch came, `Orchestrator._notes_dropped` lists once the memory calls made
   until then (`state['notes_hidden']`) and `_without_notes(only=...)` keeps
   them from the model; later calls and their refusals stay in view, and the
@@ -973,6 +974,10 @@ interface and verify the version in the wheel, CLI, status API and start page.
   message. An unreadable stretch (model withdrawn, conversation deleted) moves
   the cursor, and what any review spent is added through
   `finish_memory_review(end=None)`.
+  The list preview has its own length. The stored description and body
+  each use `memory.NOTE_CHARS`. Check oversized descriptions before writing
+  and retain only the length in the review scope so the next attempt can
+  correct it without exposing rejected text.
   Reviews and imports publish no `task` events (`_engine` skips `update_wait` for
   kind `memory`). `gui_memory_review=False` (the
   scripted tests, the terminal investigation) turns reviews off. Notes record
@@ -2044,6 +2049,23 @@ interface and verify the version in the wheel, CLI, status API and start page.
 
 ### Generality and overfitting
 
+- **Design for a model ten times stronger.** Assume the model has found a
+  better way to do the task than the one you had in mind. Can it use it?
+  When a model makes a poor decision, first check what it could see and do.
+  Supply missing context, tools or feedback. Avoid turning today's model
+  error into a permanent restriction on every model.
+- Before adding a refusal, forced route or cap, name the guarantee it
+  enforces and a valid choice it could block. Enforce permissions,
+  protocol requirements and actual resource limits in code. Leave judgments
+  about meaning and strategy to the model. Apply this distinction in prompts
+  and tool design as well as in code.
+- For example, keep application keys out of model context. The harness
+  knows their values and can check for them in public search terms. A researcher
+  can legitimately search for `password: hashing`, and a public API can use
+  `page_token` for pagination. Neither word establishes that a credential
+  would leave the application. Test a synthetic held key and a legitimate
+  query with similar wording. If the rule blocks both, narrow the rule
+  instead of adding exceptions for those examples.
 - Hardcode no time or token limit, and write no special case for one prompt,
   file name or example. Limits come from the selected model or configuration.
 - Prefer a generic fix to a one-off patch: find the cause, not the one case
@@ -2232,10 +2254,8 @@ decides from the wording of a request that it concerns a notebook: the lookup by
 regular expressions, its verbatim display and the simulated
 `inspect_project_notebook` call were removed on 2026-12-07 after a paired live
 comparison (they recognised one of five ways of asking). The routing step is
-told that only the Assistant reads notebooks, with the names of the other
-projects (`proof_routing.NOTEBOOKS`, sent with `keeps_notes`): without it, two
-of four runs sent "what does the Fourier series notebook say about its open
-question?" to a worker. The tool result of another project's notebook says whose
+given project names for ordinary chat. Selected skills can separately request
+an eligible notebook by ID. The tool result of another project's notebook says whose
 conversations the text addresses (`written_by`) before the text: with "the
 user" alone, two answers of five followed its "answer in French". The tool result says
 that the text belongs to another project and sets no preference; `PROJECT_SCOPE`
@@ -2394,7 +2414,7 @@ keeps its chain's `transport`; Resume all compares it with the current one (`Hub
 instead of `resume`: the run stays `paused/retryable_error` with a `provider_changed` error its card shows, nothing
 is launched, and Resume all tries again. `Hub._run_delegated` checks the same before building its client. Paths:
 `Memory._names` takes `projects/<slug>` or `projects/<id>` only as a whole path component (`projects/core` is not in
-`projects/corelab/…`), for `named_notebooks` and the not-named check. Saves: a run checkpoint that cannot be written
+`projects/corelab/…`), when checking an explicit memory read. Saves: a run checkpoint that cannot be written
 (`RunContext.save` → `RunContext.failed`) sets the handle's `save_error` and its cancel, so the worker's client refuses
 its next call; `RunExecutor._execute` then ends the run `pause_by_itself` with a `save_failed` error (its chain is
 woken with `run_paused`), and Resume all continues from the last saved checkpoint. A run already pausing or stopping
@@ -3210,18 +3230,11 @@ runs the worker again.
 
 Conversational Proof preparation uses the existing main-agent tool loop and
 native `delegate` transaction for both Qwen and DeepInfra. Explicit `@prove`
-and the DS4 routing decision select the required mode. Preparation has a hard
-ceiling of 2,048 generated tokens per call and two calls total, rather than
-the ordinary main-agent allowance. The first call may use a read-only context
-tool; the second must delegate to Proof. Enforce that handoff in the controller
-as well as the advertised tool choice, including for backends that do not
-support a forced tool choice. Preparation input is capped per call at a quarter
-of the model's context (`PROOF_PREP_INPUT_SHARE`), never less than 16,384 tokens
-(`PROOF_PREP_INPUT_FLOOR`), and at twice that cumulatively, using the backend's
-counter or a labelled estimate. The cap follows the context because a fixed one
-is reached by the fixed part of the call alone once folders grow: with a byte
-estimate, a listing of 87 files skipped every preparation. If the full request exceeds that allowance, hand it to Proof; do not
-trim user hypotheses or exact context to fit the preparation call. A handoff
+and the DS4 routing decision select the required mode. A preparation may
+read context until it delegates, requests a missing statement or reaches the
+ordinary limits on actions, generation, context or time. Account for usage
+across a pause. When the complete input no longer fits, hand off the original
+request without trimming hypotheses. A handoff
 (`ModeOrchestrator._handoff`) delegates the user's request itself, which is the
 task the card, the Proof page and the index show; the controller note
 `PROOF_HANDOFF` reaches the solver, and the reviewer as the solver's task, through
@@ -4474,6 +4487,12 @@ must fit the editable JSON allowance as well as native sheet dimensions
 and package limits. Reopen and check totals before publication.
 Use the existing Markdown renderer
 for answer text and typed preview fields for tables and charts.
+
+For read-only Word and Excel assignments, `source_tasks.office_text` uses
+the existing Office reader on a pinned byte snapshot. Preserve the digest,
+the paragraph or cell anchors and extraction notices across native reads,
+search and resume. A saved review reads its frozen copy. An Office source
+gives no edit, execution or destination grant.
 
 `OfficeTurn.active` changes the routing, the file listing and the workspace
 view of a turn, so it needs explicit evidence: an attached Word or Excel file,
@@ -5863,6 +5882,17 @@ schedule_run or cancel_run is sent only with that tool, and the instructions end
 of the tools of the call (`offered_tools_line`). When you add a tool that is
 not offered in every call, key its sentences the same way.
 
+In a plan, an omitted file list uses the eligible inputs. An explicit
+`[]` authorizes none. Evaluate exclusions before dispatch. An `order_only`
+edge waits for completion without passing the result. Carry source isolation
+through any later task that must stay independent. Persist a dependency on
+a running job by its ID in the current conversation. Resolve launch and
+completion under the same lock. Keep a proposed job pending until accepted.
+For a required Proof result the planner can accept a proof, a refutation or
+either. Validate the reviewed text, outcome and saved digest in both the
+interactive and background paths. Older success requirements still need a
+proof. A stop with outstanding work must expose its reason.
+
 Check routing changes with synthetic requests and saved decisions outside
 the repository. Compare repeated router calls on the same inputs, including
 held-out requests. Measure latency and quality separately. Replay chains,
@@ -5888,6 +5918,12 @@ read-only search/page loop, the original turn date and the conversation budget.
 For an attachment-dependent question the planner can inspect local material
 and pass the minimal public diagnostic. A web follow-up can carry the previous
 public search objective and the titles and URLs of pages opened for it.
+Use `list_previous_pages` to page through the full ordered list. A public
+literature search with private material must have a public topic grounded
+in the current user instruction. Keep private comparison local. Preserve
+provider queries, cursors and receipts. Check outbound values against the
+credentials held by the application. A parameter name alone cannot identify
+a credential.
 The reader can construct a public URL, including a query, under the same
 transport, redirect, site access and size limits as any other URL. Discovery
 gives no citation authority. A later attempt sees a bounded list of leads and

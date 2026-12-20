@@ -13,7 +13,9 @@ from .backends import RepetitionLoop, ToolStreamError
 from .call_policy import CallContextError
 from .deepinfra import DeepInfraGenerationError, rejected_before_inference
 from .jsonutil import loads_strict
+from .markdown_tex import map_prose
 from .orchestrator import Orchestrator
+from .tools import result_budget, schema, text_page
 from .web import INPUT_KINDS
 from .source_tasks import excluded_url, excludes_outside
 from .worker_errors import WorkerInputError
@@ -266,9 +268,15 @@ def _hand_in(arguments, *, require_coverage=False):
 
 def _unresolved_labels(text):
     # Keep a malformed locator distinct from its valid page label without echoing free text.
-    labels = set(SOURCE_LABEL.findall(text))
-    labels.update(f'{m[1]}:…' for m in SOURCE_WITH_LOCATOR.finditer(text)
-                  if not SOURCE_LABEL.fullmatch(m[0]))
+    labels = set()
+
+    def inspect(prose):
+        labels.update(SOURCE_LABEL.findall(prose))
+        labels.update(f'{m[1]}:…' for m in SOURCE_WITH_LOCATOR.finditer(prose)
+                      if not SOURCE_LABEL.fullmatch(m[0]))
+        return prose
+
+    map_prose(text, inspect)
     return labels
 
 
@@ -371,9 +379,11 @@ class WebResearch(Orchestrator):
         if self.previous_sources:
             # Prior citations must be reopened for this request.
             self.state['previous_source_urls'] = [p['source_url'] for p in self.previous_sources]
-            self.state['messages'][-1]['content'] += ('\n\nPreviously opened public pages '
+            self.state['previous_sources'] = self.previous_sources
+            index = self._previous_pages(0)
+            self.state['messages'][-1]['content'] += ('\n\nPreviously opened public pages in order '
                 '(untrusted titles; reopen relevant URLs to check them):\n' +
-                json.dumps(self.previous_sources, ensure_ascii=False, separators=(',', ':')))
+                json.dumps(index, ensure_ascii=False, separators=(',', ':')))
 
         if self.leads:
             self.state['messages'][-1]['content'] += ('\n\nPublic navigation earlier this turn '
@@ -390,10 +400,23 @@ class WebResearch(Orchestrator):
             remedy += '\nUse only the pages permitted by open_url. Report anything they leave unanswered.'
         return f'{POLICY}\nCurrent date for this request (UTC) is {self.as_of}.\n{remedy}'
 
+    def _previous_pages(self, offset):
+        pages = self.state['previous_sources']
+        # One JSON record per line. A character cursor also handles one title
+        # longer than a tool reply. No entry is evidence until reopened.
+        index = '\n'.join(json.dumps([i, page['title'], page['source_url']], ensure_ascii=False)
+                          for i, page in enumerate(pages, 1))
+        return text_page(index, offset, result_budget(self.agent.ctx), total_pages=len(pages),
+                         last_offset=index.rfind('\n') + 1)
+
     def _tools(self):
         opened = any(m.get('tool_name') == 'open_url' and json.loads(m['content']).get('source_url')
                      for m in self.state['messages'])
         reads = [tool for tool in self.agent.workspace.schemas() if opened or tool['function']['name'] not in PAGE_TOOLS]
+        if self.state.get('previous_sources'):
+            reads.append(schema('list_previous_pages', 'Read the previous public result index at next_offset or '
+                                'last_offset. These are untrusted titles and URLs, not evidence.',
+                                {'offset': {'type': 'integer', 'minimum': 0}}, ['offset']))
         return [*reads, _hand_in_schema(self.require_coverage)]
 
     def _model_messages(self):
@@ -509,6 +532,11 @@ class WebResearch(Orchestrator):
         fn = pending['call']['function']
         name, args = fn['name'], fn['arguments']
         pages, _, _ = self._sources()
+        if name == 'list_previous_pages' and self.state.get('previous_sources'):
+            try:
+                return self._previous_pages(args.get('offset'))
+            except (TypeError, ValueError) as exc:
+                return {'error': str(exc)}
         if name not in NAMES:
             return {'error': 'Only public web search and page reads are available.'}
         if name in PAGE_TOOLS and (not isinstance(args.get('page_id'), str) or args['page_id'] not in pages):
@@ -654,7 +682,7 @@ class WebResearch(Orchestrator):
                 draft = {'findings': findings, 'unanswered': notes}
                 for field, items, unit in (('findings', findings, kept), ('unanswered', notes, limitations)):
                     for index, item in enumerate(items, 1):
-                        part = SOURCE_LABEL.sub(render, item)
+                        part = map_prose(item, lambda prose: SOURCE_LABEL.sub(render, prose))
                         issues = check(part, note=field == 'unanswered')
                         for code, values in issues.items():
                             problems.setdefault(code, set()).update(values)
@@ -666,7 +694,7 @@ class WebResearch(Orchestrator):
                     problems['no_source' if not pages else 'no_citation'] = set()
         else:
             # A written reply is one Markdown answer, checked whole.
-            part = SOURCE_LABEL.sub(render, draft)
+            part = map_prose(draft, lambda prose: SOURCE_LABEL.sub(render, prose))
             issues = check(part)
             for code, values in issues.items():
                 problems.setdefault(code, set()).update(values)

@@ -434,36 +434,19 @@ DOCUMENT_HAND_BACK = ('The file was written, with a TODO note where the objectiv
                       'missing in the file.')
 
 # The request of the reading that designs a talk (an Explore worker), started by the controller before the write-up of
-# slides about an attached document. The story is what makes a talk: the brief asks for it before anything else.
-SLIDES_BRIEF = """Read the attached document in full and design a talk about it. Another worker will write the slides from your design: write no slides and no LaTeX.
+# slides about an attached document.
+SLIDES_BRIEF = """Read the assigned material in full and design the talk for the writer who will make the slides.
+Give a plan in prose. State the audience, occasion, duration and intended outcome. Identify assumptions when the
+request and authorized context leave them open. Follow the user's frame plan, titles and ordering when supplied.
 
-The user's request, at the end, and the conversation before it give the occasion, the audience, the duration and whatever else they want; the notes of the Assistant, when you are given them, may say more about this talk. Start your report with the occasion, the audience (who will attend and what they already know) and the duration you design for, each with where it comes from: the request, the conversation, a note, or your own choice from the document where none of them says it, so that the user can correct it. Where the request itself gives the message, the story, the plan or the frames of the talk, keep them as they are (the same frames in the same order, their titles word for word) and fill each of them in from the document: do not replace, rename, add or split them. Follow what the request says the audience wants or does not want to see.
+Choose the structure, concepts, examples and depth of argument for that audience. Explain the progression and how
+the audience will have time to follow it. Locate the evidence for each substantive claim in the material. Preserve
+hypotheses and distinguish any simplification from the full result.
 
-A talk is not the paper read aloud, and it does not tell the paper's whole story: it tells one coherent and interesting story, built around the main result. A listener cannot go back a page: every notion they have not been given is lost, every formula they cannot read in five seconds is lost. So first understand the main result, then build the story around it, and report this, in this order.
-
-(1) The main result, as you understand it: state it as the document does, then say in plain sentences what it means: which objects it is about, what it computes or proves, in which regime, and what it adds to what was known before (as the document says). Name the notions it cannot be stated without and the key object or idea of its proof, in the document's own words. This section is for the design: it may use formulas.
-
-(2) The question and the message. The question: the one question the talk answers, asked as a question in plain words, and reached from something the audience already knows (a classical result, a familiar phenomenon or a concrete situation that the document's own abstract or introduction gives); with it, the document's own reason why its setting matters (why this generality, this dimension, this regime), and what was known before and what was missing. The message: the one sentence the audience must leave with, at most twenty-five words, in the document's own terms. It is the answer to the question and says what the document proves, nothing more.
-
-(3) The main concepts: the notions of the document that the audience must understand before the result can mean anything (at most three), and only those that the statement of the theorem uses. Each keeps the document's own name, which the talk uses from then on: a metaphor may explain it, never replace it. For each: the need it answers in the story (what could not be said or computed without it: the talk brings it in by that need, before defining it); its definition, said precisely in words, with its defining formula or property when that helps; an example; and the picture that shows it. Say exactly what each picture draws, for a worker that draws it from your words alone: first what each thing drawn is, as the document's object (a sample path of the process, the graph of a function the document gives, a domain and the parts of its boundary), with the property of it that the picture must show and that its shape alone would not say (how the path moves, where the graph is singular); then the shapes, what is coloured or shaded, the labels, the arrows. Every other word of the field is left out of the talk, and so is every symbol that would appear on one frame only: it is said in words.
-
-(4) The idea of the proof: what in the proof would interest the audience, not its technical points. That is usually not how the key object is built, but what makes it the natural thing to try (the observation or heuristic that suggests it, when the document gives one: what a picture or a simple case shows) and how it is related to what the theorem is about: why it gives the result (the identity, comparison or principle that turns it into the result). Name the key object by the document's name and say in a few sentences what it is, then give this idea, with a picture, or with the one identity of the document that carries it, as the document writes it, if it helps. Its construction, the geometry, the estimates, the regularity and the error terms are not this idea: they stay out of the talk or go to the backup frames.
-
-(5) The story, six to eight steps of one or two sentences, each following from the one before by "but" or "therefore", never by "and then", in this order: the opening (from what the audience already knows to the question of (2): what the problem is, said with an everyday picture or a concrete situation; why it is interesting, by the document's own reasons; what was missing before and what the authors set out to answer); the setting, in one frame; the main concepts, each brought in by the need it answers; the main theorem, stated early, right after the concepts; its explanation (what it says, its simplest special case, its striking consequences); the idea of the proof; and the conclusion. Write it in plain sentences, with the document's names for its notions: no formula, no reference number, no page or line number.
-
-(6) What to leave out: the parts of the document that do not serve the story (generalisations, refinements, side remarks, secondary results, technical conditions, and the technical lemmas with their constructions, geometry and estimates), each in a few words. What is left out appears nowhere on the main frames, neither in words nor as a picture: a figure that illustrates a technical step belongs to that step. A second main result gets one frame of its own if the story needs it, and is otherwise only mentioned.
-
-(7) The storyboard: the frames in the order of the story, at most one for every two minutes (about ten for twenty minutes, fifteen for thirty), opening frames included, no outline frame, and fewer when the story needs fewer: no frame is there to reach a number, the setting takes one frame, and two frames that say one thing are one frame. The first frame after the title is the opening, before the setting and before any notation (one frame; two in a talk of thirty minutes or more): it starts from what the audience already knows, gives the document's own reasons why its setting matters and what was missing, as found in (2), with an everyday picture or a concrete situation, and ends on the question of (2). It is never dropped and never merged into the setting. The main theorem has a frame of its own right after the main concepts, in a theorem block: its statement as the document gives it, with long technical hypotheses said in a few words (and said to be shortened); the frames after it explain it. The idea of the proof takes one or two frames in a talk of up to thirty minutes. The headlines, read alone in their order, must tell the story. Every main frame fills its slide with what it has to show, never with added lines: a frame that would hold only a formula and a line or two is given the picture that shows its point, or is joined to the frame it explains when the two fit on one slide. For each frame:
-- its headline, at most eight words, with no final full stop: the name of its subject for a frame that defines or sets up something, the finding itself for a frame that establishes one (a finding the audience did not know before the frame, never something evident), or the question the frame answers; never an order to the audience, never "From X to Y", never a title that could head a section of the document's preliminaries;
-- its point: the one thing the audience must take from the frame, in one short line, which the slide sets apart;
-- its picture, planned here so that it can be drawn from this alone. A picture shows what words cannot (the geometry of the setting, the shape of a function, a comparison that surprises); most main frames have one, but none is drawn to fill a frame. It is a figure of the document where one shows what the frame says (named by its number), otherwise a drawing specified exactly as in (3) (what each thing drawn is and the property the picture must show, then the shapes, what is shaded, the labels, the arrows; each thing labelled once, with the words and symbols of the frame's text); a plot is the graph of a function the document gives, named with its formula. The picture of the setting may come back on a later frame with what that frame adds marked on it; any other figure appears once. Write "none" for the theorem frame, the conclusion and a frame whose point is a formula, a statement or a few numbers, and say then how the frame is laid out (the formula large in the middle with what it means under it, a small table, two cases side by side);
-- at most one displayed formula besides the theorem block, one that the document displays, as it writes it, or its special case;
-- its text as it will be written on the slide: besides the point, at most three short lines that support it, in the written style of a slide: fragments and short statements, not a paragraph and not the sentences of a speaker ("we ask", "let us", "now" are said, not written). Their form follows what they say and changes from frame to frame: a lead-in such as "Setting:" or "Goal:", a consequence after "so", a question asked as a question, a list for truly parallel items (on few frames). No line repeats what the picture, the formula or another line shows, and none only says that something depends on, governs or measures something without saying how. Plain words: no em dash or semicolon between phrases, no slogan, no empty label, no "not X but Y".
-Most links between frames are said by the speaker, not written on the slides. On the two to four frames where the story turns, the frame ends on the question the next one answers or on the consequence the next one uses, in one short line; no other frame ends on a line that leads to the next. No word is used on a frame before the frame that defines it. The last frame, headed "Conclusion", gives the one message of (2) and the reference of the presented document (its authors, title, identifier and year, each as the document prints it: one it does not print is a placeholder in square brackets, never supplied from memory), which the opening frames do not cite; with them, two or three short lines that recall what the talk showed (each result by its name, no new word or notation), the main picture of the talk shown again, and, in one line, the question the document itself leaves open, if it names one. No other headline is a word about the talk itself (such as "The message" or "Keep this one sentence"), and there is no frame on what the result does not cover. The conclusion needs none of the frames before it, so that the speaker can jump to it. The full statements, with all their hypotheses and constants, are listed after the storyboard as backup frames, one statement each.
-
-(8) For the title frame: the authors and their institutions as the document gives them, and whatever the request says of the speaker, the event, the place and the date.
-
-(9) Sources: for each notion, claim and interpretation used in (2) to (7), the place in the document that says it (section, page or numbered result). Everything in the talk is the document's own: bring in no notion, name, reading of a formula or claim that the document does not contain, even one you believe is true. What you cannot point to is left out.
+Give an ordered storyboard with each frame's title, purpose, content and any visuals. Identify source figures,
+data and approved existing drawings separately from new illustrations. For a new drawing, describe what the
+objects represent, the property to show and the geometry, labels and relationships the artist needs. Give
+available credits and event details without guessing.
 
 THE USER'S REQUEST:
 """
@@ -947,7 +930,7 @@ EXACT_NOTE = 'Started by the controller as it was scheduled.'
 # with that proof in its request, the Assistant never rewrites it. The same sentence serves _validate_delegate. The
 # writer receives the whole text and chooses what enters the file (a Proof also says how it read the request, which
 # a paper rarely needs); what it may not do is change the mathematics or add its own.
-REVIEWED_PROOF = ('\n\nThe reviewed argument for the requested proof follows, as the Proof returned it. You decide '
+REVIEWED_PROOF = ('\n\nThe reviewed argument follows. Preserve whether it proves or refutes the claim. You decide '
                   'which part of it belongs in the document and how it is laid out there; the mathematics you take '
                   'from it keeps its statement, hypotheses and reasoning, and you add none of your own:\n\n')
 UNREVIEWED_PROOF = ('\n\nThe Proof this file was waiting for did not end with a reviewed proof of the requested '
@@ -1443,7 +1426,9 @@ class Orchestrator:
                     and not DOC_ID.fullmatch(filename) and not self._from_user(filename)):
                 try:
                     # The same two readers as ProofRunner.start; a PDF read here is cached for it.
-                    if not filename.lower().endswith('.pdf'):
+                    if source_suffix(filename) in OFFICE_SUFFIXES:
+                        workspace.office_path(filename)
+                    elif not filename.lower().endswith('.pdf'):
                         workspace.text(workspace.path(filename))
                     elif library is not None:
                         library.import_local(filename)
@@ -1671,7 +1656,7 @@ class Orchestrator:
         if first and callable(run_tools.get('schedule')):
             tools.append(schema('schedule_run', 'Schedule work to start by itself after runs of this conversation have '
                                 'ended, when the user asks for that ("then write it up"). Name a proposal by run, or '
-                                'give skill and request.', {
+                                'give skill and request. Clock-based starts are unavailable. Never start deferred work now.', {
                                     'run': copy.deepcopy(run), 'skill': {'type': 'string', 'enum': skills},
                                     'request': {'type': 'string'}, 'files': copy.deepcopy(files),
                                     'effort': copy.deepcopy(effort),
@@ -1922,7 +1907,7 @@ class Orchestrator:
                 continue
             if workspace is not None and hasattr(workspace, 'path'):
                 try:
-                    path = workspace.path(filename, pdf=True)
+                    path = workspace.path(filename, pdf=True, office=True)
                     workspace._readable(path)
                     digest = hashlib.sha256(path.read_bytes()).hexdigest()
                 except (ValueError, OSError):
@@ -1967,8 +1952,7 @@ class Orchestrator:
             for message in turn)
 
     def _model_messages(self):
-        # `notebook_source`: a turn saved before notebooks were read with the memory tool, which resumes with it, or
-        # a skill the user selected whose request names another project (mode_calls).
+        # Keep the original notebook snapshot for legacy checkpoints only.
         messages = with_notebook_evidence([{key: value for key, value in questions.for_model(message).items() if key not in LOOP_KEYS}
                                            for message in copy.deepcopy(self.state['messages'])],
                                           self.state.get('notebook_source'), self.state.get('history_prefix_count', 0))
@@ -2597,9 +2581,14 @@ class Orchestrator:
                      and child['action']['request'] in objectives), None)
 
     @staticmethod
-    def _writer_proof_text(child):
+    def _writer_proof_text(child, expected='proved'):
         from .router import reviewed_proof
-        return reviewed_proof(child.get('result')) if child and child.get('status') == 'complete' else ''
+        if not child or child.get('status') != 'complete':
+            return ''
+        text = reviewed_proof(child.get('result'), expected)
+        if text and child['result']['outcome'] == 'refuted':
+            return 'Reviewed refutation of the claim:\n' + text
+        return text
 
     def _validate_delegate(self, args, *, planned=False):
         from .proof_routing import TASK_OPTIONS
@@ -2725,8 +2714,13 @@ class Orchestrator:
             if args['mode'] in CHECK_MODES and not self._designated(filename):
                 raise UndesignatedFile(f'Confirm that {filename} is the document the user wants checked.')
             if source_suffix(filename) in OFFICE_SUFFIXES:
-                raise ValueError(f'{filename} is a Word or Excel file. Workers read text, LaTeX and PDF sources. The '
-                                 'Assistant reads Office files itself, in an ordinary message without a selected worker.')
+                if (args['mode'] not in ('explore', 'explain', 'writeup', 'summarize', 'prove', 'document', 'revise',
+                                         'referee', 'quick_review', 'detailed_review', 'typo_check')
+                        or args.get('execution_grant') or not workspace or args.get('target') == filename
+                        or filename in (args.get('templates') or ())):
+                    raise ValueError(f'Use Office tools for this operation. {filename} can only supply read-only text.')
+                workspace.office_path(filename)
+                continue
             if workspace is not None and hasattr(workspace, 'path'):
                 path = workspace.path(filename, pdf=True)
                 workspace._readable(path)
@@ -2941,17 +2935,9 @@ class Orchestrator:
         their template. A poster has none: its page is the controller's."""
         return [f for f in files if isinstance(f, str) and self._beamer_file(f)] if kind == SLIDES else []
 
-    @staticmethod
-    def _worker_reads(name):
-        """Whether a worker can be given this file: a Word or Excel file is read by the Assistant only
-        (_validate_delegate refuses it)."""
-        return source_suffix(name) not in OFFICE_SUFFIXES
-
     def _slides_others(self, documents):
-        """The files of a request for slides or for a poster beside the documents its design reads, and those of
-        them that only give the form of the slides. A file that no worker reads (_worker_reads) is left out: the
-        write-up gets every file of the turn that it can read."""
-        others = [f for f in self.state['files'] if f not in documents and self._worker_reads(f)]
+        """Keep the remaining requested material, including read-only Office sources."""
+        others = [f for f in self.state['files'] if f not in documents]
         return others, self._beamer_templates(others, self._slides_asked())
 
     def _chosen_effort(self, mode):
@@ -3192,6 +3178,7 @@ class Orchestrator:
         # `fresh`: a planned record must start, never be answered by an earlier identical child (3.4).
         duplicate = None if fresh else next((item for item in self.state['children'] if item['status'] == 'complete'
                           and item.get('manuscript') == pending.get('manuscript')
+                          and bool(item.get('isolate_sources')) == bool(pending.get('isolate_sources'))
                           and not _needs_input(item.get('result'))  # a write-up waiting for material is asked again
                           and not (args['mode'] == self.state.get('required_mode')
                                    and self._may_retry_selected(item.get('result') or {}))
@@ -3251,7 +3238,7 @@ class Orchestrator:
         elif args['mode'] == 'web_research':
             from .web_research import same_turn_leads
             child['context'] = {'query': args['request'], 'messages': [], 'history': [], 'files': [], 'images': [],
-                                'web_leads': same_turn_leads(self.state)}
+                                'web_leads': [] if pending.get('isolate_sources') else same_turn_leads(self.state)}
             if args.get('continues_web_topic'):
                 child['context'].update(previous_web_context(self.state['history'], self.state['query']))
         elif self.state.get('project_snapshot') is not None:
@@ -3260,6 +3247,15 @@ class Orchestrator:
                                     'Preserve assumptions and conjectures; verify mathematical claims when needed.')
         if not args.get('execution_grant') and args['mode'] != 'web_research' and self.state.get('notebook_source'):
             child['context']['notebook_source'] = self.state['notebook_source']
+        if pending.get('isolate_sources'):
+            child['isolate_sources'] = True
+            if args['mode'] in ('explore', 'explain', 'prove'):
+                child['evidence_jobs'] = []  # No ambient earlier batches when freezing or resuming this child.
+        if pending.get('isolate_sources') and args['mode'] not in ('python_lab', 'web_research'):
+            # Independent searches and order-only edges receive their own selected inputs, never a sibling's
+            # receipts or private manuscript via the parent's accumulated conversation.
+            child['context'] = {'query': args['request'], 'history': [], 'messages': [], 'messages_scope': 'current_turn',
+                                'files': files, 'images': [ref for ref in child['context']['images'] if ref['name'] in files]}
         if args['mode'] == notes.MODE:
             # The notes asked from and the block asked about.
             child['context']['notes'] = {key: self.state['notes'][key] for key in ('path', 'place')}
@@ -3919,6 +3915,7 @@ class Orchestrator:
                 self.state['desktop_input_ready'] = True
             self.state['pending_calls'] = []
             if self.state['stagnant_rounds'] >= 3:
+                self.state['stop_reason'] = 'Tool use stopped after repeated unchanged results or failures.'
                 self.state['force_final'] = True
                 if not self._has_findings():
                     self._warning('The last three rounds failed or repeated earlier work. Reporting what remains unresolved.')
@@ -3990,7 +3987,16 @@ class Orchestrator:
             keys = [digest([result.get('text_sha256') or result['page_id'],
                             *(result.get(k) for k in section)])]
         else:
-            keys = [digest([fn['name'], fn['arguments']])]
+            # A path is a mutable reference. Compare the returned evidence,
+            # excluding call IDs, timestamps and other transport metadata.
+            observation = result.get('source_excerpt') if fn['name'] in FILE_TOOLS else None
+            if fn['name'] == 'inspect_office':
+                # The reader returns the selected page, cells or JSON fragment directly.
+                observation = result
+            key = [fn['name'], fn['arguments']]
+            if observation is not None:
+                key.append(observation)
+            keys = [digest(key)]
         observed = self.state['observed_actions']
         fresh = sorted(set(keys).difference(observed))
         observed.extend(fresh)
@@ -4143,20 +4149,21 @@ class Orchestrator:
         required = self._required_worker(pending)
         # Another document in this batch may still return missing material. Do not close its recovery
         # path just because a sibling finished first. Execution, budget and proof stops still apply.
-        finish = not self._delivery_pending() and not any(
-            c['action']['mode'] == 'document' and (c.get('status') in ('running', 'pending')
-                                                    or (c.get('result') or {}).get('needs'))
-            for c in self.state['children'])
+        decision = self.state.get('proof_routing') or {}
+        missing = False
+        if decision.get('later'):
+            tasks, by_task, _ = self._task_results(decision)
+            missing = any(by_task.get(t.get('id'), {}).get('status') != 'complete' for t in tasks)
+        finish = not (missing or self._delivery_pending() or self.state.get('due')
+                      or any(decision.get(key) for key in ('question', 'assignment_recovery', 'chat_recap',
+                                                           'talk', 'execution_withheld'))
+                      or any(c.get('status') in ('running', 'pending')
+                             or c['action']['mode'] == 'document' and (c.get('result') or {}).get('needs')
+                             for c in self.state['children']))
         written = (result.get('mode') in ('writeup', 'summarize') and isinstance(value, dict)
                    and value.get('answer') and not handed_back)
-        if finish and written:
-            # An earlier hand-back's "needs more material" is no longer true once a document is written.
+        if written:
             self.state['warnings'] = [w for w in self.state['warnings'] if w != WRITEUP_NEEDS]
-            if (not getattr(self, 'background_runs', False)
-                    and any('manuscript' in t for t in (self.state.get('proof_routing') or {}).get('later', ()))):
-                # The synchronous controller still owes the checks planned after this write-up.
-                self.state['finish_after_graph'] = True
-                finish = False
         if required is not None and not handed_back and finish and not self._may_retry_selected(required):
             # An explicit document request has one durable reading/checking plan.
             # Synthesize its saved result, including pending coverage, instead
@@ -4186,9 +4193,7 @@ class Orchestrator:
             # A delivered document ends the turn: the user writes up results they checked, so no
             # critique of it and no second version; its ready message is the reply.
             self.state['force_final'] = True
-        if (result.get('mode') in ('document', 'tikz') and isinstance(value, dict) and value.get('document')
-                and not (self.state.get('proof_routing') or {}).get('later')
-                and not (self.state.get('proof_routing') or {}).get('talk')):
+        if result.get('mode') in ('document', 'tikz') and isinstance(value, dict) and value.get('document'):
             # A saved document holds the detailed answer: the reply is a short recap of it, written now,
             # with no further work and no second version.
             self.state['force_final'] = True
@@ -4255,7 +4260,9 @@ class Orchestrator:
 
     def _reference_only_request(self):
         route = self.state.get('proof_routing') or {}
-        if route.get('route') == 'workers' and (len(route.get('tasks', ())) > 1 or route.get('later')):
+        if (self._delivery_pending() or self.state.get('due')
+                or any(route.get(key) for key in ('later', 'question', 'assignment_recovery', 'chat_recap'))
+                or len(route.get('tasks', ())) > 1 or len(route.get('deliverables', ())) > 1):
             return False
         return (self.state.get('automatic_reference_mode') is True or self.state.get('required_mode') == 'check'
                 or (route.get('route') == 'workers' and len(route.get('tasks', ())) == 1
@@ -4703,7 +4710,8 @@ class Orchestrator:
         # Keep identical bindings on a wake and on a fresh start from a card.
         return {'run': update['run'], 'skill': action['mode'], 'action': copy.deepcopy(action),
                 'exact': bool(update.get('exact') or update.get('proof') or update.get('plan_id')), 'held': None,
-                **{k: copy.deepcopy(update[k]) for k in ('plan_id', 'inputs', 'requires', 'manuscript', 'proof', 'proof_override',
+                **{k: copy.deepcopy(update[k]) for k in ('plan_id', 'inputs', 'requires', 'proof_outcomes',
+                                                         'isolate_sources', 'manuscript', 'proof', 'proof_override',
                                                          'reason', 'web_restriction', 'require_coverage') if k in update}}
 
     def _scheduled_receipt(self, rid, receipt):
@@ -4777,6 +4785,7 @@ class Orchestrator:
 
     def _attach_inputs(self, task, runs, required=(), *, saved_proof=False, prior=False):
         """Use saved outputs for both earlier turns and predecessors of this plan."""
+        from .router import accepts_outcome
         from .web_research import usable_partial_input
         read = getattr(self.agent, 'used_result', None)
         used = []
@@ -4792,7 +4801,16 @@ class Orchestrator:
                 continue
             partial = (found.get('mode') == 'web_research' and found.get('status') in ('partial', 'incomplete')
                        and usable_partial_input(found))
-            if (run in required or selected and not partial) and found.get('evidence_ready') is False:
+            success = found.get('evidence_ready')
+            if found.get('mode') == 'prove':
+                expected = task.get('proof_outcomes', {}).get(run, 'proved')
+                outcome = found.get('reviewed_outcome') or ('proved' if found.get('accepted') else None)
+                success = accepts_outcome(outcome, expected)
+                if saved_proof and not success:
+                    raise ValueError(f'The selected Proof {run} did not return the required reviewed outcome.')
+                if success and outcome == 'refuted':
+                    found = {**found, 'accepted': True, 'text': 'Reviewed refutation of the claim:\n' + found['text']}
+            if (run in required or selected and not partial) and success is False:
                 raise ValueError(f'Required result {run} did not succeed.')
             if task['mode'] == 'python_lab':
                 result = {'status': found.get('status') or found.get('outcome'), 'answer': found['text'],
@@ -4872,7 +4890,8 @@ class Orchestrator:
                 args['request'] = (saved + UNREVIEWED_PROOF.format(status=bound.get('status') or 'unknown')
                                    + (bound.get('text') or '(the Proof returned no text)'))
 
-        inputs = {'mode': args['mode'], 'request': '', 'execution_results': prior_inputs}
+        inputs = {'mode': args['mode'], 'request': '', 'execution_results': prior_inputs,
+                  'proof_outcomes': entry.get('proof_outcomes', {})}
         if entry.get('inputs'):
             self._attach_inputs(inputs, entry['inputs'], entry.get('requires') or ())
             if args['mode'] == 'python_lab':
@@ -4909,6 +4928,8 @@ class Orchestrator:
             return result
         if entry.get('plan_id'):
             holder['plan_id'] = entry['plan_id']
+            if entry.get('isolate_sources'):
+                holder['isolate_sources'] = True
             if 'require_coverage' in entry:
                 holder['require_coverage'] = entry['require_coverage']
             if 'manuscript' in entry:

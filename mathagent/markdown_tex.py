@@ -128,23 +128,56 @@ def _display_block(state, first, last, silent):
     return True
 
 
-def _mask_pipes(line, marker):
-    """The table parser splits rows before its inline parser can recognize math."""
-    spans = []
+def _inline_literals(line):
+    """Ranges of inline math and code, in the unrendered Markdown."""
     pos = 0
     for m in re.finditer(r'\\.|\$\$?|`+', line):
         if m.start() < pos:
             continue
         if m[0] in _DELIMITERS:
             end = _math_end(line, m.start(), len(line), m[0])
+        elif (env := _ENV.match(line, m.start())) and env[1] == 'begin' and env[2].rstrip('*') in _MATH_ENVS:
+            close = r'\end{' + env[2] + '}'
+            at = line.find(close, env.end())
+            end = at + len(close) if at >= 0 else None
         elif m[0].startswith('`'):
             close = re.search(r'(?<!`)' + m[0] + r'(?!`)', line[m.end():])
             end = m.end() + close.end() if close else None
         else:
             continue
         if end:
-            spans.extend((line[pos:m.start()], line[m.start():end].replace('|', marker)))
+            yield m.start(), end
             pos = end
+
+
+def map_prose(text, transform):
+    """Edit citation syntax in place, preserving literal Markdown and source offsets."""
+    def inline(chunk):
+        pieces, pos = [], 0
+        for start, end in _inline_literals(chunk):
+            pieces.extend((transform(chunk[pos:start]), chunk[start:end]))
+            pos = end
+        return ''.join(pieces) + transform(chunk[pos:])
+
+    if '\n' not in text and '\r' not in text and not text.startswith(('    ', '\t', '```', '~~~')):
+        return inline(text)
+    lines = re.findall(r'[^\r\n]*(?:\r\n?|\n|\Z)', text)
+    pieces, pos = [], 0
+    for token in MarkdownIt('commonmark').parse(text):
+        if token.type in ('fence', 'code_block'):
+            start, end = token.map
+            pieces.append(inline(''.join(lines[pos:start])))
+            pieces.extend(lines[start:end])
+            pos = end
+    return ''.join(pieces) + inline(''.join(lines[pos:]))
+
+
+def _mask_pipes(line, marker):
+    """The table parser splits rows before its inline parser can recognize math."""
+    spans, pos = [], 0
+    for start, end in _inline_literals(line):
+        spans.extend((line[pos:start], line[start:end].replace('|', marker)))
+        pos = end
     return ''.join(spans) + line[pos:]
 
 

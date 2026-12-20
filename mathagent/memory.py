@@ -34,7 +34,8 @@ from .ledger import _ID, _atomic_write, _directory, _now, _read, _regular
 ROOT = '/memories'
 TYPES = ('user', 'feedback', 'project', 'reference')
 NOTE_CHARS = 4000  # one note: what Personalization allows for the user's standing instructions
-DESCRIPTION_CHARS = 200  # one line of the list
+DESCRIPTION_CHARS = 200  # display preview only
+NOTE_BYTES = 8 * NOTE_CHARS + 2000  # UTF-8 body, description and metadata
 MAX_NOTES = 500  # one scope's folder: the bound of a project's file listing
 _NAME = re.compile(r'[a-z0-9][a-z0-9-]{0,63}\.md\Z')
 _LINE_NUMBER = re.compile(r'[1-9][0-9]*: ')  # the start of a line as view shows it (Memory._window)
@@ -401,9 +402,9 @@ def _format(meta, body):
 def _load(folder, name):
     path = folder / name
     _regular(path)
-    raw = _read(path, limit=4 * NOTE_CHARS + 2000)
+    raw = _read(path, limit=NOTE_BYTES)
     meta, body = _parse(raw)
-    meta = {'name': name[:-3], 'description': _line(meta.get('description', ''), DESCRIPTION_CHARS),
+    meta = {'name': name[:-3], 'description': _line(meta.get('description', ''), NOTE_CHARS),
             'type': meta.get('type') if meta.get('type') in TYPES else 'user',
             'created': meta.get('created', ''), 'modified': meta.get('modified', ''),
             'chat': meta.get('chat', '') if _ID.fullmatch(meta.get('chat', '')) else '',
@@ -472,11 +473,16 @@ def _named(name):
         raise ValueError('Name a note with lower-case letters, digits and hyphens, ending in .md')
 
 
-def _checked(description, kind, text):
+def check_description(description):
     if not isinstance(description, str) or not _line(description, DESCRIPTION_CHARS):
         raise ValueError('Give the note a one-line description')
-    if len(_line(description, DESCRIPTION_CHARS + 1)) > DESCRIPTION_CHARS:
-        raise ValueError(f'Keep the description under {DESCRIPTION_CHARS} characters')
+    size = len(_line(description, len(description)))
+    if size > NOTE_CHARS:
+        raise ValueError(f'The description has {size} characters. Use at most {NOTE_CHARS} and keep the details in text.')
+
+
+def _checked(description, kind, text):
+    check_description(description)
     if kind not in TYPES:
         raise ValueError('The type is one of ' + ', '.join(TYPES))
     if not isinstance(text, str) or not text.strip() or '\x00' in text or any('\ud800' <= c <= '\udfff' for c in text):
@@ -547,7 +553,7 @@ def _store(folder, name, meta, body):
     """Publish one version and keep the one it replaces (or the fact that there was none) for undo."""
     path, previous = folder / name, _previous(folder, name)
     if path.exists():
-        _atomic_write(previous, _read(path, limit=4 * NOTE_CHARS + 2000).encode())
+        _atomic_write(previous, _read(path, limit=NOTE_BYTES).encode())
     else:
         _atomic_write(previous, b'')
     _atomic_write(path, _format(meta, body).encode())
@@ -584,7 +590,7 @@ def write(folder, name, *, description, kind, text, revision=None, chat='', sour
                     except (OSError, UnicodeDecodeError):
                         continue
         stamp = _now()
-        meta = {'name': name[:-3], 'description': _line(description, DESCRIPTION_CHARS), 'type': kind,
+        meta = {'name': name[:-3], 'description': _line(description, NOTE_CHARS), 'type': kind,
                 'created': old[0]['created'] if old and old[0]['created'] else stamp, 'modified': stamp,
                 'chat': chat or (old[0]['chat'] if old else ''),
                 'sources': 'yes' if sources or (old and old[0]['sources']) else '',
@@ -633,7 +639,7 @@ def remove(folder, name, revision=None, *, keep=True):
         if not path.is_file():
             raise FileNotFoundError('No such note')
         _regular(path)
-        raw = _read(path, limit=4 * NOTE_CHARS + 2000)
+        raw = _read(path, limit=NOTE_BYTES)
         if revision is not None and revision != hashlib.sha256(raw.encode()).hexdigest():
             raise StaleNote('This note changed in the meantime. Reopen it to load the saved version.')
         _atomic_write(_previous(folder, name), (raw if keep else ERASED).encode())
@@ -654,7 +660,7 @@ def erase(folder, name, revision=None):
         if not previous.is_file():
             return False
         _regular(previous)
-        saved = _read(previous, limit=4 * NOTE_CHARS + 2000)
+        saved = _read(previous, limit=NOTE_BYTES)
         if not saved.strip() or saved == ERASED:
             return False
         if (folder / name).is_file():
@@ -724,7 +730,7 @@ def undo(folder, name, revision=None):
         previous = _previous(folder, name)
         if not previous.is_file():
             raise FileNotFoundError('This change can no longer be undone: the earlier version is no longer kept')
-        saved = _read(previous, limit=4 * NOTE_CHARS + 2000)
+        saved = _read(previous, limit=NOTE_BYTES)
         exists = (folder / name).is_file()
         if saved == ERASED and not exists:
             raise FileNotFoundError('This deletion can no longer be undone: the text of the note was erased')
@@ -762,7 +768,7 @@ def removed(folder, since=''):
             at = path.stat().st_mtime
             if start is not None and at < start:
                 continue
-            raw = _read(path, limit=4 * NOTE_CHARS + 2000)
+            raw = _read(path, limit=NOTE_BYTES)
         except (OSError, ValueError):
             continue
         if raw.strip():
@@ -786,7 +792,7 @@ def archive(base, root, projects):
         def folder(prefix, path):
             for note in notes(path):
                 _regular(path / (note['name'] + '.md'))
-                add(f'{prefix}/notes/{note["name"]}.md', _read(path / (note['name'] + '.md'), limit=4 * NOTE_CHARS + 2000))
+                add(f'{prefix}/notes/{note["name"]}.md', _read(path / (note['name'] + '.md'), limit=NOTE_BYTES))
         add(f'user/{OWN["user"]}', read_instructions(base) or '')
         folder('user', user_notes(base))
         slugs = [_slug(project['name']) for project in projects]
@@ -948,7 +954,7 @@ class Memory:
     @staticmethod
     def _listed(path, note):
         # Kind and date before the description: put after it, a model copied them into the descriptions it wrote.
-        return f'{path} ({note["type"]}, {note["modified"][:10]}) — {note["description"]}'
+        return f'{path} ({note["type"]}, {note["modified"][:10]}) — {_line(note["description"], DESCRIPTION_CHARS)}'
 
     def _saw(self, path, note):
         # A later read or write must not relabel an already frozen prompt with a newer revision.
@@ -1003,7 +1009,6 @@ class Memory:
         if not self.scopes:
             return '' if worker else '\n\n'.join(part for part in (f'({self._unavailable()}.)', self.others_context()) if part)
         rows = [(scope, path, note) for scope in self.scopes for path, note in self._entries(scope)]
-        room = chars - len(CONTEXT) - 120
         here = 'project' if 'project' in self.scopes else 'user'
         # The other projects by name and path: a request that names one is then one view away. Without this list a
         # live run answered that no such notebook existed.
@@ -1022,16 +1027,49 @@ class Memory:
                 break
             side -= len(line) + 1
             recent.append(line)
-        room -= sum(len(line) + 1 for line in named + recent)
-        # The headings of those two lists and the lines about this conversation's place are part of the block too:
-        # uncharged, they put it about a thousand characters over `chars`.
-        if not worker:
-            room -= (len(OTHERS) + 60 if others else 0) + (len(TALKS_HEAD) + len(OTHER_TALKS) + 240 if self.conversations is not None else 0) + 260
+        # Charge the actual headings, paths and omission notices. Reserving
+        # estimates for absent sections could displace every note in a small prompt.
+        suffix = []
+        if not rows:
+            suffix.append('(No notes yet.)')
+        if 'project' not in self.scopes:
+            suffix.append('(This conversation is in no project: it has no project notebook and no project notes, only '
+                         'the user\'s own instructions and notes.)')
+        if others:
+            suffix += ['', OTHERS, *named] + ([f'[{len(others) - len(named)} more: view {ROOT}/projects]'] if len(named) < len(others) else [])
+        if self.conversations is not None:
+            folder = f'{ROOT}/{here}/{TALKS}'
+            if talks:
+                suffix += ['', TALKS_HEAD.format(which='of this project' if here == 'project' else 'held outside any project',
+                                                folder=folder), *recent]
+                if len(recent) < len(talks):
+                    suffix.append(f'[{len(talks) - len(recent)} older: view {folder}, or search it]')
+            if here == 'project' and self._talks('user'):
+                suffix += ['', f'Conversations held outside any project: {ROOT}/user/{TALKS}']
+            open_ = [slug for slug, project in self._others().items() if project['id'] not in self.closed]
+            if open_:
+                suffix.append(OTHER_TALKS.format(example=f'{ROOT}/projects/{open_[0]}/{TALKS}'))
+        room = chars - len(WORKER if worker else CONTEXT) + 1
+        def omitted(count):
+            return (f'[{count} more notes are not listed: search {ROOT}, or view {ROOT}/user/notes'
+                    + (f' or {ROOT}/project/notes' if 'project' in self.scopes else '') + ']')
         closed = ' [text not shown: open it]'
         listed, full, whole = set(), {}, 0
         costs = {path: len(self._listed(path, note)) + len(closed) + 1 for scope, path, note in rows}
         by_size = sorted(rows, key=lambda row: (row[2]['chars'], row[2]['modified']))
+        if not worker:
+            # Keep expandable indexes when listing every project and conversation
+            # would consume the space needed even for the note directory.
+            if sum(len(line) + 1 for line in suffix) + sum(costs.values()) > room:
+                suffix = []
+                if others:
+                    suffix.append(f'[{len(others)} other projects: view {ROOT}/projects]')
+                if talks:
+                    suffix.append(f'[{len(talks)} earlier conversations: view {ROOT}/{here}/{TALKS}]')
+            room -= sum(len(line) + 1 for line in suffix)
         if sum(costs.values()) > room:
+            if not worker:
+                room -= len(omitted(len(rows))) + 1
             share = room // 2
             for scope, path, note in by_size:
                 cost = costs[path] + note['chars'] + 1
@@ -1072,47 +1110,31 @@ class Memory:
             elif path in listed:
                 lines.append(self._listed(path, note) + closed)
         if len(listed) < len(rows):
-            lines.append(f'[{len(rows) - len(listed)} more notes are not listed: search {ROOT}, or view {ROOT}/user/notes'
-                         + (f' or {ROOT}/project/notes' if 'project' in self.scopes else '') + ']')
-        if not rows:
-            lines.append('(No notes yet.)')
-        if 'project' not in self.scopes:
-            lines.append('(This conversation is in no project: it has no project notebook and no project notes, only '
-                         'the user\'s own instructions and notes.)')
-        if others:
-            lines += ['', OTHERS, *named] + ([f'[{len(others) - len(named)} more: view {ROOT}/projects]'] if len(named) < len(others) else [])
-        if self.conversations is not None:
-            folder = f'{ROOT}/{here}/{TALKS}'
-            if talks:
-                lines += ['', TALKS_HEAD.format(which='of this project' if here == 'project' else 'held outside any project',
-                                                folder=folder), *recent]
-                if len(recent) < len(talks):
-                    lines.append(f'[{len(talks) - len(recent)} older: view {folder}, or search it]')
-            if here == 'project' and self._talks('user'):
-                lines += ['', f'Conversations held outside any project: {ROOT}/user/{TALKS}']
-            open_ = [slug for slug, project in self._others().items() if project['id'] not in self.closed]
-            if open_:
-                lines.append(OTHER_TALKS.format(example=f'{ROOT}/projects/{open_[0]}/{TALKS}'))
+            lines.append(omitted(len(rows) - len(listed)))
+        lines += suffix
         return CONTEXT + '\n'.join(lines)
 
-    def named_notebooks(self, request):
-        """The notebooks of the other projects that `request` names in full (whatever the case and the accents), or
-        by their path in the tree, as one source text for a worker; '' when it names none. A skill the user starts
-        with its @ handle runs without the Assistant, which alone reads notebooks: a request to explain or explore
-        what another project's notebook says then reached the worker without it. This is a lookup of the user's own
-        project names in their request, not a reading of what the request means: a project named loosely ("my
-        Fourier project") is the Assistant's to find, in a request sent without a handle."""
+    def notebook_choices(self):
+        """Stable identifiers only. No notebook text enters the routing request."""
+        self._refresh()
+        return {p['id']: p['name'] for p in self._others().values()
+                if p['id'] not in self.closed and (p.get('notes') or '').strip()}
+
+    def selected_notebooks(self, ids):
+        """Resolve the selected skill's inputs against the current account and switches."""
+        self._refresh()
+        allowed = {p['id']: (slug, p) for slug, p in self._others().items()
+                   if p['id'] not in self.closed and (p.get('notes') or '').strip()}
+        if not ids or any(key not in allowed for key in ids):
+            raise ValueError('The selected project notebook is no longer available.')
         found = []
-        for slug, project in self._others().items():
-            if not (project.get('notes') or '').strip():
-                continue
-            if self._names(request, slug, project):
-                found.append(f'[{ROOT}/projects/{slug}/{OWN["project"]} — the notebook of the user\'s project '
-                             f'“{project["name"]}”, written by the user for that project\'s conversations only]\n'
-                             + project['notes'].strip())
-                if self.on_open is not None:
-                    self.on_open({'project': project})
-        return '\n\n'.join([FOREIGN, *found]) if found else ''
+        for key in dict.fromkeys(ids):
+            slug, project = allowed[key]
+            found.append(f'[{ROOT}/projects/{slug}/{OWN["project"]} — the notebook of the user\'s project '
+                         f'“{project["name"]}”, supplied only for this task]\n' + project['notes'].strip())
+            if self.on_open is not None:
+                self.on_open({'project': project})
+        return '\n\n'.join([FOREIGN, *found])
 
     @staticmethod
     def _names(request, slug, project):
@@ -1179,7 +1201,7 @@ class Memory:
                            'view lists or reads them, search finds the messages that hold all the words of a query.',
             'parameters': {'type': 'object', 'additionalProperties': False, 'required': ['command'], 'properties': {
                 'command': {'type': 'string', 'enum': ['view', 'search', *WRITES]},
-                'path': string, 'query': string, 'description': string,
+                'path': string, 'query': string, 'description': {'type': 'string', 'maxLength': NOTE_CHARS},
                 'type': {'type': 'string', 'enum': list(TYPES)},
                 'text': string, 'old_str': string, 'new_str': string,
                 'start_line': integer, 'end_line': integer, 'start_column': integer}}}}

@@ -59,16 +59,14 @@ export function validCall(text: string, call: ModeCall | null): call is ModeCall
     && (call.end === text.length || !word(text[call.end]))
 }
 
-/** A mode name typed out in full, as if picked from the menu: followed by a space, or ending the text when `atEnd`. */
+/** Only a leading invocation can be completed by typing. Explicit picker selections can be anywhere. */
 export function typedCall(text: string, atEnd = false): ModeCall | null {
-  for (const match of text.matchAll(/@([a-z_]+)/g)) {
-    const start = match.index!, end = start + match[0].length
-    const selected = LISTED_CALLS.find(item => callNames(item.mode).includes(match[1]))
-    if (!selected || (start && word(text[start - 1]))) continue
-    if (end < text.length ? !/\s/.test(text[end]) : !atEnd) continue
-    return { mode: selected.mode, start, end }
-  }
-  return null
+  const match = /^@([a-z_]+)/.exec(text)
+  if (!match) return null
+  const end = match[0].length
+  if (end === text.length ? !atEnd : !/\s/.test(text[end])) return null
+  const selected = LISTED_CALLS.find(item => callNames(item.mode).includes(match[1]))
+  return selected ? { mode: selected.mode, start: 0, end } : null
 }
 
 export function modeQuery(text: string, caret: number, end = caret): ModeQuery | null {

@@ -20,10 +20,8 @@ reader of the whole text. A rule tagged `section` applies from the size of a sec
 - P6 [style] Sentences. Complete sentences in the first person plural; a displayed formula is part of its sentence and
   carries its punctuation (a sentence that ends with a colon or with "we get" before a display is complete); no
   sentence starts with a symbol, and words separate two formulas.
-- P7 [style] Voice. The text states mathematics. It does not talk about the notes, the source, the draft, or the
-  author's doubts. The status of each claim is explicit (proved, known and cited, conjectured, observed numerically).
-  An open point is a Remark or an "Open questions" paragraph, stated as mathematics. Saying what the text proves or
-  how it compares with earlier work is mathematics, not talk about the draft.
+- P7 [style] Voice. Prefer a self-contained account. A critical edition, commentary or comparison can discuss
+  the authorized source material when requested. Preserve attribution and make the status of each claim explicit.
 - P8 [style] Displays. A long computation is an `align` with one relation per line; nothing runs into the margin.
 - P9 [style] No empty opener. No sentence only announces the text ("We begin with the setting", "We now recall some
   results", "In this section we state the theorem"): it starts with the mathematics, or says what the next result

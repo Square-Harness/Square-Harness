@@ -3,7 +3,7 @@
 
 """Model-free commands, legacy shortcut compatibility and pinned input checks.
 
-Only admission and pre-existing jobs need to recognize the original prose
+Only pre-existing jobs need to recognize the original prose
 shortcuts. A planned write-up carries its operation through execution and resume.
 """
 import re
@@ -50,7 +50,7 @@ _PRESERVE = re.compile(
 _SEPARATOR = re.compile(r'[\s(),;.!?]+(?:and |et )?')
 
 
-def markdown_conversion_request(query, files, *, style_mode='auto'):
+def markdown_conversion_request(query, files, *, style_mode='auto', legacy=False):
     """Accept one Markdown file and only conversion/preservation clauses.
 
     Unknown instructions (including editorial edits and section selection) use
@@ -64,6 +64,8 @@ def markdown_conversion_request(query, files, *, style_mode='auto'):
         return False
     if query.strip() == '/convert-markdown':
         return True
+    if not legacy:
+        return False
     text = _fold(query.strip())
     for path in dict.fromkeys((name, Path(name).name)):
         literal = re.escape(_fold(path))
@@ -91,19 +93,8 @@ def markdown_conversion_request(query, files, *, style_mode='auto'):
     return True
 
 
-_COMPILE_FOLLOWUP = re.compile(
-    r"(?:(?:please|can you|could you|would you) )*(?:"
-    r"(?:re)?compile(?: (?:it|this|that|(?:(?:the|this|that|my|your|last|previous) )?"
-    r"(?:latex |tex )?(?:document|write[ -]?up|file)))?(?: (?:again|to pdf|as a pdf))?|"
-    r"(?:can't you |can you |could you )?(?:re)?use (?:the )?write[ -]?up (?:agent|worker) to compile(?: it)?|"
-    r"(?:re)?compile[rz]? (?:le|ce document|le document))"
-    r"(?:[, ]+please)?[.!? ]*")
-
-
 def compile_followup_request(query):
-    """An explicit build of a previously delivered document, without edits or new inputs."""
-    return isinstance(query, str) and (query.strip() == '/compile'
-                                       or bool(_COMPILE_FOLLOWUP.fullmatch(' '.join(_fold(query).split()))))
+    return isinstance(query, str) and query.strip() == '/compile'
 
 
 def package_removal_target(query):
@@ -122,19 +113,11 @@ def package_removal_target(query):
     return 'it' if match[1] in ('it', 'package') else match[1]
 
 
-def pdf_location_request(query):
-    """A question about the existing PDF can intervene between a failed build and its repair."""
-    if not isinstance(query, str):
-        return False
-    return bool(re.fullmatch(r"(?:where(?: is|'s)|where can i (?:find|download)) (?:the|my) "
-                             r"(?:compiled )?pdf[?!. ]*", ' '.join(_fold(query).split())))
-
-
-def previous_markdown_request(query, *, style_mode='auto'):
+def previous_markdown_request(query, *, style_mode='auto', legacy=False):
     """A pure conversion specifically pointing to an existing answer, independent of any filenames."""
     if isinstance(query, str) and query.strip() == '/convert-previous':
         return style_mode in ('auto', 'none')
-    if not markdown_conversion_request(query, ['previous-answer.md'], style_mode=style_mode):
+    if not legacy or not markdown_conversion_request(query, ['previous-answer.md'], style_mode=style_mode, legacy=True):
         return False
     text = _fold(query)
     return (not re.search(r'\b(?:attached|uploaded|fichier|joint)\b|\bfile\b.*?\b(?:in|into|to|as|en)\b', text)
@@ -162,7 +145,7 @@ def conversion_source(state):
         if bool(source.get('origin')) != (operation == 'convert_previous'):
             return None
         return source['id'] if Path(source['path']).suffix.lower() == '.md' else None
-    return source['id'] if markdown_conversion_request(state['goal'], [source['path']], style_mode=style) else None
+    return source['id'] if markdown_conversion_request(state['goal'], [source['path']], style_mode=style, legacy=True) else None
 
 
 def can_recover_previous_markdown(state, snapshot):
@@ -171,7 +154,7 @@ def can_recover_previous_markdown(state, snapshot):
             or state.get('kind') != 'writeup' or state.get('phase') not in ('outline', 'skeleton', 'draft')
             or state.get('variant') or state.get('images') or state.get('inline_material')
             or state.get('document') or state.get('body') or state.get('outputs')
-            or not previous_markdown_request(state['goal'], style_mode=(state.get('style_choice') or {}).get('mode', 'auto'))):
+            or not previous_markdown_request(state['goal'], legacy=True, style_mode=(state.get('style_choice') or {}).get('mode', 'auto'))):
         return False
     inputs = [s for s in state['sources'] if not s.get('catalog')]
     return (len(inputs) == 1 and inputs[0]['id'] == 'M0' and inputs[0]['path'] == 'conversation.md'

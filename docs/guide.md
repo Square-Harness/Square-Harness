@@ -396,6 +396,9 @@ write. A note written in a turn that had read files or web pages is marked
 conversations. The terminal neither keeps nor uses notes; it reads a project's
 notebook when you name the project.
 
+A note description can hold up to 4,000 characters. The Assistant sees a
+short preview in the list and can open the full note.
+
 **After the reply.** A turn busy with the mathematics often lets a fact said in
 passing go ("I formalize everything in Lean 4, so keep that in mind"). Once the
 Assistant has no reply to write in a conversation (jobs may still work in the
@@ -455,16 +458,12 @@ then handed to the skill with what was found. Write-Up is the exception: it work
 from files and from the current conversation, so for an earlier conversation the
 Assistant gives the LaTeX in its reply.
 The Assistant opens no earlier conversation for a request that does not refer to
-one, and it says so when it finds nothing. In the same way it opens another project
-only when your message points to it: named as it is written, the project is read at
-once (a project whose name is an everyday word, such as "Notes" or "Analysis", counts
-as named whenever that word appears); described otherwise ("my RMT project", its name in another language), it is
-read after one more step; and "the project" or "the project notes", said with no
-name, mean the project of the conversation. Outside any project the Assistant then
-says that the conversation is in no project and asks which one you mean. A skill
-started with its handle (`@explore`, `@explain` …) receives the notebook of another
-project when the request contains that project's name or path. What it reads is a record of what was
-said, not a checked result: an unfinished or unreviewed proof is reported as such.
+one, and it says so when it finds nothing. To use the notebook of another
+project, say which project to use and what to read there. When you select a
+skill such as `@explore`, the Assistant can assign that notebook to the skill.
+A word in your question that also happens to be a project name no longer
+automatically opens the notebook. Its contents are source material. They do
+not set your preferences or certify a proof.
 Earlier conversations are read-only and follow the notes' switch: off for
 everything, or for one project, whose conversations are then closed to the others
 too. The skills, the terminal and an `@explore` conversation do not read them, and
@@ -1012,10 +1011,11 @@ The Assistant can continue reading a long paragraph or cell beyond its
 first preview. Spreadsheet labels remain literal even when they resemble
 formulas or totals. Ask explicitly for a calculated total if you want one.
 
-Word and Excel files are read in an ordinary message. A selected worker
-(`@explore`, `@review`…) reads text, LaTeX and PDF sources. Office extraction
-runs in SH. Your configured model can receive the selected excerpts used to
-answer the request.
+You can also select Word and Excel files as read-only sources for workers,
+including Explore, Review and Write-up. SH extracts document text, tables
+and worksheet cells locally. The configured model can receive that material.
+Embedded images and document layout may be missing. A formula stored in a
+workbook is not a new calculation.
 
 ### Tables, charts and figures in an answer
 
@@ -1105,6 +1105,8 @@ refused with a short message and the buttons redraw to the current state.
   `@literature`, `@proof_check`, `@review`, `@typo`, `@explain`,
   `@writeup`, `@document`, `@revise`, `@tikz`, `@investigate`, `@explore`, `@python_lab`. Each handle is
   the skill's name; the earlier ones (`@check`, `@quick_review`, `@referee`, `@typo_check`) still work.
+  Select the skill from the menu, or type the handle at the start of your message
+  followed by a space. Pasted handles stay in the text, including in code.
   Hover over the chip above the text box to read what the skill does. New work uses High effort, including automatic
   selections and jobs delegated by the Assistant. The former `@detailed_review` command still starts a Review.
   For a mathematical review, point to the argument wherever you wrote it.
@@ -1847,13 +1849,9 @@ finish, with the reason, and no answer is saved for it. A worker that has used
 all its tool rounds is asked for its results; a reply that only announces more
 work is marked unfinished and keeps what its runs printed.
 
-Before starting a Proof worker, the Assistant briefly prepares the task, with
-either Qwen or DS4. Preparation allows at most two model calls, each capped at
-2,048 generated tokens: 4,096 tokens in total. The first call may read relevant
-context; the next must hand the task to Proof. Preparation input is limited to
-a quarter of the model's context per call and twice that in total (16,384 and
-32,768 tokens at least), using the backend's count or its labelled estimate. Larger material goes to Proof without trimming the original
-request or hypotheses. These limits apply to preparation, not Proof's context.
+Before starting a Proof worker, the Assistant can read relevant context
+and prepare the task within the ordinary limits on the conversation. The
+original request and its hypotheses remain available to Proof.
 The model-written brief gives the precise
 objective, definitions, conventions and any unresolved ambiguity. It may add
 one short natural direction, clearly labelled as an unproved suggestion; it
@@ -2544,7 +2542,8 @@ none of them.
 
 ### Write-up
 
-In the web app, use `/convert-markdown` with a selected Markdown file,
+You can describe a conversion or a new document in your own words.
+For an explicit local operation in the web app, use `/convert-markdown` with a selected Markdown file,
 `/convert-previous` for the preceding answer, or `/compile` for the saved
 write-up. These local operations can run without a model call. The terminal
 also accepts `/convert-markdown` and `/compile` with a job ID.

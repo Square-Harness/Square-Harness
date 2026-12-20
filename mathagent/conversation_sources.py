@@ -26,14 +26,16 @@ def instruction_prose(query, *, keep_quoted_urls=False, mask_literals=False):
 
     def quoted(match):
         content = match.group()[1:-1].strip()
-        return content if keep_quoted_urls and re.fullmatch(r'https?://[^\s<>]+', content, re.I) else omit(match)
+        if keep_quoted_urls and re.fullmatch(r'https?://[^\s<>]+', content, re.I):
+            return ' ' + match[0][1:-1] + ' '
+        return omit(match)
 
     if mask_literals:
         # Keep offsets even across line breaks. An unterminated fence still encloses its contents.
         value = re.sub(r'```[\s\S]*?(?:```|\Z)|~~~[\s\S]*?(?:~~~|\Z)', omit, query)
         value = re.sub(r'(?m)^[^\S\n]*>.*$', omit, value)
-        value = re.sub(r'"[^"]*"|“[^”]*”|«[^»]*»|`[^`]*`|(?<!\w)‘[^’]*’(?!\w)', omit, value)
-        return re.sub(r"(?<!\w)'[^']*'(?!\w)", omit, value)
+        value = re.sub(r'"[^"]*"|“[^”]*”|«[^»]*»|`[^`]*`|(?<!\w)‘[^’]*’(?!\w)', quoted, value)
+        return re.sub(r"(?<!\w)'[^']*'(?!\w)", quoted, value)
 
     value = re.sub(r'```[\s\S]*?```|~~~[\s\S]*?~~~', omit, query)
     value = re.sub(r'(?m)^\s*>.*$', omit, value)

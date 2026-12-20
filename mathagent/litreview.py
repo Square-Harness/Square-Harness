@@ -31,6 +31,7 @@ from .author_names import latin_key, surname as _surname
 from .jsonutil import complete_fields, loads, loads_single
 from .ledger import _atomic_write, _bytes
 from .literature import ARXIV_ID, UNLIMITED_SOURCE, LiteratureError, _fold, _crossref_title
+from .markdown_tex import map_prose
 from .model_limits import is_ds4, substantive_output, UNLIMITED_SECONDS, HOSTED_DS4
 from .deepinfra import (DeepInfraGenerationError, DeepInfraRefusal, DeepInfraSilentStart, generation_window,
                         refusal_notices, rejected_before_inference)
@@ -5494,7 +5495,7 @@ class ReviewRunner(SurveyRunner):
         else:
             order = []
             _, token = self._citation_renderer(order, set(s['selected']), set())
-            rendered = TOKENS.sub(token, body)
+            rendered = map_prose(body, lambda prose: TOKENS.sub(token, prose))
         if issues := self._survey_issues():
             rendered = '> **Partial review.** ' + '. '.join(issues) + '.\n\n' + rendered
         s['delivered_sections'] = len(re.findall(r'^## ', rendered, re.M)) or 1
@@ -5524,12 +5525,15 @@ class ReviewRunner(SurveyRunner):
                 kept.append(f'@{n}, {label}' if label else f'@{n}')
             return (m[1] or '') + '[' + '; '.join(kept) + ']' if m[2] else m[0]
 
-        text = TOKENS.sub(validate, text)
-        prose = MATH_SPANS.sub('', text)
-        if re.search(r'\[\s*\d+(?:\s*[,;–-]\s*\d+)*\s*\]|https?://|\]\(|\[\s*@', TOKENS.sub('', prose)):
-            errors.append('Use [@n] for citations. Remove plain numbered citations, malformed markers and links.')
-        if re.search(r'\[(?:M\d+|doc-[\w-]+|S[\w-]+|[PT]\d+)(?::L\d+(?:-L?\d+)?)?\]', prose):
-            errors.extend(issue for issue in self._citation_issues(prose) if '[' in issue)
+        def check(prose):
+            prose = TOKENS.sub(validate, prose)
+            if re.search(r'https?://|\]\(|\[\s*@', TOKENS.sub('', prose)):
+                errors.append('Use [@n] for citations. Remove malformed markers and links.')
+            if re.search(r'\[(?:M\d+|doc-[\w-]+|S[\w-]+|[PT]\d+)(?::L\d+(?:-L?\d+)?)?\]', prose):
+                errors.extend(issue for issue in self._citation_issues(prose) if '[' in issue)
+            return prose
+
+        text = map_prose(text, check)
         # A nonempty search can return only irrelevant papers. Lack of a
         # primary citation is reported as partial even if the reader agrees.
         return text, refs, errors, omitted

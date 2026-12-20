@@ -1,5 +1,9 @@
 # Instructions for coding agents
 
+- **Design for a model ten times stronger.** Would your change help it or
+  block a better decision? Give the model context, tools and feedback.
+  Keep permissions and verifiable guarantees in code. Before adding a
+  restriction, [identify what it protects and what it could block](docs/llm-development.md#generality-and-overfitting).
 - **To install or start Square Harness**, follow
   [docs/llm-install.md](docs/llm-install.md) from the top. It says what to ask
   the user, how to choose between a local model and a cluster GPU, and how to

@@ -172,7 +172,8 @@ def _fit_read_history(messages, projected, seen, tools, *, literature=False, sho
 
     def priority(entry):
         index, text = entry
-        return messages[index]['tool_name'] not in ('open_url', 'open_paper'), -len(text)
+        # Evict older readings before a passage the worker has just recovered.
+        return messages[index]['tool_name'] not in ('open_url', 'open_paper'), index
 
     changed = False
     for i, content in sorted(candidates, key=priority):
@@ -411,7 +412,7 @@ class Agent:
         schemas = self._schemas()
         if tasks is not None:
             schemas = tasks.schemas(schemas, compact=getattr(self.workspace, 'compact_background', False))
-        seen_tools, stalled_rounds = set(), 0
+        seen_tools, recovered_reads, stalled_rounds = set(), set(), 0
         # A background receipt can be replaced in place by evidence. Acknowledgement
         # and a compacted projection belong to the exact content, never just the index.
         def tool_contents():
@@ -695,6 +696,12 @@ class Agent:
                                     result = publish(name, args, result)
                     if open_ended and not result.startswith('Tool error'):
                         signature = hashlib.sha256(json.dumps([name, args, result], sort_keys=True).encode()).digest()
+                        # Reopening an evicted passage changes the evidence available
+                        # to the next call. A repeated eviction cycle is still a loop.
+                        if (signature in seen_tools and signature not in recovered_reads and name in _PAGED_READS
+                                and not any(m.get('tool_name') == name and m.get('content') == result for m in visible)):
+                            recovered_reads.add(signature)
+                            progress = True
                         progress |= signature not in seen_tools
                         seen_tools.add(signature)
                     tool_message = {'role': 'tool', 'tool_name': name, 'content': result}
@@ -715,11 +722,13 @@ class Agent:
                     messages.append(images.shown(self, messages, *shown))
                 stalled_rounds = 0 if progress else stalled_rounds + 1
                 if open_ended and stalled_rounds >= 3:
-                    emit('notice', 'The last three tool rounds repeated earlier work or failed. Requesting the findings.')
+                    self.last_stop_reason = 'Tool use stopped after repeated unchanged results or failures.'
+                    emit('notice', self.last_stop_reason)
                     messages.append({'role': 'user', 'content': RESULTS_ONLY})
                     forced_final = True
                 elif round_no + 1 == self.max_rounds:
-                    emit('notice', 'Tool-round limit reached. Requesting a final answer without further tools.')
+                    self.last_stop_reason = 'Tool-round limit reached before the worker finished.'
+                    emit('notice', self.last_stop_reason)
                     messages.append({'role': 'user', 'content': RESULTS_ONLY})
                     forced_final = True
                 continue

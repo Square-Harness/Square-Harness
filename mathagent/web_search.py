@@ -11,12 +11,6 @@ from urllib.parse import urlencode
 from .literature import EXA_SEARCH, LiteratureError, _plain
 
 
-# Search terms reach public providers from both ordinary chat and scoped research.
-_PRIVATE_QUERY = re.compile(
-    r'(?i)(?:/(?:Users|home)/[^\s/]+/|[A-Z]:\\Users\\|-----BEGIN [^\n]*PRIVATE KEY-----|'
-    r'\bBearer\s+[a-z0-9._~-]{8,}|\b(?:api[_-]?key|access[_-]?token|password|secret[_-]?key)\s*[:=]\s*\S+)')
-
-
 def date_window(freshness, *, as_of=None):
     """Resolve a relative publication window against the turn's UTC date when supplied."""
     if freshness is None:
@@ -121,7 +115,8 @@ def _fetch_records(library, provider, query, count, window, page, brave_key):
 
 def search(library, query, limit, offset, freshness):
     query = library._query(query, limit)
-    if len(query.splitlines()) > 1 or _PRIVATE_QUERY.search(query):
+    library._check_public(query)
+    if len(query.splitlines()) > 1:
         raise LiteratureError('Use short public search terms. Omit local paths, logs and credentials.',
                               code='invalid_arguments')
     if limit > 20 or type(offset) is not int or offset < 0:

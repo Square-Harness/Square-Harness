@@ -223,9 +223,9 @@ def _arguments(text, index, groups, trailing=False):
             return index if seen == groups else None
 
 
-def macro_definitions(tex):
-    """Macro names with the exact text that defines them, in order of appearance."""
-    text, found = strip_comments(tex), {}
+def iter_macro_definitions(tex):
+    """Include repeated definitions so callers can check for conflicting meanings."""
+    text = strip_comments(tex)
     for match in _DEFINE.finditer(text):
         index = _skip(text, match.end())
         if text.startswith('{', index):
@@ -235,8 +235,15 @@ def macro_definitions(tex):
             name = re.match(r'\\([A-Za-z]+)', text[index:])
             index += name.end() if name else 0
         end = _arguments(text, index, 2 if 'PairedDelimiter' in match.group(0) else 1) if name else None
-        if name and end and name.group(1) not in found:
-            found[name.group(1)] = ' '.join(text[match.start():end].split())
+        if name and end:
+            yield name.group(1), ' '.join(text[match.start():end].split())
+
+
+def macro_definitions(tex):
+    """The first definition of each macro, in order of appearance."""
+    found = {}
+    for name, definition in iter_macro_definitions(tex):
+        found.setdefault(name, definition)
     return found
 
 
