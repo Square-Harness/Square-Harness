@@ -92,6 +92,12 @@
   force until you lift it. When a request needs the internet, the Assistant
   asks whether to lift the instruction for that request or for the rest of
   the conversation. Lifting it "from now on" is recorded as such.
+- Investigations show the full exploration or literature review in a scrollable
+  panel. Short answers and qualifications stay together. The research answer
+  keeps the writer's wording, with Proof reviews beside the statements examined.
+- Stopping one investigation worker lets the remaining steps finish and the
+  report appear automatically. Pausing or stopping the investigation no longer
+  produces a provider error notice.
 
 ## 1.4.0 — 2026-12-19
 
