@@ -9,6 +9,7 @@ import { goStart, parse, useRoute } from '../router'
 import { ErrorNote, Modal } from './common'
 import { Markdown } from './Markdown'
 import { MoreIcon, NotesIcon, PlusIcon, ProjectIcon, TrashIcon } from './Icons'
+import { uploadAsking } from './NameDialog'
 import { bytes, plural } from '../format'
 
 const SHOWN = 6
@@ -116,7 +117,7 @@ export function ProjectFiles({ project }: { project: Project }) {
     setAdding(true); setError('')
     const failed: string[] = []
     for (const file of chosen) {
-      try { await api.upload(file, project.id) } catch (reason) { failed.push(`${file.name}: ${(reason as Error).message}`) }
+      try { await uploadAsking(file, project.id) } catch (reason) { failed.push(`${file.name}: ${(reason as Error).message}`) }
     }
     setAdding(false); setReload((n) => n + 1)
     if (failed.length) setError(failed.join(' '))

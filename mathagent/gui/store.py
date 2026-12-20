@@ -45,9 +45,9 @@ from ..review import READINGS_PIPELINE, variant_for_state
 from ..review_position import manuscript_has_title
 from ..review_export import review_bibtex, review_markdown
 from ..tools import (ATTACHMENT_TEXT, FALLBACK, OFFICE_SUFFIXES, READ_GROUPS, SKIP, Workspace, admitted_source,
-                     decode_text, generic_source_name, generic_source_text, is_project_notebook, is_source_archive,
-                     numbered_name, numbered_names, publish_new, register_source, source_bytes, source_candidate,
-                     source_suffix, unlink_if_unchanged as unlink_upload, unregister_source)
+                     copy_name_parts, decode_text, generic_source_name, generic_source_text, is_project_notebook,
+                     is_source_archive, numbered_names, publish_new, register_source, source_bytes, source_candidate,
+                     source_suffix, text_name, unlink_if_unchanged as unlink_upload, unregister_source)
 from ..style import (delete_profile, edit_profile, list_profiles, load_choice, macro_definitions, public_profile, read_template,
                      rename_profile, save_choice, scan, set_template)
 from ..writeup import (SOURCE_BUNDLE_BYTES, TEMPLATE_SUFFIXES, before_review, delivered_bundle, delivery_folder,
@@ -121,7 +121,7 @@ _chat_lock = threading.RLock()
 # Two bounds on a conversation's file, with two jobs.
 # Highest tested admission range, also the fallback on a host without a memory controller.
 # MAX_FILE_BYTES separately bounds saved work, including work already in flight.
-CHAT_BYTES = 16 * 1024 * 1024
+CHAT_BYTES = 32 * 1024 * 1024
 STREAM_BYTES = 4 * 1024 * 1024
 _RESEARCH_ARTIFACT = re.compile(r'[0-9]{4,}-[A-Za-z0-9_-]+\.md\Z')
 _cache_lock = threading.RLock()
@@ -952,10 +952,11 @@ def list_files(root, limit=None, *, picker=False):
     index = {}
     found = []
     for folder, dirs, files in os.walk(root, followlinks=False):
-        dirs[:] = sorted(d for d in dirs if not d.startswith('.') and d not in SKIP
+        dirs[:] = sorted(d for d in dirs if not d.startswith('.') and d not in SKIP and text_name(d)
                          and not (Path(folder) / d).is_symlink())
         for name in sorted(files):
-            if name.startswith('.') or not (record := _file_record(Path(folder) / name, root, index, picker)):
+            if (name.startswith('.') or not text_name(name)
+                    or not (record := _file_record(Path(folder) / name, root, index, picker))):
                 continue
             found.append(record)
             if limit is not None and len(found) >= limit:
@@ -966,7 +967,8 @@ def list_files(root, limit=None, *, picker=False):
 def browse_files(root, relative='', limit=None, *, picker=False):
     """One folder at or below `root` (the interface root), for the file explorer: its subfolders (empty ones
     too) and the files the model can be given, with size and modification time. A project's folder carries the project's name and
-    hides its notebook. Hidden entries and symlinks are left out, as in list_files."""
+    hides its notebook. Hidden entries and symlinks are left out, as in list_files, and so are entries whose name is
+    not valid UTF-8 (tools.text_name), which nothing can open."""
     root = Path(root).resolve(strict=True)
     target = resolve_folder(root, relative)
     if target != root / relative or SKIP.intersection(target.relative_to(root).parts):
@@ -982,6 +984,8 @@ def browse_files(root, relative='', limit=None, *, picker=False):
     for entry in entries:
         if entry.name.startswith('.') or entry.is_symlink():
             continue
+        if not text_name(entry.name):
+            continue
         path = Path(entry.path)
         if limit is not None and len(folders) + len(files) >= limit:
             truncated = True
@@ -991,7 +995,7 @@ def browse_files(root, relative='', limit=None, *, picker=False):
                 continue
             hidden = {'PROJECT.md', projects.DELETED} if label(path) else set()  # as the folder's own listing shows it
             try:
-                inside = sum(1 for child in os.scandir(path) if not child.name.startswith('.')
+                inside = sum(1 for child in os.scandir(path) if not child.name.startswith('.') and text_name(child.name)
                              and not child.is_symlink() and (child.is_dir(follow_symlinks=False) and child.name not in SKIP
                                                              or child.is_file(follow_symlinks=False) and child.name not in hidden
                                                              and _file_record(Path(child.path), root, index, picker)))
@@ -4055,7 +4059,8 @@ def _counts(folder):
     """Count the visible regular files directly in a folder, including unsupported file types."""
     try:
         with os.scandir(folder) as found:
-            return sum(1 for entry in found if not entry.name.startswith('.') and entry.is_file(follow_symlinks=False))
+            return sum(1 for entry in found if not entry.name.startswith('.') and text_name(entry.name)
+                       and entry.is_file(follow_symlinks=False))
     except OSError:
         return 0
 
@@ -4067,7 +4072,7 @@ def list_folders(root, relative=''):
     target = resolve_folder(root, relative)
     folders = []
     for entry in sorted(os.scandir(target), key=lambda e: e.name.lower()):
-        if (entry.name.startswith('.') or entry.name in SKIP or entry.is_symlink()
+        if (entry.name.startswith('.') or entry.name in SKIP or entry.is_symlink() or not text_name(entry.name)
                 or not entry.is_dir(follow_symlinks=False)):
             continue
         path = Path(entry.path)
@@ -4088,18 +4093,72 @@ def list_folders(root, relative=''):
             'project': projects.folder_label(target), 'holds_projects': projects.holds_projects(target)}
 
 
+class NameRefused(ValueError):
+    """A file or folder name the user gave that cannot be kept as it is: why, and a name to offer instead."""
+
+    def __init__(self, message, suggestion, *, folder=False):
+        super().__init__(message)
+        problem, checked = name_problem(suggestion, folder=folder)
+        self.suggestion = '' if problem else checked
+
+
+# Uploaded files use the existing portable alphabet, including marks in any script.
+# Workspace folders can keep punctuation and their original Unicode spelling.
+_NAME_PUNCTUATION = '_.-()+ '
+NAME_BYTES = 200  # file systems allow 255 bytes; room is kept for a "-N" suffix
+
+
+def name_problem(name, *, folder=False):
+    """Return a refusal or '', and the proposed spelling. Measure the exact name that will be written."""
+    raw = name if isinstance(name, str) else ''
+    text = raw.strip()
+    if not folder:
+        text = unicodedata.normalize('NFC', text).replace('\xa0', ' ')
+
+    def keep(c):
+        if c in '/\\\ufffd' or unicodedata.category(c) in ('Cc', 'Cs', 'Zl', 'Zp'):
+            return False
+        return folder or c.isalnum() or c in _NAME_PUNCTUATION or unicodedata.category(c).startswith('M')
+
+    odd = sorted({c for c in text if not keep(c)})
+    if not text_name(raw) or '\ufffd' in raw:
+        reason = 'Part of this name could not be read: it was not stored as UTF-8 text.'
+    elif any(c in '/\\' for c in raw):
+        reason = 'A name cannot contain / or \\.'
+    elif any(unicodedata.category(c) in ('Cc', 'Zl', 'Zp') for c in raw):
+        reason = 'A name cannot contain line breaks or control characters.'
+    elif not text:
+        reason = 'Type a name.'
+    elif text.startswith('.'):
+        reason = 'A name cannot start with a dot: the folder would hide it.'
+    elif not folder and text.endswith('.'):
+        reason = 'A file name cannot end with a dot.'
+    elif not folder and raw != raw.strip():
+        reason = 'A file name cannot start or end with spaces.'
+    elif odd:
+        reason = 'A name cannot contain ' + ' '.join(odd) + ' (letters, digits, spaces and _ . - ( ) + are kept).'
+    elif folder and text in SKIP:
+        reason = f'Folders named "{text}" are hidden from the folder list.'
+    elif len(text.encode()) > NAME_BYTES:
+        reason = 'That name is too long.'
+    else:
+        return '', text
+    cleaned = ''.join(c if keep(c) else '_' for c in text).lstrip('. ').strip()
+    if folder:
+        cleaned = cleaned.encode()[:NAME_BYTES].decode('utf-8', 'ignore').rstrip()
+        if cleaned in SKIP:
+            cleaned += '_'
+    else:
+        cleaned = cleaned.rstrip('. ')
+    return reason, cleaned
+
+
 def create_folder(root, relative, name):
     parent = resolve_folder(root, relative)
-    if (not isinstance(name, str) or not name.strip() or len(name) > 100 or name.strip().startswith('.')
-            or any(c in name for c in '/\\\0')):
-        raise ValueError('Folder names cannot be empty, hidden, or contain slashes')
-    if any(ord(c) < 32 or 127 <= ord(c) < 160 for c in name):
-        raise ValueError('Folder names cannot contain line breaks or control characters')
-    if name.strip() in SKIP:
-        raise ValueError(f'Folders named "{name.strip()}" are hidden from the folder list; choose another name')
-    if len(name.strip().encode()) > 200:
-        raise ValueError('That folder name is too long')
-    target = parent / name.strip()
+    problem, cleaned = name_problem(name, folder=True)
+    if problem:
+        raise NameRefused(problem, cleaned, folder=True)
+    target = parent / cleaned
     try:
         target.mkdir()
     except FileExistsError:
@@ -4144,11 +4203,15 @@ def upload_encoding(data):
     return ''
 
 
-def upload_name(name, data):
-    """Validate the upload and return its workspace-safe filename."""
-    base = re.sub(r'[^\w.\- ()+]', '_', str(name).replace('\\', '/').split('/')[-1]).strip()
+def upload_name(name, data, *, ask=True):
+    """Validate the upload and return its filename. A name the user dropped or typed that the folder cannot keep as
+    given (name_problem) is refused once the file itself is accepted, with a name to offer (NameRefused); `ask`
+    False (a copy of a file already in a folder, whose name nobody typed) takes the offered name instead."""
+    problem, base = name_problem(name)
+    if problem and ask and not base:
+        raise NameRefused(problem, '')
     archive = is_source_archive(base)
-    suffix = next((ext for ext in ('.tar.gz', '.tgz', '.tar', '.gz') if base.lower().endswith(ext)), '') if archive else source_suffix(base)
+    suffix = source_suffix(base)
     if not base or base.startswith('.') or not (archive or suffix in UPLOAD_SUFFIXES or generic_source_name(base)):
         raise ValueError('Drop text, LaTeX, Markdown or code files, a TeX source archive (.tar.gz/.tgz/.tar/.gz), '
                          'PDF, DOCX or XLSX documents, or PNG/JPEG/WebP images')
@@ -4174,12 +4237,15 @@ def upload_name(name, data):
         except ValueError:
             raise ValueError('That file is not text: it starts as UTF-16 but does not decode. Save it as UTF-8 '
                              'text and drop it again') from None
-    if len(base.encode()) > 200:  # File systems limit a name to 255 bytes; keep room for a "-N" suffix.
-        kept = suffix if archive else Path(base).suffix  # the name's own extension (none for a Makefile)
-        if len(kept.encode()) + len('upload') > 200:
-            raise ValueError('The file extension is too long. Give it a shorter name.')
-        stem = (base[:-len(kept)] if kept else base).encode()[:200 - len(kept.encode())].decode('utf-8', 'ignore').rstrip() or 'upload'
-        base = stem + kept
+    if len(base.encode()) > NAME_BYTES:
+        _, kept, _ = copy_name_parts(base)
+        room = NAME_BYTES - len(kept.encode())
+        if room < 1:
+            raise NameRefused('The file extension is too long. Give it a shorter name.', 'upload')
+        stem = base.removesuffix(kept).encode()[:room].decode('utf-8', 'ignore').rstrip()
+        base = (stem or '_') + kept
+    if problem and ask:
+        raise NameRefused(problem, base)
     return base
 
 
@@ -4554,6 +4620,42 @@ def delete_file(base, relative):
     return path.relative_to(root).as_posix()
 
 
+def _copy_candidates(destination, *names):
+    """Look up actual spellings, including numbered copies even after earlier ones were deleted."""
+    def folded(name):
+        return unicodedata.normalize('NFC', name).casefold()
+
+    entries = {entry: folded(entry) for entry in os.listdir(destination)}
+    for base in dict.fromkeys(names):
+        stem, extension, start = copy_name_parts(base)
+        original, prefix, suffix = folded(base), folded(stem + '-'), folded(extension)
+        copies = {}
+        for entry, name in entries.items():
+            if name == original:
+                number, expected = 1, base
+            elif name.startswith(prefix) and name.endswith(suffix):
+                digits = name[len(prefix):].removesuffix(suffix)
+                if not digits.isdecimal():
+                    continue
+                number = int(digits)
+                if number <= start or str(number) != digits:
+                    continue
+                expected = stem + '-' + digits + extension
+            else:
+                continue
+            # A folded match is only a candidate. The filesystem decides which spellings are aliases.
+            if entry != expected:
+                try:
+                    if expected in entries or not os.path.samestat(
+                            (destination / expected).lstat(), (destination / entry).lstat()):
+                        continue
+                except OSError:
+                    continue
+            copies[number] = entry
+        for number in sorted(copies):
+            yield destination / copies[number]
+
+
 def copy_into(base, workspace, destination, relative):
     """Attach the user's explicit selection. Use the current bytes in place inside the open folder.
     Outside it, admit only a collision-safe copy in the workspace or project, reusing an identical one.
@@ -4583,16 +4685,16 @@ def copy_into(base, workspace, destination, relative):
         return source.relative_to(workspace).as_posix(), False
     if generic:
         generic_source_text(data)
-    office_name = upload_name(source.name, data) if source.suffix.lower() in OFFICE_SUFFIXES else None
-    for name in [source.name] + [numbered_name(source.name, number) for number in range(2, 21)]:
-        earlier = destination / name
+    upload = upload_name(source.name, data, ask=False)
+    for earlier in _copy_candidates(destination, source.name, upload):
         try:
-            if earlier.is_file() and not earlier.is_symlink() and earlier.stat().st_size == len(data) \
-                    and _listable(workspace, earlier) and source_bytes(earlier, UPLOAD_BYTES) == data:
+            info = earlier.lstat()
+            if (stat.S_ISREG(info.st_mode) and info.st_size == len(data) and not is_project_notebook(earlier)
+                    and _listable(workspace, earlier, data=data) and source_bytes(earlier, UPLOAD_BYTES) == data):
                 return earlier.relative_to(workspace).as_posix(), False
         except (OSError, ValueError):
             continue
-    saved = publish_upload(destination, office_name or upload_name(source.name, data), data, root=workspace)[0]
+    saved = publish_upload(destination, upload, data, root=workspace)[0]
     return (destination / saved).relative_to(workspace).as_posix(), True
 
 
