@@ -33,6 +33,10 @@ class Upload:
         self.stream.seek(0)
         return self.stream.read()
 
+    def content(self):
+        """The bytes, or for a PDF the file itself (large: never read into memory)."""
+        return self.stream if self.path.lower().endswith('.pdf') else self.read()
+
 
 class PendingUploads:
     def __init__(self):
@@ -77,9 +81,11 @@ class PendingUploads:
             path = (Path(folder) / chosen).as_posix()
             if image:
                 image['name'] = path
-            stream = tempfile.TemporaryFile()
+            # A PDF arrives as a file on disk (server._raw_body): it is kept as it is, not copied.
+            stream = data if not isinstance(data, (bytes, bytearray)) else tempfile.TemporaryFile()
             try:
-                stream.write(data)
+                if stream is not data:
+                    stream.write(data)
                 key = str(uuid.uuid4())
                 self._items[key] = Upload(root, project, path, base, stream, image, time.monotonic() + LEASE_SECONDS)
             except BaseException:
@@ -106,7 +112,7 @@ class PendingUploads:
             mime = item.image['mime'] if item.image else (
                 'application/pdf' if suffix == '.pdf' else
                 'application/octet-stream' if is_source_archive(name) else store.OFFICE_MIME.get(suffix, 'text/plain'))
-            return item.read(), mime, name
+            return item.content(), mime, name
 
     def renew(self, ids, root):
         with self._lock:
@@ -147,7 +153,7 @@ class PendingUploads:
                 for item in items:
                     path = Path(item.path)
                     try:
-                        _, identity = store.publish_upload(root / path.parent, path.name, item.read(), exact=True,
+                        _, identity = store.publish_upload(root / path.parent, path.name, item.content(), exact=True,
                                                            published=published, root=root)
                     except FileExistsError:
                         raise conflict(item.path) from None

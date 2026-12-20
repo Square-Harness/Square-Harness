@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type RefObject } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type RefObject } from 'react'
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import { apiFetch, ApiError, fileRawUrl, PDF_FIT } from '../api'
@@ -16,6 +16,11 @@ export type PdfPoint = { page: number; x: number; y: number; fraction: number }
 export type PdfHandle = { current: () => PdfPoint | null }
 
 const GAP = 12  // between pages, in CSS pixels
+/** A folder PDF larger than this (a scanned book) is read in pieces, the pages shown first; a smaller one whole. */
+const PIECES_FROM = 8 * 1024 * 1024
+/** Where pdf.js finds its JavaScript image decoders (fax, JBIG2, JPEG 2000: scans), shipped by vite.config.ts. */
+const DECODERS = '/pdfjs/'
+const CHUNK = 64 * 1024  // the smallest piece asked for (measured: larger pieces fetch more of a scan)
 const PAD = 12
 const ZOOM = 1.2
 /** The point of the pages held under the fingers by a pinch: in the scrolled pages, and in the panel's view. */
@@ -25,7 +30,7 @@ type Size = { width: number; height: number }
 type Pdfjs = typeof import('pdfjs-dist')
 /** An entry of the PDF's outline (its bookmarks), as pdf.js gives it. */
 type OutlineNode = Awaited<ReturnType<PDFDocumentProxy['getOutline']>>[number]
-type Loaded = { pdf: PDFDocumentProxy; lib: Pdfjs; sizes: Size[]; outline: OutlineNode[] | null }
+type Loaded = { pdf: PDFDocumentProxy; lib: Pdfjs; outline: OutlineNode[] | null }
 
 let loading: Promise<Pdfjs> | null = null
 /** pdf.js, loaded on first use (its own chunk), with its worker from this origin and no WebAssembly (the page's
@@ -44,9 +49,10 @@ function pdfjs() {
  * the reader scrolls; then the point a third of the way down the panel. If pdf.js cannot open the file, the
  * browser's own viewer shows it instead.
  */
-export function PdfView({ path, sha256, url, name, version, place, onSource, handle, onFailure }: {
-  /** A workspace file, or `url`: a PDF the harness serves (a job's result, an uploaded or converted file). */
-  path?: string; sha256?: string; url?: string; name: string; version: string; place?: PdfPlace
+export function PdfView({ path, sha256, size, url, name, version, place, onSource, handle, onFailure }: {
+  /** A workspace file (with its size in bytes), or `url`: a PDF the harness serves (a job's result, an uploaded or
+   * converted file). */
+  path?: string; sha256?: string; size?: number; url?: string; name: string; version: string; place?: PdfPlace
   onSource?: (point: PdfPoint) => void; handle?: RefObject<PdfHandle | null>
   /** Converted documents have a structured preview instead of retrying the same conversion in an iframe. */
   onFailure?: (message: string) => void
@@ -54,6 +60,9 @@ export function PdfView({ path, sha256, url, name, version, place, onSource, han
   const source = url ?? fileRawUrl(path || '', sha256)
   const scroller = useRef<HTMLDivElement>(null)
   const [doc, setDoc] = useState<Loaded | null>(null)
+  // The size of each page (PDF points at scale 1). A PDF read in pieces starts with the first page's size for every
+  // page; each page's own size replaces it when the page is drawn (resize).
+  const [sizes, setSizes] = useState<Size[]>([])
   const [outlineOpen, setOutlineOpen] = useState(false)
   const outlineButton = useRef<HTMLButtonElement>(null)
   const outlineId = useId()
@@ -66,40 +75,68 @@ export function PdfView({ path, sha256, url, name, version, place, onSource, han
   // Where the reader was (a fraction of the scroll range) when the PDF shown was replaced by a new build.
   const resume = useRef<number | null>(null)
 
-  // The document and the size of each page (PDF points at scale 1). A new build of the PDF shown opens where the
-  // reader was; a point of the old pages is not one of the new ones.
+  // The document and the size of each page. A new build of the PDF shown opens where the reader was; a point of the
+  // old pages is not one of the new ones.
   useEffect(() => {
     const controller = new AbortController()
     let task: ReturnType<Pdfjs['getDocument']> | null = null
     const box = scroller.current
     if (box && box.scrollHeight > box.clientHeight) resume.current = box.scrollTop / (box.scrollHeight - box.clientHeight)
     focus.current = null
-    setDoc(null); setFailed(null); setFlash(null)
-    ;(async () => {
-      const lib = await pdfjs()
-      const response = await apiFetch(source, { signal: controller.signal })
-      if (!response.ok) {
-        const detail = await response.json().catch(() => null)
-        throw new ApiError(response.status, detail?.error || `The PDF could not be read (${response.status})`)
-      }
-      const bytes = new Uint8Array(await response.arrayBuffer())
+    setDoc(null); setSizes([]); setFailed(null); setFlash(null)
+    const refused = async (response: Response) => {
+      const detail = await response.json().catch(() => null)
+      return new ApiError(response.status, detail?.error || `The PDF could not be read (${response.status})`)
+    }
+    const fail = (reason: Error) => {
       if (controller.signal.aborted) return
-      task = lib.getDocument({ data: bytes, useWasm: false })
-      const pdf = await task.promise
-      const sizes: Size[] = []
-      for (let n = 1; n <= pdf.numPages; n++) {
-        const viewport = (await pdf.getPage(n)).getViewport({ scale: 1 })
-        sizes.push({ width: viewport.width, height: viewport.height })
-      }
-      const outline = await pdf.getOutline().catch(() => null)
-      if (!controller.signal.aborted) setDoc({ pdf, lib, sizes, outline: outline?.length ? outline : null })
-    })().catch((reason: Error) => {
-      if (controller.signal.aborted) return
+      void task?.destroy()
       if (onFailure) onFailure(reason.message || 'pdf.js could not open this PDF')
       else setFailed(reason)
-    })
+    }
+    ;(async () => {
+      const lib = await pdfjs()
+      let pdf: PDFDocumentProxy
+      const measured: Size[] = []
+      if (path && size && size > PIECES_FROM) {
+        // The pieces pdf.js asks for (byte ranges: the file's end, the pages near the view), never the whole file
+        // at once. They are fetched here, past the browser's cache, which would otherwise queue the requests for one
+        // address one after another; a refusal (a changed file, an expired session) says why. Every page takes the
+        // first page's size until it is drawn.
+        const transport = new lib.PDFDataRangeTransport(size, null)
+        transport.requestDataRange = (begin: number, end: number) => {
+          apiFetch(source, { signal: controller.signal, cache: 'no-store', headers: { Range: `bytes=${begin}-${end - 1}` } })
+            .then(async (response) => {
+              if (response.status !== 206) throw response.ok ? new Error('The server sent the whole file, not a part') : await refused(response)
+              transport.onDataRange(begin, new Uint8Array(await response.arrayBuffer()))
+            })
+            .catch(fail)
+        }
+        task = lib.getDocument({ range: transport, rangeChunkSize: CHUNK, disableAutoFetch: true, disableStream: true,
+          useWasm: false, wasmUrl: DECODERS })
+        pdf = await task.promise
+        const first = (await pdf.getPage(1)).getViewport({ scale: 1 })
+        for (let n = 1; n <= pdf.numPages; n++) measured.push({ width: first.width, height: first.height })
+      } else {
+        const response = await apiFetch(source, { signal: controller.signal })
+        if (!response.ok) throw await refused(response)
+        const bytes = new Uint8Array(await response.arrayBuffer())
+        if (controller.signal.aborted) return
+        task = lib.getDocument({ data: bytes, useWasm: false, wasmUrl: DECODERS })
+        pdf = await task.promise
+        for (let n = 1; n <= pdf.numPages; n++) {
+          const viewport = (await pdf.getPage(n)).getViewport({ scale: 1 })
+          measured.push({ width: viewport.width, height: viewport.height })
+        }
+      }
+      const outline = await pdf.getOutline().catch(() => null)
+      if (!controller.signal.aborted) {
+        setSizes(measured)
+        setDoc({ pdf, lib, outline: outline?.length ? outline : null })
+      }
+    })().catch(fail)
     return () => { controller.abort(); void task?.destroy() }
-  }, [source, version, onFailure])
+  }, [source, version, onFailure, path, size])
 
   // The panel's width, for the fit-to-width scale.
   useLayoutEffect(() => {
@@ -111,35 +148,77 @@ export function PdfView({ path, sha256, url, name, version, place, onSource, han
     return () => observer.disconnect()
   }, [doc])
 
-  const widest = useMemo(() => doc?.sizes.reduce((max, page) => Math.max(max, page.width), 1) ?? 1, [doc])
+  const widest = useMemo(() => sizes.reduce((max, page) => Math.max(max, page.width), 1), [sizes])
   // Fit to the width, a pixel short of it: a fractional overflow would add a horizontal scroll bar, shrink the
   // panel's height, and so on. (The vertical scroll bar's room is kept free: scrollbar-gutter in PdfView.css.)
   const scale = zoom === 'fit' ? Math.max(0.2, Math.floor(width - 2 * PAD - 2) / widest) : zoom
   const tops = useMemo(() => {
     let next = PAD
-    return doc?.sizes.map((size) => {
+    return sizes.map((page) => {
       const top = next
-      next += size.height * scale + GAP
+      next += page.height * scale + GAP
       return top
-    }) ?? []
-  }, [doc, scale])
+    })
+  }, [sizes, scale])
 
-  // A zoom keeps the point at the top of the panel where it was; a pinch keeps the point under the fingers.
-  const previous = useRef(scale)
+  // The page a third of the way down the panel, shown in the toolbar; typing a number there goes to that page.
+  const [current, setCurrent] = useState(1)
+  const [typed, setTyped] = useState<string | null>(null)
+  useEffect(() => {
+    const box = scroller.current
+    if (!box || !tops.length) return
+    let frame = 0
+    const read = () => {
+      frame = 0
+      const at = box.scrollTop + box.clientHeight / 3
+      let page = 0
+      while (page + 1 < tops.length && tops[page + 1] - GAP / 2 <= at) page++
+      setCurrent(page + 1)
+    }
+    const scrolled = () => { frame ||= requestAnimationFrame(read) }
+    read()
+    box.addEventListener('scroll', scrolled, { passive: true })
+    return () => { box.removeEventListener('scroll', scrolled); cancelAnimationFrame(frame) }
+  }, [tops])
+  const goToPage = (text: string) => {
+    const page = Math.min(sizes.length, Math.max(1, Math.round(Number(text))))
+    const box = scroller.current
+    setTyped(null)
+    if (!box || !Number.isFinite(page)) return
+    box.scrollTop = tops[page - 1] - PAD
+    focus.current = { page, y: 0 }
+  }
+
+  // A page drawn with another size than the one assumed (a PDF read in pieces) takes its own.
+  const known = useRef(sizes)
+  known.current = sizes
+  const resize = useCallback((number: number, next: Size) => {
+    const old = known.current[number - 1]
+    if (!old || (Math.abs(old.width - next.width) < 0.5 && Math.abs(old.height - next.height) < 0.5)) return
+    setSizes((all) => all.map((page, i) => i === number - 1 ? next : page))
+  }, [])
+
+  // When the pages change size (a zoom, a pinch, the panel's width, a page drawn at its own size), the view keeps
+  // the point it showed: the same place of the same page, at the top of the panel, or under the fingers of a pinch.
+  const before = useRef<{ tops: number[]; scale: number } | null>(null)
   const anchor = useRef<Pinch | null>(null)
   useLayoutEffect(() => {
     const box = scroller.current
-    if (box && previous.current !== scale && width) {
-      const ratio = scale / previous.current
-      const held = anchor.current
-      if (held) {
-        box.scrollTop = (held.y - PAD) * ratio + PAD - held.top
-        box.scrollLeft = (held.x - PAD) * ratio + PAD - held.left
-      } else box.scrollTop = (box.scrollTop - PAD) * ratio + PAD
-    }
+    const old = before.current
+    before.current = { tops, scale }
+    const held = anchor.current
     anchor.current = null
-    previous.current = scale
-  }, [scale, width])
+    if (!box || !old || !old.tops.length || old.tops.length !== tops.length || old.tops === tops) return
+    const moved = (y: number) => {
+      let page = 0
+      while (page + 1 < old.tops.length && old.tops[page + 1] <= y) page++
+      return tops[page] + (y - old.tops[page]) * scale / old.scale
+    }
+    if (held) {
+      box.scrollTop = moved(held.y) - held.top
+      box.scrollLeft = (held.x - PAD) * scale / old.scale + PAD - held.left
+    } else box.scrollTop = moved(box.scrollTop)
+  }, [tops, scale])
 
   // A pinch on a trackpad (Chrome and Firefox send it as a wheel with ctrlKey, Safari as gesture events) zooms the
   // pages at the fingers. The pages scale as a picture while it lasts (the page layout and the bitmaps would be redone
@@ -216,7 +295,7 @@ export function PdfView({ path, sha256, url, name, version, place, onSource, han
       box.scrollTop = place.fraction * (box.scrollHeight - box.clientHeight)
       return
     }
-    const page = Math.min(place.page, doc.sizes.length)
+    const page = Math.min(place.page, sizes.length)
     // A page alone (no point in it: a source read at that page) opens at its top.
     box.scrollTop = !place.y && !place.box ? tops[page - 1] - PAD : tops[page - 1] + place.y * scale - box.clientHeight / 3
     focus.current = { page, y: place.y }
@@ -232,18 +311,18 @@ export function PdfView({ path, sha256, url, name, version, place, onSource, han
         if (!box || !doc) return null
         if (focus.current) {
           const { y } = focus.current
-          const page = Math.min(focus.current.page, doc.sizes.length)
-          return { page, x: doc.sizes[page - 1].width / 2, y, fraction: (tops[page - 1] + y * scale) / Math.max(1, box.scrollHeight) }
+          const page = Math.min(focus.current.page, sizes.length)
+          return { page, x: sizes[page - 1].width / 2, y, fraction: (tops[page - 1] + y * scale) / Math.max(1, box.scrollHeight) }
         }
         const at = box.scrollTop + box.clientHeight / 3
-        let page = tops.findIndex((top, i) => at < top + doc.sizes[i].height * scale + GAP / 2)
-        if (page < 0) page = doc.sizes.length - 1
-        const y = Math.min(doc.sizes[page].height, Math.max(0, (at - tops[page]) / scale))
-        return { page: page + 1, x: doc.sizes[page].width / 2, y, fraction: Math.min(1, at / Math.max(1, box.scrollHeight)) }
+        let page = tops.findIndex((top, i) => at < top + sizes[i].height * scale + GAP / 2)
+        if (page < 0) page = sizes.length - 1
+        const y = Math.min(sizes[page].height, Math.max(0, (at - tops[page]) / scale))
+        return { page: page + 1, x: sizes[page].width / 2, y, fraction: Math.min(1, at / Math.max(1, box.scrollHeight)) }
       },
     }
     return () => { handle.current = null }
-  }, [handle, doc, tops, scale])
+  }, [handle, doc, sizes, tops, scale])
 
   // Scrolling (wheel, touch, keys, the scroll bar) leaves the reader's point: the view's third then stands for it.
   useEffect(() => {
@@ -271,14 +350,15 @@ export function PdfView({ path, sha256, url, name, version, place, onSource, han
     const ref = explicit[0]
     const index = ref && typeof ref === 'object' ? await doc.pdf.getPageIndex(ref) : Number.isInteger(ref) ? ref as number : -1
     const box = scroller.current
-    if (!box || index < 0 || index >= doc.sizes.length) return
+    if (!box || index < 0 || index >= sizes.length) return
     const kind = (explicit[1] as { name?: string } | null)?.name
     const top = kind === 'XYZ' ? explicit[3] : kind === 'FitH' || kind === 'FitBH' ? explicit[2] : kind === 'FitR' ? explicit[5] : null
     const left = kind === 'XYZ' || kind === 'FitR' ? explicit[2] : 0
     let y = 0
     if (typeof top === 'number') {
       const viewport = (await doc.pdf.getPage(index + 1)).getViewport({ scale: 1 })
-      y = Math.min(doc.sizes[index].height, Math.max(0, viewport.convertToViewportPoint(typeof left === 'number' ? left : 0, top)[1]))
+      resize(index + 1, { width: viewport.width, height: viewport.height })
+      y = Math.min(viewport.height, Math.max(0, viewport.convertToViewportPoint(typeof left === 'number' ? left : 0, top)[1]))
     }
     box.scrollTop = tops[index] + y * scale
     focus.current = { page: index + 1, y }
@@ -312,13 +392,19 @@ export function PdfView({ path, sha256, url, name, version, place, onSource, han
         onClick={() => setZoom('fit')} title="Fit the page width to the panel">{Math.round(scale * 100)}%</button>
       <button type="button" className="btn btn-quiet btn-small" aria-label="Zoom in" title="Zoom in" disabled={!doc}
         onClick={() => setZoom(Math.min(5, scale * ZOOM))}>+</button>
+      {doc && <label className="pdf-view-page muted small">Page
+        <input type="text" inputMode="numeric" aria-label="Page" size={Math.max(2, String(sizes.length).length)}
+          value={typed ?? String(current)} onChange={(event) => setTyped(event.target.value.replace(/\D/g, ''))}
+          onFocus={(event) => event.target.select()} onBlur={() => setTyped(null)}
+          onKeyDown={(event) => { if (event.key === 'Enter' && typed) goToPage(typed); if (event.key === 'Escape') setTyped(null) }} />
+        of {sizes.length}</label>}
       {onSource && <span className="muted small pdf-view-hint">{navigator.platform.includes('Mac') ? '⌘' : 'Ctrl'}+click: the source there</span>}
     </div>
     <div className="pdf-view-body">
       <div ref={scroller} className="pdf-view-pages" tabIndex={0} aria-label={name}>
         {!doc && <Loading />}
-        {doc && <div ref={zoomer}>{doc.sizes.map((size, i) => (
-          <PdfPage key={i} doc={doc} number={i + 1} size={size} scale={scale} root={scroller}
+        {doc && <div ref={zoomer}>{sizes.map((page, i) => (
+          <PdfPage key={i} doc={doc} number={i + 1} size={page} scale={scale} root={scroller} onSize={resize}
             flash={flash?.page === i + 1 ? flash : null} onClick={(event) => click(event, i + 1)} />
         ))}</div>}
       </div>
@@ -359,10 +445,12 @@ function OutlineEntry({ item, onGo }: { item: OutlineNode; onGo: (dest: OutlineN
 }
 
 /** One page, drawn (with its text layer) once it is near the panel's view, and again after a zoom. */
-function PdfPage({ doc, number, size, scale, root, flash, onClick }: {
+function PdfPage({ doc, number, size, scale, root, flash, onClick, onSize }: {
   doc: { pdf: PDFDocumentProxy; lib: Pdfjs }; number: number; size: Size; scale: number
   root: RefObject<HTMLDivElement | null>; flash: { box: [number, number, number, number]; key: number } | null
   onClick: (event: ReactMouseEvent<HTMLDivElement>) => void
+  /** The page's own size, once read (a PDF read in pieces assumes the first page's). */
+  onSize: (number: number, size: Size) => void
 }) {
   const frame = useRef<HTMLDivElement>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
@@ -387,6 +475,8 @@ function PdfPage({ doc, number, size, scale, root, flash, onClick }: {
     ;(async () => {
       const page = await doc.pdf.getPage(number)
       if (!live || !canvas.current || !frame.current) return
+      const own = page.getViewport({ scale: 1 })
+      onSize(number, { width: own.width, height: own.height })
       const viewport = page.getViewport({ scale })
       const ratio = window.devicePixelRatio || 1
       const target = canvas.current
@@ -405,7 +495,7 @@ function PdfPage({ doc, number, size, scale, root, flash, onClick }: {
       frame.current.insertBefore(fresh, canvas.current?.nextSibling ?? null)
     })().catch(() => { /* a cancelled drawing (zoom, scroll away) is drawn again when needed */ })
     return () => { live = false; task?.cancel(); layer?.cancel() }
-  }, [near, doc, number, scale])
+  }, [near, doc, number, scale, onSize])
   const width = size.width * scale, height = size.height * scale
   return <div ref={frame} className="pdf-page" data-page={number} onClick={onClick}
     style={{ width, height, '--scale-factor': scale, '--total-scale-factor': scale } as CSSProperties}>

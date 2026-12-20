@@ -48,6 +48,49 @@ READ_GROUPS = {'tex': {'.tex', '.bib', '.sty', '.cls'}, 'pdf': {'.pdf'}, 'py': {
 SKIP = {'__pycache__', 'node_modules', 'venv', 'build', 'dist'}
 MAX_BYTES = 20 * 1024 * 1024  # Same per-file storage guard as GUI uploads.
 MAX_RESULT = 6000
+# A PDF already in the workspace: scanned books are large for the text they hold. The extracted text bounds what is
+# read; the file is read where it is, in pieces, never loaded whole into memory or copied.
+LOCAL_PDF_BYTES = 250 * 1024 * 1024
+_DIGESTS, _DIGEST_LOCK = {}, Lock()
+
+
+def file_fingerprint(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def file_digest(path, info=None, *, stream=None):
+    """SHA-256 of a file, read in pieces (from the open `stream` when given, whose position is left as it is).
+    Remembered while the file is unchanged (same inode, size and times), so a large PDF is hashed once, not at every
+    read."""
+    info = (os.fstat(stream.fileno()) if stream is not None else os.stat(path)) if info is None else info
+    key = (str(path),) + file_fingerprint(info)
+    with _DIGEST_LOCK:
+        known = _DIGESTS.get(key)
+    if known:
+        return known
+    digest = hashlib.sha256()
+    if stream is not None:
+        offset = 0
+        while chunk := os.pread(stream.fileno(), 1 << 20, offset):
+            digest.update(chunk)
+            offset += len(chunk)
+    else:
+        with open(path, 'rb') as source:
+            while chunk := source.read(1 << 20):
+                digest.update(chunk)
+    with _DIGEST_LOCK:
+        if len(_DIGESTS) >= 512:
+            _DIGESTS.clear()
+        _DIGESTS[key] = digest.hexdigest()
+    return _DIGESTS[key]
+# A reader opens a PDF on its pages, never on the lines of its extracted text.
+PDF_LOCATORS = ('When you point a reader to a place in a PDF, give its page (the [PDF page N] marks) and any label '
+                'printed there (a theorem, a formula or a section number). The line numbers of the extracted text '
+                'only serve to read it again with the tools: a reader of the PDF never sees them.')
+VIEW_PAGE_NOTE = ('Show one page of a PDF as an image in the next message, as its reader sees it. Use it for a '
+                  'page whose extracted text cannot be trusted for what your answer needs: OCR text, where '
+                  'symbols and formulas are often misread, a page without extracted text, or a figure or '
+                  'table. Not for text that reads correctly, and only for the pages your answer depends on.')
 
 
 def text_name(name):
@@ -123,11 +166,30 @@ _WRITE_LOCK = Lock()
 SOURCE_ARCHIVE_SUFFIXES = ('.tar.gz', '.tgz', '.tar', '.gz')
 
 
+class PageStarts(list):
+    """The first line of each extracted PDF page, and the pages whose text was recognized from a scanned image
+    (`recognized`: page numbers), given as [[first, last], ...] spans."""
+
+    def __init__(self, starts=(), spans=()):
+        super().__init__(starts)
+        self.spans = [list(span) for span in spans or ()]
+        self.recognized = frozenset(n for first, last in self.spans for n in range(first, last + 1))
+
+    def note(self):
+        """What a reader of this extraction must know about its recognized pages ('' without any)."""
+        if not self.spans:
+            return ''
+        shown = ', '.join(str(a) if a == b else f'{a}-{b}' for a, b in self.spans[:12])
+        more = ' and others' if len(self.spans) > 12 else ''
+        return (f'pages {shown}{more} are scanned images whose text was recognized (OCR): symbols and formulas '
+                'in that text are often misread')
+
+
 def pdf_page_label(starts, line, *, first=False):
     """Mark a PDF page boundary, or identify the page of a stand-alone excerpt."""
     page = bisect_right(starts, line)
     if page and (first or starts[page - 1] == line):
-        return f'[PDF page {page}] '
+        return f'[PDF page {page}, OCR text] ' if page in getattr(starts, 'recognized', ()) else f'[PDF page {page}] '
     return ''
 
 
@@ -180,6 +242,18 @@ def source_bytes(path, limit=MAX_BYTES, *, dir_fd=None):
     if len(data) > limit:
         raise ValueError(f'{path.name}: file exceeds its bounded read limit')
     return data
+
+
+def source_file(path, limit, *, dir_fd=None):
+    """Open one bounded regular file as source_bytes reads it (no final link, no pipe), for a caller that copies or
+    hashes it in pieces: a large PDF is never read whole into memory."""
+    path = Path(path)
+    stream = os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd), 'rb')
+    st = os.fstat(stream.fileno())
+    if not stat.S_ISREG(st.st_mode) or st.st_size > limit:
+        stream.close()
+        raise ValueError(f'{path.name}: only regular files up to {limit:,} bytes can be read here')
+    return stream
 
 
 def _source_directory(root):
@@ -289,6 +363,17 @@ def numbered_names(base):
         number += 1
 
 
+def _write_all(stream, data):
+    """Write bytes, or copy an open file (a large upload kept on disk) with positional reads."""
+    if isinstance(data, (bytes, bytearray, memoryview)):
+        stream.write(data)
+        return
+    offset = 0
+    while chunk := os.pread(data.fileno(), 1 << 20, offset):
+        stream.write(chunk)
+        offset += len(chunk)
+
+
 def publish_new(workspace, base, data, *, exact=False, sync=False):
     """Link a complete file or use exclusive creation if links are unavailable. Never overwrite."""
     workspace = Path(workspace).resolve(strict=True)
@@ -297,7 +382,7 @@ def publish_new(workspace, base, data, *, exact=False, sync=False):
     fd, temporary = tempfile.mkstemp(prefix='.new-', dir=workspace)
     try:
         with os.fdopen(fd, 'wb') as stream:
-            stream.write(data)
+            _write_all(stream, data)
             stream.flush()
             if sync:
                 os.fsync(stream.fileno())
@@ -319,7 +404,7 @@ def publish_new(workspace, base, data, *, exact=False, sync=False):
                         continue
                     with os.fdopen(exclusive, 'wb') as stream:
                         try:
-                            stream.write(data)
+                            _write_all(stream, data)
                             stream.flush()
                             if sync:
                                 os.fsync(stream.fileno())
@@ -455,10 +540,11 @@ def schema(name, description, properties, required=()):
 _TEX_TITLE = re.compile(r'\\title\s*(?:\[[^\]]*\])?\s*\{((?:[^{}]|\{[^{}]*\})*)\}', re.S)
 
 
-def _file_title(path, deadline):
+def _file_title(path, deadline, facts=None):
     """(label, words) naming a document when it is cheap to read: \\title{} of a .tex, the first heading of a
     Markdown file, the title in a PDF's metadata, else the first line of its first page ("first line": not a
-    checked title). ('', '') otherwise, and once `deadline` (time.monotonic) has passed."""
+    checked title). ('', '') otherwise, and once `deadline` (time.monotonic) has passed. A PDF's number of pages
+    goes into `facts` (a dict) when it is read."""
     if time.monotonic() >= deadline:
         return '', ''
     suffix = path.suffix.lower()
@@ -467,6 +553,8 @@ def _file_title(path, deadline):
         if suffix == '.pdf':
             from pypdf import PdfReader
             reader = PdfReader(str(path))
+            if facts is not None:
+                facts['pages'] = len(reader.pages)
             title = str((reader.metadata or {}).get('/Title') or '')
             if len(title.strip()) < 8 and reader.pages:
                 text = reader.pages[0].extract_text() or ''
@@ -530,8 +618,12 @@ def workspace_overview(workspace, max_files=None, max_chars=None, title_seconds=
             else source_suffix(path).lstrip('.') or 'file'
         amount = f'{nbytes / 1e6:.1f} MB' if nbytes >= 1e6 else f'{max(1, round(nbytes / 1e3))} kB'
         # Listing a candidate by name never grants the planner a read outside the selection.
+        facts = {}
         label, title = (('', '') if workspace.selected_files_only and path not in workspace.pinned
-                        else _file_title(path, deadline))
+                        else _file_title(path, deadline, facts))
+        if kind == 'PDF' and facts.get('pages'):
+            # The pages, not the bytes, tell how much there is to read: a scanned book is large for its text.
+            amount = f'{facts["pages"]} pages · {amount}'
         # The time too: of two versions of a document saved the same day, the newer is the one meant.
         line = (f'{rel} · {kind} · {amount} · {time.strftime("%Y-%m-%d %H:%M", time.localtime(mtime))}'
                 + (f' · {label}: {title}' if title else '') + (' · attached to this message' if path in workspace.pinned else ''))
@@ -580,6 +672,10 @@ class Workspace:
         self.selected_files_only = False
         self.encodings = {}  # path -> encoding of the last read, for files that are not UTF-8
         self.source_archives = {}  # path -> last bounded, immutable source extraction
+        # PDF pages a worker's model asked to see (view_pdf_page), held for the message after the tool results.
+        # None: not offered (the model reads no images, or its worker does not show pages; enable_page_views).
+        self.page_views = None
+        self._page_images, self._viewed = [], set()
         if self.literature is None:
             self.readable.discard('.pdf')  # PDF extraction uses the literature backend
 
@@ -747,16 +843,76 @@ class Workspace:
         if deadline is not None:
             self.literature.deadline = min(deadline, previous) if previous is not None else deadline
         try:
-            summary = self.literature.import_local(str(p.relative_to(self.root)))
+            try:
+                summary = self.literature.import_local(str(p.relative_to(self.root)))
+            except ValueError as exc:  # a LiteratureError
+                if getattr(exc, 'code', None) == 'no_text' and self.page_views and self.page_views['total']:
+                    from .pdf_figures import page_count
+                    pages = page_count(p)
+                    raise ValueError(f'{exc}. Its{f" {pages}" if pages else ""} pages can be shown as images '
+                                     'with view_pdf_page.') from None
+                raise
             metadata, lines = self.literature._document(summary['document_id'])
             pages = metadata.get('extracted_pages')
-            return lines, metadata.get('pdf_page_starts', ()), f'{pages} extracted PDF pages; ' if pages else ''
+            starts = PageStarts(metadata.get('pdf_page_starts', ()), metadata.get('ocr_pages'))
+            note = starts.note()
+            return lines, starts, (f'{pages} extracted PDF pages; ' if pages else '') + (note + '; ' if note else '')
         finally:
             self.literature.deadline = previous
 
     def read_file(self, path, start_line=1, end_line=None, start_column=1):
         text, _ = self._file_excerpt(path, start_line, end_line, start_column)
         return text
+
+    def enable_page_views(self, slots, room):
+        """Offer view_pdf_page: at most `slots` page images, `room` bytes in all (what the request's image allowance
+        leaves beside the task's own images)."""
+        self.page_views = {'total': max(0, slots), 'slots': max(0, slots), 'room': max(0, room)}
+        self._page_images, self._viewed = [], set()
+
+    def view_pdf_page(self, path, page):
+        from . import images, pdf_figures
+        views = self.page_views
+        if not views:
+            raise ValueError('PDF pages cannot be shown here')
+        if type(page) is not int or page < 1:
+            raise ValueError('Give a PDF page number, from 1 for the first page')
+        p = self.path(path, pdf=True)
+        self._readable(p)
+        if p.suffix.lower() != '.pdf' or p.is_symlink() or not p.is_file():
+            raise ValueError('view_pdf_page shows the pages of a PDF file')
+        if p.stat().st_size > LOCAL_PDF_BYTES:
+            raise ValueError(f'PDF files are shown up to {LOCAL_PDF_BYTES // (1024 * 1024)} MiB')
+        if (p, page) in self._viewed:
+            return f'Page {page} of {path} is already shown above.'
+        if views['slots'] <= 0:
+            raise ValueError(f'No room for another page image in this run: {views["total"]} were shown.')
+        pages = pdf_figures.page_count(p)
+        if pages is not None and page > pages:
+            raise ValueError(f'{path} has {pages} pages')
+        image = pdf_figures.page_jpeg(p, page)
+        if not image or len(image) > min(views['room'], images.MAX_IMAGE_BYTES):
+            raise ValueError(f'Page {page} of {path} could not be shown.')
+        views['slots'] -= 1
+        views['room'] -= len(image)
+        self._viewed.add((p, page))
+        stem = re.sub(r'[^A-Za-z0-9]+', '-', p.stem).strip('-')[:40] or 'document'
+        self._page_images.append((f'{stem}-page-{page}.jpg', image))
+        return f'Page {page}{f" of {pages}" if pages else ""} of {path} is shown as an image in the next message.'
+
+    def viewed_pages(self, path):
+        """The pages of the PDF `path` (relative) that view_pdf_page showed in this run."""
+        target = self.path(path, pdf=True)
+        return sorted(page for shown, page in self._viewed if shown == target)
+
+    def take_images(self):
+        """The pages view_pdf_page drew in this round, for the agent to show after the tool results: (refs, caption)."""
+        if not self._page_images:
+            return None
+        from . import images
+        shown, self._page_images = self._page_images, []
+        refs = [images.snapshot_bytes(self.root, name, data) for name, data in shown]
+        return refs, 'The PDF pages you asked to see: ' + ', '.join(name for name, _ in shown) + '.'
 
     def _file_excerpt(self, path, start_line, end_line, start_column):
         # Without end_line, the excerpt runs as far as the result budget allows (result_chars, a share of the
@@ -989,10 +1145,14 @@ resource.setrlimit(resource.RLIMIT_CPU, (20, 20))
         ]
         if self.readable or self.pinned:
             result.append(schema('read_file', 'Read numbered lines of an allowed or explicitly pinned file'
-                   + (', including extracted PDF text' if self.literature is not None else '')
-                   + '; TeX source archives are read as a labelled, read-only source bundle; members are never executed or written to disk'
+                   + (', including extracted PDF text. ' + PDF_LOCATORS + ' Also' if self.literature is not None else ';')
+                   + ' TeX source archives are read as a labelled, read-only source bundle; members are never executed or written to disk'
                    + f'. At most {self.result_chars:,} characters a call; a longer excerpt says where to continue.',
                    {'path': string, 'start_line': integer, 'end_line': integer, 'start_column': integer}, ['path']))
+        if (self.page_views and self.page_views['total'] and self.literature is not None
+                and ('.pdf' in self.readable or any(p.suffix.lower() == '.pdf' for p in self.pinned))):
+            result.append(schema('view_pdf_page', VIEW_PAGE_NOTE + f' At most {self.page_views["total"]} pages in a run.',
+                                 {'path': string, 'page': integer}, ['path', 'page']))
         result += [
             schema('write_file', 'Create/replace a text file ONLY when requested by the user; shows a diff for approval.',
                    {'path': string, 'content': string}, ['path', 'content']),

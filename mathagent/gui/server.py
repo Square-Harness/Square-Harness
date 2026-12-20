@@ -46,7 +46,7 @@ from ..jsonutil import utf8_json
 from ..ledger import _directory
 from ..proof import MAX_ADD_ROUNDS, MAX_ADD_TOKENS
 from ..model_limits import HOSTED_DS4, UNLIMITED_SECONDS
-from ..tools import generic_source_name
+from ..tools import file_digest, generic_source_name
 from .. import images, memory, notes, questions, quotes, revisions, texlive
 from ..literature import DOC_ID, UNLIMITED_SOURCE
 from . import effort, personalization, projects, runs, store, texsync
@@ -86,6 +86,8 @@ ROUTES = []
 
 
 def route(method, pattern, auth=True, raw=False, body_limit=MAX_BODY):
+    """`raw`: the body as bytes, or as a file on disk when `raw` is a function of the query that says so (a large
+    upload). `body_limit` can also be a function of the query."""
     def register(function):
         function.raw_body = raw
         function.body_limit = body_limit
@@ -1290,7 +1292,13 @@ def memory_export(h, body):
     return Streamed
 
 
-@route('POST', '/api/files/upload', raw=True, body_limit=store.UPLOAD_BYTES)
+def _pdf_upload(query):
+    """A PDF upload is written to disk as it arrives: a scanned book is large."""
+    return (query.get('name') or [''])[0].lower().endswith('.pdf')
+
+
+@route('POST', '/api/files/upload', raw=_pdf_upload,
+       body_limit=lambda query: store.LOCAL_PDF_BYTES if _pdf_upload(query) else store.UPLOAD_BYTES)
 def upload(h, body):
     name = (h.query.get('name') or [''])[0]
     root = h.server.hub.root
@@ -1343,8 +1351,11 @@ def preview_upload(h, body, id):
     data, mime, name = hub.uploads.preview(id, hub.root)
     download = mime == 'application/octet-stream' or mime in store.OFFICE_MIME.values()
     disposition = f"{'attachment' if download else 'inline'}; filename*=UTF-8''{quote(name)}"
-    h.send_bytes(200, data, mime, [('Content-Disposition', disposition), ('Cache-Control', 'no-store')],
-                 csp=download, frame=not download)
+    headers = [('Content-Disposition', disposition), ('Cache-Control', 'no-store')]
+    if isinstance(data, bytes):
+        h.send_bytes(200, data, mime, headers, csp=download, frame=not download)
+    else:  # a staged PDF, sent from its file
+        h.send_file(data, mime, headers, csp=download, frame=not download)
     return Streamed
 
 
@@ -1440,13 +1451,22 @@ def files_raw(h, body):
     hub = h.server.hub
     with hub.uploads.publication:
         data, content_type, name = store.raw_file(hub.base, (h.query.get('path') or [''])[0], download)
+        if isinstance(data, Path):  # a PDF: sent from the file, in pieces
+            data = data.open('rb')
+    safe = re.sub(r'[^A-Za-z0-9._ -]', '_', name)[:120] or 'file'
+    disposition = f"{'attachment' if download else 'inline'}; filename=\"{safe}\"; filename*=UTF-8''{quote(name)}"
+    headers = [('Content-Disposition', disposition), ('Cache-Control', 'no-store')]
+    if not isinstance(data, bytes):
+        with data:
+            # The bytes being sent, even if the file changed after the viewer verified its build.
+            if 'sha256' in h.query and h.query['sha256'] != [file_digest(data.name, os.fstat(data.fileno()), stream=data)]:
+                raise FileExistsError('The file changed. Open it again to check the new version.')
+            h.send_file(data, content_type, headers, csp=download, frame=not download)
+        return Streamed
     # Check the bytes being sent, even if the file changed after the viewer verified its build.
     if 'sha256' in h.query and h.query['sha256'] != [revisions.sha256(data)]:
         raise FileExistsError('The file changed. Open it again to check the new version.')
-    safe = re.sub(r'[^A-Za-z0-9._ -]', '_', name)[:120] or 'file'
-    disposition = f"{'attachment' if download else 'inline'}; filename=\"{safe}\"; filename*=UTF-8''{quote(name)}"
-    h.send_bytes(200, data, content_type, [('Content-Disposition', disposition), ('Cache-Control', 'no-store')],
-                 csp=download, frame=not download)
+    h.send_bytes(200, data, content_type, headers, csp=download, frame=not download)
     return Streamed
 
 
@@ -1957,12 +1977,12 @@ class Handler(BaseHTTPRequestHandler):
                              'Remove it and try again.') from None
         return value
 
-    def _raw_body(self, limit):
+    def _raw_body(self, limit, to_file=False):
         length = self.headers.get('Content-Length', '')
         if not length.isdigit() or int(length) > limit:
             # Read a moderately oversized body before refusing it, so the client receives the
             # message instead of a broken connection; a much larger one is not read at all.
-            if length.isdigit() and int(length) <= 4 * limit:
+            if length.isdigit() and int(length) <= min(4 * limit, limit + 64 * 1024 * 1024):
                 remaining = int(length)
                 while remaining > 0:
                     chunk = self.rfile.read(min(65536, remaining))
@@ -1971,6 +1991,22 @@ class Handler(BaseHTTPRequestHandler):
                     remaining -= len(chunk)
                 self.body_read = True
             raise ValueError(f'Files are limited to {limit // (1024 * 1024)} MiB per request')
+        if to_file:
+            # Written to disk as it arrives, never held whole in memory.
+            stream, remaining = tempfile.TemporaryFile(), int(length)
+            try:
+                while remaining > 0:
+                    chunk = self.rfile.read(min(1 << 20, remaining))
+                    if not chunk:
+                        raise ValueError('The upload was interrupted')
+                    stream.write(chunk)
+                    remaining -= len(chunk)
+            except BaseException:
+                stream.close()
+                raise
+            self.body_read = True
+            stream.flush()
+            return stream
         data = self.rfile.read(int(length))
         self.body_read = True
         return data
@@ -1989,7 +2025,12 @@ class Handler(BaseHTTPRequestHandler):
             if not self._same_origin():
                 return self.error(403, 'Cross-origin request refused')
             try:
-                body = self._raw_body(function.body_limit) if function.raw_body else self._body(function.body_limit)
+                limit = function.body_limit(self.query) if callable(function.body_limit) else function.body_limit
+                if function.raw_body:
+                    to_file = function.raw_body(self.query) if callable(function.raw_body) else False
+                    body = self._raw_body(limit, to_file)
+                else:
+                    body = self._body(limit)
             except TypeError as exc:
                 return self.error(415, str(exc))
             except (ValueError, UnicodeError, RecursionError) as exc:
@@ -2082,6 +2123,45 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Connection', 'close')
         self.end_headers()
         self.wfile.write(body)
+
+    def send_file(self, stream, content_type, headers=(), csp=True, frame=False):
+        """Send an open file in pieces, or the one byte range the request asks for (pdf.js reads a large PDF so).
+        Positional reads: another reader of the same file does not move this one."""
+        fd = stream.fileno()
+        size = os.fstat(fd).st_size
+        status, start, end = 200, 0, size - 1
+        wanted = re.fullmatch(r'bytes=(\d*)-(\d*)', self.headers.get('Range', '').strip())
+        if wanted and (wanted[1] or wanted[2]):
+            if wanted[1]:
+                start, end = int(wanted[1]), min(size - 1, int(wanted[2])) if wanted[2] else size - 1
+            else:
+                start, end = max(0, size - int(wanted[2])), size - 1
+            if start > end:
+                self.send_response(416)
+                self.send_header('Content-Range', f'bytes */{size}')
+                self.send_header('Content-Length', '0')
+                self.end_headers()
+                return
+            status = 206
+        self.send_response(status)
+        self.send_header('Content-Type', content_type)
+        self.send_header('Content-Length', str(end - start + 1))
+        self.send_header('Accept-Ranges', 'bytes')
+        if status == 206:
+            self.send_header('Content-Range', f'bytes {start}-{end}/{size}')
+        self.security_headers(csp, frame)
+        for key, value in headers:
+            self.send_header(key, value)
+        if not getattr(self, 'body_read', True):
+            self.send_header('Connection', 'close')
+        self.end_headers()
+        offset = start
+        while offset <= end:
+            chunk = os.pread(fd, min(1 << 20, end - offset + 1), offset)
+            if not chunk:
+                break
+            self.wfile.write(chunk)
+            offset += len(chunk)
 
     def json(self, status, value):
         try:

@@ -386,7 +386,18 @@ interface and verify the version in the wheel, CLI, status API and start page.
   resolved to its page and its top edge (XYZ, FitH, FitBH, FitR; the page's top
   otherwise) through `convertToViewportPoint`. `onSource` (the ⌘+click) is
   given only for a PDF with a source: a folder pair (`file.pair`) or a write-up's
-  or a summary's result.
+  or a summary's result. A folder PDF over `PIECES_FROM` (8 MiB) is opened through a
+  `PDFDataRangeTransport`: the viewer fetches the byte ranges pdf.js asks for
+  (`CHUNK`, 64 KiB, measured as the best piece for scans) with `apiFetch` and
+  `cache: 'no-store'`, since Chrome's HTTP cache queues concurrent requests for one
+  URL; a refused range shows the server's reason. Its pages start at the first
+  page's size and take their own when drawn (`resize`); any layout change keeps the
+  point at the top of the view (or under a pinch) on the same page and offset, and
+  `overflow-anchor: none` leaves that to the viewer. A file whose page objects are
+  not in object streams still costs pdf.js a read of every page object at opening.
+  pdf.js loads its fax (CCITT), JBIG2 and JPEG 2000 decoders by name from `wasmUrl`: `vite.config.ts`
+  (`pdfjsDecoders`) ships the JavaScript builds and their licences under `static/pdfjs/`, as the policy
+  forbids WebAssembly. Without them a scan shows only its text layer.
 - Keep the visual identity (`theme.css`):
   - four themes (Blue, Black, White, Paper) and eight inks, set by `store.ts`
     (`applyTheme`: `data-theme`, `data-ink`; without them the system decides).
@@ -999,7 +1010,21 @@ interface and verify the version in the wheel, CLI, status API and start page.
   `.mathagent/gui-settings.json` governs implicit discovery and reading.
   `GET /api/settings` and `POST /api/settings` read and update those permissions.
   When a restricted setting predates the code group, that group starts disabled.
-  A nested workspace may allow fewer groups (`read_types`, e.g. none for the reference checker). Inferred
+  A nested workspace may allow fewer groups (`read_types`, e.g. none for the reference checker). A PDF in the
+  workspace is read up to `tools.LOCAL_PDF_BYTES` (250 MiB: scanned books); the extracted text (`MAX_TEXT`)
+  bounds the work. `literature.import_local` hashes it in pieces (`tools.file_digest`, remembered while its
+  inode, size and times are unchanged), extracts it in place, refuses a file that changed meanwhile and
+  copies no PDF into the cache. Web downloads and other local files keep `literature.MAX_BYTES`.
+  `literature._ocr_pages` marks the pages whose extracted text is mostly invisible (Poppler's `pdftohtml`
+  omits invisible text): the recognition layer over a scanned image. `tools.PageStarts` carries them to
+  `pdf_page_label` (`[PDF page N, OCR text]`) and to the excerpt notes. Explore, Document and TikZ workers whose
+  model reads images get `view_pdf_page` (`Workspace.enable_page_views`): a page rendered from the file
+  (`pdf_figures.page_jpeg`) is shown in the next message through `Workspace.take_images`, within the request's
+  image allowance; the answer keeps none. When no assigned PDF has extracted text, `explore_sources` lets such a
+  worker look at its pages instead of stopping, and its coverage receipt names the pages read as images (the
+  Assistant otherwise takes the answer for an invention). `explore_sources` puts the source text before the objective, so
+  another question about the same text repeats the start of the request and hits a provider's prompt cache.
+  The folder overview gives a PDF's pages beside its bytes. Inferred
   source names must exist locally and be of a readable kind; a URL or a missing
   filename is not an implicit attachment. File and
   directory responses expose pagination, including columns within long lines.
@@ -1574,7 +1599,10 @@ interface and verify the version in the wheel, CLI, status API and start page.
     409 otherwise), atomically and in the file's encoding; `GET /api/files/raw`
     sends only PDFs and PNG/JPEG/WebP images, with a fixed content type, except
     with `download=1`: any file the explorer lists (`store._listable`), as an
-    `application/octet-stream` attachment; `POST /api/files/delete` (My files'
+    `application/octet-stream` attachment; a PDF (up to `LOCAL_PDF_BYTES`) is sent from the file in pieces, or as
+    the one byte range asked for (`Handler.send_file`), as is a staged PDF's preview. A PDF upload is written to
+    disk as it arrives (`route(raw=...)`, `Handler._raw_body(to_file=True)`), staged and published from that file;
+    `POST /api/files/delete` (My files'
     delete mode, on the user's **Delete N files**) removes each file the explorer
     lists (`store.delete_file`: `store.root_file` checks, a `_listable` type, not in a
     skipped folder, never a project's notebook, a folder or a symlink);

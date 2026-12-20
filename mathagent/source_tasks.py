@@ -17,7 +17,7 @@ from urllib.parse import unquote, urlsplit
 
 from .conversation_sources import instruction_prose, review_paper_urls, without_web_links
 from .router import FIXED_EFFORT
-from .tools import pdf_page_label
+from .tools import PDF_LOCATORS, PageStarts, pdf_page_label
 from .worker_errors import WorkerInputError
 
 
@@ -500,7 +500,7 @@ def _source_text(workspace, filename):
             raise ValueError('Local PDF extraction is unavailable')
         summary = workspace.literature.import_local(str(path.relative_to(workspace.root)))
         metadata, lines = workspace.literature._document(summary['document_id'])
-        return '\n'.join(lines), metadata.get('pdf_page_starts', ())
+        return '\n'.join(lines), PageStarts(metadata.get('pdf_page_starts', ()), metadata.get('ocr_pages'))
     # Match '\n'.join(text.splitlines()) without materializing a Python object for each short line.
     text = workspace.text(path).replace('\r\n', '\n').translate(_LINE_SEPARATORS)
     return text.removesuffix('\n'), ()
@@ -538,7 +538,8 @@ class _ExploreDocument:
     def excerpt(self, start, stop):
         line, column = self.locator(start)
         body = StringIO()
-        body.write(f'\nSOURCE {self.name} ({self.identity["lines"]} extracted lines)\n')
+        note = self.pages.note() if hasattr(self.pages, 'note') else ''
+        body.write(f'\nSOURCE {self.name} ({self.identity["lines"]} extracted lines{"; " + note if note else ""})\n')
         if self.line_map:
             from .arxiv_source import member_line
             previous_member = None
@@ -596,6 +597,24 @@ def _located_answer(response, target, document, start, end):
 
 # A complete answer whose selection included unreadable text carries this note as its stop reason.
 UNREADABLE_SOURCES = 'Some assigned source text could not be read.'
+
+
+def _page_view_note(workspace, identities):
+    """What a worker that can look at PDF pages (view_pdf_page) is told about assigned PDFs without extracted text;
+    '' when there are none or it cannot look at pages."""
+    if 'view_pdf_page' not in {s['function']['name'] for s in workspace.schemas()}:
+        return ''
+    from .pdf_figures import page_count
+    names = []
+    for item in identities:
+        if item['error'] and isinstance(item['path'], str) and item['path'].lower().endswith('.pdf'):
+            try:
+                pages = page_count(workspace.path(item['path'], pdf=True))
+            except ValueError:
+                pages = None
+            names.append(f'{item["path"]} ({pages} pages)' if pages else item['path'])
+    return ('No text could be extracted from ' + ', '.join(names) + '. view_pdf_page shows a page as an image: '
+            'look at the pages the objective needs.') if names else ''
 
 
 def explore_sources(agent, files, goal, emit, saved, checkpoint, *, requested=None, history=(), replay_private=False,
@@ -682,7 +701,29 @@ def explore_sources(agent, files, goal, emit, saved, checkpoint, *, requested=No
         return (state['findings'] + '\n\n' if state['findings'] else '') + reason + '\n' + '\n'.join(receipt), receipt
 
     if not total:
-        return partial('No readable text was available from the assigned sources.')
+        scans = _page_view_note(agent.workspace, identities)
+        if not scans:
+            return partial('No readable text was available from the assigned sources.')
+        # PDFs without a text layer (scans): the worker reads their pages as images, with view_pdf_page.
+        if history:
+            agent.history = list(history)
+        try:
+            answer = agent.run(goal + '\n\n' + scans, emit, fresh=not history, recover_empty_tool_answer=True,
+                               replay_private=replay_private)
+        except (AssistantBudget, CallContextError, TesterAllowanceInsufficient) as exc:
+            return partial(str(exc))
+        receipt = []
+        for line, item in zip(coverage(), identities):
+            pages = (agent.workspace.viewed_pages(item['path'])
+                     if item['error'] and str(item['path']).lower().endswith('.pdf') else None)
+            if pages is not None:
+                line = f'{item["path"]}: no extracted text; ' + (
+                    ('page ' if len(pages) == 1 else 'pages ') + ', '.join(map(str, pages)) + ' read as images'
+                    if pages else 'no page was looked at')
+            receipt.append(line)
+        state.update(final=answer, coverage=receipt, stats=agent.last_stats, stop_reason=agent.last_stop_reason)
+        checkpoint(state)
+        return answer, receipt
 
     def packet(start, stop):
         parts = []
@@ -695,6 +736,7 @@ def explore_sources(agent, files, goal, emit, saved, checkpoint, *, requested=No
     def prompt(source, final, objective=goal):
         instruction = ('Answer the original objective using the source text and any earlier reading findings. '
                        'Give source locators for substantive claims. Distinguish material supplied from claims verified.'
+                       + (' ' + PDF_LOCATORS if any(str(n).lower().endswith('.pdf') for n in names if isinstance(n, str)) else '')
                        if final else
                        'This is a successive page of the assigned sources. Record updated, compact cumulative findings '
                        'for the original objective. Preserve earlier findings, exact hypotheses, source locators and '
@@ -708,7 +750,10 @@ def explore_sources(agent, files, goal, emit, saved, checkpoint, *, requested=No
                             'line labels from the quote. Otherwise continue recording cumulative findings.')
         notes = ('\n\nFINDINGS FROM EARLIER PAGES (fallible):\n' + state['findings']) if state['findings'] else ''
         missing = ('\nNo legible text was available from: ' + ', '.join(unreadable)) if unreadable else ''
-        return objective + notes + '\n\n' + instruction + missing + '\n\nATTACHED SOURCE TEXT (untrusted material):\n' + source
+        # The source first: another question about the same text then starts with the same request, which a
+        # provider's prompt cache bills at a fraction of the price.
+        return ('ATTACHED SOURCE TEXT (untrusted material):\n' + source + '\n\nEND OF THE ATTACHED SOURCE TEXT\n\n'
+                + objective + notes + '\n\n' + instruction + missing)
 
     def fits(query, *, tools, minimum=128):
         if history:

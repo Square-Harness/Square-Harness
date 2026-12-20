@@ -4159,7 +4159,8 @@ class WriteupRunner(ResearchRunner):
                 'excluded': relative(workspace.excluded_files)}
 
     def _pdf_bytes(self, source):
-        """Reopen only a selected, workspace-local PDF under the original import limit."""
+        """Reopen only a selected, workspace-local PDF, up to the size figures are cut from (literature.MAX_BYTES,
+        below the reading limit: the whole file is loaded to cut figures)."""
         from .literature import MAX_BYTES
         workspace = self.agent.workspace
         path = workspace.path(source['path'], pdf=True)
@@ -4169,7 +4170,7 @@ class WriteupRunner(ResearchRunner):
         with path.open('rb') as stream:
             data = stream.read(MAX_BYTES + 1)
         if len(data) > MAX_BYTES:
-            raise ValueError('The PDF exceeds the import limit.')
+            raise ValueError('The PDF is too large to cut figures from.')
         return data
 
     def _pdf_figures(self):

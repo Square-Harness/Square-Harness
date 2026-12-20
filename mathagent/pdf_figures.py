@@ -303,6 +303,38 @@ def _grey(pdf, folder, page, timeout):
     return columns, rows, data[header.end():header.end() + columns * rows]
 
 
+def page_count(pdf, timeout=20):
+    """The number of pages of the PDF file `pdf` (pdfinfo), or None."""
+    command = shutil.which('pdfinfo')
+    if not command:
+        return None
+    try:
+        result = subprocess.run([command, str(pdf)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout,
+                                check=False)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    match = re.search(rb'^Pages:\s+(\d+)', result.stdout[:20000], re.M)
+    return int(match[1]) if match and not result.returncode else None
+
+
+def page_jpeg(pdf, page, side=1600, timeout=60):
+    """Page `page` (from 1) of the PDF file `pdf`, read where it is, as a JPEG whose longer side is `side` pixels:
+    for a model to read the page as its reader sees it (a scan, a formula, a figure). None if it cannot be drawn."""
+    if not available():
+        return None
+    with tempfile.TemporaryDirectory(prefix='mathagent-pages-') as directory:
+        prefix = Path(directory) / 'page'
+        command = [shutil.which('pdftoppm'), '-f', str(page), '-l', str(page), '-scale-to', str(side), '-jpeg',
+                   '-jpegopt', 'quality=85', '-singlefile', str(pdf), str(prefix)]
+        target = prefix.with_suffix('.jpg')
+        try:
+            if _run(command, timeout).returncode or not target.is_file():
+                return None
+            return target.read_bytes()
+        except (subprocess.TimeoutExpired, OSError):
+            return None
+
+
 def page_image(pdf_bytes, page, box=None, side=1500, timeout=60):
     """One page of a PDF (from 1) as a PNG image, or the part `box` of it (x0, y0, x1, y1 in points from the top left
     corner of the page), its longer side about `side` pixels: a small picture is enlarged, so that what is close in
