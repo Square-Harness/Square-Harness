@@ -38,7 +38,7 @@ import xml.etree.ElementTree as ET
 from . import arxiv_gate
 from .author_names import byline_review, crossref_byline, latin_key
 from .tools import (ENCODING_NAMES, LOCAL_PDF_BYTES, decode_text, file_digest as _file_digest,
-                    file_fingerprint as _fingerprint, result_budget)
+                    file_fingerprint as _fingerprint, result_budget, source_file)
 from .arxiv_source import SourceArchiveError, assemble_source_manuscript, extract_source, is_source_archive
 
 BACKEND_VERSION = 'literature-v1'
@@ -2578,10 +2578,10 @@ class LiteratureTools:
         if source.suffix.lower() not in ('.pdf', '.tex', '.md', '.txt') and not archive:
             raise LiteratureError('Supported local manuscripts: PDF, TeX, Markdown, text, or a TeX source .tar.gz/.tgz bundle')
         if pdf:
-            with source.open('rb') as stream:
+            with source_file(source, limit) as stream:
                 head = stream.read(4000)
-            self._pdf_header(head, bool(head.strip()) or info.st_size > len(head))
-            body, sha = None, _file_digest(source, info)
+                self._pdf_header(head, bool(head.strip()) or info.st_size > len(head))
+                body, sha = None, _file_digest(source, info, stream=stream, deadline=self.deadline)
         else:
             body = source.read_bytes()
             if len(body) > MAX_BYTES:

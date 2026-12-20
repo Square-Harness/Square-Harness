@@ -710,14 +710,14 @@ def explore_sources(agent, files, goal, emit, saved, checkpoint, *, requested=No
     total = ends[-1]
 
     def shown(i):
-        """The pages of the i-th assigned source, a PDF, whose images the model was given in this reading."""
+        """The pages shown from the i-th assigned source and their PDF's original page count."""
         viewed = getattr(agent.workspace, 'viewed_pages', None)
         if viewed is None or not str(names[i]).lower().endswith('.pdf'):
-            return []
+            return None
         try:
             return viewed(names[i])
         except ValueError:
-            return []
+            return None
 
     def coverage():
         """What the model received from each assigned source: its text, and the pages it looked at as images. The
@@ -726,7 +726,7 @@ def explore_sources(agent, files, goal, emit, saved, checkpoint, *, requested=No
         received = []
         for i, item in enumerate(identities):
             start = ends[i-1] if i else 0
-            pages = shown(i)
+            pages, count = shown(i) or ([], None)
             if item['error']:
                 # The original failure stays, unless the pages of a PDF without text were looked at instead.
                 detail = 'no extracted text' if pages and textless.get(names[i]) else 'unreadable (' + item['error'] + ')'
@@ -738,7 +738,6 @@ def explore_sources(agent, files, goal, emit, saved, checkpoint, *, requested=No
                 line, col = document(names[i]).locator(seen - start)
                 detail = f'next unread text at line {line}, column {col}'
             if pages:
-                count = _page_count(agent.workspace, names[i])
                 detail += ('; page ' if len(pages) == 1 else '; pages ') + ', '.join(map(str, pages)) + (
                     f' of {count}' if count else '') + (' read as an image' if len(pages) == 1 else ' read as images')
             received.append(f'{item["path"]}: {detail}')

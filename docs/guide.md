@@ -1956,10 +1956,13 @@ refer to the same PDF without selecting it again. When you ask whether the
 Assistant can read it, the Assistant checks the file and can answer from an
 actual passage. If several earlier PDFs match, name the one you mean.
 When the PDF extraction preserves page breaks, the reader can cite the physical page in the file. The printed page label may differ.
-If the chosen PDF has no extractable text, supply an OCR copy or the TeX source.
+For text search in a PDF without extractable text, supply an OCR copy or the TeX source.
 Pages of a scan whose text was recognized (OCR) are marked as such in what the reader reads, because
 recognized formulas and symbols are often wrong. With a model that reads images, an Explore or Document
 worker can look at a page as an image when its text cannot be trusted or is missing, a few pages per run.
+Explore lists the pages supplied as images. If a limit stops the reading before a page reaches the model,
+the list leaves that page out. A resumed reading needs the original PDF. If you have revised it, start a
+new question to read the new version, including in the terminal.
 The reader stays with the selected documents unless you ask it to search the folder.
 Asking for a LaTeX conversion of a finished investigation uses the research
 answer shown in the chat, including when several workers contributed.

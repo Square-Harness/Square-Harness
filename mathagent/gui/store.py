@@ -45,8 +45,9 @@ from ..review import READINGS_PIPELINE, variant_for_state
 from ..review_position import manuscript_has_title
 from ..review_export import review_bibtex, review_markdown
 from ..tools import (ATTACHMENT_TEXT, FALLBACK, LOCAL_PDF_BYTES, OFFICE_SUFFIXES, READ_GROUPS, SKIP, Workspace, admitted_source,
-                     content_version, copy_name_parts, decode_text, file_digest, generic_source_name, generic_source_text, is_project_notebook,
-                     is_source_archive, numbered_names, publish_new, register_source, source_bytes, source_candidate,
+                     content_version, copy_name_parts, decode_text, file_digest, file_fingerprint, generic_source_name,
+                     generic_source_text, is_project_notebook, is_source_archive, numbered_names, publish_new,
+                     register_source, source_bytes, source_candidate,
                      source_file, source_suffix, text_name, unlink_if_unchanged as unlink_upload, unregister_source)
 from ..style import (delete_profile, edit_profile, list_profiles, load_choice, macro_definitions, public_profile, read_template,
                      rename_profile, save_choice, scan, set_template)
@@ -4704,8 +4705,6 @@ def copy_into(base, workspace, destination, relative):
                 else source_bytes(source.name, UPLOAD_BYTES, dir_fd=parent))
     finally:
         os.close(parent)
-    # The version checked below (its size, its ends, its name) is the one copied, or nothing is published.
-    version = content_version(os.fstat(data.fileno())) if pdf else None
     try:
         if source.is_relative_to(workspace):
             if not admitted_source(workspace, source, data=data):
@@ -4713,10 +4712,17 @@ def copy_into(base, workspace, destination, relative):
             return source.relative_to(workspace).as_posix(), False
         if generic:
             generic_source_text(data)
+        # Pin the source before validating it. Both duplicate reuse and a new copy must match these bytes.
+        version = content_version(source, data) if pdf else None
         upload = upload_name(source.name, data, ask=False)
-        size = _upload_size(data)
-        same = ((lambda earlier, info: file_digest(earlier, info) == file_digest(source, stream=data)) if pdf else
-                (lambda earlier, info: source_bytes(earlier, UPLOAD_BYTES) == data))
+        size = version[0].st_size if pdf else len(data)
+
+        def same(earlier, info):
+            if not pdf:
+                return source_bytes(earlier, UPLOAD_BYTES) == data
+            return (file_digest(earlier, info) == version[1]
+                    and file_fingerprint(earlier.lstat()) == file_fingerprint(info))
+
         for earlier in _copy_candidates(destination, source.name, upload):
             try:
                 info = earlier.lstat()

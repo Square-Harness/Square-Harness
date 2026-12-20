@@ -1015,28 +1015,31 @@ interface and verify the version in the wheel, CLI, status API and start page.
   When a restricted setting predates the code group, that group starts disabled.
   A nested workspace may allow fewer groups (`read_types`, e.g. none for the reference checker). A PDF in the
   workspace is read up to `tools.LOCAL_PDF_BYTES` (250 MiB: scanned books); the extracted text (`MAX_TEXT`)
-  bounds the work. `literature.import_local` hashes it in pieces (`tools.file_digest`, remembered while its
-  inode, size and times are unchanged), extracts it in place, refuses a file that changed meanwhile and
-  copies no PDF into the cache. Web downloads and other local files keep `literature.MAX_BYTES`.
+  bounds the work. Check the file type and size before hashing. `source_file` opens without blocking on
+  a pipe. `tools.file_digest` reads at most the initial size and respects the search deadline.
+  Reuse the digest while the file's fingerprint is unchanged. `literature.import_local` extracts the PDF
+  in place, refuses changes during extraction and caches only the text and metadata.
+  Web downloads and other local files keep `literature.MAX_BYTES`.
   `literature._ocr_pages` marks the pages whose extracted text is mostly invisible (Poppler's `pdftohtml`
   omits invisible text): the recognition layer over a scanned image. `tools.PageStarts` carries them to
   `pdf_page_label` (`[PDF page N, OCR text]`) and to the excerpt notes. Explore, Document and TikZ workers whose
   model reads images get `view_pdf_page` (`Workspace.enable_page_views`): a page rendered from the file
   (`pdf_figures.page_jpeg`) is shown in the next message through `Workspace.take_images`, within the request's
-  image allowance; the answer keeps none. A page is delivered with the next message (`Workspace.viewed_pages`
-  lists the delivered ones). Text and page images come from one version of a PDF per run (`Workspace.pin_pdf`:
-  the SHA-256 at its first read or page view, checked before and after each extraction and rendering; another
-  version is refused with a message to start again), and a resumed reading keeps the versions it began with
-  (`pdf_versions` in its checkpoint: a scan has no text whose digest would tell two versions apart).
+  image allowance. The answer keeps no page images. `Workspace.acknowledge_page_views` records a batch only
+  after a completed model call includes it. Keep the page count from the render alongside each page.
+  `Workspace.pin_pdf` binds a reading to the SHA-256 of each PDF at first use. Check the file fingerprint
+  across extraction or rendering, even if a writer restores the original contents. A new terminal question
+  clears those bindings. A resumed reading restores them from `pdf_versions` in its checkpoint, including
+  for scans whose extracted text is empty.
   `explore_sources` offers a scan's pages (a PDF whose extraction failed with `no_text`, never another failure)
   whenever its call has tools, with or without other text. Its coverage record says, per source, the text
   supplied and the pages given as images (`pages 4, 7 of 300 read as images`); the answer, the receipt, the
   status and the checkpoint use that one record, and a source from which the model received neither text nor a
   page leaves the reading incomplete (`UNREADABLE_SOURCES`) with the source's original error. Page images bound
   by `images.shown` stay with the agent that asked for them: a helper on the same client inherits only the task's
-  images (`images.inherited`), and each agent's calls carry its own (`images.carry`). `explore_sources` puts the
-  source text before the objective, so another question about the same text repeats the start of the request
-  and hits a provider's prompt cache. The folder overview gives the pages of the PDFs attached to the message
+  images (`images.inherited`). Restore the caller's images before counting its next request (`images.carry`).
+  `explore_sources` puts the source text before the objective, so a second question about the same text
+  can reuse the provider's prompt cache. The folder overview gives the pages of the PDFs attached to the message
   beside their bytes (`pdfinfo`, within `tools.PAGE_COUNT_SECONDS`, remembered per version). Inferred
   source names must exist locally and be of a readable kind; a URL or a missing
   filename is not an implicit attachment. File and
@@ -1614,10 +1617,11 @@ interface and verify the version in the wheel, CLI, status API and start page.
     with `download=1`: any file the explorer lists (`store._listable`), as an
     `application/octet-stream` attachment; a PDF (up to `LOCAL_PDF_BYTES`) is sent from the file in pieces, or as
     the one byte range asked for (`Handler.send_file`), as is a staged PDF's preview (from its own descriptor,
-    `Upload.shared`, which discarding or publishing the draft does not close). One version is sent: the one whose
-    `sha256` was checked, refused before the headers if the file changed since, and a change while it is sent
-    ends the response short of its length before any byte read after it. A copy (`tools._write_all`) takes
-    exactly the version validated (`copy_into`) or publishes nothing. A PDF upload is written to
+    `Upload.shared`, which discarding or publishing the draft does not close). Pin a workspace PDF's SHA-256
+    on the open descriptor. If its fingerprint changes during a read, verify the digest again and reread the
+    affected chunk before sending it. This lets a rename leave the original download intact. A different
+    version is refused before headers or ends the transfer early. `copy_into` uses the pinned digest for
+    duplicate detection and `tools._write_all` checks the copied bytes before publication. A PDF upload is written to
     disk as it arrives (`route(raw=...)`, `Handler._raw_body(to_file=True)`), staged and published from that file;
     a hosted instance's tester gateway still buffers a request up to 32 MiB (`deployment/tester_gateway.MAX_BODY`);
     `POST /api/files/delete` (My files'

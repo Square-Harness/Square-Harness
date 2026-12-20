@@ -46,7 +46,7 @@ from ..jsonutil import utf8_json
 from ..ledger import _directory
 from ..proof import MAX_ADD_ROUNDS, MAX_ADD_TOKENS
 from ..model_limits import HOSTED_DS4, UNLIMITED_SECONDS
-from ..tools import content_version, file_digest, generic_source_name
+from ..tools import content_version, file_digest, file_fingerprint, generic_source_name, source_file
 from .. import images, memory, notes, questions, quotes, revisions, texlive
 from ..literature import DOC_ID, UNLIMITED_SOURCE
 from . import effort, personalization, projects, runs, store, texsync
@@ -1453,7 +1453,8 @@ def files_raw(h, body):
     with hub.uploads.publication:
         data, content_type, name = store.raw_file(hub.base, (h.query.get('path') or [''])[0], download)
         if isinstance(data, Path):  # a PDF: sent from the file, in pieces
-            data = data.open('rb')
+            path = data
+            data = source_file(path, store.LOCAL_PDF_BYTES)
     safe = re.sub(r'[^A-Za-z0-9._ -]', '_', name)[:120] or 'file'
     disposition = f"{'attachment' if download else 'inline'}; filename=\"{safe}\"; filename*=UTF-8''{quote(name)}"
     headers = [('Content-Disposition', disposition), ('Cache-Control', 'no-store')]
@@ -1461,10 +1462,13 @@ def files_raw(h, body):
         with data:
             # The bytes being sent, even if the file changed after the viewer verified its build: the version whose
             # digest is checked here is the one send_file sends, or it sends nothing of another.
-            info = os.fstat(data.fileno())
-            if 'sha256' in h.query and h.query['sha256'] != [file_digest(data.name, info, stream=data)]:
+            try:
+                version = content_version(path, data)
+            except ValueError:
+                raise FileExistsError('The file changed. Open it again to check the new version.') from None
+            if 'sha256' in h.query and h.query['sha256'] != [version[1]]:
                 raise FileExistsError('The file changed. Open it again to check the new version.')
-            h.send_file(data, content_type, headers, csp=download, frame=not download, version=content_version(info))
+            h.send_file(data, content_type, headers, csp=download, frame=not download, version=version)
         return Streamed
     # Check the bytes being sent, even if the file changed after the viewer verified its build.
     if 'sha256' in h.query and h.query['sha256'] != [revisions.sha256(data)]:
@@ -2134,10 +2138,22 @@ class Handler(BaseHTTPRequestHandler):
         Another version is refused before the headers (FileExistsError); a change while the bytes are sent ends the
         response before any byte read after it, short of its length, so that the client sees it incomplete."""
         fd = stream.fileno()
+
+        def same_bytes(info):
+            # A preserved mtime can hide a rewrite. A rename can change ctime without changing the open
+            # file's bytes. Rehash only when metadata changes and always use the original descriptor.
+            if version is None or info.st_size != version[0].st_size:
+                return False
+            try:
+                return file_digest(stream.name, info, stream=stream, limit=store.LOCAL_PDF_BYTES) == version[1]
+            except ValueError:
+                return False
+
         info = os.fstat(fd)
-        if version is not None and content_version(info) != version:
+        fingerprint = file_fingerprint(info)
+        if version is not None and fingerprint != file_fingerprint(version[0]) and not same_bytes(info):
             raise FileExistsError('The file changed. Open it again to check the new version.')
-        version, size = content_version(info), info.st_size
+        size = info.st_size
         status, start, end = 200, 0, size - 1
         wanted = re.fullmatch(r'bytes=(\d*)-(\d*)', self.headers.get('Range', '').strip())
         if wanted and (wanted[1] or wanted[2]):
@@ -2166,10 +2182,20 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         offset = start
         while offset <= end:
-            chunk = os.pread(fd, min(1 << 20, end - offset + 1), offset)
-            # A write changes the file's modification time before its bytes: unchanged after the read, the chunk is
-            # of the version sent so far.
-            if not chunk or content_version(os.fstat(fd)) != version:
+            count = min(1 << 20, end - offset + 1)
+            try:
+                chunk = os.pread(fd, count, offset)
+                after = os.fstat(fd)
+                if file_fingerprint(after) != fingerprint and same_bytes(after):
+                    # The old bytes are present again, but the first read could have seen a transient write.
+                    fingerprint = file_fingerprint(after)
+                    chunk = os.pread(fd, count, offset)
+                    after = os.fstat(fd)
+            except OSError:
+                # The headers are already on the wire. Never append an error response to the PDF.
+                self.close_connection = True
+                return
+            if not chunk or file_fingerprint(after) != fingerprint:
                 self.close_connection = True
                 return
             self.wfile.write(chunk)

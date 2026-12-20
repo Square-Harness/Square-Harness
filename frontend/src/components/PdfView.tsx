@@ -163,6 +163,11 @@ export function PdfView({ path, sha256, size, url, name, version, place, onSourc
     })
   }, [sizes, scale])
 
+  // Keep the destination page in view so it gets measured even when the requested point is below its estimated
+  // bottom. The next layout uses the original PDF coordinate with the page's actual height.
+  const pointTop = useCallback((page: number, y: number) =>
+    tops[page - 1] + Math.max(0, Math.min(y, sizes[page - 1].height)) * scale, [tops, sizes, scale])
+
   // Where the view is, under the layout `before` stands for: kept by every scroll, the reader's or this viewer's
   // (scrollTo). A change of layout maps that place, never the panel's scrollTop read afterwards: by then the browser
   // may have clamped it to the shorter content (pages measured smaller, or a page wider than the first one, which
@@ -240,10 +245,10 @@ export function PdfView({ path, sha256, size, url, name, version, place, onSourc
       box.scrollTop = moved(held.y) - held.top
       box.scrollLeft = (held.x - PAD) * scale / old.scale + PAD - held.left
     } else if (target?.at !== undefined && target.page <= tops.length) {
-      box.scrollTop = tops[target.page - 1] + target.y * scale - target.at
+      box.scrollTop = pointTop(target.page, target.y) - target.at
     } else box.scrollTop = moved(old.top)
     now.top = box.scrollTop
-  }, [tops, scale])
+  }, [tops, scale, pointTop])
 
   // A pinch on a trackpad (Chrome and Firefox send it as a wheel with ctrlKey, Safari as gesture events) zooms the
   // pages at the fingers. The pages scale as a picture while it lasts (the page layout and the bitmaps would be redone
@@ -317,16 +322,18 @@ export function PdfView({ path, sha256, size, url, name, version, place, onSourc
     }
     placed.current = key
     if ('fraction' in place) {
+      focus.current = null
+      setFlash(null)
       scrollTo(place.fraction * (box.scrollHeight - box.clientHeight))
       return
     }
     const page = Math.min(place.page, sizes.length)
     // A page alone (no point in it: a source read at that page) opens at its top.
     const at = !place.y && !place.box ? PAD : box.clientHeight / 3
-    scrollTo(tops[page - 1] + (place.y || 0) * scale - at)
+    scrollTo(pointTop(page, place.y || 0) - at)
     focus.current = { page, y: place.y || 0, at }
     if (place.box) setFlash({ page, box: place.box, key: Date.now() })
-  }, [doc, width, place, path, scale, tops, scrollTo])
+  }, [doc, width, place, path, sizes.length, pointTop, scrollTo])
 
   // The point a third of the way down the panel, for the switch back to the source.
   useEffect(() => {
@@ -386,7 +393,7 @@ export function PdfView({ path, sha256, size, url, name, version, place, onSourc
       resize(index + 1, { width: viewport.width, height: viewport.height })
       y = Math.min(viewport.height, Math.max(0, viewport.convertToViewportPoint(typeof left === 'number' ? left : 0, top)[1]))
     }
-    scrollTo(tops[index] + y * scale)
+    scrollTo(pointTop(index + 1, y))
     focus.current = { page: index + 1, y, at: 0 }
   }
 
@@ -526,7 +533,7 @@ function PdfPage({ doc, number, size, scale, root, flash, onClick, onSize }: {
   return <div ref={frame} className="pdf-page" data-page={number} onClick={onClick}
     style={{ width, height, '--scale-factor': scale, '--total-scale-factor': scale } as CSSProperties}>
     <canvas ref={canvas} style={{ width, height }} aria-hidden="true" />
-    {flash && <span key={flash.key} className="pdf-flash" aria-hidden="true" style={{ left: flash.box[0] * scale - 4,
+    {flash && flash.box[1] < size.height && <span key={flash.key} className="pdf-flash" aria-hidden="true" style={{ left: flash.box[0] * scale - 4,
       top: flash.box[1] * scale - 2, width: flash.box[2] * scale + 8, height: flash.box[3] * scale + 4 }} />}
   </div>
 }

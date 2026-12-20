@@ -4,6 +4,7 @@
 """Explicit tool registry; workspace-scoped text access and approved mutations."""
 from bisect import bisect_right
 import codecs
+from contextlib import contextmanager, nullcontext
 import difflib
 import errno
 import hashlib
@@ -58,49 +59,57 @@ def file_fingerprint(info):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def content_version(info):
-    """What changes when the bytes of an open file change: its inode, size and modification time. Not its ctime,
-    which a rename or a new link of its path changes too (an atomic replacement leaves an open file as it was)."""
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+def content_version(path, stream):
+    """Pin the bytes of an open PDF before a transfer. If an atomic replacement unlinks the open file
+    during hashing, retry on that same descriptor, never on the new file at the path."""
+    info = os.fstat(stream.fileno())
+    try:
+        return info, file_digest(path, info, stream=stream)
+    except ValueError:
+        after = os.fstat(stream.fileno())
+        if after.st_nlink >= info.st_nlink:
+            raise
+        return after, file_digest(path, after, stream=stream)
 
 
-def file_digest(path, info=None, *, stream=None):
-    """SHA-256 of a file, read in pieces (from the open `stream` when given, whose position is left as it is).
-    Remembered while the file is unchanged (same inode, size and times), so a large PDF is hashed once, not at every
-    read. A file that changes while it is hashed is hashed again; ValueError if it keeps changing."""
-    def current():
-        return os.fstat(stream.fileno()) if stream is not None else os.stat(path)
-    info = current() if info is None else info
-    for _ in range(3):
-        key = (str(path),) + file_fingerprint(info)
+def file_digest(path, info=None, *, stream=None, limit=None, deadline=None):
+    """Hash one regular file version in bounded reads, leaving an open stream's position alone.
+    If the caller checked a version already, never substitute a different one for it."""
+    if limit is None and str(path).lower().endswith('.pdf'):
+        limit = LOCAL_PDF_BYTES
+    with (nullcontext(stream) if stream is not None else source_file(path, limit)) as source:
+        fd = source.fileno()
+        current = os.fstat(fd)
+        if not stat.S_ISREG(current.st_mode) or (limit is not None and current.st_size > limit):
+            raise ValueError('The file is not a regular file within the size limit.')
+        version = file_fingerprint(current)
+        if info is not None and file_fingerprint(info) != version:
+            raise ValueError('The file changed before it could be read.')
+        key = (str(path),) + version
         with _DIGEST_LOCK:
             known = _DIGESTS.get(key)
         if known:
             return known
         digest = hashlib.sha256()
-        if stream is not None:
-            offset = 0
-            while chunk := os.pread(stream.fileno(), 1 << 20, offset):
-                digest.update(chunk)
-                offset += len(chunk)
-        else:
-            with open(path, 'rb') as source:
-                if file_fingerprint(os.fstat(source.fileno())) != file_fingerprint(info):
-                    info = os.fstat(source.fileno())  # replaced since `info`: hash what is open, under its own key
-                    key = (str(path),) + file_fingerprint(info)
-                while chunk := source.read(1 << 20):
-                    digest.update(chunk)
-                after = os.fstat(source.fileno())
-        if stream is not None:
-            after = current()
-        if file_fingerprint(after) == file_fingerprint(info):
-            with _DIGEST_LOCK:
-                if len(_DIGESTS) >= 512:
-                    _DIGESTS.clear()
-                _DIGESTS[key] = digest.hexdigest()
-            return _DIGESTS[key]
-        info = after  # written to while it was read: what was hashed is no version of the file
-    raise ValueError(f'{Path(path).name} keeps changing while it is read')
+        offset = 0
+        while offset < current.st_size:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise ValueError('Time limit reached while reading the file.')
+            chunk = os.pread(fd, min(1 << 20, current.st_size - offset), offset)
+            if not chunk:
+                break
+            digest.update(chunk)
+            offset += len(chunk)
+        if offset != current.st_size or file_fingerprint(os.fstat(fd)) != version:
+            raise ValueError('The file changed while it was read.')
+    result = digest.hexdigest()
+    with _DIGEST_LOCK:
+        if len(_DIGESTS) >= 512:
+            _DIGESTS.clear()
+        _DIGESTS[key] = result
+    return result
+
+
 # A reader opens a PDF on its pages, never on the lines of its extracted text.
 PDF_LOCATORS = ('When you point a reader to a place in a PDF, give its page (the [PDF page N] marks) and any label '
                 'printed there (a theorem, a formula or a section number). The line numbers of the extracted text '
@@ -268,9 +277,10 @@ def source_file(path, limit, *, dir_fd=None):
     path = Path(path)
     stream = os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd), 'rb')
     st = os.fstat(stream.fileno())
-    if not stat.S_ISREG(st.st_mode) or st.st_size > limit:
+    if not stat.S_ISREG(st.st_mode) or (limit is not None and st.st_size > limit):
         stream.close()
-        raise ValueError(f'{path.name}: only regular files up to {limit:,} bytes can be read here')
+        bound = f' up to {limit:,} bytes' if limit is not None else ''
+        raise ValueError(f'{path.name}: only regular files{bound} can be read here')
     return stream
 
 
@@ -382,21 +392,25 @@ def numbered_names(base):
 
 
 def _write_all(stream, data, version=None):
-    """Write bytes, or copy an open file (a large upload kept on disk) with positional reads: exactly the version
-    `version` (content_version) the caller checked, or the one open when the copy starts. ValueError if the file is
-    another version, or changes or shortens while it is copied (the caller then publishes nothing)."""
+    """Check a cross-folder copy against the digest pinned before validation, including on the fallback
+    without hard links. Private upload streams have no external writer and need no extra hash pass."""
     if isinstance(data, (bytes, bytearray, memoryview)):
         stream.write(data)
         return
     fd = data.fileno()
     info = os.fstat(fd)
-    version = content_version(info) if version is None else version
+    digest = hashlib.sha256() if version is not None else None
     offset = 0
-    if content_version(info) == version:
+    if version is None or info.st_size == version[0].st_size:
         while offset < info.st_size and (chunk := os.pread(fd, min(1 << 20, info.st_size - offset), offset)):
             stream.write(chunk)
+            if digest is not None:
+                digest.update(chunk)
             offset += len(chunk)
-    if offset != info.st_size or content_version(os.fstat(fd)) != version:
+    after = os.fstat(fd)
+    if (offset != info.st_size or after.st_size != info.st_size
+            or (digest is not None and digest.hexdigest() != version[1])
+            or (version is None and file_fingerprint(after) != file_fingerprint(info))):
         raise ValueError('The file changed while it was copied. Attach it again.')
 
 
@@ -736,6 +750,13 @@ class Workspace:
         if self.literature is None:
             self.readable.discard('.pdf')  # PDF extraction uses the literature backend
 
+    def reset_file_selection(self):
+        """Start an independent terminal request. Resumed jobs restore their own source versions."""
+        self.pinned.clear()
+        self._pdf_versions.clear()
+        self.selected_files_only = False
+        self.readable = self.allowed_types.copy()
+
     def pin_files(self, files, *, selected_only=False):
         """Pin source paths, optionally limiting this engine's local reads to the selection."""
         paths = {self.path(filename, pdf=self.literature is not None, office=True) for filename in files}
@@ -928,21 +949,21 @@ class Workspace:
         page view, or `expected` (the version a resumed reading began with). Another version is refused, so that the
         text and the page images given to a model always come from one file."""
         known = self._pdf_versions.get(p)
-        for _ in range(3):
-            info = os.stat(p)
-            if known and known[0] == file_fingerprint(info):
-                return known[1]
-            digest = file_digest(p, info)
-            if file_fingerprint(os.stat(p)) == file_fingerprint(info):
-                break
+        info = p.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > LOCAL_PDF_BYTES:
+            raise ValueError(f'PDFs must be regular files up to {LOCAL_PDF_BYTES // (1024 * 1024)} MiB')
+        version = file_fingerprint(info)
+        if known and known[0] == version:
+            digest = known[1]
         else:
-            raise ValueError(f'{p.name} keeps changing while it is read')
-        want = known[1] if known else expected
-        if want is not None and digest != want:
+            digest = file_digest(p, info, deadline=getattr(self.literature, 'deadline', None))
+            if file_fingerprint(p.lstat()) != version:
+                raise ValueError(f'{p.name} changed while it was read. Try again.')
+        if (known and digest != known[1]) or (expected is not None and digest != expected):
             raise ValueError(f'{p.relative_to(self.root).as_posix()} changed after this reading began, so its text '
                              'and its pages could come from different versions. Start the reading again to use the '
                              'new version.')
-        self._pdf_versions[p] = (file_fingerprint(info), digest)
+        self._pdf_versions[p] = (version, digest)
         return digest
 
     def pdf_version(self, path):
@@ -950,13 +971,22 @@ class Workspace:
         known = self._pdf_versions.get(self.path(path, pdf=True))
         return known[1] if known else None
 
-    def pdf_document(self, p):
-        """The literature summary of the workspace PDF `p` (resolved), extracted from the version this run uses."""
+    @contextmanager
+    def _reading_pdf(self, p):
+        # A writer can restore the original bytes while Poppler is running. A matching final
+        # digest alone would then let text or pixels from the intervening version through.
         self.pin_pdf(p)
+        version = self._pdf_versions[p][0]
         try:
-            return self.literature.import_local(str(p.relative_to(self.root)))
+            yield
         finally:
-            self.pin_pdf(p)  # unchanged while it was read, or refused
+            if file_fingerprint(p.lstat()) != version:
+                raise ValueError(f'{p.name} changed while it was read. Try again.')
+
+    def pdf_document(self, p):
+        """Extract a summary from the same PDF version as this run's page images."""
+        with self._reading_pdf(p):
+            return self.literature.import_local(str(p.relative_to(self.root)))
 
     def enable_page_views(self, slots, room):
         """Offer view_pdf_page: at most `slots` page images, `room` bytes in all (what the request's image allowance
@@ -981,25 +1011,27 @@ class Workspace:
             return f'Page {page} of {path} is already shown above.'
         if views['slots'] <= 0:
             raise ValueError(f'No room for another page image in this run: {views["total"]} were shown.')
-        self.pin_pdf(p)  # the version whose text this run read, if it read any
-        pages = pdf_figures.page_count(p)
-        if pages is not None and page > pages:
-            raise ValueError(f'{path} has {pages} pages')
-        image = pdf_figures.page_jpeg(p, page)
-        self.pin_pdf(p)  # and still that version once the page is drawn
+        with self._reading_pdf(p):
+            pages = pdf_figures.page_count(p)
+            if pages is not None and page > pages:
+                raise ValueError(f'{path} has {pages} pages')
+            image = pdf_figures.page_jpeg(p, page)
         if not image or len(image) > min(views['room'], images.MAX_IMAGE_BYTES):
             raise ValueError(f'Page {page} of {path} could not be shown.')
         views['slots'] -= 1
         views['room'] -= len(image)
         self._viewed.add((p, page))
         stem = re.sub(r'[^A-Za-z0-9]+', '-', p.stem).strip('-')[:40] or 'document'
-        self._page_images.append((f'{stem}-page-{page}.jpg', image, (p, page)))
+        self._page_images.append((f'{stem}-page-{page}.jpg', image, (p, page, pages)))
         return f'Page {page}{f" of {pages}" if pages else ""} of {path} is shown as an image in the next message.'
 
     def viewed_pages(self, path):
-        """The pages of the PDF `path` (relative) whose images this run gave the model (take_images)."""
+        """Pages sent in a completed call and their PDF's page count, or None if no pages were sent."""
         target = self.path(path, pdf=True)
-        return sorted(page for shown, page in self._delivered if shown == target)
+        views = [(page, count) for shown, page, count in self._delivered if shown == target]
+        if not views:
+            return None
+        return sorted(page for page, _ in views), next((count for _, count in views if count), None)
 
     def take_images(self):
         """The pages view_pdf_page drew in this round, for the agent to show after the tool results: (refs, caption)."""
@@ -1008,8 +1040,17 @@ class Workspace:
         from . import images
         shown, self._page_images = self._page_images, []
         refs = [images.snapshot_bytes(self.root, name, data) for name, data, _ in shown]
-        self._delivered.update(page for _, _, page in shown)
+        self.page_views['pending'] = refs, [page for _, _, page in shown]
         return refs, 'The PDF pages you asked to see: ' + ', '.join(name for name, _, _ in shown) + '.'
+
+    def acknowledge_page_views(self, messages):
+        """Rendering a batch does not mean a budget or context limit let the next call send it."""
+        pending = self.page_views and self.page_views.get('pending')
+        if pending:
+            refs, pages = pending
+            if any(row.get('role') == 'user' and row.get('images') == refs for row in messages):
+                self._delivered.update(pages)
+                del self.page_views['pending']
 
     def _file_excerpt(self, path, start_line, end_line, start_column):
         # Without end_line, the excerpt runs as far as the result budget allows (result_chars, a share of the

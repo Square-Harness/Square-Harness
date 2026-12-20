@@ -325,7 +325,10 @@ class Agent:
 
     def _allocate(self, payload, predict, context, *, lead=False, **limits):
         """Count private notes, but keep every reusable fitted prompt free of them."""
+        from . import images
         from .call_policy import allocate_call
+        # A helper sharing this client may have bound its own images. Count the same ones we send.
+        images.carry(self)
 
         def fit(notes):
             index = 1 + len(context) + int(lead)
@@ -361,8 +364,6 @@ class Agent:
         calls, thinking, stats = [], '', None
         # A metered client may shrink the cap on admission. Keep that mutation local to this attempt.
         request = dict(payload, options=payload['options'].copy())
-        from . import images
-        images.carry(self)  # a helper on the same client may have bound its own images since the last call
         for event in self.client.stream(request):
             msg = event.get('message', {})
             if msg.get('thinking'):
@@ -629,6 +630,9 @@ class Agent:
             repetition_retry = False
             recovery_notes = ''
             if done:
+                acknowledge = getattr(self.workspace, 'acknowledge_page_views', None)
+                if acknowledge is not None:
+                    acknowledge(payload['messages'])
                 capture = getattr(self.workspace, 'capture_evidence', None)
                 if capture is not None:
                     # Use the visible tool projection, without recovery notes or private reasoning.
