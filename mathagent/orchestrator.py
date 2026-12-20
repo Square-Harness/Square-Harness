@@ -172,7 +172,8 @@ a question about one of them), at the level of detail the request and the length
 proofs, gaps and typos). Give it the user's focus and any supplied manuscript URL. The worker can open the link.
 If the user requests a comparison with the literature,
 the controller starts a separate survey and adds its findings after the report. typo_check lists the typos and
-presentation problems of a manuscript, with checked corrections, and checks no proof. For a numbered result of an attached file, delegate at
+presentation problems of a manuscript, with checked corrections, and checks no proof. When you show some of its
+corrections yourself, copy their table rows as they are: the user ticks them there to have them applied. For a numbered result of an attached file, delegate at
 once with the file and its name (e.g. "Lemma 3.2"); the worker finds it, so do not search first.
 For an attached article's main results, overview or author-claimed novelty, use explore
 with the source file; explain is for an explanation of the text itself (a result and its proof, a page, a

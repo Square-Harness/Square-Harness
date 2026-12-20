@@ -2477,20 +2477,18 @@ references to the assembled text.
     `\selectlanguage`, Markdown front matter), else from its words; an abstract
     in English in a French paper is read as English.
   - On a TeX or Markdown source that fits in one call, three readings run:
-    rules without a model (a display that ends without its period, an undefined
-    label, two spellings of one term and, on English text only, a doubled word
-    or a wrong article), the language read twice in small units, paragraph by
+    rules without a model (an undefined or duplicate label, a display that
+    ends without its period, a space before a comma, two spellings of one term
+    and, on English text only, a compound adjective without its hyphen), the
+    language read twice in small units, paragraph by
     paragraph, with each correction given a second look by a model in its
     paragraph, and the formulas read part by part with the paper's notation in
     view (the notation itself is compared across the whole paper), shown as
     places to check, never "corrected". None of this verifies a correction. A PDF, or
     a paper too long for one call, is proofread part by part, and every remark
     is checked against the paper.
-  - When the server has **LanguageTool** (installed once by its administrator,
-    see the install guide), it also reads the parts written in a language it
-    knows (about 30) for grammar and spelling; its corrections get the same second look.
-    Without it the typo check still runs, and its report says what was not
-    checked.
+  - Spelling dictionaries installed on the server (`hunspell`, `aspell`) also
+    list the words they do not know, for the word check.
   - When the model and its output allowance support reasoning, the first
     language reading, the second look and the word check use light reasoning
     if available. On a test manuscript this helped with an
@@ -2515,8 +2513,9 @@ references to the assembled text.
     confirm, references and labels, and **Repeated slips**, where the same
     correction made at several places (a word misspelled throughout, "allows
     to" eight times) is one row listing every place. **What was checked** is
-    one paragraph: the proofs were not checked, and a language that only the
-    model could check (no LanguageTool or no dictionary for it) is named.
+    one paragraph: the proofs were not checked, and the programs that checked
+    the text besides the model (spelling dictionaries) are named. A program
+    that was not used is not mentioned.
   - In a conversation, tick a proposed correction to select it. The box in a
     table header selects the whole table. A line and column distinguish
     repeated passages on the same line. **Send the ticked corrections** asks

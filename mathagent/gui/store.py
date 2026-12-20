@@ -2115,34 +2115,122 @@ def _turn_items(messages, calls, stamp, *, echo_user=True, mode=None, files=(), 
     return items
 
 
-def _bind_typo_rows(root, state, items):
-    """Attach actions only to verbatim worker reports. One reply can contain reports for several files.
-    The key is the line in that particular reply, including when two rows have identical Markdown."""
+_TICK_CELL = re.compile(r'^\u2610[0-9]*$')
+_LINES = re.compile(r'(?<!at )\blines? ([\d, ]+)')
+
+
+def _cell_text(text):
+    """A table cell as its reader sees it: code fences, escaped bars and spacing do not count."""
+    text = ' '.join(str(text or '').split())
+    fence = re.fullmatch(r'(`+)\s?(.*?)\s?\1', text)
+    return (fence.group(2) if fence else text).replace('\\|', '|').strip()
+
+
+def _table_cells(line):
+    """The cells of a Markdown table row, or None for a line that is not one (a separator row, a line indented as
+    code)."""
+    if line.startswith(('    ', '\t')):
+        return None
+    line = line.strip()
+    if len(line) < 2 or not line.startswith('|') or not line.endswith('|') or re.fullmatch(r'\|[\s:|-]+\|', line):
+        return None
+    cells = [_cell_text(c) for c in re.split(r'(?<!\\)\|', line[1:-1])]
+    return cells[:-1] if cells and _TICK_CELL.match(cells[-1]) else cells
+
+
+def _place_lines(text):
+    """The manuscript lines a place names ("Definition at line 78, line 80": 80; "3 places: lines 15, 20, 29")."""
+    return {int(n) for group in _LINES.findall(text or '') for n in re.findall(r'\d+', group)}
+
+
+def _typo_jobs(state, chat):
+    """{job id: report} of the typo checks of this conversation, oldest first: those its earlier turns ran, then the
+    chain's own (with the report it returned, '' when unknown)."""
+    jobs = {}
+    for item in (chat or {}).get('transcript') or []:
+        if item.get('role') == 'route' and item.get('mode') == 'typo_check' and item.get('job_id'):
+            jobs[item['job_id']] = ''
     for child in state.get('children') or []:
-        if (child.get('action') or {}).get('mode') != 'typo_check':
+        if (child.get('action') or {}).get('mode') == 'typo_check':
+            result = child.get('result') or {}
+            if result.get('job_id'):
+                jobs.pop(result['job_id'], None)
+                jobs[result['job_id']] = result.get('answer') if isinstance(result.get('answer'), str) else ''
+    return jobs
+
+
+def _bind_typo_rows(root, state, items, chat=None):
+    """Give the rows of a reply that show a correction of one of the conversation's typo checks the action of that
+    correction (``typo_rows``: line of the reply -> the saved row, with its manuscript), which the interface draws as a
+    tickbox. A row is bound by what it shows, the text and its correction, wherever it stands: in the report shown
+    as written, or in a reply of the Assistant that copied, reordered or cut its tables, with or without their box
+    column. Only a table row is ever bound, never a line of a code block, and only when it shows the whole correction:
+    the text and, next to it, what the report's row says of it (the replacement, or the remark for a formula), so that
+    a table that merely holds the same words (a list of notation, a list of terms) is not taken for corrections; a
+    row with nothing beside its text is bound only at its place. The place
+    otherwise only tells apart two corrections that show the same words; a row whose text or correction was
+    changed is not bound, since ticking it would send what the check proposed, not what the reply shows. Two checks of
+    the conversation that propose the same correction of the same file at the same place propose one action: the
+    check whose report the reply holds as written is taken, else the latest."""
+    replies = [item for item in items if item.get('role') == 'assistant' and not item.get('discarded')
+               and any(_table_cells(line) for line in str(item.get('content') or '').split('\n'))]
+    if not replies:
+        return  # no table in this step: no job is read
+    from ..typocheck import cell as typo_cell
+    saved, reports = [], []
+    for order, (job_id, report) in enumerate(_typo_jobs(state, chat).items()):
+        try:
+            job = research_state(root, job_id, verify=False)
+        except (OSError, ValueError, LookupError):
+            continue  # Older or unavailable jobs still have a readable report.
+        if not job.get('typo_rows') or not job.get('sources'):
             continue
-        result = child.get('result') or {}
-        report = result.get('answer')
-        if not isinstance(report, str) or not report:
-            continue
-        for item in items:
-            text = item.get('content') or ''
-            if item.get('role') != 'assistant' or item.get('discarded') or report not in text:
+        manuscript = job['sources'][0]['path']
+        reports.append((order, (report or '').strip()))
+        for choices in job['typo_rows'].values():
+            for row in choices:
+                cells = row.get('cells') or []
+                if len(cells) < 2 or not _cell_text(cells[1].get('text')):
+                    continue
+                # As the report writes these cells (typocheck.cell) and a reader of its Markdown sees them.
+                shown = _cell_text(typo_cell(cells[1].get('text'), bool(cells[1].get('code'))))
+                fix = _cell_text(typo_cell(cells[2].get('text'), bool(cells[2].get('code')))) if len(cells) > 2 else ''
+                saved.append((shown, fix, _place_lines(cells[0].get('text')), dict(row, manuscript=manuscript), order))
+    if not saved:
+        return
+    for item in replies:
+        used, bound = set(), {}
+        verbatim = {order for order, report in reports if report and report in item['content']}
+        fence = ''
+        for n, line in enumerate(item['content'].split('\n')):
+            mark = re.match(r' {0,3}(`{3,}|~{3,})', line)
+            if mark and (not fence or mark.group(1).startswith(fence)):
+                fence = '' if fence else mark.group(1)[:3]
                 continue
-            try:
-                job = research_state(root, result.get('job_id'), verify=False)
-            except (OSError, ValueError, LookupError):
-                continue  # Older or unavailable jobs still have a readable report.
-            rows = job.get('typo_rows')
-            if not rows or not job.get('sources') or not job.get('draft') or job['draft'].strip() not in report:
-                continue  # A resumed job may already have a different report.
-            draft = job['draft'].strip()
-            offset = text.count('\n', 0, text.index(report) + report.index(draft))
-            manuscript = job['sources'][0]['path']
-            for n, line in enumerate(draft.split('\n'), offset):
-                choices = rows.get(hashlib.sha256(line.encode()).hexdigest())
-                if choices:
-                    item.setdefault('typo_rows', {})[str(n)] = dict(choices.pop(0), manuscript=manuscript)
+            if fence:
+                continue  # a table quoted in a code block is text, not a table
+            cells = _table_cells(line)
+            if not cells or len(cells) < 2:
+                continue
+            found = []
+            for index, (shown, fix, lines, row, order) in enumerate(saved):
+                if index in used or (verbatim and order not in verbatim):
+                    continue
+                for at in range(len(cells)):
+                    if cells[at] == shown and (not fix or (at + 1 < len(cells) and cells[at + 1] == fix)):
+                        found.append((index, _place_lines(' '.join(cells[:at])), lines))
+                        break
+            placed = [f for f in found if f[1] and f[1] & f[2]]
+            if len(found) > 1:  # the same words corrected at several places: the row's place decides
+                found = placed or found
+            found = [f for f in found if saved[f[0]][1] or f in placed]  # nothing beside the text: the place must agree
+            same = {(saved[i][3]['manuscript'], saved[i][0], saved[i][1], frozenset(saved[i][2])) for i, _, _ in found}
+            if found and len(same) == 1:  # one correction, possibly proposed by several checks: the latest
+                index = max(found, key=lambda f: saved[f[0]][4])[0]
+                used.add(index)
+                bound[str(n)] = saved[index][3]
+        if bound:
+            item['typo_rows'] = bound
 
 
 @_locked_chat
@@ -2175,7 +2263,7 @@ def commit_step(root, chat_id, state, calls, notices, *, commit=True, items=(), 
             chat['title'] = one_line(state.get('query') or '', 80)
     new_items.extend(dict(item) for item in items)
     if commit:
-        _bind_typo_rows(root, state, new_items)
+        _bind_typo_rows(root, state, new_items, chat)
     if notices:
         new_items.append({'role': 'notice', 'content': '\n'.join(dict.fromkeys(notices)), 'time': stamp})
     for item in new_items:

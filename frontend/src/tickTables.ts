@@ -11,12 +11,40 @@ export type TickRow = { headers: string[]; cells: Cell[]; manuscript?: string; r
 export type TickRows = Record<string, TickRow>
 
 /** Bind the original reply's line numbers before math normalization and splitting for progressive display.
- * Only the row ID travels through Markdown. The file, location and replacement stay in the transcript. */
+ * Only the row ID travels through Markdown. The file, location and replacement stay in the transcript.
+ * A table holding a bound row gets the box column when it has none: a reply that copied rows of a report may have
+ * left the column out, and the rows are bound by what they show (gui/store.py _bind_typo_rows).
+ * Only such a table is touched, and only when it can be numbered cleanly (every row with the cells of its header,
+ * and with its box when the table has the column): any other table of the reply, a checklist with its own ☐
+ * included, stays as written, and no number is ever left in a table the next step would not read. */
 export function numberTicks(source: string, rows: TickRows) {
   const lines = source.split('\n')
-  for (const id of Object.keys(rows)) {
-    const n = Number(id)
-    if (lines[n]?.endsWith('| ' + TICK + ' |')) lines[n] = lines[n].slice(0, -2) + id + ' |'
+  const bound = new Set(Object.keys(rows).map(Number).filter(n => Number.isInteger(n) && n >= 0 && n < lines.length))
+  const isRow = (line: string) => { const t = line.trim(); return t.length > 1 && t.startsWith('|') && t.endsWith('|') }
+  const separator = (line: string) => /^\s*\|[\s:|-]+\|\s*$/.test(line)
+  const boxed = (line: string) => line.trimEnd().endsWith('| ' + TICK + ' |')
+  const cellCount = (line: string) => (line.trim().match(/(?<!\\)\|/g) || []).length - 1
+  for (let start = 0; start < lines.length;) {
+    if (!isRow(lines[start])) { start++; continue }
+    let end = start
+    while (end < lines.length && isRow(lines[end])) end++
+    const body = Array.from({ length: Math.max(0, end - start - 2) }, (_, i) => start + 2 + i)
+    const column = boxed(lines[start])
+    const width = cellCount(lines[start])
+    const clean = body.every(n => cellCount(lines[n]) === width && (!column || boxed(lines[n])))
+    if (body.length && separator(lines[start + 1]) && body.some(n => bound.has(n)) && clean) {
+      if (!column) {
+        lines[start] = lines[start].trimEnd() + ' ' + TICK + ' |'
+        lines[start + 1] = lines[start + 1].trimEnd() + '---|'
+      }
+      for (const n of body) {
+        const id = bound.has(n) ? String(n) : ''
+        const line = lines[n].trimEnd()
+        if (column && boxed(line)) lines[n] = line.slice(0, -2) + id + ' |'
+        else if (!column) lines[n] = line + ' ' + TICK + id + ' |'
+      }
+    }
+    start = end
   }
   return lines.join('\n')
 }
@@ -26,9 +54,11 @@ const text = (node?: HastNode): string => node ? (node.value ?? (node.children |
 const cells = (row: HastNode) => (row.children || []).filter(cell => cell.tagName === 'td' || cell.tagName === 'th')
 const rows = (table: HastNode) => (table.children || []).flatMap(part => part.tagName === 'tr' ? [part] : (part.children || []).filter(row => row.tagName === 'tr'))
 
-/** In a typo report, replace the last column by controls. Unnumbered rows (job view,
- * older saved reports) have no associated edit, so the column is hidden there. */
-export function rehypeTickTables() {
+/** Replace the last column of tick tables by controls. On the check's own page (`bound` false: the text is a typo
+ * report, no row has an edit) every table ending with the box column is one, and the column is hidden there. In a
+ * conversation (`bound`) a table is one only if `numberTicks` numbered a row of it: a reply holds other tables too,
+ * and a checklist with its own ☐ column is not a report. */
+export function rehypeTickTables({ bound = false }: { bound?: boolean } = {}) {
   const visit = (node: HastNode) => {
     if (node.tagName === 'table') {
       const [head, ...body] = rows(node)
@@ -36,6 +66,7 @@ export function rehypeTickTables() {
       if (header.length < 3 || text(header.at(-1)).trim() !== TICK) return
       const ids = body.map(row => text(cells(row).at(-1)).trim())
       if (body.some((row, i) => cells(row).length !== header.length || !/^☐[0-9]*$/.test(ids[i]))) return
+      if (bound && !ids.some(id => id.length > 1)) return
       const keys = ids.map(id => id.slice(1))
       body.forEach((row, i) => {
         const last = cells(row).at(-1)!
