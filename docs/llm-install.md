@@ -90,13 +90,14 @@ Decide (ask the user only what you cannot tell):
 4. **Plan B**: the SSH login (`user@login-host`, and any jump host), whether the
    cluster uses Slurm (and which GPU partition), and the GPU type. Ask the user;
    then confirm with the commands in [step B1](#b1-inspect-the-gpu-machine).
-5. **Optional parts** ([step 4](#4-optional-parts)): the Python sandbox (needs
+5. **Optional parts** ([step 4](#4-optional-parts)): the PDF tools (Poppler), the Python sandbox (needs
    Docker), compiled write-ups (needs `latexmk`), and search keys.
 
 Requirements: Linux or macOS (native Windows is not supported); Python 3.10 or
 newer; git; about 100 MB of disk for the harness, plus the model (1–20 GB with
 Ollama, about 40 GB with HyperQwen). Optional:
 
+- Poppler's command-line programs (`poppler-utils`; `brew install poppler`), to read PDFs and draw their pages;
 - Docker, for the Python sandbox;
 - a TeX distribution with `latexmk` (and BibTeX or Biber, which TeX Live and
   MacTeX include), to compile write-ups and their bibliographies;
@@ -389,7 +390,7 @@ the host's LibreOffice. Text, Table and native downloads work without Docker.
 The image includes fonts for common office documents. Other fonts may give
 different line and page breaks.
 
-For scanned PDFs, make Poppler's `pdftoppm` and `tesseract` visible on the
+For scanned PDFs, make Poppler's `pdftoppm` (see the PDF tools in step 4) and `tesseract` visible on the
 backend's PATH. Install English and French Tesseract language data for the
 default recognition languages. Check with `pdftoppm -v` and
 `tesseract --list-langs`. Native-text PDFs, Office worksheets and Word
@@ -1128,6 +1129,20 @@ on macOS).
 
 Install the parts the user chose in step 1:
 
+- **PDF tools** (Poppler's command-line programs; recommended, as most papers are PDFs): `poppler-utils` on
+  Debian, Ubuntu and Fedora, `brew install poppler` on macOS. They are compiled C++ programs, not a service and not
+  Java: the harness starts one for a single read and it exits (a 280-page book takes under one second of CPU and
+  under 30 MB of memory). Poppler is a separate program under the GPL: it is not part of Square Harness and is
+  never redistributed with it. Check with `pdftotext -v`, `pdftohtml -v`, `pdftoppm -v` and `pdfinfo -v`, under
+  the account that runs the web app. The harness uses four of its programs:
+
+  | Program | What it does here | Without it |
+  |---|---|---|
+  | `pdftotext` | the text of a PDF, read and searched by the model | the slower `pypdf` reader of the `research` extra, if installed; otherwise PDFs are not read |
+  | `pdftohtml` | finds the pages whose text is a recognition layer (OCR) over a scanned image, so the model is told that their formulas may be misread | those pages are not marked |
+  | `pdftoppm` | draws a page as an image: a worker reading a scan, the checks of slides and posters, figures cut from a PDF, the office reader's OCR | no page images |
+  | `pdfinfo` | the number of pages of a PDF whose page is drawn, and of each PDF attached to a message in the folder overview the planners read (within one second) | the page is still drawn; the overview gives sizes only |
+  Recognition of scanned forms and receipts in the office reader also needs Tesseract (see Office files).
 - **Python sandbox** (`@python_lab`, and the automatic numerical checks of Explore, Proof and Review): requires Docker (Docker
   Engine on Linux, Docker Desktop on macOS). From the repository, run
   `.venv/bin/python -m mathagent.numerics build` (builds the required version 4 image and leaves an installed version 3 available for older checkouts), then

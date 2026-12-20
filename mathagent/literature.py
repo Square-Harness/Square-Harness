@@ -37,7 +37,8 @@ import xml.etree.ElementTree as ET
 
 from . import arxiv_gate
 from .author_names import byline_review, crossref_byline, latin_key
-from .tools import ENCODING_NAMES, decode_text, result_budget
+from .tools import (ENCODING_NAMES, LOCAL_PDF_BYTES, decode_text, file_digest as _file_digest,
+                    file_fingerprint as _fingerprint, result_budget, source_file)
 from .arxiv_source import SourceArchiveError, assemble_source_manuscript, extract_source, is_source_archive
 
 BACKEND_VERSION = 'literature-v1'
@@ -50,7 +51,7 @@ QUOTA_HOSTS = {'api.semanticscholar.org': 'semantic_scholar', 'api.crossref.org'
 _RATE_LOCK = threading.Lock()
 _LAST_REQUEST = {}
 _HOST_LOCKS = {}
-MAX_BYTES = 10_000_000
+MAX_BYTES = 10_000_000  # a download, a cache file, a local text manuscript (a local PDF: LOCAL_PDF_BYTES)
 # Scholarly hosts whose plain-HTTP links (old papers, MathSciNet exports, .bib files) are read over HTTPS.
 _UPGRADABLE = re.compile(r'http://((?:www\.)?arxiv\.org|export\.arxiv\.org|(?:dx\.)?doi\.org|(?:www\.)?zbmath\.org)(?=[/?#]|$)', re.I)
 ARXIV_BACKOFF = (15.0, 30.0)  # seconds after an arXiv HTTP 429 without Retry-After: at least its 15 s pacing
@@ -567,6 +568,17 @@ def keyed_citations(text, keys):
             if comma and key.strip() in keys and re.match(r'\s*(?:[^\W\d_]+(?:\.\s*|\s+)|§\s*)(?:\d|[A-Z]\b)', place):
                 found.append((key.strip(), ' '.join(place.split())))
     return found
+
+
+def page_spans(pages):
+    """[[first, last], ...] for sorted page numbers."""
+    spans = []
+    for page in pages:
+        if spans and page == spans[-1][1] + 1:
+            spans[-1][1] = page
+        else:
+            spans.append([page, page])
+    return spans
 
 
 def _limit_output():
@@ -2540,7 +2552,8 @@ class LiteratureTools:
                                   'Open the PDF or an arXiv version of the paper instead.', code='landing_page_mismatch')
 
     def import_local(self, path):
-        """Import a workspace manuscript without uploading or permitting symlinks."""
+        """Import a workspace manuscript without uploading or permitting symlinks. A PDF is read where it is: hashed
+        in pieces and extracted from the workspace file, which the cache does not copy."""
         if not isinstance(path, str) or not path:
             raise LiteratureError('Provide a relative manuscript path in the workspace')
         relative = Path(path)
@@ -2551,29 +2564,64 @@ class LiteratureTools:
             source = source / part
             if source.is_symlink():
                 raise LiteratureError('Symlinks are excluded from local manuscripts')
-        if not source.resolve().is_relative_to(self.root) or not source.is_file() or source.stat().st_size > MAX_BYTES:
-            raise LiteratureError('Manuscript must be a regular workspace file up to 10 MB')
+        pdf = source.suffix.lower() == '.pdf'
+        limit = LOCAL_PDF_BYTES if pdf else MAX_BYTES
+        try:
+            info = source.stat()
+        except OSError:
+            info = None
+        if (info is None or not source.resolve().is_relative_to(self.root) or not source.is_file()
+                or info.st_size > limit):
+            raise LiteratureError('Manuscript must be a regular workspace file up to ' + (
+                f'{limit // (1024 * 1024)} MiB' if pdf else f'{limit // 1_000_000} MB'))
         archive = is_source_archive(source.name)
         if source.suffix.lower() not in ('.pdf', '.tex', '.md', '.txt') and not archive:
             raise LiteratureError('Supported local manuscripts: PDF, TeX, Markdown, text, or a TeX source .tar.gz/.tgz bundle')
-        body = source.read_bytes()
-        if len(body) > MAX_BYTES:
-            raise LiteratureError('Manuscript exceeds the 10 MB limit')
+        if pdf:
+            with source_file(source, limit) as stream:
+                head = stream.read(4000)
+                self._pdf_header(head, bool(head.strip()) or info.st_size > len(head))
+                body, sha = None, _file_digest(source, info, stream=stream, deadline=self.deadline)
+        else:
+            body = source.read_bytes()
+            if len(body) > MAX_BYTES:
+                raise LiteratureError(f'Manuscript exceeds the {MAX_BYTES // 1_000_000} MB limit')
+            sha = _digest(body)
         source_url = 'workspace:' + relative.as_posix()
-        document_id = 'doc-' + _digest(source_url + ':' + _digest(body))[:24]
+        document_id = 'doc-' + _digest(source_url + ':' + sha)[:24]
         raw = self._read(('documents', document_id + '.json'), DOCUMENT_META_BYTES)
         if raw is not None:
-            return self._document_summary({**json.loads(raw), 'cached': True})
+            metadata = json.loads(raw)
+            if pdf and 'ocr_pages' not in metadata:  # cached by a build that did not mark recognized pages
+                metadata['ocr_pages'] = self._ocr_pages(self._read(('documents', document_id + '.txt')) or '',
+                                                        self._visible_text(source)())
+                self._write(('documents', document_id + '.json'), json.dumps(metadata, ensure_ascii=False))
+            return self._document_summary({**metadata, 'cached': True})
         source_details = {}
         if archive:
             extracted = self._source(body)
             text, extractor = extracted['text'], 'bounded read-only TeX source reader v1'
             source_details = {'source_kind': 'tex_source', 'source_format': extracted['format'],
                               'source_files': extracted['files'], 'source_warnings': extracted['warnings']}
-        elif source.suffix.lower() == '.pdf':
-            text, extractor = self._pdf(body)
+        elif pdf:
+            visible = self._visible_text(source)
+            try:
+                text, extractor = self._pdf_file(source)
+            except BaseException:
+                visible(stop=True)
+                raise
+            try:
+                changed = _fingerprint(source.stat()) != _fingerprint(info)
+            except OSError:
+                changed = True
+            if changed or not text.strip():
+                visible(stop=True)
+            if changed:
+                raise LiteratureError('The PDF changed while it was read. Read it again.')
             if not text.strip():
-                raise LiteratureError('This PDF has no extractable text. Scanned pages need text recognition (OCR)')
+                raise LiteratureError('This PDF has no extractable text. Scanned pages need text recognition (OCR)',
+                                      code='no_text')
+            source_details = {'ocr_pages': self._ocr_pages(text, visible())}
         else:
             try:
                 text, encoding = decode_text(body, relative.as_posix())
@@ -2584,13 +2632,14 @@ class LiteratureTools:
             raise LiteratureError('Manuscript extraction is empty or exceeds 4 MB')
         metadata = {'document_id': document_id, 'canonical_identifier': source_url,
                     'source_url': source_url, 'title': source.name, 'version': 'local content hash',
-                    'retrieved_at': _stamp(), 'sha256': _digest(body), 'text_sha256': _digest(text),
+                    'retrieved_at': _stamp(), 'sha256': sha, 'text_sha256': _digest(text),
                     'backend_version': BACKEND_VERSION, 'extractor': extractor,
                     'original_file': document_id + '.source' + ('.tar.gz' if source.name.lower().endswith('.tar.gz') else source.suffix.lower()),
                     'total_lines': len(text.splitlines()), 'sections': [], 'cached': False,
                     'warning': 'Local manuscript; never uploaded by the literature reader. Extraction can damage mathematical notation; verify against the original.',
                     **source_details}
-        self._write(('documents', metadata['original_file']), body)
+        if body is not None:  # a PDF stays in the workspace only: its original is the workspace file
+            self._write(('documents', metadata['original_file']), body)
         self._write(('documents', document_id + '.txt'), text)
         self._write(('documents', document_id + '.json'), json.dumps(metadata, ensure_ascii=False))
         return self._document_summary(metadata)
@@ -2713,16 +2762,27 @@ class LiteratureTools:
                           'text_sha256': metadata['text_sha256']}, offset, limit, self.result_room(), annotate)
 
     def _pdf(self, body):
-        if b'%PDF-' not in body[:1024]:
-            head = body[:4000].decode('utf-8', 'replace')
+        """The text of a PDF given as bytes (a download), read from a private temporary copy."""
+        self._pdf_header(body[:4000], bool(body.strip()))
+        with tempfile.TemporaryDirectory(prefix='mathagent-paper-') as directory:
+            source = Path(directory) / 'paper.pdf'
+            source.write_bytes(body)
+            return self._pdf_file(source)
+
+    @staticmethod
+    def _pdf_header(head, nonempty):
+        if b'%PDF-' not in head[:1024]:
+            text = head.decode('utf-8', 'replace')
             raise LiteratureError('This file is not a PDF' + (
-                ': it looks like LaTeX source; rename it to .tex.' if re.search(r'\\(?:documentclass|begin\{|section\b)', head)
-                else ' (it does not start with %PDF-).' if body.strip() else ': it is empty.'))
+                ': it looks like LaTeX source; rename it to .tex.' if re.search(r'\\(?:documentclass|begin\{|section\b)', text)
+                else ' (it does not start with %PDF-).' if nonempty else ': it is empty.'))
+
+    def _pdf_file(self, source):
+        """The text of the PDF at `source`, read where it is: a large workspace file is never copied."""
         command = shutil.which('pdftotext')
         if command:
             with tempfile.TemporaryDirectory(prefix='mathagent-paper-') as directory:
-                source, target = Path(directory) / 'paper.pdf', Path(directory) / 'paper.txt'
-                source.write_bytes(body)
+                target = Path(directory) / 'paper.txt'
                 try:
                     result = subprocess.run([command, '-layout', '-enc', 'UTF-8', str(source), str(target)],
                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -2755,8 +2815,7 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
   out.write('\\n\\f\\n')
 """
         with tempfile.TemporaryDirectory(prefix='mathagent-paper-') as directory:
-            source, target = Path(directory) / 'paper.pdf', Path(directory) / 'paper.txt'
-            source.write_bytes(body)
+            target = Path(directory) / 'paper.txt'
             try:
                 result = subprocess.run([sys.executable, '-I', '-c', script, str(source), str(target)],
                     cwd=directory, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
@@ -2766,13 +2825,68 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
             if result.returncode or not target.exists():
                 # The reader's own last error line (bounded), never a path: it names what is wrong with the file.
                 last = (result.stderr or b'')[-2000:].decode('utf-8', 'replace').strip().splitlines()[-1:] or ['']
-                reason = re.sub(r'^[\w.]+(?:Error|Exception):\s*', '', last[0]).replace(directory, '')[:200]
+                reason = re.sub(r'^[\w.]+(?:Error|Exception):\s*', '', last[0])
+                reason = reason.replace(str(source), '').replace(directory, '')[:200]
                 raise LiteratureError('This PDF could not be read' + (
                     ': it is encrypted.' if 'Encrypted PDF' in reason else
                     f': {reason}.' if reason else '.') + ' Export it again, or supply the TeX source.')
             if target.stat().st_size > MAX_TEXT:
                 raise LiteratureError('This PDF could not be read: its extracted text exceeds 4 MB.')
             return target.read_text(encoding='utf-8'), 'pypdf subprocess'
+
+    def _visible_text(self, source):
+        """Start reading how much text each page of the PDF draws visibly; Poppler's pdftohtml leaves invisible text
+        out. It runs beside the extraction. Returns a function that waits for {page: non-space characters}, or None
+        when pdftohtml is unavailable, fails or runs out of time; `stop=True` ends it instead."""
+        command = shutil.which('pdftohtml')
+        try:
+            deadline = time.monotonic() + self._remaining_timeout()
+            process = subprocess.Popen([command, '-xml', '-i', '-q', '-stdout', str(source)],
+                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) if command else None
+        except (OSError, LiteratureError):
+            process = None
+        if process is None:
+            return lambda stop=False: None
+        visible, failed = {}, []
+
+        def read():
+            page = 0
+            try:
+                for line in process.stdout:
+                    if line.startswith(b'<page '):
+                        number = re.search(rb'number="(\d+)"', line)
+                        page = int(number[1]) if number else page
+                    elif line.startswith(b'<text ') and page:
+                        content = unescape(re.sub(r'<[^>]*>', '', line.decode('utf-8', 'replace')))
+                        visible[page] = visible.get(page, 0) + sum(not c.isspace() for c in content)
+                if process.wait() != 0:
+                    failed.append(True)
+            except (OSError, ValueError):
+                failed.append(True)
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+
+        def wait(stop=False):
+            if not stop:
+                reader.join(max(0.0, deadline - time.monotonic()))
+            if stop or reader.is_alive():
+                process.kill()
+                reader.join()
+                failed.append(True)
+            process.stdout.close()
+            return None if failed else visible
+        return wait
+
+    @staticmethod
+    def _ocr_pages(text, visible):
+        """The pages whose extracted text (`text`, pages ending with a form feed) is mostly not drawn visibly
+        (`visible`: _visible_text): the text layer that recognition (OCR) lays over a scanned image, under which the
+        reader sees the image. [] without the visible counts or pages."""
+        extracted = {n: sum(not c.isspace() for c in page) for n, page in enumerate(text.split('\f'), 1)}
+        if visible is None or len(extracted) < 2:
+            return []
+        # More than half of the page's text is invisible.
+        return page_spans(sorted(n for n, chars in extracted.items() if chars and chars > 2 * visible.get(n, 0)))
 
     def _url(self, url):
         if not isinstance(url, str) or len(url) > 4000 or any(ord(c) < 33 for c in url) or '\\' in url:
