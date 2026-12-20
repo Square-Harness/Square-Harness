@@ -867,7 +867,8 @@ def _hoist_definitions(text):
     return '\n'.join(moved), '\n'.join(kept)
 
 
-_FENCE_LINE = re.compile(r'[ \t]*(?:`{3,}|~{3,})[^`\n]*')
+# Backticks only: a line of LaTeX may begin with ~~~ (non-breaking spaces).
+_FENCE_LINE = re.compile(r'[ \t]*`{3,}[^`\n]*')
 
 
 def fenced_reply(text):
@@ -887,6 +888,24 @@ def fenced_reply(text):
     return '\n'.join(lines[:at] if at == len(lines) - 1 else lines[at + 1:]).strip()
 
 
+def document_reply(reply, text):
+    """The whole LaTeX document a model's reply gives in place of `text`, found by where a document begins and ends
+    rather than by the fences or the words around it (a fence can be part of the document, in a verbatim block):
+    from the line `text` begins with, else from the reply's first line of LaTeX (a command or a comment: a sentence
+    before the document is not part of it), to its \\end{document} line (the n-th when `text` has n of them, the
+    others in a verbatim block): what follows, such as a second version, is not part of it. None when the reply is
+    not a whole document."""
+    lines = reply.replace('\r\n', '\n').split('\n')
+    opening = next((line.strip() for line in text.split('\n') if line.strip()), '')
+    start = next((i for i, line in enumerate(lines) if line.strip() == opening),
+                 next((i for i, line in enumerate(lines) if line.lstrip().startswith(('\\', '%'))), 0))
+    count = max(1, sum(line.strip() == '\\end{document}' for line in text.split('\n')))
+    ends = [i for i, line in enumerate(lines) if i >= start and line.strip() == '\\end{document}']
+    if len(ends) < count or not any(line.strip() == '\\begin{document}' for line in lines[start:ends[count - 1]]):
+        return None
+    return '\n'.join(lines[start:ends[count - 1] + 1])
+
+
 def _occurrences(lines, run):
     return sum(lines[i:i + len(run)] == run for i in range(len(lines) - len(run) + 1))
 
@@ -895,8 +914,10 @@ def line_changes(old, new):
     """The changes from one list of lines to another as (old run, new run) pairs, each with the unchanged lines around
     it, as many as needed for its old run to occur only once in `old` (so that it can be found again in a document
     assembled anew). Changes of blank lines alone are left out, and so is a change that no context makes unique."""
-    matcher = SequenceMatcher(None, old, new, autojunk=False)
     for context in (1, 2, 3, 5, 8):
+        # A new matcher each time: get_grouped_opcodes trims the matcher's own opcodes at both ends, so that a
+        # wider context would never reach past the context of the first call.
+        matcher = SequenceMatcher(None, old, new, autojunk=False)
         groups = [g for g in matcher.get_grouped_opcodes(context) if any(
             tag != 'equal' and any(line.strip() for line in old[i1:i2] + new[j1:j2]) for tag, i1, i2, j1, j2 in g)]
         runs = [(old[g[0][1]:g[-1][2]], new[g[0][3]:g[-1][4]]) for g in groups]
@@ -924,7 +945,8 @@ SHORT_TITLE_CLASSES = ('amsart', 'amsproc', 'amsbook', 'beamer')
 
 def title_command(text):
     """The first \\title command of LaTeX text outside comments, as (start, end, short title, title): the short title
-    is its optional [...] argument, '' when it has none. None when the text has no \\title."""
+    is its optional [...] argument, '' when it has none, each on one line without its comments (a comment kept on
+    the joined line would hide the rest of the command). None when the text has no \\title."""
     for match in _TITLE_COMMAND.finditer(text):
         if re.search(r'(?<!\\)%', text[text.rfind('\n', 0, match.start()) + 1:match.start()]):
             continue  # in a comment
@@ -942,7 +964,7 @@ def title_command(text):
                 start += 1
         inner, end = _group(text, start)
         if inner is not None:
-            return match.start(), end, ' '.join(short.split()), ' '.join(inner.split())
+            return match.start(), end, ' '.join(without_comments(short).split()), ' '.join(without_comments(inner).split())
     return None
 
 
@@ -6413,8 +6435,11 @@ class WriteupRunner(ResearchRunner):
             if source['id'] not in heads:
                 self._pin_file(Path(source['path']).name, source['content'].encode('utf-8'))
         self.state['body'] = self._portable_material(self.state['body'])
-        # The title as the writer wrote it in LaTeX. The plan's title is plain text and is not pasted into LaTeX.
-        title = self.state.get('title') or ('Summary' if self.state.get('variant') == 'summary' else 'Notes')
+        # The title as the writer wrote it in LaTeX. Without one, the plan's title (in the document's language, as
+        # 1.4.0 did): plain text, printed as text.
+        planned = (self.state.get('outline') or {}).get('title')
+        title = (self.state.get('title') or (ascii_punctuation(latex_text(planned)) if planned else '')
+                 or ('Summary' if self.state.get('variant') == 'summary' else 'Notes'))
         if template:
             head = heads[template['id']].rstrip()
             preamble = _retitled(head, title_line(title, self.state.get('short_title') or '', class_of(head)))
@@ -6427,7 +6452,7 @@ class WriteupRunner(ResearchRunner):
             header = self.state.get('document_kind') == 'exam' and re.search(r'%\s*PART:\s*X1\b', self.state['body'])
             preamble, maketitle = self._own_preamble(title, heads), not header
         note = f'The document came without a title and is titled "{title}" for now.'
-        if not self.state.get('title') and maketitle and note not in self.state['warnings']:
+        if not self.state.get('title') and not planned and maketitle and note not in self.state['warnings']:
             self.state['warnings'].append(note)
         if self._kind_commands():
             # The preamble defines exercise, solution and \\points; a definition of them in the text would clash.
@@ -6439,7 +6464,7 @@ class WriteupRunner(ResearchRunner):
         front = '\\begin{abstract}\n' + abstract + '\n\\end{abstract}\n' if abstract else ''
         document_class = re.search(r'\\documentclass\s*(?:\[[^\]]*\]\s*)?\{\s*([^}\s]*)\s*\}', _uncommented(preamble))
         ams = bool(document_class) and document_class.group(1) in ('amsart', 'amsproc', 'amsbook')
-        title_line = '\\maketitle\n' if maketitle else ''
+        title_part = '\\maketitle\n' if maketitle else ''
         beamer = document_class and document_class.group(1) == 'beamer'
         if beamer and '\\fitpicture' in preamble:
             body = plain_slide_text(fit_slide_pictures(body))
@@ -6454,15 +6479,15 @@ class WriteupRunner(ResearchRunner):
             body = self.state['body'] = logo_row(body)
             written = ((first and 'plain' in (first.group(1) or ''))
                        or re.search(r'\\(?:titlepage|maketitle|inserttitle|logoplaceholder)\b', _uncommented(body)))
-            title_line = '' if written else (
+            title_part = '' if written else (
                 '\\begin{frame}[plain]\n\\centering\n{\\usebeamerfont{title}\\usebeamercolor[fg]{title}\\inserttitle\\par}\n'
                 '\\vspace{1.2em}{\\large\\textbf{[Speaker]}}\\par\\vspace{0.6em}[Institution]\\par\\vspace{0.6em}'
                 '[Event, place, date]\n\\end{frame}\n')
         laid_out = self._poster() and not template and '\\makeposterhead' in preamble
         if laid_out:  # one page that the controller lays out; the head is made of \title and the head's commands
-            front, title_line = '', ''
+            front, title_part = '', ''
             body = self.state['body'] = self._poster_layout(body)
-        head = '\\begin{document}\n' + (front + title_line if ams else title_line + front)
+        head = '\\begin{document}\n' + (front + title_part if ams else title_part + front)
         text = front + body  # what the preamble must provide for: the abstract is printed too
         loaded = '\n'.join(_uncommented(s['content']) for s in self._templates_in(('.tex', '.sty', '.cls')))
         # A file the template already \input's (or loads as a package) is copied next to the document, not pasted.
@@ -8904,7 +8929,8 @@ class WriteupRunner(ResearchRunner):
         majors = sum(i['severity'] == 'major' for i in model)
         minors = sum(i['severity'] == 'minor' for i in model) + sum(f['category'] == 'PROSE' for f in self.state['checks'])
         record = {'id': digest, 'round': self.state.get('review_round', 0), 'title': self.state.get('title', ''),
-                  'abstract': self.state.get('abstract', ''),
+                  'short_title': self.state.get('short_title', ''), 'abstract': self.state.get('abstract', ''),
+                  'document_fixes': copy.deepcopy(self.state.get('document_fixes') or []),
                   'body': self.state['body'], 'model_definitions': self.state.get('model_definitions', ''),
                   'compile_ok': bool((self.state.get('compile') or {}).get('ok')), 'score': [blockers, majors, minors],
                   'hard': hard, 'readiness': self.state['readiness'], 'ledger': copy.deepcopy(self._ledger())}
@@ -9451,8 +9477,8 @@ class WriteupRunner(ResearchRunner):
 
     def _select(self):
         """The best candidate: compiled first, then the fewest (blockers, majors, minors), the latest on a tie. Its
-        text, title and definitions become the document's; it is assembled and checked again if it is not the
-        current one."""
+        text, title (short form included), definitions and fixes around the body become the document's; it is
+        assembled and checked again if it is not the current one."""
         candidates = self.state.get('candidates') or []
         if not candidates:
             self.state['phase'] = 'export'
@@ -9481,7 +9507,10 @@ class WriteupRunner(ResearchRunner):
         if chosen['id'] == _digest(self.state['body']):
             self.state['phase'] = 'export'
             return
-        self.state.update(body=chosen['body'], title=chosen['title'], model_definitions=chosen['model_definitions'],
+        # A candidate saved before the writer wrote a short title had neither it nor fixes around the body.
+        self.state.update(body=chosen['body'], title=chosen['title'], short_title=chosen.get('short_title', ''),
+                          document_fixes=copy.deepcopy(chosen.get('document_fixes') or []),
+                          model_definitions=chosen['model_definitions'],
                           abstract=chosen.get('abstract', self.state.get('abstract', '')), readiness=None)
         self.state['phase'] = 'assemble'
 
@@ -9614,7 +9643,14 @@ class WriteupRunner(ResearchRunner):
         finally:
             self._repairing = False
         # A whole document gives its body and the changes around it; any other answer is read as a body.
-        taken = self._repaired_document(result['text'])
+        answer = document_reply(result['text'], self.state['document'])
+        taken = self._repaired_document(answer) if answer is not None else None
+        if answer is not None and taken is None:
+            # Read as a body, a whole document would bring what surrounds the body (the front matter, a manuscript
+            # the text is added to) into it.
+            self.state['warnings'].append('The repair call did not return a corrected document; the errors are on its page.')
+            self.state['phase'] = 'check'
+            return
         text, fixes, retitled = taken if taken else (result['text'], [], None)
         if taken and not fixes and not retitled and text.split('\n') == [line.rstrip() for line in body.split('\n')]:
             # The same document again: compiling it again would only give the same errors.
@@ -9633,30 +9669,28 @@ class WriteupRunner(ResearchRunner):
             self.state['model_definitions'] = (self.state.get('model_definitions', '') + '\n' + definitions).strip()
             self.state.setdefault('document_fixes', []).extend(fixes)
             if retitled:
-                self.state['title'], self.state['short_title'] = (ascii_punctuation(part) for part in retitled)
+                # The title as the document printed it before any repair, to tell the author what changed (_title_note).
+                printed = title_command(self.state['document'])  # the command the answer changed
+                self.state.setdefault('written_title', [printed[3], printed[2]])
+                self.state['title'], self.state['short_title'] = retitled
             self._assemble()
             self.state['phase'] = 'compile'
         else:
             self.state['warnings'].append('The repair call did not return a corrected document; the errors are on its page.')
             self.state['phase'] = 'check'
 
-    def _repaired_document(self, text):
-        """The whole document a repair returned, set against the one compiled: (its body, the changes around the
-        body as `document_fixes`, which every assembly makes again, and the new (title, short title) when it changed
-        the \\title command, else None), or None when the answer is not a whole document or its body cannot be told
-        apart. A change to a line of the user's own material (a template, the request's notation, Personalization,
-        the saved style) or of the points to check, or to the manuscript a write-up is added to, is not kept, and is
-        said."""
-        text = re.sub(r'^\s*```[a-zA-Z]*[ \t]*\n|\n```\s*$', '', text.strip())
+    def _repaired_document(self, answer):
+        """The whole document a repair returned (document_reply), set against the one compiled: (its body, the
+        changes around the body as `document_fixes`, which every assembly makes again, and the new (title, short
+        title) when it changed the \\title command, else None), or None when its body cannot be told apart. Lines the
+        answer inserts at either end of the body belong to the body, where the repair guard reads them. Around the
+        body, a repair may change the LaTeX setup only: the preamble from the class line to \\begin{document}, and
+        what closes the document. A change before the class line (the bibliography made from the material) or after
+        \\begin{document} (the title block, the abstract, the points to check), to a line of the user's own material
+        (a template, the request's notation, Personalization, the saved style) or a new definition of one of its
+        commands, or any change to the manuscript a write-up is added to, is not kept, and is said."""
         old = [line.rstrip() for line in self.state['document'].split('\n')]
-        new = [line.rstrip() for line in text.split('\n')]
-        ends = [i for i, line in enumerate(new) if line.strip() == '\\end{document}']
-        if not ends or not any(line.strip() == '\\begin{document}' for line in new):
-            return None
-        new = new[:ends[-1] + 1] + ['']
-        opening = next((line for line in old if line.strip()), '')
-        if opening in new:  # words before the document are not part of it
-            new = new[new.index(opening):]
+        new = [line.rstrip() for line in answer.split('\n')] + ['']
         start = self.state.get('body_line', 1) - 1
         body = [line.rstrip() for line in self.state['body'].split('\n')]
         end = start + len(body)
@@ -9664,40 +9698,64 @@ class WriteupRunner(ResearchRunner):
             return None
         codes = SequenceMatcher(None, old, new, autojunk=False).get_opcodes()
 
-        def place(p):  # where the boundary before old line p falls in the answer
-            for tag, i1, i2, j1, j2 in codes:
-                if i1 <= p <= i2:
-                    return (j1 + p - i1 if tag == 'equal' else j1 if p == i1 else j2 if p == i2
-                            else j1 + min(p - i1, j2 - j1))
-            return len(new)
-        top, bottom = place(start), place(end)
+        def place(p, after):  # where the boundary before old line p falls in the answer, before or after an insertion
+            tag, i1, i2, j1, j2 = [c for c in codes if c[1] <= p <= c[2]][-1 if after else 0]
+            if tag == 'equal':
+                return j1 + p - i1
+            if i1 == i2:
+                return j2 if after else j1
+            return j1 if p == i1 else j2 if p == i2 else j1 + min(p - i1, j2 - j1)
+        top, bottom = place(start, False), place(end, True)
         if top > bottom:
             return None
-        # The title is the writer's text: a change to it changes the title itself, not the preamble around it.
-        head, retitled = old[:start], None
-        was, now = title_command('\n'.join(head)), title_command('\n'.join(new[:top]))
-        if was and now and was[2:] != now[2:]:
-            retitled = (now[3], now[2])
-            joined, answer = '\n'.join(head), '\n'.join(new[:top])
-            head = (joined[:was[0]] + answer[now[0]:now[1]] + joined[was[1]:]).split('\n')
+        # The title is the writer's text: a change to it changes the title itself, not the preamble around it. Both
+        # sides get the same command (a new title as assembly will write it), so that no fix holds the title.
+        head, above, retitled = old[:start], new[:top], None
+        was, now = title_command('\n'.join(head)), title_command('\n'.join(above))
+        if was and now:
+            joined, answered = '\n'.join(head), '\n'.join(above)
+            title, short, document_class = ascii_punctuation(now[3]), ascii_punctuation(now[2]), class_of(joined)
+            command = title_line(title, short, document_class)
+            if command != title_line(ascii_punctuation(was[3]), ascii_punctuation(was[2]), document_class):
+                retitled = (title, short)
+            else:  # the same title, perhaps written otherwise: the document's own command stays
+                command = joined[was[0]:was[1]]
+            head = (joined[:was[0]] + command + joined[was[1]:]).split('\n')
+            above = (answered[:now[0]] + command + answered[now[1]:]).split('\n')
         own = '\n'.join([t['content'] for t in self._templates_in(('.tex', '.sty', '.cls'))]
-                        + [self.state.get('user_preamble') or '', self.state.get('block') or ''])
+                        + [self.state.get('user_preamble') or ''])
         protected = {line.strip() for line in own.split('\n') if line.strip()}
+        notation = set(template_vocabulary([{'content': own}])[0])
         appended = bool(self.state.get('append_source'))
+        classed = next((i for i, line in enumerate(head) if line.lstrip().startswith('\\documentclass')), None)
+        opening = next((i for i in range(len(head) - 1, -1, -1) if head[i].strip() == '\\begin{document}'), None)
+        setup = lambda i1, i2: classed is not None and opening is not None and classed <= i1 and i2 <= opening
         fixes, refused = [], []
-        for where, before, after in (('head', head, new[:top]), ('tail', old[end:], new[bottom:])):
+        for where, before, after in (('head', head, above), ('tail', old[end:], new[bottom:])):
             for run, replaced in line_changes(before, after):
-                removed = [line for tag, i1, i2, _, _ in SequenceMatcher(None, run, replaced, autojunk=False).get_opcodes()
-                           if tag != 'equal' for line in run[i1:i2] if line.strip()]
-                touched = [line for line in removed if appended or line.strip() in protected]
-                if touched:
-                    refused.append(touched[0].strip())
+                at = next(i for i in range(len(before) - len(run) + 1) if before[i:i + len(run)] == run)
+                reasons = []
+                for tag, i1, i2, j1, j2 in SequenceMatcher(None, run, replaced, autojunk=False).get_opcodes():
+                    removed = [line.strip() for line in run[i1:i2] if line.strip()]
+                    added = [line.strip() for line in replaced[j1:j2] if line.strip()]
+                    if tag == 'equal' or not removed and not added:
+                        continue
+                    touched = [line for line in removed if line in protected]
+                    touched += [line for line in added if notation & set(template_vocabulary([{'content': line}])[0])]
+                    if appended:
+                        reasons.append(('the manuscript the text is added to', (removed + added)[0]))
+                    elif touched:
+                        reasons.append(('your own lines', touched[0]))
+                    elif where == 'head' and not setup(at + i1, at + i2):
+                        reasons.append(('the front matter or the bibliography', (removed + added)[0]))
+                if reasons:
+                    refused.append(reasons[0])
                 else:
                     fixes.append({'where': where, 'old': run, 'new': replaced})
         if refused:
-            note = ('The repair also changed ' + ('the manuscript the text is added to' if appended else 'your own lines')
-                    + ' (' + _clip(refused[0], 120) + '); ' + ('that change was' if len(refused) == 1 else 'those changes were')
-                    + ' not kept.')
+            what, line = refused[0]
+            note = (f'The repair also changed {what} ({_clip(line, 120)}); '
+                    + ('that change was' if len(refused) == 1 else 'those changes were') + ' not kept.')
             if note not in self.state['warnings']:
                 self.state['warnings'].append(note)
         return '\n'.join(new[top:bottom]), fixes, retitled
@@ -10415,6 +10473,8 @@ class WriteupRunner(ResearchRunner):
             parts.append(f'The review changed the mathematics of {len(changed)} statement{"s" if len(changed) > 1 else ""} '
                          'to match your material or request; the report shows each before and after: check '
                          f'{"them" if len(changed) > 1 else "it"}.')
+        if retitled := self._title_note():
+            parts.append(retitled)
         questions = self._problem_questions(s.get('body') or '', choices_only=True)
         if questions:
             parts.append('Questions about your notes (the document keeps their version, marked TODO, until you answer): '
@@ -10438,6 +10498,8 @@ class WriteupRunner(ResearchRunner):
         parts = ['The document compiled to PDF.' if s.get('readiness') == 'ready' else 'A draft PDF is available.']
         if unmet := self._unmet_request():
             parts.insert(0, 'Not done as asked: ' + unmet + '.')
+        if retitled := self._title_note():
+            parts.append(retitled)
         # Each TODO whole: cut at 200 characters, the message ended a sentence in the middle when it was the reply.
         todos = [' '.join(t.split()).rstrip('.') for t in todo_comments(s.get('body') or '') if t.strip()]
         if len(todos) == 1:
@@ -10452,6 +10514,17 @@ class WriteupRunner(ResearchRunner):
             parts.append('Also to settle: ' + '; '.join(other) + '.')
         parts.append('Would you like to run a verification of the mathematical content of the write-up?')
         return ' '.join(parts)
+
+    def _title_note(self):
+        """When a repair changed the title the writer wrote (to make the document compile): what it was and what it
+        is now, so that the reply does not tell the author the title was kept."""
+        written = self.state.get('written_title')
+        printed = title_command(self.state.get('document') or '')  # the delivered document's (a candidate's) title
+        now = [printed[3], printed[2]] if printed else ['', '']
+        if not written or written == now:
+            return ''
+        shown = lambda title, short: f'"{title}"' + (f' (short form "{short}")' if short else '')
+        return f'To make the document compile, the LaTeX repair changed its title from {shown(*written)} to {shown(*now)}.'
 
     def _premise_note(self):
         """When the request speaks of work done earlier in the conversation and the planner found it nowhere in the

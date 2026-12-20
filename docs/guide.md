@@ -2777,8 +2777,9 @@ How it works:
    `latexmkrc` is not read. If it does not
    compile, repair calls fix the reported errors: passage by passage, then, if
    that does not help, one call that reads and corrects the whole document,
-   preamble included (a fix in the preamble is kept; your template and your own
-   notation are left as they are). A repair that changes more than LaTeX (a label, a citation,
+   preamble included (a fix to the LaTeX setup is kept; your template, your own
+   notation, the abstract and the bibliography are left as they are, and when the
+   title has to change, the reply says so). A repair that changes more than LaTeX (a label, a citation,
    a figure, a listing, a theorem or a display) is refused, and the errors are
    left on the document's page.
    Missing supported commands are supplied within one bounded compile allowance;

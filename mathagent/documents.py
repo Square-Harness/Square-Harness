@@ -18,11 +18,12 @@ import json
 import re
 import time
 import unicodedata
+from difflib import SequenceMatcher
 from pathlib import Path
 
 from . import notes, texcheck
 from .tools import CODE, TEXT, generic_source_name, numbered_name, schema, source_suffix
-from .writeup import compile_latex, fenced_reply, renewing
+from .writeup import compile_latex, document_reply, fenced_reply, renewing
 
 # Formats with existing workspace support. Other text sources are admitted per file, never per extension.
 FORMATS = frozenset(suffix.lstrip('.') for suffix in TEXT if suffix not in ('.sty', '.cls'))
@@ -332,22 +333,18 @@ def _parse_repair(reply):
 
 
 def _whole_document(answer, text):
-    """The corrected document a reply gives in place of `text`: without a fence or the words around it, and from the
-    line the document begins with to its last \\end{document}. None when the reply is not a whole document, drops much
-    of it, or gives it back unchanged (compiling it again would give the same errors)."""
-    fixed = fenced_reply(answer.replace('\r\n', '\n'))
+    """The corrected document a reply gives in place of `text` (writeup.document_reply: without a fence or the words
+    around it), followed by what follows \\end{document} in `text` (a note of the user's is not the model's to drop).
+    None when the reply is not a whole document, drops much of it, or gives it back unchanged (compiling it again
+    would give the same errors)."""
+    fixed = document_reply(answer, text)
     if fixed is None:
         return None
-    lines = fixed.split('\n')
-    ends = [i for i, line in enumerate(lines) if line.strip() == '\\end{document}']
-    if not ends or not any(line.strip() == '\\begin{document}' for line in lines):
-        return None
-    opening = next((line.strip() for line in text.split('\n') if line.strip()), '')
-    start = next((i for i, line in enumerate(lines) if line.strip() == opening),
-                 next((i for i, line in enumerate(lines) if line.lstrip().startswith('\\documentclass')), 0))
-    fixed = '\n'.join(lines[start:ends[-1] + 1])
+    lines = text.split('\n')
+    last = max((i for i, line in enumerate(lines) if line.strip() == '\\end{document}'), default=len(lines) - 1)
+    fixed += '\n' + '\n'.join(lines[last + 1:])
     same = [line.rstrip() for line in fixed.strip().split('\n')] == [line.rstrip() for line in text.strip().split('\n')]
-    return None if same or len(fixed) < 0.8 * len(text) else fixed + '\n'
+    return None if same or len(fixed) < 0.8 * len(text) else fixed
 
 
 def repair(text, errors, call):
@@ -378,8 +375,15 @@ def repair(text, errors, call):
         additions, fixed = _parse_repair(reply)
         whole = lambda t: '\\begin{document}' in t and '\\end{document}' in t
         if fixed is not None and whole(fixed) and not whole(passage):
-            # The whole document instead of the passage: it replaces the document, never the passage.
-            return _whole_document(fixed, text)
+            # The whole document instead of the passage: it replaces the document, never the passage, and only when
+            # it changes nothing but the passage and the preamble (the lines around the error were all it was asked for).
+            document = _whole_document(fixed, text)
+            if document is None:
+                return None
+            codes = SequenceMatcher(None, lines, document.split('\n'), autojunk=False).get_opcodes()
+            outside = any(tag != 'equal' and not (begin is not None and i2 <= begin or start <= i1 and i2 <= end)
+                          for tag, i1, i2, _, _ in codes)
+            return None if outside else document
         if not fixed or not fixed.strip() or len(fixed) < 0.5 * len(passage) or len(fixed) > 3 * len(passage) + 2000:
             return None
         lines[start:end] = fixed.split('\n')

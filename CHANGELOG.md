@@ -4,18 +4,24 @@
 
 - A write-up that does not compile is repaired with its whole document in
   view, preamble included, so an error that LaTeX reports far from its cause,
-  such as an unusual character in the running head, can now be fixed.
+  such as an unusual character in the running head, can now be fixed. Such a
+  repair changes only the LaTeX setup around the text: the abstract, the
+  bibliography and your own notation stay as they are, and a change it makes to
+  the title is reported.
 - The write-up's writer now writes the title itself in LaTeX, with a short
   form for the running heads or the slide footline when the document class
   prints one. The plan's plain-text short title is no longer pasted into the
-  document, which could stop it from compiling.
+  document, which could stop it from compiling. A write-up whose writer gave
+  no title takes the plan's title, as before.
 - A write-up repair answered with a sentence and a fenced block keeps only
   the corrected LaTeX, and a repair that returns the document unchanged is
   not compiled again.
 - The same holds for LaTeX documents and figures made by Document: a repair
   that answers with the whole document replaces the document instead of being
-  pasted into it, an unchanged answer is not compiled again, and a fenced
-  answer or an empty preamble note no longer ends up in the file.
+  pasted into it (when it was asked for one passage, only if it changes nothing
+  else), keeps your text after `\end{document}`, an unchanged answer is not
+  compiled again, and a fenced answer or an empty preamble note no longer ends
+  up in the file.
 
 ## 1.4.0 — 2026-12-19
 

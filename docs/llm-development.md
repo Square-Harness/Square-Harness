@@ -3899,8 +3899,10 @@ token; and
 bridges under `frozen_guard`; fidelity then reads `state['splice']['hunks']`) → `draft` (one writing call, or consecutive parts for long material; the
 writer begins with its `\title`, with a short form `\title[...]{...}` when the
 class prints one (`SHORT_TITLE_CLASSES`, told by `_document_class`), kept by
-`split_titled` in `state['title']` and `state['short_title']`; the plan's title is
-plain text for the prompts and is never written into the LaTeX; the
+`split_titled` in `state['title']` and `state['short_title']` (a comment inside them
+is dropped, so that the joined line keeps the whole command); the plan's title is
+plain text for the prompts, printed as text (`latex_text`) only when the writer wrote no
+title, as 1.4.0 did; the
 controller then takes the model's BibTeX out and keeps equation numbers only
 where they are referred to) → `assemble` (the preamble with the writer's title as written (`title_line`;
 a template's own `\title` is replaced, `_retitled`) and `hyperref`, the made bibliography,
@@ -3909,17 +3911,36 @@ files and the figures the text includes; commands and environments the text
 uses without defining are supplied) → `repair` (one call per error passage of
 the body; then, when that does not help and the document fits one call, one call
 on the whole document as compiled, preamble included: `_repaired_document` takes
-the body back from its answer, a change to the `\title` command goes back to
-`state['title']` and `state['short_title']`, and its other changes around the body go to
-`state['document_fixes']`, which `_assemble` makes again on every assembly, except
-changes to the user's own lines (templates, `state['user_preamble']`, the points to
-check) or to a manuscript the text is added to; an answer that changes nothing ends the
-repair without another compile. A passage answer is read through `fenced_reply` (the inside
-of its one fenced block; none when it has several), as are the frame and poster-block
+the body back from its answer (lines inserted at either end of the body belong to it, so
+the guard reads them), a change to the `\title` command goes back to
+`state['title']` and `state['short_title']` (both sides are compared with the command
+written as `title_line` writes it, so no fix holds the title; the title the document
+printed before is kept in `state['written_title']`, and `_title_note` tells the
+Assistant what the repair changed), and its other changes around the body go to
+`state['document_fixes']`, which `_assemble` makes again on every assembly. Only the LaTeX
+setup is changed there: the preamble from the class line to `\begin{document}`, and what
+closes the document. A change before the class line (the made bibliography), after
+`\begin{document}` (the title block, the abstract, the points to check), to the user's own
+lines (templates, `state['user_preamble']`) or a new definition of one of their commands
+(`template_vocabulary`), or any change to a manuscript the text is added to (whose assembly,
+`_assemble_append`, replays no fix), is not kept and is said; an answer that changes nothing
+ends the repair without another compile. A whole document whose body cannot be told apart
+is refused, never read as a body. `line_changes` gives each change the context that makes it
+unique, with a new `SequenceMatcher` per width (`get_grouped_opcodes` trims the matcher's own
+opcodes). Candidates keep `short_title` and `document_fixes`, and `_select` restores them.
+A whole document is cut from an answer by `document_reply`, by where it begins and ends,
+not by fences (a verbatim block may hold some): from the document's first line, else its
+first line of LaTeX, to its n-th `\end{document}` line when the document has n, so that a
+sentence before it never becomes a fix of the preamble and a second version after it is not
+read. A passage answer is read
+through `fenced_reply` (the inside of its one backtick-fenced block, since a LaTeX line may
+begin with `~~~`; none when it has several), as are the frame and poster-block
 answers and the Document worker's repair (`documents._parse_repair`, whose markers are
 read in any case and whose preamble part counts only with a LaTeX command, and
-`documents._whole_document`, which takes a whole document given for a passage as the
-document and stops on an unchanged one). Every body repair is refused by
+`documents._whole_document`, which takes a whole document through `document_reply`, keeps
+what follows `\end{document}` in the file, and stops on an unchanged one; a whole document
+given for a passage replaces the file only when it changes nothing but that passage and the
+preamble). Every body repair is refused by
 `_repair_guard` when it changes labels, citations, figures, listings, theorem-like
 environments or displays) →
 `tidy` (after a successful compile: `texcheck.log_warnings` classifies every
