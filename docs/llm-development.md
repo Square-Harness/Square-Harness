@@ -462,8 +462,10 @@ interface and verify the version in the wheel, CLI, status API and start page.
     a dialog on its own;
   - form controls come from `shell.css` (`.field`, `.text-input`, `select`,
     `Toggle`), icons from `Icons.tsx`;
-  - Square Concrete (CMU Concrete, OFL) with KaTeX for prose, Atkinson
-    Hyperlegible Next for the interface.
+  - Atkinson Hyperlegible Next, with its italic, for the interface and the
+    prose alike (`--font-text` is `--font-ui`), KaTeX for mathematics. Square
+    Concrete (CMU Concrete, OFL) drew letters at uneven heights at reading size;
+    it remains in `--font-math` and the desktop pages.
 
 ### Dependencies
 

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Answers, notes and titles use the interface's font, Atkinson Hyperlegible Next, with its own italic: the Concrete
+  Roman they used drew letters at uneven heights at reading size, and its bold read as another typeface.
 - A hand-edited or damaged instructions file, Personalization file, memory switches file or note no longer breaks the
   application, whose conversation list, conversations, messages and Memory page all stopped with "Cannot read proof
   file …" or a bare JSON error. Conversations go on without what cannot be read, and a line above every page names
