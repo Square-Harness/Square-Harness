@@ -45,8 +45,8 @@ from ..review import READINGS_PIPELINE, variant_for_state
 from ..review_position import manuscript_has_title
 from ..review_export import review_bibtex, review_markdown
 from ..tools import (ATTACHMENT_TEXT, FALLBACK, OFFICE_SUFFIXES, READ_GROUPS, SKIP, Workspace, admitted_source,
-                     decode_text, generic_source_name, generic_source_text, is_project_notebook, is_source_archive,
-                     numbered_name, numbered_names, publish_new, register_source, source_bytes, source_candidate,
+                     copy_name_parts, decode_text, generic_source_name, generic_source_text, is_project_notebook,
+                     is_source_archive, numbered_names, publish_new, register_source, source_bytes, source_candidate,
                      source_suffix, text_name, unlink_if_unchanged as unlink_upload, unregister_source)
 from ..style import (delete_profile, edit_profile, list_profiles, load_choice, macro_definitions, public_profile, read_template,
                      rename_profile, save_choice, scan, set_template)
@@ -4096,38 +4096,45 @@ def list_folders(root, relative=''):
 class NameRefused(ValueError):
     """A file or folder name the user gave that cannot be kept as it is: why, and a name to offer instead."""
 
-    def __init__(self, message, suggestion):
+    def __init__(self, message, suggestion, *, folder=False):
         super().__init__(message)
-        self.suggestion = suggestion
+        problem, checked = name_problem(suggestion, folder=folder)
+        self.suggestion = '' if problem else checked
 
 
-# The characters a name keeps: letters, digits and marks of every script, and these. The others (quotes, commas,
-# the characters LaTeX reads as commands, separators...) would break a path in a document, a shell or another system.
+# Uploaded files use the existing portable alphabet, including marks in any script.
+# Workspace folders can keep punctuation and their original Unicode spelling.
 _NAME_PUNCTUATION = '_.-()+ '
 NAME_BYTES = 200  # file systems allow 255 bytes; room is kept for a "-N" suffix
 
 
 def name_problem(name, *, folder=False):
-    """(why `name` cannot be kept as given, '' when it can; the name with what it cannot keep replaced by _). The
-    name is first put in composed form and its outer spaces removed, which changes nothing the user sees. One rule
-    for every name the user drops or types: uploads (upload_name) and new folders (create_folder)."""
-    text = name if isinstance(name, str) else ''
-    if text_name(text):
-        text = unicodedata.normalize('NFC', text)
-    text = ''.join(' ' if unicodedata.category(c) == 'Zs' else c for c in text).strip()
-    keep = lambda c: c.isalnum() or c in _NAME_PUNCTUATION or unicodedata.category(c).startswith('M')
-    cleaned = ''.join(c if keep(c) and text_name(c) else '_' for c in text).lstrip('.').strip()
+    """Return a refusal or '', and the proposed spelling. Measure the exact name that will be written."""
+    raw = name if isinstance(name, str) else ''
+    text = raw.strip()
+    if not folder:
+        text = unicodedata.normalize('NFC', text).replace('\xa0', ' ')
+
+    def keep(c):
+        if c in '/\\\ufffd' or unicodedata.category(c) in ('Cc', 'Cs', 'Zl', 'Zp'):
+            return False
+        return folder or c.isalnum() or c in _NAME_PUNCTUATION or unicodedata.category(c).startswith('M')
+
     odd = sorted({c for c in text if not keep(c)})
-    if not text:
-        reason = 'Type a name.'
-    elif not text_name(text) or '\ufffd' in text:
+    if not text_name(raw) or '\ufffd' in raw:
         reason = 'Part of this name could not be read: it was not stored as UTF-8 text.'
-    elif any(c in '/\\\0' for c in text):
+    elif any(c in '/\\' for c in raw):
         reason = 'A name cannot contain / or \\.'
-    elif any(unicodedata.category(c) in ('Cc', 'Zl', 'Zp') for c in text):
+    elif any(unicodedata.category(c) in ('Cc', 'Zl', 'Zp') for c in raw):
         reason = 'A name cannot contain line breaks or control characters.'
+    elif not text:
+        reason = 'Type a name.'
     elif text.startswith('.'):
         reason = 'A name cannot start with a dot: the folder would hide it.'
+    elif not folder and text.endswith('.'):
+        reason = 'A file name cannot end with a dot.'
+    elif not folder and raw != raw.strip():
+        reason = 'A file name cannot start or end with spaces.'
     elif odd:
         reason = 'A name cannot contain ' + ' '.join(odd) + ' (letters, digits, spaces and _ . - ( ) + are kept).'
     elif folder and text in SKIP:
@@ -4135,7 +4142,14 @@ def name_problem(name, *, folder=False):
     elif len(text.encode()) > NAME_BYTES:
         reason = 'That name is too long.'
     else:
-        reason = ''
+        return '', text
+    cleaned = ''.join(c if keep(c) else '_' for c in text).lstrip('. ').strip()
+    if folder:
+        cleaned = cleaned.encode()[:NAME_BYTES].decode('utf-8', 'ignore').rstrip()
+        if cleaned in SKIP:
+            cleaned += '_'
+    else:
+        cleaned = cleaned.rstrip('. ')
     return reason, cleaned
 
 
@@ -4143,8 +4157,8 @@ def create_folder(root, relative, name):
     parent = resolve_folder(root, relative)
     problem, cleaned = name_problem(name, folder=True)
     if problem:
-        raise NameRefused(problem, '' if not cleaned or cleaned in SKIP else cleaned[:100])
-    target = parent / unicodedata.normalize('NFC', name).strip()
+        raise NameRefused(problem, cleaned, folder=True)
+    target = parent / cleaned
     try:
         target.mkdir()
     except FileExistsError:
@@ -4193,11 +4207,11 @@ def upload_name(name, data, *, ask=True):
     """Validate the upload and return its filename. A name the user dropped or typed that the folder cannot keep as
     given (name_problem) is refused once the file itself is accepted, with a name to offer (NameRefused); `ask`
     False (a copy of a file already in a folder, whose name nobody typed) takes the offered name instead."""
-    problem, base = name_problem(str(name))
+    problem, base = name_problem(name)
     if problem and ask and not base:
         raise NameRefused(problem, '')
     archive = is_source_archive(base)
-    suffix = next((ext for ext in ('.tar.gz', '.tgz', '.tar', '.gz') if base.lower().endswith(ext)), '') if archive else source_suffix(base)
+    suffix = source_suffix(base)
     if not base or base.startswith('.') or not (archive or suffix in UPLOAD_SUFFIXES or generic_source_name(base)):
         raise ValueError('Drop text, LaTeX, Markdown or code files, a TeX source archive (.tar.gz/.tgz/.tar/.gz), '
                          'PDF, DOCX or XLSX documents, or PNG/JPEG/WebP images')
@@ -4223,12 +4237,13 @@ def upload_name(name, data, *, ask=True):
         except ValueError:
             raise ValueError('That file is not text: it starts as UTF-16 but does not decode. Save it as UTF-8 '
                              'text and drop it again') from None
-    if len(base.encode()) > 200:  # File systems limit a name to 255 bytes; keep room for a "-N" suffix.
-        kept = suffix if archive else Path(base).suffix  # the name's own extension (none for a Makefile)
-        if len(kept.encode()) + len('upload') > 200:
-            raise ValueError('The file extension is too long. Give it a shorter name.')
-        stem = (base[:-len(kept)] if kept else base).encode()[:200 - len(kept.encode())].decode('utf-8', 'ignore').rstrip() or 'upload'
-        base = stem + kept
+    if len(base.encode()) > NAME_BYTES:
+        _, kept, _ = copy_name_parts(base)
+        room = NAME_BYTES - len(kept.encode())
+        if room < 1:
+            raise NameRefused('The file extension is too long. Give it a shorter name.', 'upload')
+        stem = base.removesuffix(kept).encode()[:room].decode('utf-8', 'ignore').rstrip()
+        base = (stem or '_') + kept
     if problem and ask:
         raise NameRefused(problem, base)
     return base
@@ -4605,6 +4620,42 @@ def delete_file(base, relative):
     return path.relative_to(root).as_posix()
 
 
+def _copy_candidates(destination, *names):
+    """Look up actual spellings, including numbered copies even after earlier ones were deleted."""
+    def folded(name):
+        return unicodedata.normalize('NFC', name).casefold()
+
+    entries = {entry: folded(entry) for entry in os.listdir(destination)}
+    for base in dict.fromkeys(names):
+        stem, extension, start = copy_name_parts(base)
+        original, prefix, suffix = folded(base), folded(stem + '-'), folded(extension)
+        copies = {}
+        for entry, name in entries.items():
+            if name == original:
+                number, expected = 1, base
+            elif name.startswith(prefix) and name.endswith(suffix):
+                digits = name[len(prefix):].removesuffix(suffix)
+                if not digits.isdecimal():
+                    continue
+                number = int(digits)
+                if number <= start or str(number) != digits:
+                    continue
+                expected = stem + '-' + digits + extension
+            else:
+                continue
+            # A folded match is only a candidate. The filesystem decides which spellings are aliases.
+            if entry != expected:
+                try:
+                    if expected in entries or not os.path.samestat(
+                            (destination / expected).lstat(), (destination / entry).lstat()):
+                        continue
+                except OSError:
+                    continue
+            copies[number] = entry
+        for number in sorted(copies):
+            yield destination / copies[number]
+
+
 def copy_into(base, workspace, destination, relative):
     """Attach the user's explicit selection. Use the current bytes in place inside the open folder.
     Outside it, admit only a collision-safe copy in the workspace or project, reusing an identical one.
@@ -4634,16 +4685,16 @@ def copy_into(base, workspace, destination, relative):
         return source.relative_to(workspace).as_posix(), False
     if generic:
         generic_source_text(data)
-    office_name = upload_name(source.name, data, ask=False) if source.suffix.lower() in OFFICE_SUFFIXES else None
-    for name in [source.name] + [numbered_name(source.name, number) for number in range(2, 21)]:
-        earlier = destination / name
+    upload = upload_name(source.name, data, ask=False)
+    for earlier in _copy_candidates(destination, source.name, upload):
         try:
-            if earlier.is_file() and not earlier.is_symlink() and earlier.stat().st_size == len(data) \
-                    and _listable(workspace, earlier) and source_bytes(earlier, UPLOAD_BYTES) == data:
+            info = earlier.lstat()
+            if (stat.S_ISREG(info.st_mode) and info.st_size == len(data) and not is_project_notebook(earlier)
+                    and _listable(workspace, earlier, data=data) and source_bytes(earlier, UPLOAD_BYTES) == data):
                 return earlier.relative_to(workspace).as_posix(), False
         except (OSError, ValueError):
             continue
-    saved = publish_upload(destination, office_name or upload_name(source.name, data, ask=False), data, root=workspace)[0]
+    saved = publish_upload(destination, upload, data, root=workspace)[0]
     return (destination / saved).relative_to(workspace).as_posix(), True
 
 

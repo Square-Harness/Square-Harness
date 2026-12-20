@@ -2141,26 +2141,28 @@ uploads while editing. The server releases abandoned uploads after 24 hours of
 inactivity or when it restarts. Publish exactly the submitted uploads
 at successful turn or queue admission, using the original destination and
 the usual collision-safe names. `store.upload_names` accounts for a standalone
-TeX file's companion PDF in either order. A name the user drops or types is
-checked by `store.name_problem` (uploads and new folders): one the folder cannot
-keep as it is raises `NameRefused`, which the server answers with
-`code: invalid_name` and a `suggestion`; the interface's `NameDialog` asks for
-another name and sends each one back to the same check. `copy_into`
-(attaching a file of another folder) keeps its own behaviour and takes the
-cleaned name (`upload_name(..., ask=False)`). Every listing
-(`store.list_files`, `browse_files`, `list_folders`, `projects.list_files`,
-`Workspace.files`, `workspace_overview`) leaves out names that are not valid
-UTF-8 (`tools.text_name`). Only `Workspace.list_files`, which runs when a request
-asks for the files, names them (`tools.shown_name`): no listing warns about them
-unasked. The server's
-answer and the model request go through `jsonutil.utf8_json`, which fails with
-the text quoted instead of a dropped connection or a bare encoding error. Matching attachments in the same
+TeX file's companion PDF in either order. Matching attachments in the same
 submission may share a stem. Recheck at publication and roll back a late
 collision. Forms and the workspace browser support
 immediate imports. In `Hub.post_message`, keep the upload and image transactions open through
 the write of both the message and its inbox event. Job start messages carry their working inputs
 in `files` and an empty `attached_files`. A public export skips synthetic starts and derives file
 macros only from explicit attachments, alongside the display defaults and user text.
+
+Validate the original name for controls and the final spelling for byte length
+in `store.name_problem`. Retain legal folder punctuation. Uploads normalize to
+NFC and replace nonbreaking spaces. A refusal returns `code: invalid_name` and
+a suggestion if available. Each `NameDialog` keeps its own identity and cannot
+be dismissed while saving. For a copy from another folder, check the original,
+cleaned and numbered names for an admitted, byte-identical file before copying.
+
+Skip paths that cannot be encoded as UTF-8 in the browser, project listings,
+search and model overview. Collect skipped paths only for the current
+`Workspace.list_files` call under its current permissions. Page the escaped
+names with the readable files through the same offset and result budget.
+Use strict UTF-8 for request sizes, token cache keys, model payloads and
+interface responses. A local encoding refusal precedes dispatch. Never
+include payload excerpts in errors or logs.
 
 The composer sends its displayed `reasoning_effort` with each new hosted
 DeepSeek turn. Capture it at admission and pass it to the queued turn and its

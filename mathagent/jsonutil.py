@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-"""Decode model JSON without depending on provider grammar support.
+"""Encode UTF-8 JSON and decode model JSON without depending on provider grammar support.
 
 Extraction tolerates prose, Markdown fences and thinking blocks. Consumers
 still validate their own schemas; incomplete JSON is never invented.
@@ -10,26 +10,18 @@ import json
 import re
 
 
-
-def readable(text):
-    """Text as the user can read it when it holds characters that are not valid UTF-8 (the surrogates by which Python
-    keeps the bytes of a name read from disk in another encoding): those bytes written as \\xNN."""
-    try:
-        return text.encode('utf-8', 'surrogateescape').decode('utf-8', 'backslashreplace')
-    except UnicodeEncodeError:
-        return text.encode('utf-8', 'backslashreplace').decode('utf-8')
-
-
-def utf8_json(value, error=ValueError, what='request'):
-    """A request body as UTF-8 JSON. Text that is not valid UTF-8 cannot be sent: `error` says where, quoting the text
-    around it as the user can read it, instead of failing inside the transport without naming it."""
-    text = json.dumps(value, ensure_ascii=False)
+def utf8_bytes(text, error):
+    """Keep diagnostics independent of the payload. Even a short excerpt can include private notes."""
     try:
         return text.encode('utf-8')
-    except UnicodeEncodeError as exc:
-        near = readable(text[max(0, exc.start - 60):exc.end + 60]).replace('\\n', ' ')
-        raise error(f'This {what} holds text that is not valid UTF-8, often the name of a file saved in another '
-                    f'encoding; renaming that file lets it be sent. The text: ...{near}...') from None
+    except UnicodeEncodeError:
+        raise error('Cannot encode text as UTF-8. Check the text and file names for invalid characters.') from None
+
+
+def utf8_json(value, error=ValueError, *, sort_keys=False):
+    """Use the same strict encoding for payloads, size estimates and cache keys."""
+    return utf8_bytes(json.dumps(value, ensure_ascii=False, sort_keys=sort_keys), error)
+
 
 def _answer(text, *, allow_missing_open=False):
     """Remove reasoning outside quoted strings. A provider may omit the opening marker."""

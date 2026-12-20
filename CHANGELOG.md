@@ -2,12 +2,13 @@
 
 ## Unreleased
 
-- A file or folder whose name is not valid UTF-8 no longer breaks the file
-  list, the file explorer, the folder picker or every Assistant message: it is
-  left out, and the Assistant names it when it lists the folder's files. A
-  dropped file whose name cannot be kept as it is opens a dialog to save
-  it under another name, instead of being renamed silently; new folder names
-  follow the same rule.
+- Files and folders with invalid UTF-8 names no longer block browsing or
+  Assistant messages. The Assistant can list skipped names within the current
+  selection. Encoding errors no longer quote private text.
+- Uploads keep accents and combining marks. If a file needs a different name,
+  you can review it or skip the file before saving. New folders still accept
+  punctuation. Attaching the same file from another folder again reuses an
+  identical copy even when the name was adjusted.
 
 ## 1.4.0 — 2026-12-19
 

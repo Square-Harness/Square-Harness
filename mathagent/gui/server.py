@@ -2085,10 +2085,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def json(self, status, value):
         try:
-            body = utf8_json(value, what='answer')
-        except ValueError as exc:  # an answer that cannot be sent is an error, never a dropped connection
-            print(f'Interface error: {exc}', file=sys.stderr)
-            status, body = 500, json.dumps({'error': str(exc)}, ensure_ascii=False).encode('utf-8')
+            body = utf8_json(value)
+        except ValueError:  # Never copy a failed response or its contents into the error or server logs.
+            status, body = 500, b'{"error": "The server could not encode this response as UTF-8 JSON."}'
         self.send_bytes(status, body, 'application/json; charset=utf-8', [('Cache-Control', 'no-store')])
 
     def error(self, status, message, html=False):
