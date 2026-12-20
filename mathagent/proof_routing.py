@@ -64,7 +64,6 @@ WRITERS = ('revise', 'document', 'writeup')
 PROOF_SOURCES = ('none', 'supplied', 'saved', 'new')
 TASK_OPTIONS = {
     'proof_source': {'type': 'string', 'enum': list(PROOF_SOURCES)},
-    'evidence': {'type': 'string', 'enum': ['standard', 'precise', 'statement', 'bibliography']},
     'coverage': {'type': 'string', 'enum': ['full', 'targeted']},
     'locator': {'type': 'string'},
     'output_name': {'type': 'string'},
@@ -185,6 +184,22 @@ EARLIER = ('The user has earlier conversations with the Assistant, saved apart f
            'This concerns those requests only: every other request, a follow-up to this conversation included, is '
            'routed exactly as it would be without this paragraph.')
 
+# Sent only when a request whose reply the user stopped has had no reply after it (route_request, stopped_reply).
+# Measured on 2026-12-20 (scripted first reply, then the real model), with an earlier proof in the conversation: with
+# the note in the request alone (store.STOPPED_REPLY), "Is the proof you just gave correct?" after a stopped proof was
+# routed to a review of the earlier proof in 5 of 6 runs; with this rule as a mark on the request's excerpt, in 4 of
+# 5. As this field, it was clarified in 4 of 4, and "Now shorten it to three lines." in 3 of 3 (6 of 6 in a new
+# conversation). Opposites routed as before: section 2 of the stopped request's document 4 of 4, the same request
+# restated in full 4 of 4, the earlier proof named 2 of 2. Saying "could designate" with the clear cases last made the
+# document question and the restated request ask in 3 of 5.
+STOPPED_REPLY_RULE = ('stopped_reply is the latest request of the user, whose reply the user stopped before it was '
+                      'finished: that reply is not in the conversation, while that request and its files are. Route the '
+                      'current request exactly as you would without this paragraph when it can be understood without '
+                      'that reply: it names what it refers to, refers to that request or its files, or stands on its '
+                      'own. When it relies on what that reply was to give (its answer, its result, its text), the '
+                      'reference is unclear, even when an earlier reply or result could fit: route only a clarify task '
+                      'that asks the user what they mean.')
+
 # Sent only when the conversation has work started or planned (route_request, current_work). Without it, "Actually,
 # don't run the write-up. Just the proof." sent while a Proof ran and its write-up waited was routed as a new Proof
 # (live): the Assistant, which alone can cancel, stop or pause that work, never saw the message.
@@ -229,6 +244,8 @@ an identified subject will determine the result. If the subject itself is missin
 A graph is for objectives that can already be specified,
 even if their execution depends on earlier results. For a single stand-alone proof in chat use route=prove.
 Use route=workers for multiple independent outputs or a fixed sequence. Give each task a short unique "id".
+When you write a task's request, keep what the user asks of that task, in their terms: add no requirement they
+did not state, such as a level of precision, detail or completeness.
 List each preceding task whose result this task needs in "inputs". It will wait for that task.
 Assume the input returns useful verified evidence with gaps. Choose assess_available_evidence to work
 on the supported subset and disclose gaps. Needing sourced data does not imply needing full coverage.
@@ -397,8 +414,7 @@ ask for the statement without starting that proof. Use compare_literature=true f
 of a reviewed manuscript with prior work. The controller will prepare a private, separate literature
 question beside the review. Do not send manuscript text to public research.
 A request for the scholarly source of a mathematical result is a check even if all that is needed
-is a single citation or page number. For check, give evidence: standard, precise (exact attribution/location), statement (verify the exact
-statement), or bibliography (audit a list). For reading and review give coverage full or targeted and
+is a single citation or page number. For reading and review give coverage full or targeted and
 the exact locator for a particular unit. Always state format for a document (including tex for nonmathematical LaTeX). Use output_name
 for the new file's basename, including a name established in the conversation. Omit directories.
 Ask if the intended file is unclear.
@@ -1358,7 +1374,8 @@ def _reference_history(history):
         if not isinstance(content, str):
             raise AgentError('Proof routing received nontext conversation history')
         if content.strip():
-            chosen.append({'role': role, 'content': content, 'omitted_characters': 0})
+            chosen.append({'role': role, 'content': content, 'omitted_characters': 0,
+                           **({'reply_stopped': True} if role == 'user' and message.get('reply_stopped') else {})})
     return chosen
 
 
@@ -1485,6 +1502,8 @@ revision of that plan and an unrelated or replacement request.
 `earlier_results`: the conversation's work that has ended (a list of {run, skill, request, outcome}), and that of
 other conversations given a file of this message (with their `conversation` and `files`); a task of the decision may
 then name the runs it works from (``uses``), and the controller gives it their saved text.
+`stopped_reply`: the latest request of the history whose reply the user stopped (`reply_stopped`,
+store._record_stopped_request), with the rule that goes with it, given while no reply has followed it.
 `current_work`: the conversation's work not ended (a list of {run, skill, state, request}); the decision then says
 whether the message is about that work (``about_current_work``). Such a message routes nothing: route direct, no
 tasks, so that the Assistant's own call, which can cancel, stop or pause that work, handles it.
@@ -1502,12 +1521,20 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
     if type(ctx) is not int or ctx <= 0:
         raise AgentError('Proof routing needs a positive context allocation')
     prior = _reference_history(history)
+    last_reply = max((index for index, item in enumerate(prior) if item['role'] == 'assistant'), default=-1)
+    # The latest request whose reply the user stopped, while no reply has followed it (a stopped reply followed by
+    # another reply is only history).
+    stopped = [item['content'] for item in prior[last_reply + 1:] if item.get('reply_stopped')]
+    for item in prior:
+        item.pop('reply_stopped', None)
     # No reading task is recognised from the wording and added to the plan: the routing step plans the reading of
     # an attachment itself. Measured on 2026-12-08: with the recognised task, "What is wrong with the proof of
     # Theorem 1 in this paper?" got an Explore of the whole message beside its check in 6 of 6 runs; without it,
     # the reading asked for beside a reference search was planned in 6 of 6.
     reading = []
-    material = {'current_user_request': query, 'attachment_references': list(files),
+    material = {'current_user_request': query,
+                **({'stopped_reply': {'request': stopped[-1], 'rule': STOPPED_REPLY_RULE}} if stopped else {}),
+                'attachment_references': list(files),
                 'prior_reference_excerpts': prior, 'suggested_specialist': suggested_mode}
     edit_targets = {row['edit_target']: row['run'] for row in earlier_results or ()
                     if isinstance(row, dict) and row.get('edit_target') and not row.get('conversation') and not notes_context}
@@ -1542,9 +1569,15 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
     if source_context:
         material['source_context'] = source_context
         if source_context.get('standing_restriction'):
-            material['scope_update'] = ('If the user is lifting the standing rule, set web_scope to release, '
-                                        'web_restriction to none and copy the full user clause in web_scope_instruction. '
-                                        'Otherwise keep the standing rule unless this is an explicit exception.')
+            material['scope_update'] = ('A standing restriction is in force (standing_restriction). Lift it only '
+                                        'when the current message explicitly does: web_scope release (for the rest of '
+                                        'the conversation) or exception (for this request), web_restriction none, and '
+                                        'the clause that says so in web_scope_instruction; no other web_scope records '
+                                        'a lift. When the work asked for '
+                                        'needs what the restriction excludes and the message does not explicitly lift '
+                                        'it, keep the restriction and ask the user whether to lift it for this '
+                                        'request or for the rest of the conversation. Once the user has answered, do '
+                                        'as they said and do not ask again.')
         known_files = list(dict.fromkeys([*known_files, *(path for group in source_context.get('prior_attachments', ())
                                                          for path in group)]))
     if conversation_files:
@@ -2105,9 +2138,10 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
             if (source_context and source_context.get('standing_restriction')
                     and decision.get('web_restriction') == 'none' and scoped.get('web_scope') == 'turn'
                     and not attempt):
-                raise InvalidPlan('A standing restriction is still active. If the user lifts it, set web_scope to '
-                                  'release or exception and quote the exact clause as web_scope_instruction. Otherwise '
-                                  'report the inherited restriction.')
+                raise InvalidPlan('A standing restriction is still active. If the current message explicitly lifts '
+                                  'it, set web_scope to release or exception and quote that clause as '
+                                  'web_scope_instruction. Otherwise keep the inherited restriction, and if the work '
+                                  'needs what it excludes, ask the user whether to lift it.')
             if (any(t['mode'] in ('referee', 'detailed_review') for t in batch)
                     and any(t['mode'] == 'literature' and (decision.get('compare_literature') or t.get('files'))
                             for t in batch)):

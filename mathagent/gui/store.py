@@ -2340,6 +2340,47 @@ def _tagged(messages, tag):
     return [dict(message, chain=tag) if tag is not None else dict(message) for message in messages]
 
 
+# The note on a request whose reply the user stopped (_record_stopped_request). Measured on 2026-12-20 with a scripted
+# first reply and the real model after, in a new conversation: without its second sentence, "Now shorten it to three
+# lines." got a new proof in 3 of 3 runs; with it, the Assistant asked what to shorten in 3 of 3, and which proof to
+# review in 3 of 3 for "Is the proof you just gave correct?". With an earlier proof in the conversation the note alone
+# did not do (proof_routing.STOPPED_REPLY_RULE).
+STOPPED_REPLY = ('REPLY STOPPED (from the controller, not from the user): the user stopped the reply to this message '
+                 'before it was finished, and that reply was not added to the conversation. A later message that may '
+                 'refer to that reply, or to what it was to produce, is unclear even when an earlier reply could fit: '
+                 'ask the user what they mean rather than choose for them.')
+
+
+def _record_stopped_request(chat, state):
+    """A chain the user stopped before any of its steps was saved: its message stays in the transcript, where the user
+    still sees it, but no history message carries it, so the model would not know it was asked, and a later "it" would
+    point at an earlier reply. The message its step was answering (as the step sent it) goes into the history with the
+    chain's tag, a note that its reply was stopped, and `reply_stopped` (never sent to a model: orchestrator.LOOP_KEYS),
+    from which the routing step gets the rule that goes with it. Nothing is added for a chain already in the history, a
+    message not added to the conversation, or one whose card answers go back to the card (_return_answers)."""
+    ident = state.get('id')
+    history = chat.setdefault('history', [])
+    if not ident or any(message.get('chain') == ident for message in history if isinstance(message, dict)):
+        return
+    items = chat.get('transcript') or []
+    index = chain_user_index(chat, ident)
+    if (index >= len(items) or items[index].get('chain') != ident or items[index].get('discarded')
+            or _answers_returned(chat, ident, items[index])):
+        return
+    committed = state.get('committed', state.get('history_prefix_count', 0))
+    sent = next((message for message in (state.get('messages') or [])[committed:] if isinstance(message, dict)
+                 and message.get('role') == 'user' and not message.get('foreign')), None)
+    item = items[index]
+    if sent is not None and isinstance(sent.get('content'), str):
+        message = {key: copy.deepcopy(value) for key, value in sent.items() if key != 'chain'}
+    else:
+        message = {'role': 'user', 'content': item.get('content') if isinstance(item.get('content'), str) else '',
+                   **({'images': copy.deepcopy(item['images'])} if item.get('images') else {})}
+    message['content'] = (message['content'] + '\n\n' if message['content'] else '') + STOPPED_REPLY
+    message['reply_stopped'] = True
+    history.extend(_tagged([message], ident))
+
+
 @_locked_chat
 def commit_review(root, chat_id, result, calls, notices):
     chat = load_chat(root, chat_id)
@@ -2892,13 +2933,15 @@ def create_run(root, chat_id, fields, *, card=None, repoint=None, live=None, on_
 
 @_locked_chat
 def apply_runs(root, chat_id, changes, *, live=None, touch=False, chains=None, events=(), take=(), items=(),
-               release=False, discard=(), expected_version=None):
+               hold=False, release=False, discard=(), expected_version=None):
     """Several transitions in one write. `changes`: (run id, event, keyword arguments, card fields or None); a run
     may appear more than once (applied in order). Refused changes are skipped. In the same write (Pause all, Resume
     all, Stop all: 7.1): `chains` {chain id: {key: value, or None to remove it}}, `events` (kind, chain, fields) added
-    to the inbox, `take` event ids removed, `items` appended to the transcript, `release`: held messages are released
-    (Resume all), `discard`: chains whose user item is marked not added (Stop all on a held message). Returns (chat,
-    applied, refused): applied (run id, record, actions), refused (run id, Refused)."""
+    to the inbox, `take` event ids removed, `items` appended to the transcript, `hold`: the messages waiting for
+    their turn are held (Pause all; marked `queued`, since no step of theirs has started), `release`: held messages
+    are released (True: all of them, Resume all; event ids: those, Stop all on messages held while queued),
+    `discard`: chains whose user item is marked not added (Stop all on a held message). Returns (chat, applied,
+    refused): applied (run id, record, actions), refused (run id, Refused)."""
     chat = load_chat(root, chat_id)
     # Writers such as worker completion do not take the hub's control lock.
     if expected_version is not None and (chat.get('state_version') or 0) != expected_version:
@@ -2922,17 +2965,32 @@ def apply_runs(root, chat_id, changes, *, live=None, touch=False, chains=None, e
     for ident, fields in (chains or {}).items():
         state = chain_state(chat, ident)
         if state is not None:
+            stopping = fields.get('status') == 'stopped' and state.get('status') != 'stopped'
             for key, value in fields.items():
                 if value is None:
                     state.pop(key, None)
                 else:
                     state[key] = value
+            if stopping:
+                _record_stopped_request(chat, state)
     for kind, chain, fields in events:
         push_event(chat, kind, chain, **(fields or {}))
     take_events(chat, take)
+    if hold:
+        for event in inbox(chat):
+            if event.get('kind') == 'message' and not event.get('held'):
+                event.update(held=True, queued=True)
     if release:
+        queued = []
         for event in held_messages(chat):
-            event.pop('held', None)
+            if release is True or event.get('id') in release:
+                event.pop('held', None)
+                if event.pop('queued', None):
+                    queued.append(event['id'])
+        if queued:
+            # A message that was waiting for its turn waits again behind the work it was queued after (the `resume`
+            # events of this write): the loop takes the oldest event first.
+            chat['inbox'] = sorted(inbox(chat), key=lambda event: event.get('id') in queued)
     for ident in discard:
         index = chain_user_index(chat, ident)
         if chain_state(chat, ident) is None and index < len(chat['transcript']) \
@@ -3569,14 +3627,20 @@ def drop_message(root, chat_id, chain_id, event_ids, reason=None):
     return chat
 
 
+def _answers_returned(chat, chain_id, item):
+    """Whether a stopped or failed chain gives its message's card answers back: it committed nothing and started no
+    work."""
+    return bool(item.get('chain') == chain_id and item.get('answers') and not item.get('discarded')
+                and not any(message.get('chain') == chain_id for message in chat.get('history') or [])
+                and not any(record.get('for') == chain_id for record in run_records(chat).values()))
+
+
 def _return_answers(chat, chain_id):
     """Return a stopped or failed chain's answers to the card if the chain committed nothing and started no work.
     As in drop_message, the message stays in the private transcript as a discarded draft, out of shared pages."""
     index = chain_user_index(chat, chain_id)
     item = chat['transcript'][index] if index < len(chat['transcript']) else {}
-    if (item.get('chain') == chain_id and item.get('answers') and not item.get('discarded')
-            and not any(message.get('chain') == chain_id for message in chat.get('history') or [])
-            and not any(record.get('for') == chain_id for record in run_records(chat).values())):
+    if _answers_returned(chat, chain_id, item):
         item['discarded'] = True
 
 
@@ -3607,6 +3671,8 @@ def hold_message(root, chat_id, chain_id, event_ids, notice=None, *, taking=(), 
     for event in inbox(chat):
         if event.get('id') in ids:
             event['held'] = True
+            # Its step has started, so it no longer waits for its turn (`queued`, Pause all): Stop all discards it.
+            event.pop('queued', None)
             if destination is not None:
                 # Resume releases the event before the loop rechecks its endpoint. Keep it out of other
                 # requests throughout that window, until the first checkpoint consumes the event.
@@ -3623,7 +3689,8 @@ def hold_message(root, chat_id, chain_id, event_ids, notice=None, *, taking=(), 
 
 
 def held_messages(chat):
-    """The events of messages held by a pause before their first step saved anything (hold_message)."""
+    """The events of messages held by a pause: before their first step saved anything (hold_message), or while they
+    waited for their turn (Pause all, marked `queued`)."""
     return [event for event in inbox(chat) if event.get('held')]
 
 
