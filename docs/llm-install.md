@@ -1140,24 +1140,9 @@ Install the parts the user chose in step 1:
   For a calculation that uses web research, keep the workspace cache
   available between the two jobs. The harness verifies cached data
   before passing it to the offline sandbox.
-- **Grammar engine of the typo check** (LanguageTool, about 30 languages), optional and off by default: the typo
-  check uses it only when the interface is started with `--languagetool` (or with `SQUARE_LANGUAGETOOL=on`) and it is
-  installed. It holds 0.6 to 0.8 GiB of memory for each running interface that uses it, and on a benchmark of 36
-  typo checks the model found 396 of the 397 seeded slips without it, so leave it off on a shared server. It requires
-  Java 17 or later
-  (`openjdk-21-jre-headless` on Ubuntu, `brew install openjdk` on macOS). From the repository, run
-  `.venv/bin/python -m mathagent.languagetool install` (downloads LanguageTool 6.6, 252 MB, from
-  languagetool.org, checks its SHA-256 and unpacks it, about 405 MB, under `~/.local/share/square-harness/languagetool`;
-  `SQUARE_LANGUAGETOOL_HOME` chooses another folder; `--archive LanguageTool-6.6.zip` installs a copy downloaded
-  elsewhere), then `.venv/bin/python -m mathagent.languagetool doctor`, which must report `"ok": true`. Install it
-  under the account that runs the web app. LanguageTool is a separate program under the LGPL: it is not part of
-  Square Harness and is never redistributed with it. A typo check starts it on 127.0.0.1 when it needs it (up to
-  1.5 GB of memory) and stops it after ten idle minutes. Without it, the typo check works as usual and its report
-  does not mention it. `doctor` reports `"switched_on"`.
 - **Spelling dictionaries of the typo check** (optional): the system's `hunspell` or `aspell` dictionaries
   (`hunspell-fr`, `aspell-de`...), when installed, list the words they do not know, which a model then judges. They
-  use a few MiB of memory for a fraction of a second; LanguageTool takes their place for the languages it checks
-  when it is switched on.
+  use a few MiB of memory for a fraction of a second.
 - **Write-up compilation**: `latexmk` with a TeX distribution (TeX Live, or MacTeX
   on macOS); bibliographies also use BibTeX or Biber, which both include. Without
   `latexmk`, write-ups produce `.tex` files that are not compiled.

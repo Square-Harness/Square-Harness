@@ -16,10 +16,10 @@ is a pattern that occurs in several places.
 
 The rules that do not depend on the language (displays, labels, two spellings of one term, two fonts
 for one object) run on every paper; the rules on words are English and run on the lines in English only, so each line
-is given its language first (`languages`). No other language has rules on words: its text is read by the models and
-by LanguageTool when it is switched on. Spelling is not decided here: `unknown_words` lists the words no
-dictionary knows, and a model judges them with the paper in front (typocheck), since a name, a term of the field and
-a slip look alike to a dictionary. `engine_text` is the source as a grammar engine reads it (languagetool).
+is given its language first (`languages`). No other language has rules on words: its text is read by the models.
+Spelling is not decided here: `unknown_words` lists the words no dictionary knows, and a model judges them with the
+paper in front (typocheck), since a name, a term of the field and a slip look alike to a dictionary. `engine_text` is
+the source as a dictionary reads it.
 """
 
 import bisect
@@ -757,14 +757,14 @@ def paragraphs(lines, tex=True):
     return out
 
 
-# -- what a grammar engine and a dictionary read --------------------------------------------------------------------
+# -- what a dictionary reads -----------------------------------------------------------------------------------------
 
 _CITED = re.compile(r'\\(?:eq|c|C|auto|page|name|v|V)?ref\*?\s*\{[^{}\n]*\}|\\[cC]refrange\s*\{[^{}\n]*\}\s*\{[^{}\n]*\}'
                     r'|(\\cite[a-zA-Z]*\*?\s*(?:\[[^\]\n]*\]\s*)*\{[^{}\n]*\})')
 
 
 def engine_text(src):
-    """The source as a grammar engine or a dictionary reads it, character for character, so that an offset in it is
+    """The source as a dictionary reads it, character for character, so that an offset in it is
     an offset in the source: the prose kept; a formula read as "X" (a display keeps its last punctuation); a
     reference read as "1"; a citation, commands, braces, masked arguments and comments read as spaces."""
     out = list(src.prose)
@@ -797,36 +797,6 @@ def engine_text(src):
         elif g == '~':
             out[m.start()] = ' '
     return ''.join(out)
-
-
-def engine_view(src):
-    """(text, offsets): engine_text made compact for a grammar engine, and the source offset of each of its
-    characters. The spaces that stand for markup are one space, or nothing before punctuation (a citation before a
-    comma); a display is a word of its sentence ("telles que X pour tout"), not a paragraph break, which the engine
-    read as a sentence start; a paragraph break is a blank line of the source."""
-    full, raw = engine_text(src), src.raw
-    text, offsets, i, n = [], [], 0, len(full)
-    while i < n:
-        if not full[i].isspace():
-            text.append(full[i])
-            offsets.append(i)
-            i += 1
-            continue
-        j = i
-        while j < n and full[j].isspace():
-            j += 1
-        if not text or j == n:
-            i = j
-            continue
-        paragraph = re.search(r'\n[ \t]*\n', raw[i:j]) is not None
-        if paragraph:
-            text += ['\n', '\n']
-            offsets += [i, i]
-        elif not (full[j] in ',.;:!?)' and not raw[i:j].isspace()):
-            text.append(' ')
-            offsets.append(i)
-        i = j
-    return ''.join(text), offsets
 
 
 def glued(src, offset, length):

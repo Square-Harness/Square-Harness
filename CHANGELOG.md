@@ -7,10 +7,12 @@
   expressions ("depends of", "an other"…). On a test paper the readings corrected each of them 5 times out of 5, and
   the model check of the rules' proposals has half as much to read. The rules stay for what a reading does not show:
   labels, punctuation at the end of displays, spaces before punctuation, two spellings of one term, compound hyphens.
-- The typo check no longer uses LanguageTool unless the interface is started with `--languagetool` (or
-  `SQUARE_LANGUAGETOOL=on`) where it is installed. On 36 benchmark runs the model found 396 of 397 seeded slips
-  without it, while it holds 0.6 to 0.8 GiB of memory for each interface that uses it. The report no longer says that
-  LanguageTool, or a dictionary, is missing: it names only what checked the text besides the model.
+- The typo check no longer uses LanguageTool, and `python -m mathagent.languagetool` is gone. The model's readings
+  found every slip it found (on 36 runs with 397 seeded slips, then on 135 slips seeded in four arXiv papers and the
+  27 real slips of a 3,000-line paper), while it held 0.6 to 0.8 GiB of memory for each interface. Spelling still has
+  the system's `hunspell` or `aspell` dictionaries. A server that installed LanguageTool can delete its folder
+  (`~/.local/share/square-harness/languagetool` by default). The report no longer says that a dictionary is missing:
+  it names only what checked the text besides the model.
 - Corrections of a typo check copied by the Assistant into its own reply keep their tickboxes: a row is recognised by
   its text and its correction, wherever it stands and whether or not the box column was copied. Only the report shown
   as written had them. No other table of a reply is touched: a checklist with its own ☐ column, in the same reply as

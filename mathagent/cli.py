@@ -23,7 +23,6 @@ from .explore_samples import MAX_EXPLORE_SAMPLES
 from .model_limits import DEFAULT_TEMPERATURE, MODEL_OUTPUT_TOKENS, apply_defaults, for_model, hosted_profile, UNLIMITED_SECONDS
 from .prompts import FRESH_REVIEW, MODES, SANDBOX_MODES
 from .numerics import BACKENDS, IMAGE, PythonSandbox, SandboxUnavailable
-from . import languagetool
 from . import skill_catalog
 from .proof import ProofRunner
 from .proof_support import complete_proof_evidence
@@ -213,9 +212,6 @@ def parser():
                    help='Verifier sampling temperature (default: --temperature)')
     p.add_argument('--proof-file', action='append', default=[], metavar='PATH',
                    help='Pin a workspace theorem source, PDF or cached doc-ID; repeat for multiple sources')
-    p.add_argument('--languagetool', action='store_true',
-                   help='Let the typo check use LanguageTool when it is installed (python -m mathagent.languagetool '
-                        'install). Off by default: it holds about 0.7 GiB of memory while it runs.')
     p.add_argument('--allow-remote-model', '--online', dest='allow_remote_model', action='store_true',
                    help='Allow prompts, attached source text and tool context to be sent to the remote model --host')
     p.add_argument('--research-file', action='append', default=[], metavar='PATH', help='Pin a local manuscript/source for a report; repeat for multiple files')
@@ -366,8 +362,6 @@ def main(*, desktop_runtime=False, desktop_command=None):
             or args.research_seconds <= 0 or args.research_requests is not None and not 0 <= args.research_requests <= UNLIMITED_SOURCE
             or not 1000 <= args.research_chars <= UNLIMITED_SOURCE):
         p.error('Use positive JSON-safe research-rounds, research-tokens >= 1024, research-input-tokens >= 2048, positive finite research-seconds, nonnegative research-requests, and research-chars >= 1000 (safe integers)')
-    if args.languagetool:
-        os.environ[languagetool.SWITCH] = 'on'  # read by the typo check in this process (languagetool.enabled)
     host = urlparse(args.host)
     if host.scheme not in {'http', 'https'} or not host.hostname or host.username is not None or host.query or host.fragment:
         p.error('--host must be an http(s) model URL without credentials, query or fragment')

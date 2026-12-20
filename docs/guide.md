@@ -2466,12 +2466,6 @@ references to the assembled text.
     places to check, never "corrected". None of this verifies a correction. A PDF, or
     a paper too long for one call, is proofread part by part, and every remark
     is checked against the paper.
-  - **LanguageTool** is optional and off by default. Started with
-    `--languagetool` on a computer where it is installed (see the install
-    guide), the interface lets it read the parts written in a language it
-    knows (about 30) for grammar and spelling; its corrections get the same
-    second look. The models alone found 396 of 397 seeded slips in a
-    benchmark, and LanguageTool holds about 0.7 GiB of memory while it runs.
   - Spelling dictionaries installed on the server (`hunspell`, `aspell`) also
     list the words they do not know, for the word check.
   - When the model and its output allowance support reasoning, the first
@@ -2499,8 +2493,8 @@ references to the assembled text.
     correction made at several places (a word misspelled throughout, "allows
     to" eight times) is one row listing every place. **What was checked** is
     one paragraph: the proofs were not checked, and the programs that checked
-    the text besides the model (spelling dictionaries, LanguageTool when it is
-    switched on) are named. A program that was not used is not mentioned.
+    the text besides the model (spelling dictionaries) are named. A program
+    that was not used is not mentioned.
   - In a conversation, tick a proposed correction to select it. The box in a
     table header selects the whole table. A line and column distinguish
     repeated passages on the same line. **Send the ticked corrections** asks

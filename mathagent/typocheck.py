@@ -9,9 +9,8 @@ paper (Nov 2026), three lanes do better, each with the check that suits it:
 - language: small units with no paper in front, read twice with different unit sizes, in the language of their
   lines and paragraph by paragraph (a sentence is never cut by a source line break or between two units); the model
   returns corrected paragraphs and the edits come from a word diff, placed back on their source line, which gives
-  fewer junk remarks than a list of remarks. The first reading reasons before it answers, the second is quick.
-  LanguageTool, when the server switched it on, reads the text in the languages it knows and its corrections join the readings'. A second
-  look, which reasons, sorts the edits into error / style / wrong;
+  fewer junk remarks than a list of remarks. The first reading reasons before it answers, the second is quick. A
+  second look, which reasons, sorts the edits into error / style / wrong;
 - mathematics: one formula-reading call per part, with a notation sheet of the paper and the statements the part
   cites, and one call on notation with the whole paper in front, told to report every doubt; a quick look at
   neighbouring remarks, without hidden reasoning, against the lines around them drops most of them, and the rest are
@@ -29,11 +28,10 @@ import bisect
 import difflib
 import hashlib
 import re
-import sys
 import time
 from pathlib import Path
 
-from . import languagetool, manuscript, revisions, typolint
+from . import manuscript, revisions, typolint
 from .typolint import WORD_RULES
 
 # -- the language lane ---------------------------------------------------------------------------------------
@@ -103,8 +101,7 @@ FIX_SCHEMA = {'type': 'object', 'required': ['lines'], 'properties': {'lines': {
 
 VERDICT = """You check proposed corrections of the language of a mathematics paper (LaTeX source), in the language the
 paper is written in. For each proposal you get its paragraph and those around it (each numbered by its first line),
-the original words and the proposed words, and, when a grammar program proposed it, what the program said. A formula
-may be read as "X" by that program. Decide:
+the original words and the proposed words. Decide:
 - "error": the original is definitely wrong (spelling, grammar, agreement, a missing or doubled word, punctuation,
   capitalisation) and the proposal is a correct fix that keeps the meaning.
 - "style": the original is acceptable; the proposal is an optional improvement, a matter of taste, or only
@@ -422,7 +419,8 @@ def _edit_context(text, mask, start, stop, left, right):
 
 
 def engine_edit(line, n, col, length, new, mask=None):
-    """An edit of a grammar program on line n (its text `line`), in the shape passage_edits gives."""
+    """An edit of one span of line n (its text `line`), in the shape passage_edits gives: the word check's
+    correction of a word."""
     before, old, after = line[:col], line[col:col + length], line[col + length:]
     if mask is None:
         mask = typolint._Source([line]).prose
@@ -553,16 +551,6 @@ def _clip(text, limit):
     return text if len(text) <= limit else text[:limit].rsplit(' ', 1)[0] + ' […]'
 
 
-_LOGGED = set()
-
-
-def _log_once(message):
-    """A message for the server's administrator, in the server's log, once per process."""
-    if message not in _LOGGED:
-        _LOGGED.add(message)
-        print(message, file=sys.stderr)
-
-
 TICK = '\u2610'  # ☐: the interface's tickbox column (frontend: rehypeTickTables)
 
 
@@ -651,28 +639,16 @@ def _stands_once(text, n, lines):
                 len(re.findall(r'(?<!\w)' + re.escape(text) + r'(?!\w)', lines[n - 1])) == 1)
 
 
-def _runs(each):
-    """(language, first line, last line) of the runs of consecutive lines in one language."""
-    runs = []
-    for n, code in enumerate(each, 1):
-        if runs and runs[-1][0] == code:
-            runs[-1][2] = n
-        else:
-            runs.append([code, n, n])
-    return [tuple(r) for r in runs]
-
-
 # -- the runner mixin ----------------------------------------------------------------------------------------------
 
 class TypoLanes:
     """Overrides of the paper review runner for the typo check. Everything a lane decides is kept in
     state['typo_lanes'] and state['presentation'], so a stopped job resumes without asking again.
 
-    On a TeX or Markdown source, whichever way the paper is read, two more steps run: LanguageTool (when the server switched it on and
-    has it) reads the text in the languages it knows for grammar and spelling, its corrections join the language
-    reading's for the same second look, and the words no dictionary knows go to the word check, a model that sees
-    the places a word is used (WORD_CONTEXTS of them with their words, each by its line)
-    and tells a misspelling from a name, a term or a spelling the authors may have chosen (asked, not corrected)."""
+    On a TeX or Markdown source, whichever way the paper is read, one more step runs: the words no dictionary knows
+    go to the word check, a model that sees the places a word is used (WORD_CONTEXTS of them with their words, each
+    by its line) and tells a misspelling from a name, a term or a spelling the authors may have chosen (asked, not
+    corrected)."""
 
     def _extra_state(self):
         # Only the spelling settings are part of the job. The Assistant's notes stay on the agent.
@@ -706,7 +682,7 @@ class TypoLanes:
                 and not self._lane_source()[1].endswith('.pdf') and bool(self._reads()))
 
     def _extras_on(self):
-        """LanguageTool and the word check run on the TeX or Markdown source of a typo check."""
+        """The word check runs on the TeX or Markdown source of a typo check."""
         return (self.typos_only and not self._followup_mode()
                 and (self._tex() or self._lane_source()[1].endswith(('.md', '.markdown'))))
 
@@ -883,14 +859,14 @@ class TypoLanes:
         return jobs
 
     def _extra_jobs(self):
-        """LanguageTool first (a local program, no model), then the word check in batches; without the lanes, the
-        second look at LanguageTool's corrections too."""
+        """The dictionaries first (no model), then the word check in batches. Without the lanes, the second look at
+        the edits a job saved by an earlier version holds: LanguageTool's (unit 'E:0'), which that version ran."""
         lanes = self._lanes_state()
         if lanes.get('engine') is None:
-            return [(1, 'E', self._engine_job())]
+            return [(1, 'E', self._dictionary_job())]
         jobs = self._word_jobs()
-        if not self._lanes_on():
-            if not lanes['aggregated'] and 'E:0' in lanes['units']:
+        if not self._lanes_on() and lanes['units']:
+            if not lanes['aggregated']:
                 self._aggregate()
             jobs += self._verdict_jobs()
         return jobs
@@ -899,7 +875,7 @@ class TypoLanes:
         lanes = self._lanes_state()
         words = (lanes.get('words') or {}).get('candidates')
         return (lanes.get('engine') is not None and words is not None and all('verdict' in c for c in words)
-                and lanes['aggregated'] and all(e.get('judged') for e in lanes['edits']))
+                and (lanes['aggregated'] or not lanes['units']) and all(e.get('judged') for e in lanes['edits']))
 
     def _lanes_done(self):
         lanes = self._lanes_state()
@@ -941,105 +917,40 @@ class TypoLanes:
             self._warn('The notation of the paper was not checked: that call got no usable answer.')
         return done and self._lanes_done()
 
-    # -- LanguageTool
+    # -- the dictionaries
 
-    def _engine_job(self):
-        """LanguageTool on the whole text, region by region of one language: its corrections become edits of the
-        language lane ('E:0', one vote) and its unknown words candidates of the word check. Languages it does not
-        check, or every language when it cannot run, get the system's dictionaries (hunspell, aspell) for spelling."""
+    def _dictionary_job(self):
+        """The system's dictionaries (hunspell, aspell) on the whole text, each line in its language: the words they do
+        not know become candidates of the word check. No model call. The result keeps the key 'engine' of the saved
+        jobs of earlier versions, which ran LanguageTool here too: a job that has it does not run this again."""
         def run():
             lines = self._proofreading_lines()
             src = typolint._Source(lines, self._tex())
-            view, offsets = typolint.engine_view(src)
             each = self._line_languages()[:len(lines)]
             keep, _ = self._keep()
             started = time.monotonic()
-            # LanguageTool runs only where the server switched it on (languagetool.enabled): it holds 0.6 to 0.8 GiB of
-            # memory per interface that uses it, and the readings found what it found in a benchmark (Dec 2026).
-            wanted = languagetool.enabled()
-            engine = {'tool': None, 'reason': languagetool.unavailable() if wanted else '', 'checked': [],
-                      'dictionaries': {}, 'missing': []}
-            edits, found = [], {}
-            if wanted and not engine['reason']:
-                try:
-                    supported = set(languagetool.languages())
-                    for code, a, b in _runs(each):
-                        if code is not None and code not in supported:
-                            continue
-                        start = bisect.bisect_left(offsets, src.starts[a - 1])
-                        end = bisect.bisect_left(offsets, src.starts[b] - 1)
-                        if not view[start:end].strip():
-                            continue
-                        self.emit('notice', f'Checking the grammar and spelling of lines {a}-{b} with LanguageTool')
-                        matches, checked = languagetool.check(view[start:end], code or 'auto')
-                        for m in matches:
-                            first, last = start + m['offset'], start + m['offset'] + max(1, m['length']) - 1
-                            if last >= len(offsets):
-                                continue
-                            source = offsets[first]
-                            self._engine_match(src, lines, source, {**m, 'length': offsets[last] + 1 - source}, checked, keep, edits, found)
-                        if checked not in engine['checked']:
-                            engine['checked'].append(checked)
-                    for code in {c for c, _ in found}:
-                        known = {word for c, word in found if c == code}
-                        left = languagetool.unknown_in_variants(known, code)
-                        for w in known - left:
-                            del found[(code, w)]
-                    engine['tool'] = f'LanguageTool {languagetool.VERSION}'
-                except (languagetool.Unavailable, OSError, ValueError) as exc:
-                    engine['reason'] = str(exc) or type(exc).__name__
-                    edits, found, engine['checked'] = [], {}, []
-            if wanted and engine['reason']:
-                _log_once(f'Typo check without LanguageTool: {engine["reason"]}')
-            others = {code for code in set(each) if code is not None and code not in engine['checked']}
-            if others:
-                spellers = {code: typolint.speller(code) for code in others}
-                more, missing = typolint.unknown_words(src, each, keep, lambda code: spellers.get(code), only=others)
-                found.update(more)
+            engine, found = {'dictionaries': {}, 'missing': []}, {}
+            codes = {code for code in set(each) if code is not None}
+            if codes:
+                spellers = {code: typolint.speller(code) for code in codes}
+                found, missing = typolint.unknown_words(src, each, keep, lambda code: spellers.get(code), only=codes)
                 engine['dictionaries'] = {code: check.name for code, check in spellers.items() if check}
                 engine['missing'] = sorted(code for code in missing if code)
-            engine['seconds'] = round(time.monotonic() - started, 1)  # LanguageTool and the dictionaries: no model call
+            engine['seconds'] = round(time.monotonic() - started, 1)
             candidates = sorted(({'word': e['word'], 'language': e['language'], 'places': sorted(set(e['places'])),
                                   'lines': sorted({src.line(o) for o in e['places']}), 'suggestions': e['suggestions'][:5]}
                                  for e in found.values()), key=lambda c: c['places'][0])
             with self._mutex:
                 lanes = self._lanes_state()
-                lanes['units']['E:0'] = {'answered': True, 'edits': edits}
-                lanes['aggregated'] = False
                 lanes['engine'] = engine
                 lanes['words'] = {'candidates': candidates}
                 self._save()
         return run
 
-    @staticmethod
-    def _engine_match(src, lines, offset, m, language, keep, edits, found):
-        """One LanguageTool match: an unknown word for the word check, or a correction with its first replacement.
-        A match on markup, on a formula ("X") or across lines is left out."""
-        length = m['length']
-        span = src.raw[offset:offset + length]
-        if not span.strip() or '\n' in span or MASKS & set(src.prose[offset:offset + length]):
-            return
-        if m['issue'] == 'misspelling':
-            if (typolint.glued(src, offset, length) or re.search(r'[\\{}$^_~]', span)
-                    or typolint.changes_kept(src.raw, offset, offset + length, '', keep)
-                    or (span.isupper() and len(span) > 1) or not re.search(r'[^\W\d_]', span)):
-                return
-            entry = found.setdefault((language, span), {'word': span, 'language': language, 'places': [],
-                                                        'suggestions': m['replacements']})
-            entry['places'].append(offset)
-            return
-        if (not m['replacements'] or re.search(r'[$\\{}^_]', span + m['replacements'][0])
-                or typolint.changes_kept(src.raw, offset, offset + length, m['replacements'][0], keep)):
-            return
-        n = src.line(offset)
-        edit = engine_edit(lines[n - 1], n, offset - src.starts[n - 1], length, m['replacements'][0],
-                           src.prose[src.starts[n - 1]:src.starts[n] - 1])
-        edits.append({**edit, 'engine': _clip(m['message'], 200)})
-
     # -- the word check
 
     def _word_rows(self):
-        """One block per candidate of the word check, with its places, built from the text as LanguageTool reads it."""
+        """One block per candidate of the word check, with its places, built from the text as a dictionary reads it."""
         if getattr(self, '_word_rows_cache', None) is None:
             src = typolint._Source(self._proofreading_lines(), self._tex())
             text = typolint.engine_text(src)
@@ -1141,7 +1052,7 @@ class TypoLanes:
         """One row for one place. Besides what the base hides: a proposal of a rule that a judged language edit makes
         too; a language correction of one word at a place where the word check judged that word (it saw the word's
         places, and may have kept it or put it to the author); of several corrections kept for the same words, all but one (an error before
-        a suggestion, a reading before the grammar program alone, then the one more readings made); and a rule's
+        a suggestion, then the one more readings made); and a rule's
         proposed words where a kept language correction changes the same words: the model's correction was written
         for this sentence."""
         hidden = super()._hidden_presentation()
@@ -1188,7 +1099,7 @@ class TypoLanes:
             return start, end
 
         touch = lambda a, b: a[0] <= b[1] and b[0] <= a[1]
-        rank = lambda i: (items[i].get('importance') != 'typo', bool(items[i].get('program')), -items[i].get('votes', 1), i)
+        rank = lambda i: (items[i].get('importance') != 'typo', -items[i].get('votes', 1), i)
         for same in kept.values():
             for i in sorted(same, key=rank):
                 if i not in hidden:
@@ -1259,12 +1170,12 @@ class TypoLanes:
         return self._masked_cache
 
     def _aggregate(self):
-        """Collect exact edits across the readings and LanguageTool ('E'). A grammar proposal must not suppress a
-        distinct edit; two edits that leave the same line are the same correction and are counted once."""
+        """Collect exact edits across the readings. Two edits that leave the same line are the same correction and are
+        counted once."""
         lanes = self._lanes_state()
         lines = self._lines(self._lane_source()[0])
         votes, result = {}, {}
-        for key, unit in sorted(lanes['units'].items(), key=lambda kv: kv[0].startswith('E')):
+        for key, unit in lanes['units'].items():
             for edit in unit['edits']:
                 ident, n = edit_id(edit), edit['start_line']
                 if ident not in votes:
@@ -1293,8 +1204,7 @@ class TypoLanes:
                 n = e['start_line']
                 context = '\n'.join(f'{x}| {passage(lines, x, y)[0]}' for x, y in passages(self._paragraphs(n), lines, n, e['end_line'], 2))
                 location = f'line {n}' + (f', column {e["column"]}' if 'column' in e else '')
-                rows.append(f'PROPOSAL {i} ({location})\n{context}\noriginal: "{e["quote"]}"\nproposed: "{e["suggestion"]}"'
-                            + (f'\ngrammar program: {e["engine"]}' if e.get('engine') else ''))
+                rows.append(f'PROPOSAL {i} ({location})\n{context}\noriginal: "{e["quote"]}"\nproposed: "{e["suggestion"]}"')
             self.emit('notice', f'Second look at {len(rows)} language corrections')
             cap = self._analysis_cap(VERDICT_CAP)
             # The second look reasons too: without it, it accepted an elision that is wrong and rejected a correct
@@ -1333,7 +1243,7 @@ class TypoLanes:
         return {'start_line': e['start_line'], 'end_line': e['end_line'], 'quote': e['quote'], 'kind': 'typo' if single else 'grammar',
                 'importance': importance, 'comment': comment, 'suggestion': e['suggestion'], 'located': 'yes',
                 'lane': 'language', 'votes': e['votes'], 'checked': True, 'old': e['old'],
-                **{k: e[k] for k in ('column', 'end_column') if k in e}, **({'program': True} if e.get('engine') else {})}
+                **{k: e[k] for k in ('column', 'end_column') if k in e}}
 
     # -- lane C: mathematics
 
@@ -1617,8 +1527,8 @@ class TypoLanes:
 
     def _render_typos(self):
         """The report of the base, and under "What was checked", in its paragraph, what checked the text besides the
-        model: LanguageTool when the server switched it on, the system's spelling dictionaries. A program the server
-        does not use is not named: the model alone is the default."""
+        model: the system's spelling dictionaries. A language without one is not named: the model alone is the
+        default."""
         body, appendix = super()._render_typos()
         if not self._extras_on() or '## What was checked' not in body:
             return body, appendix
@@ -1629,23 +1539,7 @@ class TypoLanes:
         return body, appendix
 
     def _unchecked_notes(self):
-        """What checked the paper's languages besides the model, one sentence each, and the languages LanguageTool
-        skipped when it ran."""
-        lanes = self._lanes_state()
-        codes = []
-        for _, _, code in (lanes.get('languages') or {}).get('runs') or []:
-            if code and code not in codes:
-                codes.append(code)
-        name = lambda c: typolint.LANGUAGE_NAMES.get(c, c)
-        engine = lanes.get('engine') or {}
-        checked = [name(c) for c in engine.get('checked') or []]
-        unchecked = [name(c) for c in codes if name(c) not in checked]
-        notes = []
-        if engine.get('tool') and checked:
-            notes.append(f'{engine["tool"]} also checked grammar and spelling in {", ".join(checked)}.')
-        if engine.get('tool') and unchecked:
-            notes.append(f'{engine["tool"]} does not check {", ".join(unchecked)}: its grammar was checked by the model only.')
-        dictionaries = [name(c) for c in engine.get('dictionaries') or {}]
-        if dictionaries:
-            notes.append(f'System dictionaries also checked spelling in {", ".join(dictionaries)}.')
-        return notes
+        """What checked the paper's spelling besides the model: the languages the system's dictionaries checked."""
+        engine = self._lanes_state().get('engine') or {}
+        dictionaries = [typolint.LANGUAGE_NAMES.get(c, c) for c in engine.get('dictionaries') or {}]
+        return [f'System dictionaries also checked spelling in {", ".join(dictionaries)}.'] if dictionaries else []
