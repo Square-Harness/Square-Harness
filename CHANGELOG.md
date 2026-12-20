@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Web and paper readers preserve more mathematical notation, table columns,
+  indented examples and definitions. The Web reader can follow a bibliography
+  under a heading in any language. New extractions keep earlier citations
+  readable at their saved line numbers.
+- The readers handle accented addresses, more text formats and older encodings.
+  They can read an arXiv abstract separately from the paper and report incomplete
+  downloads. Web and Literature share checks for private queries and site access.
+
 ## 1.4.0 — 2026-12-19
 
 - Revise can fill in missing information in a file that Document just

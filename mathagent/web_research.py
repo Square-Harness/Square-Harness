@@ -13,6 +13,7 @@ from .backends import RepetitionLoop, ToolStreamError
 from .call_policy import CallContextError
 from .deepinfra import DeepInfraGenerationError, rejected_before_inference
 from .jsonutil import loads_strict
+from .literature import uri_component
 from .orchestrator import Orchestrator
 from .web import INPUT_KINDS
 from .source_tasks import excluded_url, excludes_outside
@@ -182,7 +183,7 @@ def _identity(url):
     # The public reader upgrades HTTP links to HTTPS. Preserve fragments and query identity.
     parts = urlsplit(url)
     return ('https' if parts.scheme.lower() == 'http' else parts.scheme.lower(), parts.netloc.lower(),
-            parts.path or '/', parts.query, parts.fragment)
+            uri_component(parts.path or '/'), uri_component(parts.query), uri_component(parts.fragment))
 
 
 def data_sources(receipts):
@@ -418,7 +419,7 @@ class WebResearch(Orchestrator):
                 record = {k: row[k] for k in ('page_id', 'source_url', 'requested_url', 'cite_as', 'title',
                           'retrieved_at', 'start_line', 'end_line', 'next_line', 'next_column', 'next_offset',
                           'links_total', 'next_link_offset', 'total_matches', 'query', 'passage', 'total_lines',
-                          'source_kind') if k in row}
+                          'source_kind', 'withdrawn') if k in row}
                 if kind == 'open_url' and row.get('preview'):
                     record['preview'] = row['preview']
                 if kind == 'search_page' and row.get('matches'):
