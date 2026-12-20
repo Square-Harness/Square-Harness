@@ -296,13 +296,13 @@ def scrub(text):
     return _text(text)
 
 
-def secret_in(text):
+def secret_in(text, *, root=None):
     """What kind of credential `text` holds, or '': a key this server holds, or a credential by a precise shape (_KEYS,
     a password inside an address). A note of the Assistant's memory refuses it (mathagent.memory.secret). The answer
     names the kind and never quotes the match: it goes to the model, to a conversation line and to the server's log.
     The wider patterns of a report (a value after a name such as token or key, a long identifier after such a word)
     stay out: they refused ordinary mathematical notes."""
-    if any(held in text for held in _held_secrets()):
+    if any(held in text for held in _held_secrets(root)):
         return 'a key this application uses'
     for pattern, _, kind, real in _KEYS:
         if any(real is None or real(found) for found in pattern.finditer(text)):

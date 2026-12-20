@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- The typo check's rule step no longer proposes the slips its readings correct anyway: a wrong article, a doubled
+  word, a sentence starting in lowercase, "(See" in mid-sentence, a paragraph without its period and fourteen English
+  expressions ("depends of", "an other"…). On a test paper the readings corrected each of them 5 times out of 5, and
+  the model check of the rules' proposals has half as much to read. The rules stay for what a reading does not show:
+  labels, punctuation at the end of displays, spaces before punctuation, two spellings of one term, compound hyphens.
+- The typo check no longer uses LanguageTool, and `python -m mathagent.languagetool` is gone. The model's readings
+  found every slip it found (on 36 runs with 397 seeded slips, then on 135 slips seeded in four arXiv papers and the
+  27 real slips of a 3,000-line paper), while it held 0.6 to 0.8 GiB of memory for each interface. Spelling still has
+  the system's `hunspell` or `aspell` dictionaries. A server that installed LanguageTool can delete its folder
+  (`~/.local/share/square-harness/languagetool` by default). The report no longer says that a dictionary is missing:
+  it names only what checked the text besides the model.
+- Corrections of a typo check copied by the Assistant into its own reply keep their tickboxes: a row is recognised by
+  its text and its correction, wherever it stands and whether or not the box column was copied. Only the report shown
+  as written had them. No other table of a reply is touched: a checklist with its own ☐ column, in the same reply as
+  corrections, keeps it (it lost it when the reply held a report).
+- The typo check's report no longer opens with "Typo check: N remark(s). The proofs were not checked.": the tables
+  follow the manuscript's name, and "What was checked" says that the proofs were not.
 - PDFs up to 250 MiB can be uploaded, opened, read and attached from another folder, so a scanned
   textbook works. A large PDF is read where it is, without a second copy or loading it into memory.
   A hosted instance behind the tester gateway still accepts uploads up to 32 MiB for now.
@@ -43,6 +60,18 @@
   you can review it or skip the file before saving. New folders still accept
   punctuation. Attaching the same file from another folder again reuses an
   identical copy even when the name was adjusted.
+- Web and paper readers preserve more mathematical notation, table columns,
+  indented examples and definitions. The Web reader can follow a bibliography
+  under a heading in any language. New extractions keep earlier citations
+  readable at their saved line numbers.
+- The readers handle accented addresses, more text formats and older encodings.
+  They can read an arXiv abstract separately from the paper and report incomplete
+  downloads. Web and Literature share checks for private queries and site access.
+- Web pages keep tables and sections shown only when opened (a pop-up, a tab, a
+  collapsed section); the reader is told which lines these are. Wikipedia
+  formulas are read from their TeX source.
+- The robots.txt reader now applies wildcard rules. Some downloads, such as
+  GitHub release files, are refused: attach the file instead.
 - Pause also holds a message sent while a reply was being written, and a card
   started a moment before: they wait for Resume, after the paused reply.
   Stop keeps such a message and answers it, as it does any waiting message.

@@ -473,8 +473,7 @@ interface and verify the version in the wheel, CLI, status API and start page.
   used only for Office files in the interface). The CLI runs without any of them.
 - The web server is standard library only.
 - External programs are optional, installed on the server, and never shipped: Docker for the Python sandbox,
-  `latexmk` for write-ups, Java and LanguageTool (LGPL) for the typo check's grammar engine, `hunspell` or `aspell`
-  dictionaries for spelling. Each is reached as a separate process; code or rules under a copyleft license are never
+  `latexmk` for write-ups, `hunspell` or `aspell` dictionaries for spelling. Each is reached as a separate process; code or rules under a copyleft license are never
   copied or imported into the harness. A feature without its program still runs and says what it could not do.
 - Adding a runtime dependency needs the maintainers' agreement. Python ≥ 3.10:
   CI tests 3.10 and 3.14 on Ubuntu and 3.12 on macOS.
@@ -1053,9 +1052,22 @@ interface and verify the version in the wheel, CLI, status API and start page.
   unreadable one is left out of the child's files, with a warning in the
   conversation and `files_left_out` on the child and in the tool result.
 - **Web retrieval.** HTML parsing and extraction check the workflow deadline.
-  Ordinary webpages consult cached per-origin robots.txt through the standard
-  library's prefix-rule parser, within the same HTTPS, request and time bounds.
-  This does not implement full wildcard/longest-match robots semantics.
+  Ordinary webpages consult per-origin robots.txt under the normal HTTPS,
+  request, size and time limits. `robots.Robots` combines matching product
+  groups, falls back to wildcard groups and handles path wildcards, a final
+  `$`, percent escapes and the longest match. An equal match favors Allow.
+  See [RFC 9309](https://www.rfc-editor.org/rfc/rfc9309.html). A missing
+  policy permits access. Explicit access refusals (401, 403, 407, 451),
+  rate limits, server failures and incomplete transfers block the request.
+  Size limits for persisting a policy do not limit how much of a valid
+  response is checked. Keep the shared arXiv gate and its metering in place.
+  Check model-supplied public searches, request bodies and the addresses the
+  application requests with `secret_in`: a key the server holds or a
+  credential by its precise shape. A word such as token or password beside a
+  value is ordinary text. A redirect target is the server's address, with its
+  own signed tokens, and is not checked. Web search keeps its earlier pattern
+  for private paths and credential assignments. Local searches within
+  documents and pages stay local.
 - **TeX source archives.** `arxiv_source.extract_source` reads tar/gzip payloads
   into memory only: never use `extract`, `extractall`, a shell unpacker, TeX or
   Python from the source. Validate physical headers before semantic tar parsing,
@@ -1179,8 +1191,12 @@ interface and verify the version in the wheel, CLI, status API and start page.
   Jobs in a backend share host pacing and respect robots crawl delays.
   An interactive check (`LiteratureTools.urgent`) takes precedence over
   waiting reviews within its local queue. See [shared arXiv access](#shared-arxiv-access)
-  for cross-process pacing and rate-limit recovery. Plain-HTTP arXiv, doi.org
-  and zbMATH links are upgraded to HTTPS (`upgrade_url`); no other host is.
+  for cross-process pacing and rate-limit recovery. The paper reader
+  upgrades direct HTTP links to arXiv, doi.org and zbMATH (`upgrade_url`).
+  Web links and HTTP redirect targets can try their HTTPS counterparts
+  (`https_url`). All requests still require validated public HTTPS, including
+  at every redirect. Encode Unicode paths and queries once and keep existing
+  escapes. A pending, partial or short response cannot supply a complete page.
   `lookup_identifier` reads one DOI (Crossref, else the doi.org handle API, whose
   404 means the DOI does not exist) or arXiv ID (the export API, with comment,
   journal reference and latest version). The legacy verifier opens identifiers
@@ -3712,9 +3728,22 @@ each line its language once (babel, polyglossia, `\selectlanguage`, the
 `otherlanguage` environment, Markdown front matter, else the frequent short words
 of a paragraph) and the job saves it as runs (`typo_lanes['languages']`). The
 rules that do not depend on the language run everywhere; the rules on words are
-English and run on the lines in English only. No other language gets rules on
+English and run on the lines in English only. The rule step is kept for what
+the readings do not show, and for nothing else (measured Dec 2026 on a paper
+with one slip per rule, 5 typo checks, and on 37 checks of four papers,
+`c/typo-probes/rules` outside the repository): label facts (the models are
+told to leave labels to the program), punctuation at the end of a display and
+a space before punctuation (the readings compare words: a change of spacing
+alone, or inside a display, is not an edit), two spellings of one term across
+the paper (a reading sees one unit), compound hyphens the readings leave as
+style. The rules for slips a reading corrects were removed: a wrong article, a
+doubled word, a lowercase sentence start, "(See" in mid-sentence, a paragraph
+without its period and fourteen English expressions; the readings corrected
+each 5 times out of 5 and none of these rules had ever found a place a reading
+had not, while each of their findings was one more proposal for the model
+check. Do not add a rule for a slip a reading corrects. No other language gets rules on
 words: a French pack was tried and removed (Dec 2026), since on a seeded French
-paper the readings and LanguageTool found every place it found, and each pack is
+paper the readings and LanguageTool (since removed) found every place it found, and each pack is
 a linter to maintain. The language reading's prompt (`fix_prompt`) is one general instruction for
 every language (`ERRORS`, `RULES`); the English examples of slips (`EXAMPLES`)
 are added only for a unit with English lines, and no other language has any:
@@ -3747,8 +3776,7 @@ highest, for 560, 4,100 and 7,000 output tokens a unit; the second look was
 right on 133, 159 and 159 proposals of 160 (without reasoning it called the
 correction wrong 16 times in 20 and accepted a wrong elision 4 times).
 Placeholders for the formulas, an "agreement only" pass and a "correct when in
-doubt" rule did not help, and LanguageTool skips an agreement as soon as a
-placeholder stands between the noun and the word. The cost is in `W0`: a
+doubt" rule did not help. The cost is in `W0`: a
 3,000-line paper took 121 s and 69,000 output tokens with the level "none",
 266 s and 254,000 at the light level, 587 s and 415,000 at the highest. Do not
 make every reading reason, and do not add a pattern for a sentence shape: the
@@ -3766,31 +3794,25 @@ asked about once more in a call of their own (`VERDICT_TRIES`), then left for a
 resume.
 
 On a TeX or Markdown source, whichever way the
-paper is read (`_extras_on`), two steps follow:
+paper is read (`_extras_on`), the word check follows:
 
-- LanguageTool (`languagetool.py`) reads `typolint.engine_view`: the source with
-  every formula as "X", every reference as "1", citations and markup left out,
-  made compact (a display is a word of its sentence, a paragraph break is a blank
-  line of the source), with the source offset of each character, so a match maps
-  back to its line. A display read as blank lines looked like a paragraph break
-  and gave false sentence starts. It is a separate LGPL program on
-  127.0.0.1, installed by `python -m mathagent.languagetool install` at a pinned
-  version and SHA-256, never shipped or imported, and none of its rules is copied
-  into the harness: keep it that way. Its corrections join the language lane as
-  the unit `E:0` and get the same second look as the readings' (only an explicit
-  verdict keeps an edit); without the lanes, `_extra_jobs` runs that look.
-  Style, typography and the rules the harness has itself are switched off
-  (`languagetool.DISABLED`), with each language's rules measured to misfire on
-  mathematics (English "the space X" read as SpaceX, German recommended
-  spellings, French typography) listed under that language only. Add an entry
-  only from a measured misfire, and only to its language; a single wrong match is
-  the second look's to reject, never a pattern here. When it cannot run, the
-  report names the languages for which system dictionaries ran. The server
-  log gives the reason. Rules, dictionaries and the grammar engine use the
-  same end of the manuscript as the reading plan (`_proofreading_lines`).
-- The word check: every word no dictionary of its language knows (LanguageTool's
-  spelling, with every variant of the language, else the system's `hunspell` or
-  `aspell`) is judged by a model with its places (the words around the first
+- There is no grammar engine. LanguageTool was removed (Dec 2026): it held 0.6
+  to 0.8 GiB of memory per interface, and the readings found every slip it
+  found. On 36 runs with 397 seeded slips the readings alone found 396; on 135
+  slips seeded in four arXiv papers (a misspelling, an agreement, an article, a
+  confused, doubled or missing word...) and the 27 real slips of a 3,000-line
+  paper, one run each with it, it found none the readings had not, and the rows
+  it added alone were optional commas or another wording of a reading's
+  correction (benchmark outside the repository). A job
+  saved by an earlier version may hold its corrections (unit `E:0`): they are
+  aggregated and get the second look like the readings' (without the lanes,
+  `_extra_jobs` runs that look). Its result stays under the state key `engine`,
+  so such a job does not list its words again.
+- The word check: every word no dictionary of its language knows
+  (`_dictionary_job`: the system's `hunspell` or `aspell`, no model call, on the
+  same end of the manuscript as the reading plan, `_proofreading_lines`; the
+  report names the languages they checked, `_unchecked_notes`, never one without
+  a dictionary) is judged by a model with its places (the words around the first
   `WORD_CONTEXTS` of them, and the line of each; `WORDS`, batches
   of `WORD_BATCH_CHARS`): `error` is a correction, `ask` goes to **Spellings to
   confirm** without a suggestion (a revision never applies it), `keep` is
@@ -3799,8 +3821,7 @@ paper is read (`_extras_on`), two steps follow:
   A language-lane correction of one word the word check judged is hidden
   (`_hidden_presentation`). `_aggregate` keeps exact edits apart, as on the
   readings alone; two edits that leave the same line (`applied`) are one.
-  LanguageTool's typography (including French `CAT_TYPOGRAPHIE`, where `--`
-  would become a dash) is off. The user's **Typo check: words to keep**
+  The user's **Typo check: words to keep**
   (`personalization.json` key `typo_words`, default `typolint.DEFAULT_WORDS`) is
   captured into the job's state at its start (`typo_words`); a line of words
   removes candidates, a sentence is a note for the models (`typolint.keep_list`).
@@ -3816,8 +3837,8 @@ paper is read (`_extras_on`), two steps follow:
   authorized notes. Saved request artifacts omit the prefix. Older request
   files and model replies are unchanged. Resume discards legacy `typo_notes`.
 - One place, one row (`_hidden_presentation`): among the language corrections
-  kept on overlapping words one is shown (an error before a suggestion, a
-  reading's before LanguageTool's, then the more votes), and a rule proposal on
+  kept on overlapping words one is shown (an error before a suggestion, then
+  the more votes), and a rule proposal on
   words a kept correction touches is hidden. Two corrections of different words
   of one line stay two rows.
 - The report is the reply as written when the typo check is the whole turn,
@@ -3832,13 +3853,39 @@ paper is read (`_extras_on`), two steps follow:
 - Selectable rows retain the exact cell values in `typo_rows` beside the
   Markdown draft. The digest of a rendered row locates its values within
   that report. A list per digest preserves identical rows in source order.
-  When a step commits, `store._bind_typo_rows` checks the verbatim report
-  and draft and gives each row its manuscript and line in the reply.
+  When a step commits, `store._bind_typo_rows` gives a row of any reply of
+  the step the saved row of a typo check of the conversation (the chain's own,
+  and those of earlier turns, from their route items) when the row shows the
+  same text and correction (`_cell_text`: fences, escaped bars and spacing do
+  not count), wherever it stands: the report as written, or a reply of the
+  Assistant that copied, reordered or cut its tables, with or without the box
+  column. The place only separates two corrections showing the same words; a
+  row whose correction was changed is not bound, since ticking sends what the
+  check proposed. Matching on the verbatim report alone left every reply the
+  Assistant wrote itself without boxes. The Assistant's instructions ask it to
+  copy rows as they are when it shows some corrections itself. A reply holds
+  other tables too, and none of them may become a tick table: only a table
+  row is bound (never a line of a code block), and only when it shows the
+  text with, next to it, what the report's row says of it (the replacement,
+  or the remark of a formula row), compared as the report writes its cells
+  (`typocheck.cell`); a table that merely holds the same words, a notation
+  table with a flagged symbol, is not taken for corrections.
   This metadata belongs to the transcript and stays out of model history.
   A combined reply may contain reports for several files. Old reports
   without the saved fields stay readable.
 - `numberTicks` marks the final ☐ cell with the reply line number before
-  math normalization and splitting. The React context holds the selection
+  math normalization and splitting, and gives a table holding a bound row the
+  box column when it has none. It touches no other table, and a table it
+  cannot number cleanly (a row without the cells of the header, or without
+  its box) is left untouched rather than half numbered, which showed a row
+  number as text. In a conversation `rehypeTickTables({ bound: true })` reads
+  only a table with a numbered row: a checklist with its own ☐ column, in the
+  same reply as corrections, once lost that column. A row of a tick table
+  that is no correction gets an empty cell (`TickCell`), and the header box
+  ticks the rows that are (`TickAllCell`). On the check's own page
+  (`bound` false) every ☐ column of the report is hidden.
+  `c/typo-probes/ticks/run_harness.sh` (outside the repository) renders
+  these shapes through the same code to static HTML. The React context holds the selection
   outside the cached tree. `tickedMessage` uses the saved fields for each
   file. Only a successful send clears the selection. Questions have no
   controls. Only revisable text formats outside source archives get a
@@ -6094,6 +6141,49 @@ Only native tool calls run. The stream withholds possible control text
 until the answer is available. If a standalone invocation occupies the
 entire answer, apply the existing empty-answer recovery. Preserve literal
 examples, fenced code and quotations.
+
+Web, paper and article-only reads share the bounded HTML tree and line
+renderer. Paper identification and article selection stay separate from
+rendering. Exclude hidden subtrees before selecting content and indexing
+links. Only explicit attributes and inline styles are available. An
+`aria-hidden` subtree may still be visible on screen. A block the page hides
+with `display: none` or `hidden` (a pop-up table, a tab, a collapsed section)
+is often shown when the reader opens it: render it, and report its lines as
+`hidden_lines` in the page metadata, `read_page`, `search_page` and the
+`open_url` preview. It never selects the readable region, establishes an
+article body or adds to the menu and media links; its own links keep their
+lines. A hidden inline element or cell stays out. Preserve whitespace in
+`pre` blocks and separate terms from definitions. For HTML and LaTeXML tables,
+a cell hidden by visibility or accessibility markup still reserves its
+columns. An inline grid with spans needs placement even when small.
+
+`html_math` reads one representation of a formula. Use supplied alternatives
+(`alttext`, then the TeX in Wikipedia's `data-mw`) and TeX annotations, then
+supported MathML structure. Keep superscripts and
+subscripts explicit. Mark unsupported layouts as unreadable. A missing
+formula cannot by itself establish an article body. Read inline `math/tex`
+scripts as text only. Never run or retrieve scripts.
+
+Use bibliography markup where present. When a section is missed, the model
+can pass a heading's start line as `heading_line` to `read_references`.
+Without a detected bibliography it lists the headings, continued with
+`heading_offset`. The returned blocks are a partial reading of that section. Keep source
+ranges and coverage visible. Avoid guessing the section from translated words.
+
+`open_url(arxiv_abstract=true)` reads an arXiv abstract directly. A missing
+paper can also fall back to its requested abstract. The separate cache key
+cannot replace an edition. Only unambiguous markers in the visible downloads
+panel establish withdrawal status. Keep abstracts, feeds, bibliography data
+and programs out of manuscript evidence, including in Survey and Review.
+
+Decode public text from the byte-order mark first, then the HTTP label and
+applicable XML declaration or HTML meta element. Keep declared text inert,
+including TeX, BibTeX, Markdown, Sage and Atom. New public document
+editions bind the extractor, requested and final URLs and media type to the content hashes.
+The Web index includes the document ID and its own reader version.
+On a legacy cache hit, select a permitted, usable representation before
+re-extracting from verified bytes. Never spend an HTTP request to migrate it.
+Preserve retrieval time, original documents and old page IDs for citations.
 
 The reader keeps JSON, CSV and TSV as untrusted text with their original
 bytes and decoded text hashed separately. Split lines for display only.

@@ -258,12 +258,15 @@ fn memory_over_the_limit_is_stopped() {
     let Some(python) = python() else { return };
     let scratch = Scratch::new();
     // The runner's shape: the experiment runs in a child; the driver reports how it ended.
+    // The child keeps its memory, as an experiment does: the helper samples the job's memory,
+    // so a burst that ends before a busy machine gives it a turn may be seen too late.
     let code = r#"
 import os
 child = os.fork()
 if child == 0:
-    import numpy as np
+    import numpy as np, time
     a = np.ones(int(1.5e9) // 8)
+    time.sleep(60)
     print('survived', flush=True)
     os._exit(0)
 _, status = os.waitpid(child, 0)
