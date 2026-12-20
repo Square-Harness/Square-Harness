@@ -70,8 +70,10 @@ export function PdfView({ path, sha256, size, url, name, version, place, onSourc
   const [zoom, setZoom] = useState<number | 'fit'>('fit')
   const [width, setWidth] = useState(0)
   const [flash, setFlash] = useState<{ page: number; box: [number, number, number, number]; key: number } | null>(null)
-  // The reader's point while they have not scrolled away from it: where the switch landed, or the last click.
-  const focus = useRef<{ page: number; y: number } | null>(null)
+  // The reader's point while they have not scrolled away from it: where the switch landed, or the last click. A place
+  // gone to (a typed page, a link, an outline entry) also keeps where it was put in the panel (`at`, pixels below its
+  // top): the pages changing size, measured as they are drawn, leave it there.
+  const focus = useRef<{ page: number; y: number; at?: number } | null>(null)
   // Where the reader was (a fraction of the scroll range) when the PDF shown was replaced by a new build.
   const resume = useRef<number | null>(null)
 
@@ -161,6 +163,25 @@ export function PdfView({ path, sha256, size, url, name, version, place, onSourc
     })
   }, [sizes, scale])
 
+  // Where the view is, under the layout `before` stands for: kept by every scroll, the reader's or this viewer's
+  // (scrollTo). A change of layout maps that place, never the panel's scrollTop read afterwards: by then the browser
+  // may have clamped it to the shorter content (pages measured smaller, or a page wider than the first one, which
+  // narrows every page at fit-to-width).
+  const before = useRef<{ tops: number[]; scale: number; top: number } | null>(null)
+  const scrollTo = useCallback((top: number) => {
+    const box = scroller.current
+    if (!box) return
+    box.scrollTop = top
+    if (before.current) before.current.top = box.scrollTop
+  }, [])
+  useEffect(() => {
+    const box = scroller.current
+    if (!box) return
+    const seen = () => { if (before.current) before.current.top = box.scrollTop }
+    box.addEventListener('scroll', seen, { passive: true })
+    return () => box.removeEventListener('scroll', seen)
+  }, [doc])
+
   // The page a third of the way down the panel, shown in the toolbar; typing a number there goes to that page.
   const [current, setCurrent] = useState(1)
   const [typed, setTyped] = useState<string | null>(null)
@@ -185,8 +206,8 @@ export function PdfView({ path, sha256, size, url, name, version, place, onSourc
     const box = scroller.current
     setTyped(null)
     if (!box || !Number.isFinite(page)) return
-    box.scrollTop = tops[page - 1] - PAD
-    focus.current = { page, y: 0 }
+    scrollTo(tops[page - 1] - PAD)
+    focus.current = { page, y: 0, at: PAD }
   }
 
   // A page drawn with another size than the one assumed (a PDF read in pieces) takes its own.
@@ -200,12 +221,12 @@ export function PdfView({ path, sha256, size, url, name, version, place, onSourc
 
   // When the pages change size (a zoom, a pinch, the panel's width, a page drawn at its own size), the view keeps
   // the point it showed: the same place of the same page, at the top of the panel, or under the fingers of a pinch.
-  const before = useRef<{ tops: number[]; scale: number } | null>(null)
   const anchor = useRef<Pinch | null>(null)
   useLayoutEffect(() => {
     const box = scroller.current
     const old = before.current
-    before.current = { tops, scale }
+    const now = { tops, scale, top: box ? box.scrollTop : 0 }
+    before.current = now
     const held = anchor.current
     anchor.current = null
     if (!box || !old || !old.tops.length || old.tops.length !== tops.length || old.tops === tops) return
@@ -214,10 +235,14 @@ export function PdfView({ path, sha256, size, url, name, version, place, onSourc
       while (page + 1 < old.tops.length && old.tops[page + 1] <= y) page++
       return tops[page] + (y - old.tops[page]) * scale / old.scale
     }
+    const target = focus.current
     if (held) {
       box.scrollTop = moved(held.y) - held.top
       box.scrollLeft = (held.x - PAD) * scale / old.scale + PAD - held.left
-    } else box.scrollTop = moved(box.scrollTop)
+    } else if (target?.at !== undefined && target.page <= tops.length) {
+      box.scrollTop = tops[target.page - 1] + target.y * scale - target.at
+    } else box.scrollTop = moved(old.top)
+    now.top = box.scrollTop
   }, [tops, scale])
 
   // A pinch on a trackpad (Chrome and Firefox send it as a wheel with ctrlKey, Safari as gesture events) zooms the
@@ -287,20 +312,21 @@ export function PdfView({ path, sha256, size, url, name, version, place, onSourc
     resume.current = null
     const key = place ? path + JSON.stringify(place) : ''
     if (!place || placed.current === key) {
-      if (back !== null) box.scrollTop = back * (box.scrollHeight - box.clientHeight)
+      if (back !== null) scrollTo(back * (box.scrollHeight - box.clientHeight))
       return
     }
     placed.current = key
     if ('fraction' in place) {
-      box.scrollTop = place.fraction * (box.scrollHeight - box.clientHeight)
+      scrollTo(place.fraction * (box.scrollHeight - box.clientHeight))
       return
     }
     const page = Math.min(place.page, sizes.length)
     // A page alone (no point in it: a source read at that page) opens at its top.
-    box.scrollTop = !place.y && !place.box ? tops[page - 1] - PAD : tops[page - 1] + place.y * scale - box.clientHeight / 3
-    focus.current = { page, y: place.y }
+    const at = !place.y && !place.box ? PAD : box.clientHeight / 3
+    scrollTo(tops[page - 1] + (place.y || 0) * scale - at)
+    focus.current = { page, y: place.y || 0, at }
     if (place.box) setFlash({ page, box: place.box, key: Date.now() })
-  }, [doc, width, place, path, scale, tops])
+  }, [doc, width, place, path, scale, tops, scrollTo])
 
   // The point a third of the way down the panel, for the switch back to the source.
   useEffect(() => {
@@ -360,8 +386,8 @@ export function PdfView({ path, sha256, size, url, name, version, place, onSourc
       resize(index + 1, { width: viewport.width, height: viewport.height })
       y = Math.min(viewport.height, Math.max(0, viewport.convertToViewportPoint(typeof left === 'number' ? left : 0, top)[1]))
     }
-    box.scrollTop = tops[index] + y * scale
-    focus.current = { page: index + 1, y }
+    scrollTo(tops[index] + y * scale)
+    focus.current = { page: index + 1, y, at: 0 }
   }
 
   const click = (event: ReactMouseEvent<HTMLDivElement>, page: number) => {

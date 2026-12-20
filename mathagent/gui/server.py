@@ -46,7 +46,7 @@ from ..jsonutil import utf8_json
 from ..ledger import _directory
 from ..proof import MAX_ADD_ROUNDS, MAX_ADD_TOKENS
 from ..model_limits import HOSTED_DS4, UNLIMITED_SECONDS
-from ..tools import file_digest, generic_source_name
+from ..tools import content_version, file_digest, generic_source_name
 from .. import images, memory, notes, questions, quotes, revisions, texlive
 from ..literature import DOC_ID, UNLIMITED_SOURCE
 from . import effort, personalization, projects, runs, store, texsync
@@ -1354,8 +1354,9 @@ def preview_upload(h, body, id):
     headers = [('Content-Disposition', disposition), ('Cache-Control', 'no-store')]
     if isinstance(data, bytes):
         h.send_bytes(200, data, mime, headers, csp=download, frame=not download)
-    else:  # a staged PDF, sent from its file
-        h.send_file(data, mime, headers, csp=download, frame=not download)
+    else:  # a staged PDF, sent from this request's own descriptor of its file
+        with data:
+            h.send_file(data, mime, headers, csp=download, frame=not download)
     return Streamed
 
 
@@ -1458,10 +1459,12 @@ def files_raw(h, body):
     headers = [('Content-Disposition', disposition), ('Cache-Control', 'no-store')]
     if not isinstance(data, bytes):
         with data:
-            # The bytes being sent, even if the file changed after the viewer verified its build.
-            if 'sha256' in h.query and h.query['sha256'] != [file_digest(data.name, os.fstat(data.fileno()), stream=data)]:
+            # The bytes being sent, even if the file changed after the viewer verified its build: the version whose
+            # digest is checked here is the one send_file sends, or it sends nothing of another.
+            info = os.fstat(data.fileno())
+            if 'sha256' in h.query and h.query['sha256'] != [file_digest(data.name, info, stream=data)]:
                 raise FileExistsError('The file changed. Open it again to check the new version.')
-            h.send_file(data, content_type, headers, csp=download, frame=not download)
+            h.send_file(data, content_type, headers, csp=download, frame=not download, version=content_version(info))
         return Streamed
     # Check the bytes being sent, even if the file changed after the viewer verified its build.
     if 'sha256' in h.query and h.query['sha256'] != [revisions.sha256(data)]:
@@ -2124,11 +2127,17 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def send_file(self, stream, content_type, headers=(), csp=True, frame=False):
+    def send_file(self, stream, content_type, headers=(), csp=True, frame=False, version=None):
         """Send an open file in pieces, or the one byte range the request asks for (pdf.js reads a large PDF so).
-        Positional reads: another reader of the same file does not move this one."""
+        Positional reads: another reader of the same file does not move this one. One version of the file is sent:
+        `version` (tools.content_version), the one a caller checked, or else the version open when sending starts.
+        Another version is refused before the headers (FileExistsError); a change while the bytes are sent ends the
+        response before any byte read after it, short of its length, so that the client sees it incomplete."""
         fd = stream.fileno()
-        size = os.fstat(fd).st_size
+        info = os.fstat(fd)
+        if version is not None and content_version(info) != version:
+            raise FileExistsError('The file changed. Open it again to check the new version.')
+        version, size = content_version(info), info.st_size
         status, start, end = 200, 0, size - 1
         wanted = re.fullmatch(r'bytes=(\d*)-(\d*)', self.headers.get('Range', '').strip())
         if wanted and (wanted[1] or wanted[2]):
@@ -2158,8 +2167,11 @@ class Handler(BaseHTTPRequestHandler):
         offset = start
         while offset <= end:
             chunk = os.pread(fd, min(1 << 20, end - offset + 1), offset)
-            if not chunk:
-                break
+            # A write changes the file's modification time before its bytes: unchanged after the read, the chunk is
+            # of the version sent so far.
+            if not chunk or content_version(os.fstat(fd)) != version:
+                self.close_connection = True
+                return
             self.wfile.write(chunk)
             offset += len(chunk)
 

@@ -26,16 +26,31 @@ function katexWoff2Only(): Plugin {
 function pdfjsDecoders(): Plugin {
   const files = ['jbig2_nowasm_fallback.js', 'openjpeg_nowasm_fallback.js', 'LICENSE_JBIG2', 'LICENSE_PDFJS_JBIG2',
     'LICENSE_OPENJPEG', 'LICENSE_PDFJS_OPENJPEG']
+  // A licence keeps its words; only trailing spaces go (the repository refuses whitespace errors).
+  const served = (name: string) => {
+    const licence = name.startsWith('LICENSE')
+    const data = readFileSync('node_modules/pdfjs-dist/wasm/' + name)
+    return { path: 'pdfjs/' + name + (licence ? '.txt' : ''), licence,
+      source: licence ? data.toString('utf8').replace(/[ \t]+$/gm, '') : data }
+  }
   return {
     name: 'pdfjs-decoders',
     generateBundle() {
       for (const name of files) {
-        const licence = name.startsWith('LICENSE')
-        const data = readFileSync('node_modules/pdfjs-dist/wasm/' + name)
-        // A licence keeps its words; only trailing spaces go (the repository refuses whitespace errors).
-        this.emitFile({ type: 'asset', fileName: 'pdfjs/' + name + (licence ? '.txt' : ''),
-          source: licence ? data.toString('utf8').replace(/[ \t]+$/gm, '') : data })
+        const { path, source } = served(name)
+        this.emitFile({ type: 'asset', fileName: path, source })
       }
+    },
+    // `npm run dev` serves the same files, at the same addresses, as the build.
+    configureServer(server) {
+      const byPath = new Map(files.map((name) => [served(name).path, name]))
+      server.middlewares.use((request, response, next) => {
+        const name = byPath.get((request.url ?? '').split('?')[0].replace(/^\//, ''))
+        if (!name || (request.method !== 'GET' && request.method !== 'HEAD')) return next()
+        const { licence, source } = served(name)
+        response.setHeader('Content-Type', licence ? 'text/plain; charset=utf-8' : 'text/javascript; charset=utf-8')
+        response.end(request.method === 'HEAD' ? undefined : source)
+      })
     },
   }
 }

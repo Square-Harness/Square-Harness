@@ -1144,7 +1144,8 @@ refused with a short message and the buttons redraw to the current state.
   such as `.py .jl .rs .c .h .cpp .cc .cxx .hpp .hh .hxx .edp .idp .r .m .js .sh`,
   build files (`Makefile`, `GNUmakefile`, `Dockerfile`, `Containerfile`,
   `.mk .cmake .dockerfile`), data in `.json .yaml .toml .csv`, Jupyter notebooks (`.ipynb`),
-  and `.png .jpg` figures for write-ups, up to 20 MB; a PDF up to 250 MiB, since a scanned book is large). A notebook is read and
+  and `.png .jpg` figures for write-ups, up to 20 MB; a PDF up to 250 MiB, since a scanned book is large, or 32 MiB
+  on a hosted instance for now). A notebook is read and
   changed as its JSON text, with the outputs saved in it; it is never run. **Attach files** lets you
   choose any file and explains why an unsupported upload is refused. When a
   name is taken, the new file gets a number. For example, another `Makefile`

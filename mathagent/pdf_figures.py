@@ -324,8 +324,9 @@ def page_jpeg(pdf, page, side=1600, timeout=60):
         return None
     with tempfile.TemporaryDirectory(prefix='mathagent-pages-') as directory:
         prefix = Path(directory) / 'page'
-        command = [shutil.which('pdftoppm'), '-f', str(page), '-l', str(page), '-scale-to', str(side), '-jpeg',
-                   '-jpegopt', 'quality=85', '-singlefile', str(pdf), str(prefix)]
+        # The crop box: the area of the page a PDF reader shows.
+        command = [shutil.which('pdftoppm'), '-f', str(page), '-l', str(page), '-cropbox', '-scale-to', str(side),
+                   '-jpeg', '-jpegopt', 'quality=85', '-singlefile', str(pdf), str(prefix)]
         target = prefix.with_suffix('.jpg')
         try:
             if _run(command, timeout).returncode or not target.is_file():

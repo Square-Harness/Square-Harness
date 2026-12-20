@@ -37,6 +37,14 @@ class Upload:
         """The bytes, or for a PDF the file itself (large: never read into memory)."""
         return self.stream if self.path.lower().endswith('.pdf') else self.read()
 
+    def shared(self):
+        """content() for a reader that goes on after the lock is released (a preview): a PDF comes as a new
+        descriptor of the file, which that reader closes. Discarding or publishing the draft closes the draft's own
+        descriptor, never this one, and its number cannot then be reused under the reader for another file."""
+        if self.path.lower().endswith('.pdf'):
+            return os.fdopen(os.dup(self.stream.fileno()), 'rb')
+        return self.read()
+
 
 class PendingUploads:
     def __init__(self):
@@ -112,7 +120,7 @@ class PendingUploads:
             mime = item.image['mime'] if item.image else (
                 'application/pdf' if suffix == '.pdf' else
                 'application/octet-stream' if is_source_archive(name) else store.OFFICE_MIME.get(suffix, 'text/plain'))
-            return item.content(), mime, name
+            return item.shared(), mime, name
 
     def renew(self, ids, root):
         with self._lock:

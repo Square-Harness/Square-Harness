@@ -1023,11 +1023,21 @@ interface and verify the version in the wheel, CLI, status API and start page.
   `pdf_page_label` (`[PDF page N, OCR text]`) and to the excerpt notes. Explore, Document and TikZ workers whose
   model reads images get `view_pdf_page` (`Workspace.enable_page_views`): a page rendered from the file
   (`pdf_figures.page_jpeg`) is shown in the next message through `Workspace.take_images`, within the request's
-  image allowance; the answer keeps none. When no assigned PDF has extracted text, `explore_sources` lets such a
-  worker look at its pages instead of stopping, and its coverage receipt names the pages read as images (the
-  Assistant otherwise takes the answer for an invention). `explore_sources` puts the source text before the objective, so
-  another question about the same text repeats the start of the request and hits a provider's prompt cache.
-  The folder overview gives a PDF's pages beside its bytes. Inferred
+  image allowance; the answer keeps none. A page is delivered with the next message (`Workspace.viewed_pages`
+  lists the delivered ones). Text and page images come from one version of a PDF per run (`Workspace.pin_pdf`:
+  the SHA-256 at its first read or page view, checked before and after each extraction and rendering; another
+  version is refused with a message to start again), and a resumed reading keeps the versions it began with
+  (`pdf_versions` in its checkpoint: a scan has no text whose digest would tell two versions apart).
+  `explore_sources` offers a scan's pages (a PDF whose extraction failed with `no_text`, never another failure)
+  whenever its call has tools, with or without other text. Its coverage record says, per source, the text
+  supplied and the pages given as images (`pages 4, 7 of 300 read as images`); the answer, the receipt, the
+  status and the checkpoint use that one record, and a source from which the model received neither text nor a
+  page leaves the reading incomplete (`UNREADABLE_SOURCES`) with the source's original error. Page images bound
+  by `images.shown` stay with the agent that asked for them: a helper on the same client inherits only the task's
+  images (`images.inherited`), and each agent's calls carry its own (`images.carry`). `explore_sources` puts the
+  source text before the objective, so another question about the same text repeats the start of the request
+  and hits a provider's prompt cache. The folder overview gives the pages of the PDFs attached to the message
+  beside their bytes (`pdfinfo`, within `tools.PAGE_COUNT_SECONDS`, remembered per version). Inferred
   source names must exist locally and be of a readable kind; a URL or a missing
   filename is not an implicit attachment. File and
   directory responses expose pagination, including columns within long lines.
@@ -1603,8 +1613,13 @@ interface and verify the version in the wheel, CLI, status API and start page.
     sends only PDFs and PNG/JPEG/WebP images, with a fixed content type, except
     with `download=1`: any file the explorer lists (`store._listable`), as an
     `application/octet-stream` attachment; a PDF (up to `LOCAL_PDF_BYTES`) is sent from the file in pieces, or as
-    the one byte range asked for (`Handler.send_file`), as is a staged PDF's preview. A PDF upload is written to
+    the one byte range asked for (`Handler.send_file`), as is a staged PDF's preview (from its own descriptor,
+    `Upload.shared`, which discarding or publishing the draft does not close). One version is sent: the one whose
+    `sha256` was checked, refused before the headers if the file changed since, and a change while it is sent
+    ends the response short of its length before any byte read after it. A copy (`tools._write_all`) takes
+    exactly the version validated (`copy_into`) or publishes nothing. A PDF upload is written to
     disk as it arrives (`route(raw=...)`, `Handler._raw_body(to_file=True)`), staged and published from that file;
+    a hosted instance's tester gateway still buffers a request up to 32 MiB (`deployment/tester_gateway.MAX_BODY`);
     `POST /api/files/delete` (My files'
     delete mode, on the user's **Delete N files**) removes each file the explorer
     lists (`store.delete_file`: `store.root_file` checks, a `_listable` type, not in a

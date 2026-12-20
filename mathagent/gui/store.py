@@ -45,7 +45,7 @@ from ..review import READINGS_PIPELINE, variant_for_state
 from ..review_position import manuscript_has_title
 from ..review_export import review_bibtex, review_markdown
 from ..tools import (ATTACHMENT_TEXT, FALLBACK, LOCAL_PDF_BYTES, OFFICE_SUFFIXES, READ_GROUPS, SKIP, Workspace, admitted_source,
-                     copy_name_parts, decode_text, file_digest, generic_source_name, generic_source_text, is_project_notebook,
+                     content_version, copy_name_parts, decode_text, file_digest, generic_source_name, generic_source_text, is_project_notebook,
                      is_source_archive, numbered_names, publish_new, register_source, source_bytes, source_candidate,
                      source_file, source_suffix, text_name, unlink_if_unchanged as unlink_upload, unregister_source)
 from ..style import (delete_profile, edit_profile, list_profiles, load_choice, macro_definitions, public_profile, read_template,
@@ -4303,10 +4303,11 @@ def upload_names(workspace, base, data, *, reserved=None, published=(), exact=Fa
 _UPLOAD_PAIR_LOCK = threading.Lock()
 
 
-def publish_upload(workspace, base, data, *, exact=False, published=(), root=None, sync=False):
-    """Recheck both names at admission, serialized with immediate imports and copies."""
+def publish_upload(workspace, base, data, *, exact=False, published=(), root=None, sync=False, version=None):
+    """Recheck both names at admission, serialized with immediate imports and copies. `version`: the checked
+    version of an open file `data` (tools.publish_new)."""
     if Path(base).suffix.lower() not in ('.tex', '.pdf'):
-        name, identity = publish_new(workspace, base, data, exact=exact, sync=sync)
+        name, identity = publish_new(workspace, base, data, exact=exact, sync=sync, version=version)
         if generic_source_name(name):
             path = Path(workspace).resolve() / name
             try:
@@ -4318,7 +4319,7 @@ def publish_upload(workspace, base, data, *, exact=False, published=(), root=Non
     with _UPLOAD_PAIR_LOCK:
         for name in upload_names(Path(workspace), base, data, published=published, exact=exact):
             try:
-                return publish_new(workspace, name, data, exact=True, sync=sync)
+                return publish_new(workspace, name, data, exact=True, sync=sync, version=version)
             except FileExistsError:
                 continue
         raise FileExistsError(base)
@@ -4703,6 +4704,8 @@ def copy_into(base, workspace, destination, relative):
                 else source_bytes(source.name, UPLOAD_BYTES, dir_fd=parent))
     finally:
         os.close(parent)
+    # The version checked below (its size, its ends, its name) is the one copied, or nothing is published.
+    version = content_version(os.fstat(data.fileno())) if pdf else None
     try:
         if source.is_relative_to(workspace):
             if not admitted_source(workspace, source, data=data):
@@ -4722,7 +4725,7 @@ def copy_into(base, workspace, destination, relative):
                     return earlier.relative_to(workspace).as_posix(), False
             except (OSError, ValueError):
                 continue
-        saved = publish_upload(destination, upload, data, root=workspace)[0]
+        saved = publish_upload(destination, upload, data, root=workspace, version=version)[0]
         return (destination / saved).relative_to(workspace).as_posix(), True
     finally:
         if pdf:

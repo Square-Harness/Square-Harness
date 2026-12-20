@@ -1924,7 +1924,8 @@ class Orchestrator:
                 try:
                     path = workspace.path(filename, pdf=True)
                     workspace._readable(path)
-                    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                    from .tools import file_digest
+                    digest = file_digest(path)  # in pieces: a PDF can be a 250 MiB scan
                 except (ValueError, OSError):
                     pass
             values.append([filename, digest])

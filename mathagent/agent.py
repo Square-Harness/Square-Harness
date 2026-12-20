@@ -203,7 +203,7 @@ def _fit_read_history(messages, projected, seen, tools, *, literature=False, sho
         elif messages[i]['tool_name'] == 'read_file':
             excerpt = source[:size // 2]
             pos = excerpt.rfind('\n') + 1
-            match = re.match(r'(?:\[PDF page \d+\] )?(\d+)(?: \(from column (\d+)\))?: ', excerpt[pos:])
+            match = re.match(r'(?:\[PDF page \d+(?:, OCR text)?\] )?(\d+)(?: \(from column (\d+)\))?: ', excerpt[pos:])
             if not match:
                 continue
             column = int(match[2] or 1) + len(excerpt[pos:]) - match.end()
@@ -256,9 +256,10 @@ class Agent:
         self.last_stats = {}
         self.last_stop_reason = ''
         # Helpers sometimes share their parent's client. Preserve that task's
-        # frozen visual context; newly constructed clients start empty.
+        # frozen visual context; newly constructed clients start empty. Pages
+        # the parent's reading looked at stay with that reading.
         from . import images
-        images.bind(self, copy.deepcopy(getattr(client, 'image_refs', [])))
+        images.bind(self, images.inherited(client))
 
     @property
     def ctx(self):
@@ -360,6 +361,8 @@ class Agent:
         calls, thinking, stats = [], '', None
         # A metered client may shrink the cap on admission. Keep that mutation local to this attempt.
         request = dict(payload, options=payload['options'].copy())
+        from . import images
+        images.carry(self)  # a helper on the same client may have bound its own images since the last call
         for event in self.client.stream(request):
             msg = event.get('message', {})
             if msg.get('thinking'):

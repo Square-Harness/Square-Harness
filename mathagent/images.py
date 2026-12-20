@@ -426,13 +426,41 @@ def capture(agent, source_files):
 def shown(agent, messages, refs, caption):
     """The user message that shows a model images a tool of its run made (a rendered page), to append after the
     tool results: a transport attaches images to user messages only. The images are bound to the agent beside the
-    task's own, which stay where they were sent, on the last user message before this one."""
+    task's own, which stay where they were sent, on the last user message before this one. They belong to this
+    agent's reading: a helper made on the same client does not inherit them (inherited)."""
     own = copy.deepcopy(getattr(agent, 'image_refs', []))
     users = [message for message in messages if message.get('role') == 'user']
     if own and users and not any('images' in message for message in users):
         users[-1]['images'] = copy.deepcopy(own)
     bind(agent, own + [ref for ref in refs if ref not in own])
+    client = _transport(agent.client)
+    try:
+        client.shown_image_refs = [*getattr(client, 'shown_image_refs', []), *copy.deepcopy(refs)]
+    except AttributeError:
+        pass
     return {'role': 'user', 'content': caption, 'images': copy.deepcopy(refs)}
+
+
+def inherited(client):
+    """The images a helper made on `client` (its parent's) works with: the parent's task images, without the pages a
+    tool of the parent's reading showed it."""
+    transport = _transport(client)
+    shown_refs = getattr(transport, 'shown_image_refs', [])
+    return [ref for ref in copy.deepcopy(getattr(transport, 'image_refs', [])) if ref not in shown_refs]
+
+
+def carry(agent):
+    """Before a model call of `agent`: the transport it may share with a parent or a helper carries its own images,
+    whichever of them bound images last."""
+    client = _transport(agent.client)
+    own = getattr(agent, 'image_refs', None)
+    if own is None or getattr(client, 'image_refs', []) == own:
+        return
+    try:
+        client.image_root = _root(agent.workspace.root) if own else getattr(agent.workspace, 'root', None)
+        client.image_refs = copy.deepcopy(own)
+    except AttributeError:
+        pass
 
 
 def _label(ref, index, total):

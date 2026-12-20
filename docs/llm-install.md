@@ -1141,9 +1141,7 @@ Install the parts the user chose in step 1:
   | `pdftotext` | the text of a PDF, read and searched by the model | the slower `pypdf` reader of the `research` extra, if installed; otherwise PDFs are not read |
   | `pdftohtml` | finds the pages whose text is a recognition layer (OCR) over a scanned image, so the model is told that their formulas may be misread | those pages are not marked |
   | `pdftoppm` | draws a page as an image: a worker reading a scan, the checks of slides and posters, figures cut from a PDF, the office reader's OCR | no page images |
-  | `pdfinfo` | the number of pages of a PDF whose page is drawn | the page is still drawn |
-
-  The `research` extra (`pypdf`) also gives the folder overview the title and number of pages of each PDF.
+  | `pdfinfo` | the number of pages of a PDF whose page is drawn, and of each PDF attached to a message in the folder overview the planners read (within one second) | the page is still drawn; the overview gives sizes only |
   Recognition of scanned forms and receipts in the office reader also needs Tesseract (see Office files).
 - **Python sandbox** (`@python_lab`, and the automatic numerical checks of Explore, Proof and Review): requires Docker (Docker
   Engine on Linux, Docker Desktop on macOS). From the repository, run
