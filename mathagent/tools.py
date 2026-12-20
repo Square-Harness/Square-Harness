@@ -4,6 +4,7 @@
 """Explicit tool registry; workspace-scoped text access and approved mutations."""
 from bisect import bisect_right
 import codecs
+from contextlib import contextmanager, nullcontext
 import difflib
 import errno
 import hashlib
@@ -48,6 +49,107 @@ READ_GROUPS = {'tex': {'.tex', '.bib', '.sty', '.cls'}, 'pdf': {'.pdf'}, 'py': {
 SKIP = {'__pycache__', 'node_modules', 'venv', 'build', 'dist'}
 MAX_BYTES = 20 * 1024 * 1024  # Same per-file storage guard as GUI uploads.
 MAX_RESULT = 6000
+# A PDF already in the workspace: scanned books are large for the text they hold. The extracted text bounds what is
+# read; the file is read where it is, in pieces, never loaded whole into memory or copied.
+LOCAL_PDF_BYTES = 250 * 1024 * 1024
+_DIGESTS, _DIGEST_LOCK = {}, Lock()
+
+
+def file_fingerprint(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def content_version(path, stream):
+    """Pin the bytes of an open PDF before a transfer. If an atomic replacement unlinks the open file
+    during hashing, retry on that same descriptor, never on the new file at the path."""
+    info = os.fstat(stream.fileno())
+    try:
+        return info, file_digest(path, info, stream=stream)
+    except ValueError:
+        after = os.fstat(stream.fileno())
+        if after.st_nlink >= info.st_nlink:
+            raise
+        return after, file_digest(path, after, stream=stream)
+
+
+def file_digest(path, info=None, *, stream=None, limit=None, deadline=None):
+    """Hash one regular file version in bounded reads, leaving an open stream's position alone.
+    If the caller checked a version already, never substitute a different one for it."""
+    if limit is None and str(path).lower().endswith('.pdf'):
+        limit = LOCAL_PDF_BYTES
+    with (nullcontext(stream) if stream is not None else source_file(path, limit)) as source:
+        fd = source.fileno()
+        current = os.fstat(fd)
+        if not stat.S_ISREG(current.st_mode) or (limit is not None and current.st_size > limit):
+            raise ValueError('The file is not a regular file within the size limit.')
+        version = file_fingerprint(current)
+        if info is not None and file_fingerprint(info) != version:
+            raise ValueError('The file changed before it could be read.')
+        key = (str(path),) + version
+        with _DIGEST_LOCK:
+            known = _DIGESTS.get(key)
+        if known:
+            return known
+        digest = hashlib.sha256()
+        offset = 0
+        while offset < current.st_size:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise ValueError('Time limit reached while reading the file.')
+            chunk = os.pread(fd, min(1 << 20, current.st_size - offset), offset)
+            if not chunk:
+                break
+            digest.update(chunk)
+            offset += len(chunk)
+        if offset != current.st_size or file_fingerprint(os.fstat(fd)) != version:
+            raise ValueError('The file changed while it was read.')
+    result = digest.hexdigest()
+    with _DIGEST_LOCK:
+        if len(_DIGESTS) >= 512:
+            _DIGESTS.clear()
+        _DIGESTS[key] = result
+    return result
+
+
+# A reader opens a PDF on its pages, never on the lines of its extracted text.
+PDF_LOCATORS = ('When you point a reader to a place in a PDF, give its page (the [PDF page N] marks) and any label '
+                'printed there (a theorem, a formula or a section number). The line numbers of the extracted text '
+                'only serve to read it again with the tools: a reader of the PDF never sees them.')
+VIEW_PAGE_NOTE = ('Show one page of a PDF as an image in the next message, as its reader sees it. Use it for a '
+                  'page whose extracted text cannot be trusted for what your answer needs: OCR text, where '
+                  'symbols and formulas are often misread, a page without extracted text, or a figure or '
+                  'table. Not for text that reads correctly, and only for the pages your answer depends on.')
+
+
+def text_name(name):
+    """Names decoded with surrogateescape can be opened locally but not sent as UTF-8 to the UI or model."""
+    try:
+        name.encode('utf-8')
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def shown_name(name):
+    """Show surrogateescaped bytes as \\xNN, escaping literal backslashes and line breaks too."""
+    return ''.join(f'\\x{ord(c) - 0xdc00:02x}' if '\udc80' <= c <= '\udcff' else repr(c)[1:-1] for c in name)
+
+
+def _listing_rows(names, skipped, width):
+    """One row per path, except when even a page of its own needs a continuation. Never split a byte escape."""
+    for paths, display, label in ((names, str, ''), (sorted(skipped), shown_name, '[Not valid UTF-8, rename to use] ')):
+        for path in paths:
+            line = label + display(path)
+            if len(line) <= width:
+                yield line
+                continue
+            line = label
+            for char in path:
+                part = display(char)
+                if len(line) + len(part) + len(' [path continues]') > width:
+                    yield line + ' [path continues]'
+                    line = label + '[continued] '
+                line += part
+            yield line
 
 
 def result_budget(ctx):
@@ -91,11 +193,30 @@ _WRITE_LOCK = Lock()
 SOURCE_ARCHIVE_SUFFIXES = ('.tar.gz', '.tgz', '.tar', '.gz')
 
 
+class PageStarts(list):
+    """The first line of each extracted PDF page, and the pages whose text was recognized from a scanned image
+    (`recognized`: page numbers), given as [[first, last], ...] spans."""
+
+    def __init__(self, starts=(), spans=()):
+        super().__init__(starts)
+        self.spans = [list(span) for span in spans or ()]
+        self.recognized = frozenset(n for first, last in self.spans for n in range(first, last + 1))
+
+    def note(self):
+        """What a reader of this extraction must know about its recognized pages ('' without any)."""
+        if not self.spans:
+            return ''
+        shown = ', '.join(str(a) if a == b else f'{a}-{b}' for a, b in self.spans[:12])
+        more = ' and others' if len(self.spans) > 12 else ''
+        return (f'pages {shown}{more} are scanned images whose text was recognized (OCR): symbols and formulas '
+                'in that text are often misread')
+
+
 def pdf_page_label(starts, line, *, first=False):
     """Mark a PDF page boundary, or identify the page of a stand-alone excerpt."""
     page = bisect_right(starts, line)
     if page and (first or starts[page - 1] == line):
-        return f'[PDF page {page}] '
+        return f'[PDF page {page}, OCR text] ' if page in getattr(starts, 'recognized', ()) else f'[PDF page {page}] '
     return ''
 
 
@@ -148,6 +269,19 @@ def source_bytes(path, limit=MAX_BYTES, *, dir_fd=None):
     if len(data) > limit:
         raise ValueError(f'{path.name}: file exceeds its bounded read limit')
     return data
+
+
+def source_file(path, limit, *, dir_fd=None):
+    """Open one bounded regular file as source_bytes reads it (no final link, no pipe), for a caller that copies or
+    hashes it in pieces: a large PDF is never read whole into memory."""
+    path = Path(path)
+    stream = os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd), 'rb')
+    st = os.fstat(stream.fileno())
+    if not stat.S_ISREG(st.st_mode) or (limit is not None and st.st_size > limit):
+        stream.close()
+        bound = f' up to {limit:,} bytes' if limit is not None else ''
+        raise ValueError(f'{path.name}: only regular files{bound} can be read here')
+    return stream
 
 
 def _source_directory(root):
@@ -231,16 +365,21 @@ def unregister_source(root, path, data):
         _source_marker(owner, Path(path).absolute()).unlink(missing_ok=True)
 
 
-def numbered_name(name, number):
-    """Keep the original extension, including a compound archive extension, when a file name is taken."""
+def copy_name_parts(name):
+    """Stem, extension and starting number shared by publication and lookup of existing copies."""
     path = Path(name)
     if not path.suffix and source_suffix(path):
         # A re-upload of Makefile-2 must still be a recognized build file.
         stem, _, previous = path.name.partition('-')
-        return f'{stem}-{number + max(0, int(previous or 1) - 1)}'
+        return stem, '', max(1, int(previous or 1))
     suffix = ''.join(path.suffixes[-2:]) if name.lower().endswith('.tar.gz') else path.suffix
-    stem = name[:-len(suffix)] if suffix else name
-    return f'{stem}-{number}{suffix}'
+    return name.removesuffix(suffix), suffix, 1
+
+
+def numbered_name(name, number):
+    """Keep the original extension, including a compound archive extension, when a file name is taken."""
+    stem, suffix, start = copy_name_parts(name)
+    return f'{stem}-{start + number - 1}{suffix}'
 
 
 def numbered_names(base):
@@ -252,15 +391,39 @@ def numbered_names(base):
         number += 1
 
 
-def publish_new(workspace, base, data, *, exact=False, sync=False):
-    """Link a complete file or use exclusive creation if links are unavailable. Never overwrite."""
+def _write_all(stream, data, version=None):
+    """Check a cross-folder copy against the digest pinned before validation, including on the fallback
+    without hard links. Private upload streams have no external writer and need no extra hash pass."""
+    if isinstance(data, (bytes, bytearray, memoryview)):
+        stream.write(data)
+        return
+    fd = data.fileno()
+    info = os.fstat(fd)
+    digest = hashlib.sha256() if version is not None else None
+    offset = 0
+    if version is None or info.st_size == version[0].st_size:
+        while offset < info.st_size and (chunk := os.pread(fd, min(1 << 20, info.st_size - offset), offset)):
+            stream.write(chunk)
+            if digest is not None:
+                digest.update(chunk)
+            offset += len(chunk)
+    after = os.fstat(fd)
+    if (offset != info.st_size or after.st_size != info.st_size
+            or (digest is not None and digest.hexdigest() != version[1])
+            or (version is None and file_fingerprint(after) != file_fingerprint(info))):
+        raise ValueError('The file changed while it was copied. Attach it again.')
+
+
+def publish_new(workspace, base, data, *, exact=False, sync=False, version=None):
+    """Link a complete file or use exclusive creation if links are unavailable. Never overwrite. `version`: the
+    version of an open file `data` that was checked (_write_all)."""
     workspace = Path(workspace).resolve(strict=True)
     names = numbered_names(base)
     target = workspace / next(names)
     fd, temporary = tempfile.mkstemp(prefix='.new-', dir=workspace)
     try:
         with os.fdopen(fd, 'wb') as stream:
-            stream.write(data)
+            _write_all(stream, data, version)
             stream.flush()
             if sync:
                 os.fsync(stream.fileno())
@@ -282,7 +445,7 @@ def publish_new(workspace, base, data, *, exact=False, sync=False):
                         continue
                     with os.fdopen(exclusive, 'wb') as stream:
                         try:
-                            stream.write(data)
+                            _write_all(stream, data, version)
                             stream.flush()
                             if sync:
                                 os.fsync(stream.fileno())
@@ -418,10 +581,11 @@ def schema(name, description, properties, required=()):
 _TEX_TITLE = re.compile(r'\\title\s*(?:\[[^\]]*\])?\s*\{((?:[^{}]|\{[^{}]*\})*)\}', re.S)
 
 
-def _file_title(path, deadline):
+def _file_title(path, deadline, facts=None):
     """(label, words) naming a document when it is cheap to read: \\title{} of a .tex, the first heading of a
     Markdown file, the title in a PDF's metadata, else the first line of its first page ("first line": not a
-    checked title). ('', '') otherwise, and once `deadline` (time.monotonic) has passed."""
+    checked title). ('', '') otherwise, and once `deadline` (time.monotonic) has passed. A PDF's number of pages
+    goes into `facts` (a dict) when it is read."""
     if time.monotonic() >= deadline:
         return '', ''
     suffix = path.suffix.lower()
@@ -430,6 +594,8 @@ def _file_title(path, deadline):
         if suffix == '.pdf':
             from pypdf import PdfReader
             reader = PdfReader(str(path))
+            if facts is not None:
+                facts['pages'] = len(reader.pages)
             title = str((reader.metadata or {}).get('/Title') or '')
             if len(title.strip()) < 8 and reader.pages:
                 text = reader.pages[0].extract_text() or ''
@@ -452,6 +618,28 @@ def _file_title(path, deadline):
     return (label, words) if words else ('', '')
 
 
+# The number of pages of a PDF version (path and file_fingerprint) the overview counted.
+_PAGE_COUNTS = {}
+PAGE_COUNT_SECONDS = 1.0  # what one overview may spend counting the pages of attached PDFs
+
+
+def _counted_pages(path, info, deadline):
+    """The number of pages of the PDF `path`, counted (pdfinfo) before `deadline` or remembered for its version."""
+    key = (str(path),) + file_fingerprint(info)
+    if key in _PAGE_COUNTS:
+        return _PAGE_COUNTS[key]
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return None
+    from .pdf_figures import page_count
+    pages = page_count(path, timeout=remaining)
+    if pages:
+        if len(_PAGE_COUNTS) >= 512:
+            _PAGE_COUNTS.clear()
+        _PAGE_COUNTS[key] = pages
+    return pages
+
+
 def implicit_images_allowed(workspace):
     """Images have no read group. Only an unrestricted folder can supply them without an attachment."""
     return not workspace.selected_files_only and all(group <= workspace.allowed_types for group in READ_GROUPS.values())
@@ -468,10 +656,12 @@ def workspace_overview(workspace, max_files=None, max_chars=None, title_seconds=
     max_chars = workspace.result_chars if max_chars is None else max_chars
     found = []
     for folder, dirs, names in os.walk(root, followlinks=False):
-        dirs[:] = sorted(d for d in dirs if not d.startswith('.') and d not in SKIP and not (Path(folder) / d).is_symlink())
+        # A name that is not valid UTF-8 cannot be sent to the model: left out here; list_files says so when asked.
+        dirs[:] = sorted(d for d in dirs if not d.startswith('.') and d not in SKIP and text_name(d)
+                         and not (Path(folder) / d).is_symlink())
         for name in names:
             path = Path(folder) / name
-            if (name.startswith('.') or path.is_symlink() or is_project_notebook(path)
+            if (name.startswith('.') or not text_name(name) or path.is_symlink() or is_project_notebook(path)
                     or path in workspace.excluded_files
                     or (source_suffix(path) not in allowed and path not in workspace.pinned)):
                 continue
@@ -480,19 +670,28 @@ def workspace_overview(workspace, max_files=None, max_chars=None, title_seconds=
             except OSError:
                 continue
             if stat.S_ISREG(info.st_mode):
-                found.append((info.st_mtime, path, info.st_size))
+                found.append((info.st_mtime, path, info.st_size, info))
     total = len(found)
     found.sort(key=lambda item: -item[0])
     deadline = time.monotonic() + title_seconds
+    # The pages of the PDFs attached to the message are counted even without titles, within a bound: they are what
+    # will be read, and a scanned book is large for its text.
+    counting = time.monotonic() + PAGE_COUNT_SECONDS
     lines, paths, size = [], [], 0
-    for mtime, path, nbytes in found[:max_files]:
+    for mtime, path, nbytes, info in found[:max_files]:
         rel = path.relative_to(root).as_posix()
         kind = 'PDF' if path.suffix.lower() == '.pdf' else 'image' if path.suffix.lower() in ('.png', '.jpg', '.jpeg', '.webp') \
             else source_suffix(path).lstrip('.') or 'file'
         amount = f'{nbytes / 1e6:.1f} MB' if nbytes >= 1e6 else f'{max(1, round(nbytes / 1e3))} kB'
         # Listing a candidate by name never grants the planner a read outside the selection.
+        facts = {}
         label, title = (('', '') if workspace.selected_files_only and path not in workspace.pinned
-                        else _file_title(path, deadline))
+                        else _file_title(path, deadline, facts))
+        if kind == 'PDF' and not facts.get('pages') and path in workspace.pinned:
+            facts['pages'] = _counted_pages(path, info, counting)
+        if kind == 'PDF' and facts.get('pages'):
+            # The pages, not the bytes, tell how much there is to read: a scanned book is large for its text.
+            amount = f'{facts["pages"]} pages · {amount}'
         # The time too: of two versions of a document saved the same day, the newer is the one meant.
         line = (f'{rel} · {kind} · {amount} · {time.strftime("%Y-%m-%d %H:%M", time.localtime(mtime))}'
                 + (f' · {label}: {title}' if title else '') + (' · attached to this message' if path in workspace.pinned else ''))
@@ -505,7 +704,7 @@ def workspace_overview(workspace, max_files=None, max_chars=None, title_seconds=
     text = '\n'.join(lines[i] for i in order)
     if total > len(lines):
         text += f'\n[{total - len(lines)} older files not listed: use list_files or search_text]'
-    return text, sorted(path.relative_to(root).as_posix() for _, path, _ in found)
+    return text, sorted(path.relative_to(root).as_posix() for _, path, _, _ in found)
 
 
 class Workspace:
@@ -541,8 +740,22 @@ class Workspace:
         self.selected_files_only = False
         self.encodings = {}  # path -> encoding of the last read, for files that are not UTF-8
         self.source_archives = {}  # path -> last bounded, immutable source extraction
+        # PDF pages a worker's model asked to see (view_pdf_page), held for the message after the tool results.
+        # None: not offered (the model reads no images, or its worker does not show pages; enable_page_views).
+        self.page_views = None
+        self._page_images, self._viewed, self._delivered = [], set(), set()
+        # The version (fingerprint, SHA-256) of each PDF this run read or showed pages of, from the first use: text and
+        # page images then come from one version of the file (pin_pdf).
+        self._pdf_versions = {}
         if self.literature is None:
             self.readable.discard('.pdf')  # PDF extraction uses the literature backend
+
+    def reset_file_selection(self):
+        """Start an independent terminal request. Resumed jobs restore their own source versions."""
+        self.pinned.clear()
+        self._pdf_versions.clear()
+        self.selected_files_only = False
+        self.readable = self.allowed_types.copy()
 
     def pin_files(self, files, *, selected_only=False):
         """Pin source paths, optionally limiting this engine's local reads to the selection."""
@@ -641,37 +854,64 @@ class Workspace:
             self.encodings.pop(p, None)
         return value
 
-    def files(self, suffixes=None):
+    def files(self, suffixes=None, *, skipped=None):
+        """Only list_files collects skipped paths, and only from this walk under the current selection."""
         allowed = TEXT if suffixes is None else suffixes
         if not allowed or self.selected_files_only:
             return
+
+        def usable(path, marker=''):
+            if path in self.excluded_files:
+                return False
+            if text_name(path.name):
+                return True
+            if skipped is not None:
+                skipped.add(path.relative_to(self.root).as_posix() + marker)
+            return False
+
         for folder, dirs, files in os.walk(self.root, followlinks=False):
             if self.cancelled():
                 raise KeyboardInterrupt
+            base = Path(folder)
             dirs[:] = sorted(d for d in dirs if not d.startswith('.') and d not in SKIP
-                             and not (Path(folder) / d).is_symlink())
+                             and not (base / d).is_symlink() and usable(base / d, '/'))
             for name in sorted(files):
-                p = Path(folder) / name
+                p = base / name
                 if (name.startswith('.') or source_suffix(p) not in allowed or p.is_symlink()
-                        or p in self.excluded_files or is_project_notebook(p)):
+                        or is_project_notebook(p) or not usable(p)):
                     continue
                 yield p
+
+    def _visible_pins(self, skipped=None):
+        """Pinned paths bypass discovery, so check the entire relative name, including its folders."""
+        for path in self.pinned - self.excluded_files:
+            name = path.relative_to(self.root).as_posix()
+            if text_name(name):
+                yield path
+            elif skipped is not None:
+                skipped.add(name)
 
     def list_files(self, offset=0, limit=None):
         if type(offset) is not int or offset < 0 or (limit is not None and (type(limit) is not int or limit < 1)):
             raise ValueError('Use a nonnegative file offset and a positive optional page limit')
         # Include individually pinned file types even if their group is disabled for the wider workspace.
-        paths = sorted(self.pinned | set(self.files(self.readable))) if not self.selected_files_only else sorted(self.pinned)
-        names = [str(p.relative_to(self.root)) for p in paths]
+        skipped = set()
+        paths = set(self._visible_pins(skipped)).union(self.files(self.readable, skipped=skipped))
+        names = (p.relative_to(self.root).as_posix() for p in sorted(paths))
+        # Count displayed rows, including skipped names, with stable boundaries even if the caller changes limit.
+        cursor = '\n[Continue list_files with offset={}]'
+        width = self.result_chars - len(cursor.format(sys.maxsize))
         selected, size = [], 0
-        for name in names[offset:offset + limit if limit is not None else None]:
-            if selected and size + len(name) + 1 > self.result_chars - 300:
-                break
-            selected.append(name)
-            size += len(name) + 1
-        next_offset = offset + len(selected)
-        suffix = (f'\n[Continue list_files with offset={next_offset}]' if next_offset < len(names) else '')
-        return ('\n'.join(selected) or '(no readable files at this offset)') + suffix
+        for index, row in enumerate(_listing_rows(names, skipped, width)):
+            if index < offset:
+                continue
+            if len(selected) == limit or size + len(row) > width:
+                if not selected:
+                    raise ValueError('The context cannot hold this listing and its cursor')
+                return '\n'.join(selected) + cursor.format(index)
+            selected.append(row)
+            size += len(row) + 1
+        return '\n'.join(selected) or '(no readable files at this offset)'
 
     def _document_lines(self, p, deadline=None, needle=None):
         if p.suffix.lower() != '.pdf':
@@ -681,16 +921,136 @@ class Workspace:
         if deadline is not None:
             self.literature.deadline = min(deadline, previous) if previous is not None else deadline
         try:
-            summary = self.literature.import_local(str(p.relative_to(self.root)))
+            try:
+                summary = self.pdf_document(p)
+            except ValueError as exc:  # a LiteratureError
+                if getattr(exc, 'code', None) == 'no_text' and self.page_views and self.page_views['total']:
+                    from .pdf_figures import page_count
+                    pages = page_count(p)
+                    error = ValueError(f'{exc}. Its{f" {pages}" if pages else ""} pages can be shown as images '
+                                       'with view_pdf_page.')
+                    error.code = 'no_text'
+                    raise error from None
+                raise
             metadata, lines = self.literature._document(summary['document_id'])
             pages = metadata.get('extracted_pages')
-            return lines, metadata.get('pdf_page_starts', ()), f'{pages} extracted PDF pages; ' if pages else ''
+            starts = PageStarts(metadata.get('pdf_page_starts', ()), metadata.get('ocr_pages'))
+            note = starts.note()
+            return lines, starts, (f'{pages} extracted PDF pages; ' if pages else '') + (note + '; ' if note else '')
         finally:
             self.literature.deadline = previous
 
     def read_file(self, path, start_line=1, end_line=None, start_column=1):
         text, _ = self._file_excerpt(path, start_line, end_line, start_column)
         return text
+
+    def pin_pdf(self, p, expected=None):
+        """The SHA-256 of the version of the PDF `p` (resolved) that this run reads: the version of its first read or
+        page view, or `expected` (the version a resumed reading began with). Another version is refused, so that the
+        text and the page images given to a model always come from one file."""
+        known = self._pdf_versions.get(p)
+        info = p.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > LOCAL_PDF_BYTES:
+            raise ValueError(f'PDFs must be regular files up to {LOCAL_PDF_BYTES // (1024 * 1024)} MiB')
+        version = file_fingerprint(info)
+        if known and known[0] == version:
+            digest = known[1]
+        else:
+            digest = file_digest(p, info, deadline=getattr(self.literature, 'deadline', None))
+            if file_fingerprint(p.lstat()) != version:
+                raise ValueError(f'{p.name} changed while it was read. Try again.')
+        if (known and digest != known[1]) or (expected is not None and digest != expected):
+            raise ValueError(f'{p.relative_to(self.root).as_posix()} changed after this reading began, so its text '
+                             'and its pages could come from different versions. Start the reading again to use the '
+                             'new version.')
+        self._pdf_versions[p] = (version, digest)
+        return digest
+
+    def pdf_version(self, path):
+        """The SHA-256 of the version of the PDF `path` (relative) this run uses, or None if it has not used it."""
+        known = self._pdf_versions.get(self.path(path, pdf=True))
+        return known[1] if known else None
+
+    @contextmanager
+    def _reading_pdf(self, p):
+        # A writer can restore the original bytes while Poppler is running. A matching final
+        # digest alone would then let text or pixels from the intervening version through.
+        self.pin_pdf(p)
+        version = self._pdf_versions[p][0]
+        try:
+            yield
+        finally:
+            if file_fingerprint(p.lstat()) != version:
+                raise ValueError(f'{p.name} changed while it was read. Try again.')
+
+    def pdf_document(self, p):
+        """Extract a summary from the same PDF version as this run's page images."""
+        with self._reading_pdf(p):
+            return self.literature.import_local(str(p.relative_to(self.root)))
+
+    def enable_page_views(self, slots, room):
+        """Offer view_pdf_page: at most `slots` page images, `room` bytes in all (what the request's image allowance
+        leaves beside the task's own images)."""
+        self.page_views = {'total': max(0, slots), 'slots': max(0, slots), 'room': max(0, room)}
+        self._page_images, self._viewed, self._delivered = [], set(), set()
+
+    def view_pdf_page(self, path, page):
+        from . import images, pdf_figures
+        views = self.page_views
+        if not views:
+            raise ValueError('PDF pages cannot be shown here')
+        if type(page) is not int or page < 1:
+            raise ValueError('Give a PDF page number, from 1 for the first page')
+        p = self.path(path, pdf=True)
+        self._readable(p)
+        if p.suffix.lower() != '.pdf' or p.is_symlink() or not p.is_file():
+            raise ValueError('view_pdf_page shows the pages of a PDF file')
+        if p.stat().st_size > LOCAL_PDF_BYTES:
+            raise ValueError(f'PDF files are shown up to {LOCAL_PDF_BYTES // (1024 * 1024)} MiB')
+        if (p, page) in self._viewed:
+            return f'Page {page} of {path} is already shown above.'
+        if views['slots'] <= 0:
+            raise ValueError(f'No room for another page image in this run: {views["total"]} were shown.')
+        with self._reading_pdf(p):
+            pages = pdf_figures.page_count(p)
+            if pages is not None and page > pages:
+                raise ValueError(f'{path} has {pages} pages')
+            image = pdf_figures.page_jpeg(p, page)
+        if not image or len(image) > min(views['room'], images.MAX_IMAGE_BYTES):
+            raise ValueError(f'Page {page} of {path} could not be shown.')
+        views['slots'] -= 1
+        views['room'] -= len(image)
+        self._viewed.add((p, page))
+        stem = re.sub(r'[^A-Za-z0-9]+', '-', p.stem).strip('-')[:40] or 'document'
+        self._page_images.append((f'{stem}-page-{page}.jpg', image, (p, page, pages)))
+        return f'Page {page}{f" of {pages}" if pages else ""} of {path} is shown as an image in the next message.'
+
+    def viewed_pages(self, path):
+        """Pages sent in a completed call and their PDF's page count, or None if no pages were sent."""
+        target = self.path(path, pdf=True)
+        views = [(page, count) for shown, page, count in self._delivered if shown == target]
+        if not views:
+            return None
+        return sorted(page for page, _ in views), next((count for _, count in views if count), None)
+
+    def take_images(self):
+        """The pages view_pdf_page drew in this round, for the agent to show after the tool results: (refs, caption)."""
+        if not self._page_images:
+            return None
+        from . import images
+        shown, self._page_images = self._page_images, []
+        refs = [images.snapshot_bytes(self.root, name, data) for name, data, _ in shown]
+        self.page_views['pending'] = refs, [page for _, _, page in shown]
+        return refs, 'The PDF pages you asked to see: ' + ', '.join(name for name, _, _ in shown) + '.'
+
+    def acknowledge_page_views(self, messages):
+        """Rendering a batch does not mean a budget or context limit let the next call send it."""
+        pending = self.page_views and self.page_views.get('pending')
+        if pending:
+            refs, pages = pending
+            if any(row.get('role') == 'user' and row.get('images') == refs for row in messages):
+                self._delivered.update(pages)
+                del self.page_views['pending']
 
     def _file_excerpt(self, path, start_line, end_line, start_column):
         # Without end_line, the excerpt runs as far as the result budget allows (result_chars, a share of the
@@ -729,14 +1089,21 @@ class Workspace:
             raise ValueError('Use a nonnegative file offset')
         if type(start_line) is not int or start_line < 1:
             raise ValueError('Use a positive starting line')
-        hits, room, needle = [], self.result_chars - 180, pattern.casefold()
+        hits, unread, room, needle = [], [], self.result_chars - 180, pattern.casefold()
         deadline = time.monotonic() + 10
+        unread_note = '[Not searched because they could not be read: {}]'
+
+        def answer(empty, cursor=None):
+            # A file of the search set that could not be read is named with the reason: its silence is not a "no match".
+            parts = ['\n'.join(hits) or empty] + ([unread_note.format('; '.join(unread))] if unread else [])
+            return '\n'.join(parts + ([f'[{cursor}]'] if cursor else []))
         # PDFs are searched in their local text extraction (as read_file reads them): pinned ones,
         # and all readable ones when the user allows PDFs. Nothing is uploaded.
-        pdfs = [] if self.literature is None else [q for q in self.pinned if q.suffix.lower() == '.pdf']
+        pins = set(self._visible_pins())
+        pdfs = [] if self.literature is None else [q for q in pins if q.suffix.lower() == '.pdf']
         if self.literature is not None and '.pdf' in self.readable:
             pdfs += [q for q in self.files({'.pdf'}) if q not in pdfs]
-        line_pins = {p for p in self.pinned if p.suffix.lower() not in OFFICE_SUFFIXES}
+        line_pins = {p for p in pins if p.suffix.lower() not in OFFICE_SUFFIXES}
         paths = sorted(set(self.files(self.readable - {'.pdf'})) | line_pins | set(pdfs))
         scope = ''
         if path is not None:
@@ -751,25 +1118,34 @@ class Workspace:
             if self.cancelled():
                 raise KeyboardInterrupt()
             if time.monotonic() >= deadline:
-                return ('\n'.join(hits) or '(no matches in files scanned so far)') + f'\n[Search time limit; continue search_text with {scope}offset={index}, start_line={start_line if index == offset else 1}]'
+                return answer('(no matches in files scanned so far)', f'Search time limit; continue search_text with {scope}offset={index}, start_line={start_line if index == offset else 1}')
             try:
                 lines, page_starts, _ = self._document_lines(p, deadline=deadline, needle=needle)
-            except (OSError, ValueError, UnicodeError):  # LiteratureError is a ValueError
+            except (OSError, ValueError, UnicodeError) as exc:  # LiteratureError is a ValueError
                 if path is not None:
                     raise ValueError('The selected file could not be searched. Try read_file for details.') from None
+                if index > offset and time.monotonic() >= deadline:
+                    # The time ran out while this file was read: the next search starts with it and has all its time.
+                    return answer('(no matches in files scanned so far)', f'Search time limit; continue search_text with {scope}offset={index}, start_line=1')
+                entry = f'{p.relative_to(self.root)} ({" ".join(str(exc).split())[:200] or type(exc).__name__})'
+                framing = 0 if unread else len(unread_note.format('')) + 1
+                if (hits or unread) and len(entry) + 2 + framing > room:
+                    return answer('(no matches in files scanned so far)', f'Continue search_text with {scope}offset={index}, start_line=1')
+                unread.append(entry[:max(1, room - framing)])
+                room -= len(unread[-1]) + 2 + framing
                 continue
             for i in range(start_line - 1 if index == offset else 0, len(lines)):
                 line = lines[i]
                 if self.cancelled():
                     raise KeyboardInterrupt
                 if time.monotonic() >= deadline:
-                    return ('\n'.join(hits) or '(no matches in files scanned so far)') + (
-                        f'\n[Search time limit; continue search_text with {scope}offset={index}, start_line={i+1}]')
+                    return answer('(no matches in files scanned so far)',
+                                  f'Search time limit; continue search_text with {scope}offset={index}, start_line={i+1}')
                 if needle not in line.casefold():
                     continue
                 prefix = f'{p.relative_to(self.root)}:{i+1}: ' + pdf_page_label(page_starts, i+1, first=True)
-                if hits and len(prefix) + len(line) + 1 > room:
-                    return '\n'.join(hits) + f'\n[Continue search_text with {scope}offset={index}, start_line={i+1}]'
+                if (hits or unread) and len(prefix) + len(line) + 1 > room:
+                    return answer('(no matches in files scanned so far)', f'Continue search_text with {scope}offset={index}, start_line={i+1}')
                 if len(prefix) + len(line) + 1 > room:
                     # An isolated very long line is still addressable with read_file at this line and column.
                     match = re.search(re.escape(pattern), line, re.I)
@@ -780,7 +1156,7 @@ class Workspace:
                     excerpt = line
                 hits.append(prefix + excerpt)
                 room -= len(hits[-1]) + 1
-        return '\n'.join(hits) or '(no matches in supported files scanned)'
+        return answer('(no matches in supported files scanned)')
 
     def write_file(self, path, content):
         return self._write_file(path, content, max_bytes=MAX_BYTES)
@@ -922,10 +1298,14 @@ resource.setrlimit(resource.RLIMIT_CPU, (20, 20))
         ]
         if self.readable or self.pinned:
             result.append(schema('read_file', 'Read numbered lines of an allowed or explicitly pinned file'
-                   + (', including extracted PDF text' if self.literature is not None else '')
-                   + '; TeX source archives are read as a labelled, read-only source bundle; members are never executed or written to disk'
+                   + (', including extracted PDF text. ' + PDF_LOCATORS + ' Also' if self.literature is not None else ';')
+                   + ' TeX source archives are read as a labelled, read-only source bundle; members are never executed or written to disk'
                    + f'. At most {self.result_chars:,} characters a call; a longer excerpt says where to continue.',
                    {'path': string, 'start_line': integer, 'end_line': integer, 'start_column': integer}, ['path']))
+        if (self.page_views and self.page_views['total'] and self.literature is not None
+                and ('.pdf' in self.readable or any(p.suffix.lower() == '.pdf' for p in self.pinned))):
+            result.append(schema('view_pdf_page', VIEW_PAGE_NOTE + f' At most {self.page_views["total"]} pages in a run.',
+                                 {'path': string, 'page': integer}, ['path', 'page']))
         result += [
             schema('write_file', 'Create/replace a text file ONLY when requested by the user; shows a diff for approval.',
                    {'path': string, 'content': string}, ['path', 'content']),

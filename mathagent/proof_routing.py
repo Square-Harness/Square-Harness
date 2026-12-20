@@ -686,6 +686,15 @@ def _web_scope(task):
 FILE_WORKERS = ('writeup', 'document', 'tikz', 'summarize')
 
 
+def _revision_name(task, known=()):
+    """The explicit revision target or the one file the writer was given."""
+    name = task.get('target')
+    refs = task.get('files')
+    if not name and isinstance(refs, list) and len(refs) == 1:
+        name = refs[0]
+    return _as_listed(name, known) if isinstance(name, str) else None
+
+
 def _file_outputs(decision):
     """Revise publishes a TeX file and its companion PDF together. Count that pair once, without
     merging distinct paths, owners or proof obligations. Keep the original plan for the record."""
@@ -694,8 +703,8 @@ def _file_outputs(decision):
     for task in decision.get('tasks') or ():
         if not isinstance(task, dict) or task.get('mode') != 'revise' or not task.get('id'):
             continue
-        target = task.get('target')
-        if not isinstance(target, str) or not target.endswith('.tex'):
+        target = _revision_name(task)
+        if not target or not target.endswith('.tex'):
             continue
         items = [d for d in outputs if d.get('producer') == task['id']]
         pdf = target[:-4] + '.pdf'
@@ -976,7 +985,8 @@ def _bind_proofs(ordered, decision):
             # The graph itself identifies a current proof. It must pass review even if labelled as saved.
             source = 'new'
         if source == 'saved' and not writer.get('uses'):
-            raise InvalidPlan('Identify the earlier proof run in uses.')
+            raise InvalidPlan('For saved, identify the earlier Proof run in uses. Use none for ordinary edits '
+                              'or supplied for an argument already in the text.')
         if source == 'new':
             required = set(writer['requires'])
             for task in reversed(ordered):
@@ -1389,13 +1399,67 @@ def _inspection(inspect, request):
     return {'tool': tool, 'target': target, 'result': value, 'characters': len(value)}
 
 
+def _writeup_names(results, edit_targets, paths):
+    """Which documents share a card name? Count working copies and files in subfolders too."""
+    names = {}
+    for row in results:
+        if not isinstance(row, dict) or row.get('conversation') or not isinstance(row.get('document'), dict):
+            continue
+        name = row['document'].get('file')
+        target = row.get('folder_copy') or row.get('edit_target')
+        if isinstance(name, str) and name and (row.get('folder_copy') or target in edit_targets):
+            names.setdefault(name, set()).add(target)
+    for path in paths:
+        # Card names are lowercase. A case difference alone cannot disambiguate a folder file.
+        name = posixpath.basename(path).casefold()
+        if name in names:
+            names[name].add(path)
+    return names
+
+
+def _draft_files(draft, known):
+    """Resolve missing names from this draft's own writers. Task IDs need not survive a correction."""
+    writers = []
+    for task in draft.get('tasks', ()):
+        if task.get('mode') == 'revise':
+            kind, name = 'file_change', _revision_name(task, known)
+        elif task.get('mode') in ('document', 'tikz'):
+            kind, name = 'new_file', task.get('output_name')
+        else:
+            continue
+        writers.append((task.get('id'), kind, name))
+    outputs = [dict(d) for d in _file_outputs(draft)]
+    for item in outputs:
+        name = item.get('file')
+        if not name:
+            owners = [path for owner, kind, path in writers if kind == item['kind']
+                      and (not item.get('producer') or owner == item['producer'])]
+            if len(owners) == 1:
+                name = owners[0]
+        if isinstance(name, str) and name:
+            item['file'] = _as_listed(name, known) if item['kind'] == 'file_change' else name
+    # A separate writer can name its file even when the draft omitted its deliverable.
+    for owner, kind, name in writers:
+        if (len(writers) > 1 and isinstance(name, str) and name
+                and not any(d['kind'] == kind and (d.get('file') == name or owner and d.get('producer') == owner)
+                            for d in outputs)):
+            anonymous = next((d for d in outputs if d['kind'] == kind and not d.get('producer')
+                              and not d.get('file')), None)
+            if anonymous:
+                anonymous['file'] = name
+            else:
+                outputs.append({'kind': kind, 'file': name})
+    return outputs
+
+
 def route_request(client, model, query, history=(), files=(), ctx=1_048_576, current_images=None, suggested_mode=None,
                   overview='', known_files=(), inspect=None, notebook_inspection=False, *,
                   temperature=DEFAULT_TEMPERATURE, web_context=None, office_context=False, keeps_notes=False,
                   draws_charts=False, question_cards=False, card_context=None, desktop_command=None,
                   notebooks=False, other_projects=(), earlier_conversations=False, proof_offer=None,
                   current_work=None, earlier_results=None, selected_mode=None, source_context=None, prior_review=False,
-                  notes_context=None, conversation_files=(), pending_design=None, emit=lambda kind, value: None):
+                  notes_context=None, conversation_files=(), revision_designated=None, pending_design=None,
+                  emit=lambda kind, value: None):
     """Return a validated route, reasoning, usage and request-allocation record.
 
 No worker is executed here. Failures are raised to the controller, which must
@@ -1404,7 +1468,8 @@ that refused or could not serve the call (deepinfra.provider_busy): the controll
 Assistant can still delegate, and the routing is tried again if the turn resumes before its first answer call.
 
 `overview` lists the workspace's files (tools.workspace_overview) and `known_files` their paths, which a task
-may name like attachments. `conversation_files` lists, one line each, the files this conversation wrote (its workers,
+may name like attachments. `revision_designated` lets the planner reconsider a folder edit that would
+require confirmation. It grants no access. `conversation_files` lists the files this conversation wrote (its workers,
 or Edit in folder for a write-up) and whether the user changed them since (revisions.Versions.listing); the rule
 for an unnamed file comes with it, so it is given only when there are such files. `inspect(tool, arguments)` runs search_text or read_file for the routing step when
 it asks to look at files before deciding (route "inspect"), while inspections supply new evidence.
@@ -1443,8 +1508,23 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
     # the reading asked for beside a reference search was planned in 6 of 6.
     reading = []
     material = {'current_user_request': query, 'attachment_references': list(files),
-                'prior_reference_excerpts': prior, 'suggested_specialist': suggested_mode,
-                'workspace_files': overview or '(no listing)'}
+                'prior_reference_excerpts': prior, 'suggested_specialist': suggested_mode}
+    edit_targets = {row['edit_target']: row['run'] for row in earlier_results or ()
+                    if isinstance(row, dict) and row.get('edit_target') and not row.get('conversation') and not notes_context}
+    if edit_targets:
+        material['writeups_outside_the_folder'] = list(edit_targets)
+    material['workspace_files'] = overview or '(no listing)'
+    has_copy = any(isinstance(row, dict) and row.get('folder_copy') for row in earlier_results or ())
+    unselected = False
+    if (edit_targets and known_files and not has_copy and not files and not conversation_files
+            and not (source_context or {}).get('prior_attachments')):
+        # Listing a file does not grant revision. Surface that distinction before planning an edit.
+        dialogue = '\n'.join([*(turn['content'] for turn in prior), query])
+        if not named_attachments(dialogue, known_files):
+            unselected = True
+            material['workspace_files'] = (
+                'No file below was named in the dialogue, attached or recorded as written here. '
+                'Changing one requires confirmation.\n' + material['workspace_files'])
     if selected_mode:
         material['explicit_selection'] = (
             f'The user explicitly selected {selected_mode}. Use route workers with that exact mode. '
@@ -1469,11 +1549,13 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
                                                          for path in group)]))
     if conversation_files:
         # Given only when the conversation wrote files, with the rule that goes with them.
-        material['conversation_files'] = (
-            'The files this conversation wrote or revised, newest first. A request that refers to a file or to its '
-            'content without naming it means one of these (the newest first; above all one the user changed since), '
-            'never another file of the workspace; only a request that names another file means that one.\n'
-            + '\n'.join(conversation_files))
+        rule = ('For an unnamed file, consider these and the delivered Write-ups outside the folder. '
+                'Use the conversation to identify the document.' if edit_targets else
+                'A request that refers to a file or to its content without naming it means one of these '
+                '(the newest first; above all one the user changed since), never another file of the workspace; '
+                'only a request that names another file means that one.')
+        material['conversation_files'] = ('The files this conversation wrote or revised, newest first. '
+                                          + rule + '\n' + '\n'.join(conversation_files))
     if web_context is not None:
         material['public_web'] = web_context
     if draws_charts:
@@ -1524,15 +1606,14 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
                                     'routed to their usual specialists when also requested.')
     if isinstance(proof_offer, str) and proof_offer.strip():
         material['open_proof_offer'] = proof_offer
-    edit_targets = {row['edit_target']: row['run'] for row in earlier_results or ()
-                    if isinstance(row, dict) and row.get('edit_target') and not row.get('conversation') and not notes_context}
-    if edit_targets or any(isinstance(row, dict) and row.get('folder_copy') for row in earlier_results or ()):
-        material['saved_documents'] = (
-            'A Write-up with an edit_target is available here, even when the folder is empty. '
-            'For changes to that document, use revise with that exact target and file_change.file, '
-            'leaving it out of files. This opens a working copy with its assets. If a folder_copy '
-            'already exists, revise that file. For a new document based on a result, use uses. '
-            'Ask if the user’s reference is ambiguous.')
+    card_names = _writeup_names(earlier_results, edit_targets, [*known_files, *files]) if edit_targets else {}
+    target_names, collisions = {}, {}
+    for name, choices in card_names.items():
+        for target in choices.intersection(edit_targets):
+            if len(choices) == 1:
+                target_names[name] = target
+            elif attached := choices.intersection(files):
+                collisions[target] = attached
     if earlier_results:
         material['earlier_results'] = list(earlier_results)
         material['earlier_results_rule'] = EARLIER_RESULTS + (
@@ -1563,6 +1644,15 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
         material['notebook_inspection'] = ('The answerer already has the turn-specific result of the requested '
                                            'project notebook lookup. No workspace read is needed for it.')
     schema, policy, notes_path = SCHEMA, POLICY + SOURCE_POLICY, None
+    if edit_targets or has_copy:
+        policy += (
+            '\nAn edit referring back to a file just delivered means that document, even if it failed to compile. '
+            'A Write-up with an edit_target is itself a file. A folder listing alone never designates '
+            'a file for revision. To edit an attachment use its full path, even when its name matches '
+            'a Write-up. To edit the Write-up use revise with its '
+            'exact edit_target instead of a folder path in both target and file_change.file. Revise opens '
+            'it with its assets, so omit it from files and uses. If it has a folder_copy instead, revise '
+            'that path. Use proof_source none for ordinary edits. Ask if the reference is ambiguous.\n')
     desktop = desktop_command if not (notes_context or selected_mode) else None
     if desktop is not None:
         # The compact planner keeps this suffix. The source describes a need, never an authorization.
@@ -1684,7 +1774,16 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
             records = decision.get(field, [])
             if not isinstance(records, list) or not all(isinstance(item, dict) for item in records):
                 raise AgentError(f'Invalid routing decision. Expected a list of objects for {field}.')
+        # A download name can identify an existing source, never the destination of a new file.
+        for item in decision.get('deliverables', ()):
+            if item.get('kind') == 'file_change' and isinstance(item.get('file'), str):
+                item['file'] = target_names.get(item['file'], item['file'])
+        for role in decision.get('source_roles', ()):
+            if isinstance(role.get('source'), str):
+                role['source'] = target_names.get(role['source'], role['source'])
         for task in decision.get('tasks', ()):
+            if task.get('mode') == 'revise' and isinstance(task.get('target'), str):
+                task['target'] = target_names.get(task['target'], task['target'])
             _planner_inputs(task)
         return {**decision, 'effort': 'high'}, text, stats, payload, allocation
 
@@ -1713,6 +1812,7 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
     restrictions = []
     web_limits = []
     exclusions = set()
+    unresolved_exclusions = []
     eligible_sources = source_identities(query, files, known_files) | set(edit_targets)
 
     def retain_limits(draft):
@@ -1732,9 +1832,13 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
             restrictions.extend(('no_web', 'given_sources_only'))
         roles = draft.get('source_roles', [])
         if isinstance(roles, list):
-            exclusions.update(row['source'] for row in roles if isinstance(row, dict)
-                              and row.get('role') == 'excluded' and isinstance(row.get('source'), str)
-                              and row['source'] in eligible_sources)
+            denied = {row['source'] for row in roles if isinstance(row, dict)
+                      and row.get('role') == 'excluded' and isinstance(row.get('source'), str)}
+            exclusions.update(denied & eligible_sources)
+            # A correction must resolve a bare name separately from paths already excluded.
+            for name in denied - eligible_sources:
+                if name in card_names and (choices := card_names[name] - exclusions):
+                    unresolved_exclusions.append(choices)
             if exclusions:
                 draft['source_roles'] = [row for row in roles if not isinstance(row, dict)
                                          or not isinstance(row.get('source'), str) or row['source'] not in exclusions]
@@ -1848,8 +1952,75 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
             + json.dumps(results, ensure_ascii=False)
             + '\nDecide now, or inspect a new passage if needed.'}]
     first = None
-    original_files = [item for item in decision.get('deliverables') or () if isinstance(item, dict)
-                      and item.get('kind') in ('new_file', 'file_change')]
+    original = decision
+    folder = set(known_files) | set(files)
+    prior_files = {path for group in (source_context or {}).get('prior_attachments', ()) for path in group}
+
+    def unconfirmed(draft, batch):
+        """Give the planner feedback before dispatch. Preflight still checks every revision."""
+        if not folder or notes_path or not (edit_targets or revision_designated):
+            return set()
+        names = [_revision_name(t, folder) for t in [*draft.get('tasks', ()), *batch] if t.get('mode') == 'revise']
+        if not names:
+            return set()
+        names.extend(d.get('file') for d in _file_outputs(draft)
+                     if d['kind'] == 'file_change' and d.get('producer') != 'office')
+        proposed = {_as_listed(name, folder) for name in names if isinstance(name, str)}
+        # apply_source_plan adds a prior attachment only if this turn selects it.
+        selected = {r['source'] for r in draft.get('source_roles', ()) if isinstance(r.get('source'), str)}
+        proposed = proposed.intersection(folder).difference(files) - (prior_files & selected)
+        if revision_designated:
+            return {name for name in proposed if not revision_designated(name)}
+        return proposed if unselected else set()
+
+    rejected = set()
+
+    def restore_outputs(corrected):
+        """An explicit correction can replace one mistaken target, never a second independent output."""
+        unmatched = _draft_files(corrected, folder)
+        originals = _draft_files(original, folder)
+        remaining = []
+        for item in originals:
+            name = item.get('file')
+            exact = next((d for d in unmatched if name and d['kind'] == item['kind'] and d.get('file') == name), None)
+            if exact:
+                unmatched.remove(exact)
+            else:
+                remaining.append(item)
+
+        # Reserve all exact matches before a card alias, a refused guess or an unnamed output can use one.
+        revisions = {_revision_name(t, folder) for t in corrected.get('tasks', ()) if t.get('mode') == 'revise'}
+        reserved = {d['file'] for d in originals if d['kind'] == 'file_change' and isinstance(d.get('file'), str)}
+
+        def alternatives(item):
+            name = item.get('file')
+            if item['kind'] != 'file_change' or not isinstance(name, str):
+                return ()
+            stated = {_revision_name(t, folder) for t in original.get('tasks', ())
+                      if t.get('mode') == 'revise' and item.get('producer') and t.get('id') == item['producer']}
+            if name in rejected:
+                # A mistaken output name cannot displace the valid target its writer already had.
+                pinned = stated.intersection(eligible_sources) - rejected
+                return revisions.intersection(pinned or eligible_sources) - reserved
+            if name in collisions:
+                return collisions[name]
+            choices = card_names.get(name, ())
+            return choices if name not in eligible_sources else stated.intersection(choices)
+
+        # A writer with only one possible correction has priority over an unconstrained guess.
+        pairs = [(item, alternatives(item)) for item in remaining]
+        for item, choices in sorted(pairs, key=lambda pair: (not pair[0].get('file'), len(pair[1]))):
+            name = item.get('file')
+            match = next((d for d in unmatched if d['kind'] == item['kind']
+                          and (not name or isinstance(d.get('file'), str)
+                               and d['file'] in choices and d['file'] not in reserved)), None)
+            if match:
+                unmatched.remove(match)
+                if name:
+                    reserved.add(match['file'])
+            else:
+                corrected.setdefault('deliverables', []).append({k: v for k, v in item.items() if k != 'producer'})
+
     prior_runs = {item['run']: item.get('mode') or item.get('skill') for item in earlier_results or ()
                   if isinstance(item, dict) and isinstance(item.get('run'), str)}
     flag_only = None
@@ -1864,18 +2035,7 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
             decision = {**flag_only, 'file_needs_proof': False}
             retain_limits(decision)
         if attempt:
-            # A correction cannot erase a promised file by leaving it out of the list. Producer IDs are local
-            # to each draft. Match unnamed outputs by kind and multiplicity, named edits by path.
-            listed = [d for d in decision.get('deliverables') or () if isinstance(d, dict)]
-            unmatched = listed[:]
-            for item in original_files:
-                match = next((d for d in unmatched if d.get('kind') == item['kind']
-                              and (not item.get('file') or not d.get('file') or item['file'] == d['file'])), None)
-                if match is not None:
-                    unmatched.remove(match)
-                else:
-                    listed.append({k: v for k, v in item.items() if k != 'producer'})
-            decision['deliverables'] = listed
+            restore_outputs(decision)
         # A standalone proof has one native path, including confirmation for open problems.
         # Keep a worker plan when there is another output, a previous result or a selected workflow.
         tasks = decision.get('tasks')
@@ -1892,6 +2052,8 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
                                       source_context, query, files, [*known_files, *edit_targets])
             except ValueError as exc:
                 raise InvalidPlan(str(exc)) from exc
+            if any(choices.isdisjoint(exclusions) for choices in unresolved_exclusions):
+                raise AmbiguousAssignment('Identify the excluded document by its exact path or edit_target.')
             if desktop is not None:
                 if checked_source is None and desktop.needs_source_check(decision, suggested_mode):
                     field = schema['properties']['desktop_source']
@@ -1919,6 +2081,9 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
                                     check=confirm_run, scope=scoped.get('web_restriction'), edit_targets=edit_targets,
                                     check_document_targets=desktop is not None)
             batch = plan.get('tasks', []) + plan.get('later', [])
+            if attempt and not plan.get('question') and (unknown := unconfirmed(decision, batch)):
+                raise AmbiguousAssignment('Confirm the folder files to change before starting any edits: '
+                                          + json.dumps(sorted(unknown), ensure_ascii=False))
             if desktop is not None:
                 try:
                     desktop.document_targets(query, batch, lambda policy, schema, data:
@@ -1950,6 +2115,14 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
                                   'Do not add a separate literature task for that comparison.')
             roles = scoped.get('source_roles', [])
             read_only = {r['source'] for r in roles if r['role'] in ('supporting', 'excluded')}
+            # A saved handle and a primary attachment of the same name can be separate edits.
+            revisions = {t.get('target') for t in batch if t['mode'] == 'revise'}
+            for target in revisions.intersection(collisions):
+                if collisions[target] - read_only - revisions:
+                    raise AmbiguousAssignment(
+                        'The Write-up and an attachment have the same file name. For an edit to the attachment '
+                        'use its full path in target and file_change.file. For an edit to the Write-up alone '
+                        'mark the attachment supporting or excluded as appropriate. Clarify if uncertain.')
             for task in batch:
                 if task.get('target') in read_only:
                     raise AmbiguousAssignment('An edit targets a supporting or excluded file. '
@@ -1988,6 +2161,14 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
                 flag_only = decision
             problem = str(exc)
             plan = None
+        if not attempt and not (plan and plan.get('question')):
+            rejected = unconfirmed(decision, batch if plan else ())
+        if not attempt and rejected:
+            problem += (' The following folder paths need user confirmation before revision: '
+                        + json.dumps(sorted(rejected), ensure_ascii=False) +
+                        '. Replace a mistaken reference with the intended document’s exact path or saved '
+                        'edit_target in both target and file_change.file. Keep all separate edits. '
+                        'If the user means a folder path that needs confirmation, ask which file to change.')
         if not missing and not problem:
             break
         if attempt:

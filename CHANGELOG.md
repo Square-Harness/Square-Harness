@@ -2,6 +2,64 @@
 
 ## Unreleased
 
+- The typo check's rule step no longer proposes the slips its readings correct anyway: a wrong article, a doubled
+  word, a sentence starting in lowercase, "(See" in mid-sentence, a paragraph without its period and fourteen English
+  expressions ("depends of", "an other"…). On a test paper the readings corrected each of them 5 times out of 5, and
+  the model check of the rules' proposals has half as much to read. The rules stay for what a reading does not show:
+  labels, punctuation at the end of displays, spaces before punctuation, two spellings of one term, compound hyphens.
+- The typo check no longer uses LanguageTool, and `python -m mathagent.languagetool` is gone. The model's readings
+  found every slip it found (on 36 runs with 397 seeded slips, then on 135 slips seeded in four arXiv papers and the
+  27 real slips of a 3,000-line paper), while it held 0.6 to 0.8 GiB of memory for each interface. Spelling still has
+  the system's `hunspell` or `aspell` dictionaries. A server that installed LanguageTool can delete its folder
+  (`~/.local/share/square-harness/languagetool` by default). The report no longer says that a dictionary is missing:
+  it names only what checked the text besides the model.
+- Corrections of a typo check copied by the Assistant into its own reply keep their tickboxes: a row is recognised by
+  its text and its correction, wherever it stands and whether or not the box column was copied. Only the report shown
+  as written had them. No other table of a reply is touched: a checklist with its own ☐ column, in the same reply as
+  corrections, keeps it (it lost it when the reply held a report).
+- The typo check's report no longer opens with "Typo check: N remark(s). The proofs were not checked.": the tables
+  follow the manuscript's name, and "What was checked" says that the proofs were not.
+- PDFs up to 250 MiB can be uploaded, opened, read and attached from another folder, so a scanned
+  textbook works. A large PDF is read where it is, without a second copy or loading it into memory.
+  A hosted instance behind the tester gateway still accepts uploads up to 32 MiB for now.
+- Pages of a scan whose text was recognized (OCR) are marked as such for the model, because the
+  recognized formulas are often wrong. An Explore or Document worker can look at a PDF page as an
+  image when its text is unreliable or missing, a few pages per run. The page images and the text come
+  from the same version of the file. Explore lists pages sent in completed model calls and flags an
+  unread scan even when a limit interrupts the reading. A reference check leaves the reader's pages
+  available for its next call.
+- A new terminal question can read an edited PDF. Folder searches skip named pipes and oversized PDFs
+  before reading their contents, and continue to the next file.
+- A second question about the same document reuses the provider's cache of its text, and the folder
+  overview gives the number of pages of each PDF attached to the message.
+- Scanned PDFs made of fax, JBIG2 or JPEG 2000 images now show their pages in the viewer (only the invisible
+  text layer appeared). The viewer's toolbar shows the page and goes to a page you type.
+- Answers about a PDF point to its pages and printed labels, not to lines of the extracted text.
+- The install guide lists the PDF programs the harness runs (Poppler) and what each one adds.
+- A large PDF opens in the viewer on the pages in view, fetched in pieces: a scanned book shows its first
+  page in about a second over an ordinary connection instead of after the whole download. The viewer
+  keeps the requested position on unusually tall or wide pages and follows the latest jump when you
+  zoom or resize the panel.
+- Downloads and cross-folder copies check the PDF version even when a save preserves the file size
+  and modification time. If the contents change during transfer, you may need to try again.
+- A search that cannot read a file, such as a scanned PDF without text or a
+  damaged one, now says so with the reason. The Assistant no longer reports
+  that nothing was found in a file it could not search. A PDF that takes
+  long to extract is searched in the next part of the search instead of
+  being skipped.
+- The Assistant sees a Write-up's title, download name and compilation
+  result so it can distinguish the draft from a similar file in the folder.
+  A resumed job appears once with its latest status.
+- The Assistant can reconsider a folder file you did not select before
+  asking for confirmation. Correcting a mistaken choice keeps separate
+  edits to other files in the plan.
+- Files and folders with invalid UTF-8 names no longer block browsing or
+  Assistant messages. The Assistant can list skipped names within the current
+  selection. Encoding errors no longer quote private text.
+- Uploads keep accents and combining marks. If a file needs a different name,
+  you can review it or skip the file before saving. New folders still accept
+  punctuation. Attaching the same file from another folder again reuses an
+  identical copy even when the name was adjusted.
 - Web and paper readers preserve more mathematical notation, table columns,
   indented examples and definitions. The Web reader can follow a bibliography
   under a heading in any language. New extractions keep earlier citations

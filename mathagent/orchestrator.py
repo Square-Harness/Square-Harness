@@ -172,7 +172,8 @@ a question about one of them), at the level of detail the request and the length
 proofs, gaps and typos). Give it the user's focus and any supplied manuscript URL. The worker can open the link.
 If the user requests a comparison with the literature,
 the controller starts a separate survey and adds its findings after the report. typo_check lists the typos and
-presentation problems of a manuscript, with checked corrections, and checks no proof. For a numbered result of an attached file, delegate at
+presentation problems of a manuscript, with checked corrections, and checks no proof. When you show some of its
+corrections yourself, copy their table rows as they are: the user ticks them there to have them applied. For a numbered result of an attached file, delegate at
 once with the file and its name (e.g. "Lemma 3.2"); the worker finds it, so do not search first.
 For an attached article's main results, overview or author-claimed novelty, use explore
 with the source file; explain is for an explanation of the text itself (a result and its proof, a page, a
@@ -1924,7 +1925,8 @@ class Orchestrator:
                 try:
                     path = workspace.path(filename, pdf=True)
                     workspace._readable(path)
-                    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                    from .tools import file_digest
+                    digest = file_digest(path)  # in pieces: a PDF can be a 250 MiB scan
                 except (ValueError, OSError):
                     pass
             values.append([filename, digest])
@@ -2319,7 +2321,7 @@ class Orchestrator:
             parts.append('Saved Write-ups in this conversation are available outside the folder. '
                          'Use read_result with the run ID for their text. To edit one, give revise its exact '
                          'target from this list, which creates a working copy with the assets: '
-                         + ', '.join(self.state['writeup_targets']))
+                         + '; '.join(self._writeup_target_line(target) for target in self.state['writeup_targets']))
         if 'memory' in names and getattr(getattr(self.agent, 'memory', None), 'writable', False):
             parts.append(memory.POLICY)
         office = getattr(self.agent, 'office', None)
@@ -2776,6 +2778,15 @@ class Orchestrator:
         if not receipt or not receipt.get('after_sha') or receipt.get('outputs', {}).get('document') != target:
             raise ValueError('The saved document version could not be verified.')
         return {'path': target, 'sha256': receipt['after_sha']}
+
+    def _writeup_target_line(self, target):
+        """An edit target of a saved Write-up with what it is: its title, its file name and whether it compiles."""
+        document = (self.state.get('writeup_documents') or {}).get(target) or {}
+        said = [f'"{document["title"]}"' if document.get('title') else '', document.get('file') or '',
+                '' if 'compiles' not in document else 'it compiles' if document['compiles'] else
+                'it does not compile' + (': ' + document['compile_error'] if document.get('compile_error') else '')]
+        said = ', '.join(part for part in said if part)
+        return target + (f' ({said})' if said else '')
 
     def _revision_target(self, args):
         """The file a revise delegation modifies: one existing text file of the folder (the user identifies it; the

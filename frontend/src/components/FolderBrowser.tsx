@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 import { useEffect, useState, type FormEvent } from 'react'
-import { api, type FolderListing } from '../api'
+import { api, ApiError, type FolderListing } from '../api'
 import { workspaceBusy } from '../concurrency'
 import { count } from '../format'
 import { markOwnFolderSwitch, refreshStatus, useApp } from '../store'
@@ -44,6 +44,9 @@ export function FolderBrowser({ onClose }: { onClose: () => void }) {
       setName('')
       setPath(created.path)
     } catch (reason) {
+      // A name the server cannot keep comes back with one it can: offered in the field, to accept or change.
+      const offered = reason instanceof ApiError ? reason.data?.suggestion : undefined
+      if (typeof offered === 'string' && offered) setName(offered)
       setError((reason as Error).message)
     }
   }

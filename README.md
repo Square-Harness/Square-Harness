@@ -69,6 +69,10 @@ mkdir -p ~/research/square-workspace
 .venv/bin/square-harness --gui --workspace ~/research/square-workspace
 ```
 
+PDFs are read with Poppler's command-line programs: install `poppler-utils`
+(`brew install poppler` on macOS). The [optional parts](docs/llm-install.md#4-optional-parts)
+list what each external program adds.
+
 Your browser opens on the web app. Without `--gui`, the same harness runs in the
 terminal:
 

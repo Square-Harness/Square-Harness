@@ -1144,7 +1144,8 @@ refused with a short message and the buttons redraw to the current state.
   such as `.py .jl .rs .c .h .cpp .cc .cxx .hpp .hh .hxx .edp .idp .r .m .js .sh`,
   build files (`Makefile`, `GNUmakefile`, `Dockerfile`, `Containerfile`,
   `.mk .cmake .dockerfile`), data in `.json .yaml .toml .csv`, Jupyter notebooks (`.ipynb`),
-  and `.png .jpg` figures for write-ups, up to 20 MB). A notebook is read and
+  and `.png .jpg` figures for write-ups, up to 20 MB; a PDF up to 250 MiB, since a scanned book is large, or 32 MiB
+  on a hosted instance for now). A notebook is read and
   changed as its JSON text, with the outputs saved in it; it is never run. **Attach files** lets you
   choose any file and explains why an unsupported upload is refused. When a
   name is taken, the new file gets a number. For example, another `Makefile`
@@ -1159,8 +1160,19 @@ refused with a short message and the buttons redraw to the current state.
   Attach a source and PDF together in one message to keep their names
   together. They still need a verified build for source navigation.
   Empty files are refused, and so is a `.pdf`
-  that is not a PDF (a LaTeX file named `.pdf`) or is cut short. Dropped files
-  stay private to the draft while you preview or remove them. They appear
+  that is not a PDF (a LaTeX file named `.pdf`) or is cut short.
+  Uploads preserve letters and combining marks in any script. Square composes
+  accents where possible and converts nonbreaking spaces to ordinary spaces.
+  If a name needs another change, for example because it contains a comma,
+  starts with a dot or is too long, you can accept a suggestion, type a new
+  name or skip that file. Once you choose **Save with this name**, wait for the
+  result before continuing. Folder names can include punctuation such as commas.
+
+  The file browser skips files and folders whose names are not valid UTF-8.
+  When the Assistant lists the files it can access, it can also report skipped
+  names with unreadable bytes shown as `\xNN`. Rename them on disk to use them.
+
+  Dropped files stay private to the draft while you preview or remove them. They appear
   in the folder when the message is sent. A rejected send keeps the
   attachments available for retry in the same draft. If another file takes
   the displayed name before you send, remove and reattach the draft file to
@@ -1269,7 +1281,10 @@ refused with a short message and the buttons redraw to the current state.
   without a source beside it), a write-up's or a summary's, a PDF a Python run
   saved (its link in the conversation opens it there; a click with ⌘ or Ctrl
   still opens a browser tab), the pages of a Word file, and a source file read
-  at a page, which opens at that page. Use the − and + buttons, or pinch on a
+  at a page, which opens at that page. A PDF of your folder over 8 MiB, such as a
+  scanned book, opens on the pages in view and fetches the others as you reach
+  them; pages wider than those seen so far (a landscape page) refit the zoom once
+  they appear, keeping your place. Use the − and + buttons, or pinch on a
   trackpad, to zoom (the pages follow your fingers) and the percentage button
   to fit the width. A PDF with an outline (its bookmarks: a
   LaTeX document's sections with `hyperref`) has an **Outline** button left of
@@ -1955,7 +1970,13 @@ refer to the same PDF without selecting it again. When you ask whether the
 Assistant can read it, the Assistant checks the file and can answer from an
 actual passage. If several earlier PDFs match, name the one you mean.
 When the PDF extraction preserves page breaks, the reader can cite the physical page in the file. The printed page label may differ.
-If the chosen PDF has no extractable text, supply an OCR copy or the TeX source.
+For text search in a PDF without extractable text, supply an OCR copy or the TeX source.
+Pages of a scan whose text was recognized (OCR) are marked as such in what the reader reads, because
+recognized formulas and symbols are often wrong. With a model that reads images, an Explore or Document
+worker can look at a page as an image when its text cannot be trusted or is missing, a few pages per run.
+Explore lists the pages supplied as images. If a limit stops the reading before a page reaches the model,
+the list leaves that page out. A resumed reading needs the original PDF. If you have revised it, start a
+new question to read the new version, including in the terminal.
 The reader stays with the selected documents unless you ask it to search the folder.
 Asking for a LaTeX conversion of a finished investigation uses the research
 answer shown in the chat, including when several workers contributed.
@@ -2470,20 +2491,18 @@ references to the assembled text.
     `\selectlanguage`, Markdown front matter), else from its words; an abstract
     in English in a French paper is read as English.
   - On a TeX or Markdown source that fits in one call, three readings run:
-    rules without a model (a display that ends without its period, an undefined
-    label, two spellings of one term and, on English text only, a doubled word
-    or a wrong article), the language read twice in small units, paragraph by
+    rules without a model (an undefined or duplicate label, a display that
+    ends without its period, a space before a comma, two spellings of one term
+    and, on English text only, a compound adjective without its hyphen), the
+    language read twice in small units, paragraph by
     paragraph, with each correction given a second look by a model in its
     paragraph, and the formulas read part by part with the paper's notation in
     view (the notation itself is compared across the whole paper), shown as
     places to check, never "corrected". None of this verifies a correction. A PDF, or
     a paper too long for one call, is proofread part by part, and every remark
     is checked against the paper.
-  - When the server has **LanguageTool** (installed once by its administrator,
-    see the install guide), it also reads the parts written in a language it
-    knows (about 30) for grammar and spelling; its corrections get the same second look.
-    Without it the typo check still runs, and its report says what was not
-    checked.
+  - Spelling dictionaries installed on the server (`hunspell`, `aspell`) also
+    list the words they do not know, for the word check.
   - When the model and its output allowance support reasoning, the first
     language reading, the second look and the word check use light reasoning
     if available. On a test manuscript this helped with an
@@ -2508,8 +2527,9 @@ references to the assembled text.
     confirm, references and labels, and **Repeated slips**, where the same
     correction made at several places (a word misspelled throughout, "allows
     to" eight times) is one row listing every place. **What was checked** is
-    one paragraph: the proofs were not checked, and a language that only the
-    model could check (no LanguageTool or no dictionary for it) is named.
+    one paragraph: the proofs were not checked, and the programs that checked
+    the text besides the model (spelling dictionaries) are named. A program
+    that was not used is not mentioned.
   - In a conversation, tick a proposed correction to select it. The box in a
     table header selects the whole table. A line and column distinguish
     repeated passages on the same line. **Send the ticked corrections** asks
@@ -2933,8 +2953,12 @@ creating a file or uploading it again. When you ask the Assistant to change
 it, Revise creates a working copy in its own directory in your folder
 (or the project's folder) with the source and its saved assets. Further edits
 use your current copy. If the folder compiler cannot use the saved bundle,
-the original download remains available. When several write-ups could
-match, identify the one you want by title.
+the original download remains available. You can identify a write-up by
+its title or download name. If a folder file has the same name, give its
+full path to edit that file, or refer to the Write-up card to edit the draft.
+To change both, identify each document and say what to change in each.
+If the Assistant cannot tell which file you mean, it can ask for confirmation
+before editing.
 
 Saving an edit, compiling or replying to a passage in the viewer also creates
 a copy when needed. The viewer then uses that file and builds its PDF there. A write-up
@@ -2989,7 +3013,7 @@ template, a note about the articles, and the time and token limits. A style is
 always learnt with the High limits; the form has no effort level.
 
 PDFs with selectable text provide examples of phrasing and explanation. The
-local PDF reader accepts files up to 10 MB.
+local PDF reader accepts files up to 250 MiB.
 For a scanned PDF, use an OCR copy with selectable text, the TeX source, or
 screenshots of representative pages with a vision-capable model. Supply the
 `.tex` files or a TeX source archive to teach exact macros and typesetting.
