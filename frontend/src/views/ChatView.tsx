@@ -45,7 +45,7 @@ import { OfficeOutputCards } from '../components/OfficeFiles'
 import { ConversationPlan, InvestigationReport, WorkingAnswer } from '../components/InvestigationReading'
 import { go, goStart, href, openFile, openResult, openViewer, parse, useRoute, viewerHref, viewHref } from '../router'
 import { literatureReviewLink, literatureReviewState } from '../outputs'
-import { applyConversationState, conversationAction, currentThinking, getState, refreshLists, runAction, setProjectFilter, useApp, useNow, useTick } from '../store'
+import { applyConversationState, conversationAction, currentThinking, getState, noteSignal, refreshLists, runAction, setProjectFilter, useApp, useNow, useTick } from '../store'
 import { BusyNote, QUIET_TOOLS, Thinking, toolLine } from './shared'
 
 import { activeAgent, deriveAgents, groupsOf, type AgentLane } from '../agents'
@@ -721,7 +721,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   const transcript = data?.transcript || []
   // The final answers (transcript indices), for the survey's schedule.
   const finalAnswers = useMemo(() => transcript.flatMap((item, index) =>
-    item.role === 'assistant' && !item.tool_calls?.length && item.content?.trim() ? [index] : []), [transcript])
+    item.role === 'assistant' && !item.tool_calls?.length && !item.discarded && item.content?.trim() ? [index] : []), [transcript])
   // The chain of the Assistant's reply being written, and the messages sent meanwhile that wait for theirs.
   const liveChain = conversation?.step?.live ? conversation.step.chain : null
   const queued = useMemo(() => free ? queuedMessages(transcript, liveChain) : [], [free, transcript, liveChain])
@@ -880,7 +880,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       {/* Only the desktop shell defines this element and handles command decisions. */}
       {commands && createElement('square-commands', { key: 'commands', chat: id || '' })}
       <form key="composer" className="composer" ref={composer} onSubmit={submit}>
-        {id && <SurveyBanner key={'survey-' + id} chatId={id} answers={finalAnswers}
+        {id && <SurveyBanner key={'survey-' + id} chatId={id} answers={finalAnswers} ready={loaded?.id === id}
           busy={ours || !!own || !!routing || sending || !!draft.trim()} />}
         {missingProject && <p className="warning-note composer-notice" role="status">The project this address names is not in this workspace.</p>}
         {deletedNotice && !id && <p className="warning-note composer-notice" role="status">
@@ -930,7 +930,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
               <StopIcon size={16} /> <span>{stoppingAll || acting === 'stop' ? 'Stopping…' : 'Stop'}</span>
             </button>}
           </div> : ours ? <div className="composer-actions-pair">
-            <button type="button" className="btn composer-send" disabled={task?.state === 'pausing'} onClick={() => api.pause(task!.id).catch((reason: Error) => setSendError(reason.message))}
+            <button type="button" className="btn composer-send" disabled={task?.state === 'pausing'} onClick={() => api.pause(task!.id).then(() => noteSignal(id, 'stop'), (reason: Error) => setSendError(reason.message))}
               aria-label="Stop">
               {task?.state === 'pausing' ? <PlayIcon size={16} /> : <PauseIcon size={16} />} <span>{task?.state === 'pausing' ? (task.killed ? 'Stopping…' : 'Pausing…') : 'Stop'}</span>
             </button>
@@ -1493,7 +1493,9 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
             <ProofOffer onStart={() => onOffer(item.run!)} />}
           {final && item.content && <div className="message-actions">
             <CopyButton label="Copy" title="Copy this answer as Markdown, with its LaTeX source" text={item.content} />
-            <RateAnswer chatId={chatId} index={index} />
+            {/* Only a reply that calls no tool is rated (feedback_events._final): one that put questions on a card
+                is a step of the turn, and its answer comes after the person's choice. */}
+            {!item.discarded && !item.tool_calls?.length && <RateAnswer chatId={chatId} index={index} />}
           </div>}
           {final && item.stats?.done_reason === 'length' && (
             <span className="message-time">The answer reached its length limit.</span>
@@ -1684,7 +1686,8 @@ function RouteCard({ chatId, chatMode, index, item, run }: { chatId: string; cha
           )) : (queued || running) && (
             <button type="button" className="btn btn-small" disabled={acting || task?.state === 'pausing'}
               title={queued ? 'Take it out of the queue' : item.orchestrated ? 'Pause the assistant and its current task; their work is saved' : 'Stop at the next checkpoint; the job is kept and can be resumed from its page'}
-              onClick={() => act(() => queued ? api.cancelQueued(item.task!) : item.orchestrated ? api.pause(item.task!) : api.cancelRoute(chatId, index))}>
+              onClick={() => act(() => (queued ? api.cancelQueued(item.task!) : item.orchestrated ? api.pause(item.task!) : api.cancelRoute(chatId, index))
+                .then(() => noteSignal(chatId, item.orchestrated && running ? 'pause' : 'stop')))}>
               {item.orchestrated && running ? <PauseIcon size={14} /> : <CloseIcon size={14} />} {item.orchestrated && running ? 'Pause assistant' : 'Cancel'}
             </button>
           )}

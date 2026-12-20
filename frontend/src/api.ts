@@ -117,13 +117,15 @@ export type FeedbackConfig = { enabled: boolean; desktop?: boolean; delivery_con
 export type Thumb = 'up' | 'down'
 /** `needs`: the output the rated turn must have made for the reason to be offered (decided by the server). */
 export type FeedbackReason = { id: string; label: string; needs?: 'tex' | 'code' | 'figure' | 'file' }
-export type SurveySchedule = { early_answers: number; early_chance: number; later_chance: number; shown_divisor: number }
+export type SurveySchedule = { early_answers: number; early_chance: number; later_chance: number; shown_divisor: number; signal_chance: number }
+/** An action of the interface that hints something went wrong (feedback_events.SIGNALS). */
+export type FeedbackSignal = 'stop' | 'pause' | 'revert'
 /** The last thumb given to an answer (`event`: the thumb event a Send may complete; null when sent with a report). */
 export type SavedRating = { value: Thumb; reasons: string[]; comment: string; event: string | null }
 /** What the full form opens with: the survey's Bad, or a thumb's "Tell us more". */
 export type FeedbackPrefill = { thumb?: Thumb; reasons?: string[]; comment?: string; answer?: number }
 export type FeedbackEvent = { type: 'rating' | 'survey'; chat_id: string | null; answer?: number | null; value: string; reasons?: string[]
-  comment?: string; include_answer?: boolean; event?: string; trigger?: 'answer' | 'survey' | 'form' }
+  comment?: string; include_answer?: boolean; event?: string; trigger?: 'answer' | 'survey' | 'form' | 'signal'; signal?: FeedbackSignal }
 export type FeedbackEventResult = { id: string; status: 'delivered' | 'saved'; context: string[] | null; delivery_error?: string }
 export type FeedbackRating = { chat_id: string; answer: number | null; value: Thumb; reasons: string[] }
 export type FeedbackPreview = { files: { name: string; size: number }[]; size: number; omissions?: { name: string; reason: string }[]; scope?: string; redacted?: boolean }
@@ -1389,6 +1391,8 @@ export const api = {
   sendFeedback: (value: { category: FeedbackCategory; description: string; chat_id: string | null; include_trace: boolean; images: FeedbackImage[]; rating?: FeedbackRating; tags?: string[] }) =>
     post<FeedbackResult>('/api/feedback', { ...value, chat_id: value.include_trace ? value.chat_id : null }),
   feedbackArchiveUrl: (id: string) => `/api/feedback/${encodeURIComponent(id)}/archive`,
+  /** Every saved thumb and survey answer of this workspace (the desktop app keeps them on the computer). */
+  feedbackEventsExportUrl: '/api/feedback/events/export',
 }
 
 /** The address of a PDF or an image for the browser to display (path relative to the interface root). */

@@ -533,8 +533,8 @@ conversation menu always takes precedence. Request a further critique or review 
 explicit `@` skill. Saved reviews and Proof's solver/reviewer cycle remain
 available.
 
-When feedback goes to Slack, each final answer has a thumb up and a thumb down
-beside **Copy**. A click is sent at once; a small panel then offers reasons
+When feedback goes to Slack, and in the desktop app, each final answer has a
+thumb up and a thumb down beside **Copy**. A click is sent at once; a small panel then offers reasons
 (such as *Too long*, *Wrong / incorrect math*, or *Doesn't compile* when the turn
 wrote a LaTeX file), a comment, and **Include this question and answer**,
 checked by default: it adds the text of the question and of the rated answer,
@@ -543,9 +543,12 @@ comment, and **Tell us more** opens the full form with these choices. Clicking
 the other thumb records a new rating. Your last rating of each answer is shown
 again when you reopen the conversation. Now and then, after a new answer, a line
 above the message box asks **How is Square Harness doing?** (Bad, Okay, Good);
-it never appears while the conversation is working or while you type, and ✕
-sends nothing. After **Bad**, **Tell us more** opens the full form with a thumb
-down on the last answer.
+it may also appear when you stop or pause the conversation's work, or revert
+a revision. It never appears while the conversation is working or while you
+type, and ✕ sends nothing. After any choice, **Tell us more** opens the full
+form, with nothing chosen in advance. In the desktop app, thumbs and survey
+answers stay on your computer: the Feedback form's **Download them as a ZIP**
+gives them to you to review and share.
 
 The small **Feedback** button stays visible in the work area's upper-right
 corner, including when the sidebar is hidden. One page shows everything:

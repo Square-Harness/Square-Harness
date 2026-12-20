@@ -667,7 +667,7 @@ def _save(root, body, metadata):
         raise ValueError('Trace consent must be true or false')
     chat_id = body.get('chat_id')
     if chat_id is not None:
-        _id(chat_id)  # Consent-off never loads or reads the conversation.
+        _id(chat_id)  # Consent-off never reads the conversation's text (a thumb reads only its rated turn's structure).
     if include_trace and chat_id is None:
         raise ValueError('Choose a conversation before including its trace')
     files = _images(body.get('images', []))
@@ -685,9 +685,15 @@ def _save(root, body, metadata):
     event = {'id': identifier, 'type': 'report', 'category': category, 'tags': tags, 'trigger': 'form',
              'created_at': time.time(), **feedback_events._base(safe_metadata), 'model': safe_metadata.get('model', ''),
              'chat_id': chat_id}
+    described = None
     if rating is not None:
-        described, _, _ = feedback_events.describe(root, rating.get('chat_id'), rating.get('answer'), safe_metadata)
-        event.update(rating=rating['value'], reasons=reasons, **described)
+        event.update(rating=rating['value'], reasons=reasons)
+        try:
+            described, _, _ = feedback_events.describe(root, rating.get('chat_id'), rating.get('answer'), safe_metadata)
+        except (store.NotFound, ValueError):
+            pass  # The rated answer is gone (conversation deleted, answer replaced): the report keeps the thumb alone.
+        else:
+            event.update(**described)
     report = {'id': identifier, 'category': category, 'description': _text(description.strip()),
               'chat_id': chat_id, 'include_trace': include_trace, 'created_at': time.time(),
               'metadata': _redact(safe_metadata), 'status': 'saved',
@@ -714,13 +720,16 @@ def _save(root, body, metadata):
     # The report is durable before any notification is attempted.
     _write(directory / 'archive.zip', _zip(files))
     _write(directory / 'report.json', _json(report))
-    if rating is not None:  # The form's thumb shows under its answer too.
-        feedback_events.remember_rating(root, event['chat_id'], event['answer'], event['rating'], reasons,
-                                        report['description'], None)
     published = storage / identifier
     os.replace(directory, published)
     directory = published
     _sync(storage)
+    if described is not None:  # The form's thumb shows under its answer too; the report is published whatever happens here.
+        try:
+            feedback_events.remember_rating(root, event['chat_id'], event['answer'], event['rating'], reasons,
+                                            report['description'], None)
+        except Exception:
+            report['rating_error'] = 'The rating is in the report but not shown under its answer.'
     if runtime.desktop:
         return report
     try:

@@ -41,6 +41,9 @@ export function FeedbackButton({ chatId, chatTitle }: { chatId: string | null; c
   </>
 }
 
+const DOING = 'What I was doing:\n'
+const HAPPENED = '\n\nWhat happened:\n'
+
 const TOPICS: { id: FeedbackCategory; title: string; hint: string }[] = [
   { id: 'answer', title: 'An answer from the model', hint: 'Rate what the model wrote, good or bad, and say why' },
   { id: 'bug', title: 'Something is broken', hint: 'A problem with the interface: an error, the display, a button, a file. For what the model wrote, rate the answer.' },
@@ -98,12 +101,14 @@ function FeedbackDialog({ chatId, chatTitle, prefill = {}, onClose }: { chatId: 
   const limit = config?.max_description_chars ?? 8000
   const other = reasons.includes('other')
   const text = category === 'bug' && doing.trim()
-    ? `What I was doing:\n${doing.trim()}` + (description.trim() ? `\n\nWhat happened:\n${description.trim()}` : '') : description.trim()
+    ? DOING + doing.trim() + (description.trim() ? HAPPENED + description.trim() : '') : description.trim()
+  // A bug's two fields share the limit with the labels that join them.
+  const bugField = Math.floor((limit - DOING.length - HAPPENED.length) / 2)
   const topicTags = category ? config?.tags?.[category] : undefined
   // The details are complete: a thumb for an answer, a listed kind for a bug or an idea (words too with Other),
   // words for anything else.
   const detailed = category === 'answer' ? !!(answer && thumb && (!other || description.trim()))
-    : !!description.trim() || (!!topicTags && tags.length > 0 && !tags.includes('other'))
+    : !!text || (!!topicTags && tags.length > 0 && !tags.includes('other'))
   // Until the person picks a topic: the last answer when the conversation has one, otherwise a bug.
   useEffect(() => { if (answer !== undefined) setCategory((now) => now ?? (answer ? 'answer' : 'bug')) }, [answer])
   const close = () => {
@@ -232,10 +237,10 @@ function FeedbackDialog({ chatId, chatTitle, prefill = {}, onClose }: { chatId: 
           <h3 className="feedback-heading">What went wrong in the interface?</h3>
           {topicTags && <ReasonPicker reasons={topicTags} context={[]} chosen={tags} onChange={setTags} />}
           <label className="field"><span className="field-label">What happened? {topicTags && tags.length > 0 && !tags.includes('other') && <span className="muted">Optional</span>}</span>
-            <textarea aria-label="What happened" rows={3} maxLength={Math.floor(limit / 2)} value={description}
+            <textarea aria-label="What happened" rows={3} maxLength={bugField} value={description}
               placeholder="What did you see, and what did you expect?" onChange={(event) => setDescription(event.target.value)} /></label>
           <label className="field"><span className="field-label">What were you doing? <span className="muted">Optional</span></span>
-            <textarea aria-label="What were you doing" rows={2} maxLength={Math.floor(limit / 2)} value={doing}
+            <textarea aria-label="What were you doing" rows={2} maxLength={bugField} value={doing}
               placeholder="For example: I asked for a review of my PDF, then clicked Pause." onChange={(event) => setDoing(event.target.value)} /></label>
         </>}
         {category === 'math' && <>
@@ -288,6 +293,8 @@ function FeedbackDialog({ chatId, chatTitle, prefill = {}, onClose }: { chatId: 
           </div>
           {config?.delivery_mode === 'slack_files' && <p className="muted small">Your feedback, screenshots and any selected trace are sent to the private Square Harness Slack channel.</p>}
           {config?.enabled && !config.delivery_configured && <p className="muted small">{config.desktop ? 'Your report stays in this workspace unless you share it.' : 'Delivery is not configured. Your feedback will be saved on this server.'}</p>}
+        {config?.desktop && config.ratings && <p className="muted small">Your thumbs and survey answers stay on this computer too. <a className="link-btn"
+          href={api.feedbackEventsExportUrl} download>Download them as a ZIP</a> to review and share them.</p>}
         </div>
         {config && !config.enabled && <p className="warning-note">Feedback is not enabled for this installation.</p>}
         <ErrorNote>{error}</ErrorNote>

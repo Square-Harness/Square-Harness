@@ -8,8 +8,10 @@ machine-readable metadata that `scripts/feedback-pull.py` reads back. What the r
 and output files) comes from the saved conversation, never from the browser. Reasons are ids; which ones apply is
 decided by the turn's structure (workers, file extensions, Markdown code fences), never by reading what anyone wrote.
 """
+import contextlib
 import hashlib
 import json
+import math
 import os
 import re
 import threading
@@ -42,16 +44,22 @@ TAGS = {'bug': (('error', 'Error message'), ('display', 'Display issue'), ('noth
                        ('improve', 'Improve an existing feature'), ('interface', 'Interface and design'),
                        ('answers', 'Better answers'), ('speed', 'Speed'), ('other', 'Other…'))}
 SCORES = ('bad', 'okay', 'good')
-TRIGGERS = ('answer', 'survey', 'form')
+# `signal`: the survey appeared after one of SIGNALS, actions of the interface that hint something went wrong.
+TRIGGERS = ('answer', 'survey', 'form', 'signal')
+# The user stopped or paused the conversation's work (Stop, Pause), or reverted a revision (whole or one block).
+# Read from the button pressed, never from text: the same in every language.
+SIGNALS = ('stop', 'pause', 'revert')
 # When the survey "How is Square Harness doing?" may appear, drawn once after each new answer. Answers are counted
 # in this browser across conversations, from the first one or from the survey's last appearance: during the first
 # `early_answers` the chance is `early_chance`, then `later_chance`. Each appearance divides both by `shown_divisor`
-# (once seen: 1/200, then 1/50 with these values). Defaults; `SH_FEEDBACK_SURVEY` overrides any of them, as JSON.
-SURVEY = {'early_answers': 3, 'early_chance': 0.05, 'later_chance': 0.2, 'shown_divisor': 10}
+# (once seen: 1/200, then 1/50 with these values). After a signal the chance is `signal_chance`, not divided, at most
+# once per conversation while it stays open. Defaults; `SH_FEEDBACK_SURVEY` overrides any of them, as JSON.
+SURVEY = {'early_answers': 3, 'early_chance': 0.05, 'later_chance': 0.2, 'shown_divisor': 10, 'signal_chance': 0.5}
 _SURVEY_RULES = {'early_answers': ('a whole number from 0', lambda v: isinstance(v, int) and v >= 0),
                  'early_chance': ('between 0 and 1', lambda v: 0 <= v <= 1),
                  'later_chance': ('between 0 and 1', lambda v: 0 <= v <= 1),
-                 'shown_divisor': ('a number from 1', lambda v: v >= 1)}
+                 'shown_divisor': ('a finite number from 1', lambda v: v >= 1),
+                 'signal_chance': ('between 0 and 1', lambda v: 0 <= v <= 1)}
 _FIGURES = {'.png', '.svg', '.jpg', '.jpeg', '.gif', '.webp', '.tikz'}
 _FENCE = re.compile(r'^ {0,3}(?:`{3,}|~{3,})[ \t]*([A-Za-z0-9_+#.-]*)', re.M)
 _PLAIN_FENCES = {'', 'text', 'txt', 'plain', 'plaintext', 'markdown', 'md', 'math', 'katex', 'output', 'console'}
@@ -69,7 +77,8 @@ def survey_schedule():
             raise ValueError('SH_FEEDBACK_SURVEY accepts only ' + ', '.join(SURVEY))
         for key, value in given.items():
             wanted, valid = _SURVEY_RULES[key]
-            if type(value) is bool or not isinstance(value, (int, float)) or not valid(value):
+            # JSON allows 1e999 (infinity), which the browser could not read back: the whole config would fail.
+            if type(value) is bool or not isinstance(value, (int, float)) or not math.isfinite(value) or not valid(value):
                 raise ValueError(f'SH_FEEDBACK_SURVEY: {key} must be {wanted}')
             schedule[key] = value
     return schedule
@@ -100,8 +109,9 @@ def tester(email):
 
 
 def _final(item):
+    """A reply the conversation kept: a draft withheld or replaced (`discarded`) is not an answer to rate."""
     return (isinstance(item, dict) and item.get('role') == 'assistant' and not item.get('tool_calls')
-            and isinstance(item.get('content'), str) and bool(item['content'].strip()))
+            and not item.get('discarded') and isinstance(item.get('content'), str) and bool(item['content'].strip()))
 
 
 def last_answer(chat):
@@ -154,7 +164,9 @@ def turn(root, chat, index):
                'code': code,
                'figure': bool('tikz' in workers or suffixes & _FIGURES or 'tikz' in fences),
                'file': bool(suffixes or code)}
-    model = (question or {}).get('model') or chat.get('settings', {}).get('model') or ''
+    # The model the turn ran on, as saved with it. The chat's settings hold the model chosen when it was created:
+    # a guess for this turn, so an unknown model stays empty (as feedback._snapshot_models does).
+    model = (question or {}).get('model') or ''
     return {'answer': index, 'answer_number': sum(1 for item in items[:index + 1] if _final(item)), 'context': sorted(key for key, on in context.items() if on),
             'model': model if isinstance(model, str) else '', 'chat_mode': chat.get('mode', ''),
             'answer_mode': answer.get('mode') or '', 'workers': workers, 'outputs': sorted(suffixes),
@@ -207,12 +219,16 @@ def saved_ratings(root, chat_id):
         return {}
 
 
-def remember_rating(root, chat_id, answer, value, reasons, comment, event_id):
-    """`event_id`: the thumb event a later Send may complete, or None (a rating sent with a report)."""
+def remember_rating(root, chat_id, answer, value, reasons, comment, event_id, *, completing=False):
+    """`event_id`: the thumb event a later Send may complete, or None (a rating sent with a report).
+    `completing`: details of an earlier click. They are kept only while that click is still the answer's last rating,
+    so a late Send never brings back a thumb the person has since changed."""
     if chat_id is None or answer is None:
         return
     with _ratings_lock:
         ratings = saved_ratings(root, chat_id)
+        if completing and (ratings.get(str(answer)) or {}).get('event') != event_id:
+            return
         ratings[str(answer)] = {'value': value, 'reasons': list(reasons), 'comment': comment, 'event': event_id,
                                 'updated_at': time.time()}
         feedback._write(_ratings_file(root, chat_id), feedback._json(ratings))
@@ -248,18 +264,49 @@ def _base(metadata):
             **{key: metadata.get(key, '') for key in ('version', 'build', 'api_profile')}}
 
 
+_event_locks, _event_locks_guard = {}, threading.Lock()
+
+
+@contextlib.contextmanager
+def _event_lock(event_id):
+    """One completion of a given event at a time; the lock is dropped when no request holds or waits for it."""
+    with _event_locks_guard:
+        lock, users = _event_locks.get(event_id, (None, 0))
+        lock = lock or threading.Lock()
+        _event_locks[event_id] = (lock, users + 1)
+    try:
+        with lock:
+            yield
+    finally:
+        with _event_locks_guard:
+            lock, users = _event_locks[event_id]
+            if users == 1:
+                del _event_locks[event_id]
+            else:
+                _event_locks[event_id] = (lock, users - 1)
+
+
 def record(root, body, metadata, secrets=()):
     with feedback._redacting(root, secrets):
-        return _record(root, body, metadata)
+        completed = body.get('event') if isinstance(body, dict) else None
+        if completed is None:
+            return _record(root, body, metadata)
+        # Two completions of one thumb at once (two tabs, a retry) would each post its details: one after the other,
+        # the second then updates the message the first posted.
+        with _event_lock(feedback._id(completed)):
+            return _record(root, body, metadata)
 
 
 def _record(root, body, metadata):
     if not isinstance(body, dict) or set(body) - {'type', 'chat_id', 'answer', 'value', 'reasons', 'comment',
-                                                  'include_answer', 'event', 'trigger'}:
+                                                  'include_answer', 'event', 'trigger', 'signal'}:
         raise ValueError('Unknown feedback fields')
     kind, value, trigger = body.get('type'), body.get('value'), body.get('trigger', 'answer')
     if trigger not in TRIGGERS:
         raise ValueError('Unknown feedback trigger')
+    signal = body.get('signal')
+    if (trigger == 'signal') != (signal is not None) or (signal is not None and (signal not in SIGNALS or kind != 'survey')):
+        raise ValueError('A signal is one of ' + ', '.join(SIGNALS) + ', given with a survey answer it triggered')
     include_answer = body.get('include_answer', False)
     if type(include_answer) is not bool:
         raise ValueError('Answer consent must be true or false')
@@ -291,15 +338,22 @@ def _record(root, body, metadata):
         answer = body.get('answer')
         if answer is not None and type(answer) is not int:
             raise ValueError('Choose a final answer of this conversation')
-        described, context, shared = (describe(root, chat_id, answer, metadata, include_answer=include_answer)
-                                      if chat_id is not None else ({'chat_id': None, 'answer': None}, [], {}))
+        described, context, shared = ({'chat_id': None, 'answer': None}, [], {})
+        if chat_id is not None:
+            if kind == 'survey' and answer is None and last_answer(store.load_chat(root, feedback._id(chat_id))) is None:
+                # A survey after a signal can come before the conversation's first answer (work stopped early).
+                described = {'chat_id': chat_id, 'answer': None}
+            else:
+                described, context, shared = describe(root, chat_id, answer, metadata, include_answer=include_answer)
         event = {'id': str(uuid.uuid4()), 'type': kind, 'value': value, 'reasons': chosen,
-                 'comment': feedback._text(comment), 'trigger': trigger, 'include_answer': include_answer,
+                 'comment': feedback._text(comment), 'trigger': trigger, **({'signal': signal} if signal else {}),
+                 'include_answer': include_answer,
                  'created_at': now, 'updated_at': now, **_base(metadata), **described, **shared,
                  'reporter_email': metadata.get('reporter_email', ''), 'status': 'saved'}
     _save(root, event)  # Private and durable before any delivery.
     if kind == 'rating':
-        remember_rating(root, event['chat_id'], event['answer'], value, chosen, event['comment'], event['id'])
+        remember_rating(root, event['chat_id'], event['answer'], value, chosen, event['comment'], event['id'],
+                        completing=body.get('event') is not None)
     try:
         from . import feedback_slack
         delivered = feedback_slack.post_event(event, lambda: _save(root, event))
@@ -313,16 +367,34 @@ def _record(root, body, metadata):
             **({'delivery_error': event['delivery_error']} if event.get('delivery_error') else {})}
 
 
+def export(root):
+    """Every thumb and survey answer saved in this workspace, as a ZIP of their private copies. The desktop app keeps
+    feedback on the computer: its user reviews this archive and shares it by hand."""
+    files = {}
+    try:
+        directory = feedback._directory(feedback._storage(root) / 'events', private=True)
+    except store.NotFound:
+        directory = None
+    for path in sorted(directory.glob('*.json')) if directory else ():
+        try:
+            feedback._id(path.stem)
+        except ValueError:
+            continue  # Only the event files this module writes, named by their id.
+        files['events/' + path.name] = feedback._read(path, 4 * 1024 * 1024, private=True)
+    return feedback._zip(files)
+
+
 def payload(event):
     """The flat machine-readable record Slack keeps with each message (strings, numbers and booleans only)."""
     flat = {'v': 1}
-    for key in ('id', 'type', 'value', 'trigger', 'comment', 'tester', 'chat_id', 'answer', 'answer_number', 'model', 'api_profile',
+    for key in ('id', 'type', 'value', 'trigger', 'signal', 'comment', 'tester', 'chat_id', 'answer', 'answer_number', 'model', 'api_profile',
                 'version', 'build', 'chat_mode', 'answer_mode', 'done_reason', 'category', 'rating'):
         value = event.get(key)
         if isinstance(value, (str, int, float, bool)) and value != '':
             flat[key] = value
     for key in ('reasons', 'tags', 'workers', 'outputs'):
         flat[key] = ','.join(event.get(key) or ())
-    flat['created_at'] = int(event.get('created_at') or 0)
-    flat['updated_at'] = int(event.get('updated_at') or event.get('created_at') or 0)
+    # To the millisecond: two thumbs on one answer in the same second must keep their order.
+    flat['created_at'] = round(float(event.get('created_at') or 0), 3)
+    flat['updated_at'] = round(float(event.get('updated_at') or event.get('created_at') or 0), 3)
     return flat

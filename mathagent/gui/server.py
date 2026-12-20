@@ -222,8 +222,9 @@ def project_update(h, body, id):
 def feedback_config(h, body):
     from . import feedback, feedback_events
     result = feedback.config()
-    # Thumbs and the survey need a Slack bot: their data is read back from its messages.
-    result['ratings'] = result['delivery_mode'] == 'slack_files'
+    # Thumbs and the survey need a Slack bot, whose messages the analysis reads back; the desktop app has them too
+    # and keeps them on the computer (exported by hand, /api/feedback/events/export).
+    result['ratings'] = result['delivery_mode'] == 'slack_files' or bool(result.get('desktop'))
     result['reasons'] = feedback_events.reasons()  # The form's "An answer" works on any installation.
     result['tags'] = feedback_events.tags()
     if result['ratings']:
@@ -286,6 +287,16 @@ def feedback_export(h, body):
 def feedback_submit(h, body):
     from . import feedback
     return feedback.save(h.server.hub.root, body, _feedback_metadata(h), (h.server.token,))
+
+
+@route('GET', '/api/feedback/events/export')
+def feedback_events_export(h, body):
+    """The workspace's saved thumbs and survey answers (the desktop app keeps them on the computer)."""
+    from . import feedback_events
+    data = feedback_events.export(h.server.hub.root)
+    h.send_bytes(200, data, 'application/zip', [('Content-Disposition', 'attachment; filename="feedback-ratings.zip"'),
+                                              ('Cache-Control', 'private, no-store')])
+    return Streamed
 
 
 @route('GET', '/api/feedback/' + UUID + '/archive')

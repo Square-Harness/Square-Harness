@@ -28,7 +28,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-FIELDS = ('id', 'type', 'value', 'rating', 'category', 'tags', 'reasons', 'comment', 'trigger', 'tester', 'chat_id', 'answer', 'answer_number',
+FIELDS = ('id', 'type', 'value', 'rating', 'category', 'tags', 'reasons', 'comment', 'trigger', 'signal', 'tester', 'chat_id', 'answer', 'answer_number',
           'model', 'api_profile', 'version', 'build', 'chat_mode', 'answer_mode', 'workers', 'outputs', 'done_reason',
           'created_at', 'updated_at', 'channel', 'ts')
 SCORE = {'bad': 0, 'okay': 1, 'good': 2}
@@ -72,6 +72,19 @@ def history(secret, channel, oldest):
             return
 
 
+def _number(value):
+    try:
+        return float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def newer(event):
+    """Order of an event's versions: its last change, then its Slack message (`ts` grows with time). Slack lists
+    newest first, so ties must not be left to reading order; older messages carry whole seconds only."""
+    return _number(event.get('updated_at') or event.get('created_at')), _number(event.get('ts'))
+
+
 def events(secret, channels, oldest):
     latest = {}
     for channel in channels:
@@ -83,9 +96,9 @@ def events(secret, channels, oldest):
             event = {**payload, 'channel': channel, 'ts': message.get('ts', '')}
             # A report or a thumb down can appear in both channels, and a thumb is updated in place: keep its latest.
             known = latest.get(event['id'])
-            if known is None or (event.get('updated_at') or 0) >= (known.get('updated_at') or 0):
+            if known is None or newer(event) > newer(known):
                 latest[event['id']] = event
-    return sorted(latest.values(), key=lambda event: event.get('created_at') or 0)
+    return sorted(latest.values(), key=lambda event: (_number(event.get('created_at')), _number(event.get('ts'))))
 
 
 def ratings(found):
@@ -96,9 +109,11 @@ def ratings(found):
         if value not in ('up', 'down') or not event.get('chat_id') or event.get('answer') is None:
             continue
         key = event['chat_id'], event['answer']
-        if key not in last or (event.get('updated_at') or 0) >= (last[key].get('updated_at') or 0):
-            last[key] = {**event, 'thumb': value}
-    return list(last.values())
+        # A changed mind is a new event: the one given last wins, then its latest version.
+        order = (_number(event.get('created_at')), *newer(event))
+        if key not in last or order > last[key][0]:
+            last[key] = order, {**event, 'thumb': value}
+    return [event for _, event in last.values()]
 
 
 def week(event):
@@ -192,6 +207,14 @@ def main():
     table('Report kinds', [[category, tag, count] for (category, tag), count in kinds.most_common()], ['topic', 'kind', 'count'])
     surveys = collections.Counter(event.get('value') for event in found if event.get('type') == 'survey')
     table('Survey', [[value, surveys[value]] for value in SCORE], ['answer', 'count'])
+    # Random appearances against those after a signal (Stop, Pause, a revert): does the signal find bad moments?
+    by_trigger = collections.defaultdict(collections.Counter)
+    for event in found:
+        if event.get('type') == 'survey' and event.get('value') in SCORE:
+            by_trigger[event.get('signal') or 'random'][event['value']] += 1
+    table('Survey by trigger', [[name, sum(row.values()), *(row[value] for value in SCORE),
+                                 f'{row["bad"] / sum(row.values()):.2f}'] for name, row in sorted(by_trigger.items())],
+          ['trigger', 'answers', *SCORE, 'bad share'])
     table('By week', [[row['week'], row['ratings'], row['down_share'], row['surveys'], row['survey_mean_0_to_2'], row['reports']]
                       for row in weeks], ['week', 'ratings', 'down share', 'surveys', 'survey mean (0-2)', 'reports'])
     print(f'\nWrote {out}/events.jsonl, events.csv, ratings.csv, weekly.csv')

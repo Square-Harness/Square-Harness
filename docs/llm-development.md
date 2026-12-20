@@ -2658,9 +2658,11 @@ delivered. Webhook-only installations retain their previous summary fallback.
 When the form opens with a conversation, its trace checkbox starts checked.
 Preview is optional. Clearing the checkbox submits feedback without a chat ID or trace.
 
-Thumbs and the survey (`gui/feedback_events.py`, `components/AnswerFeedback.tsx`) exist only with the
+Thumbs and the survey (`gui/feedback_events.py`, `components/AnswerFeedback.tsx`) exist with the
 Slack bot (`ratings` in `/api/feedback/config`), because the analysis reads their data back from Slack
-message metadata (`event_type` `sh_feedback`, a flat payload; `scripts/feedback-pull.py`). Each event is
+message metadata (`event_type` `sh_feedback`, a flat payload; `scripts/feedback-pull.py`), and in the
+desktop app, which never posts them (`feedback_slack.post_event` and `post_report_signal` return early
+when `runtime.desktop`) and exports them on request (`GET /api/feedback/events/export`, a ZIP of `events/`). Each event is
 saved privately under the feedback storage's `events/` before delivery. A thumb's click posts the
 compact signal and the popover's Send updates that same message (`chat.update`), so one rating stays one
 event. A thumb down with details also goes to the reports' channel, or the signal's thread when there
@@ -2674,7 +2676,11 @@ a hash of the verified email, never the address. The last thumb of each answer i
 copies (`events/chats/<chat id>.json`, `feedback_events.remember_rating`), not in the conversation's file,
 and a reopened conversation draws it again. The survey's schedule comes from the config
 (`feedback_events.SURVEY`, `SH_FEEDBACK_SURVEY`); the browser remembers, across conversations, how many times
-it appeared and how many answers came since. The full form's topics are `answer` (needs a thumb), `bug`, `math`,
+it appeared and how many answers came since. A signal can also bring it: Stop or Pause of the conversation's work
+(`store.conversationAction`) or a revert of a revision (`Changes.tsx`) dispatch `square-signal`, and the banner
+appears with `signal_chance`, at most one draw per conversation while it stays open; its answer has trigger
+`signal` and `signal` in `feedback_events.SIGNALS`. Signals come from the buttons pressed, never from text.
+A thumb is drawn only under a reply with no tool call (`feedback_events._final`), not under a question card. The full form's topics are `answer` (needs a thumb), `bug`, `math`,
 `suggestion` and `other`; `bug`, `math` and `suggestion` offer kinds to tick (`feedback_events.TAGS`, sent as `tags`).
 With a thumb or a listed kind the description is optional unless Other is chosen. Every report carries the
 metadata record, with the rated turn's details only when it has a thumb.

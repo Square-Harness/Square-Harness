@@ -232,11 +232,15 @@ signals channel: create a second private channel, invite the bot, and set
 the feedback channel and a thumb down's details go in their thread).
 `SH_FEEDBACK_SURVEY` may change when the survey appears (defaults in
 `mathagent/gui/feedback_events.py`, `SURVEY`), as a JSON object with any of
-`early_answers` (3), `early_chance` (0.05), `later_chance` (0.2) and
-`shown_divisor` (10). After each new answer, the chance is `early_chance` during
-the first `early_answers` answers counted in the browser across conversations,
-from the first one or from the survey's last appearance, then `later_chance`;
-each appearance divides both by `shown_divisor`. A malformed value turns the survey off.
+`early_answers` (3), `early_chance` (0.05), `later_chance` (0.2),
+`shown_divisor` (10) and `signal_chance` (0.5). After each new answer, the chance
+is `early_chance` during the first `early_answers` answers counted in the browser
+across conversations, from the first one or from the survey's last appearance,
+then `later_chance`; each appearance divides both by `shown_divisor`. When the
+user stops or pauses the conversation's work or reverts a revision, the chance is
+`signal_chance` (not divided), once per open conversation. A malformed value
+turns the survey off. The desktop app shows thumbs and the survey without any
+Slack setting and keeps them on the computer.
 
 To read the feedback back, give the bot `channels:history` (`groups:history` for
 private channels), reinstall the app, and run

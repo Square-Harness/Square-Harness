@@ -2,10 +2,11 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 // Light feedback: a thumb under each final answer, with optional reasons, and the occasional survey above the
-// composer. Both exist only where the server has a Slack bot (`ratings` in its feedback settings). Reasons are the
-// server's ids; which contextual ones show is decided by the server from the rated turn's structure.
+// composer. Both exist where the server has a Slack bot, and in the desktop app, which keeps them on the computer
+// (`ratings` in its feedback settings). Reasons are the server's ids; which contextual ones show is decided by the
+// server from the rated turn's structure.
 import { useEffect, useRef, useState } from 'react'
-import { api, type FeedbackConfig, type FeedbackPrefill, type FeedbackReason, type SavedRating, type SurveySchedule, type Thumb } from '../api'
+import { api, type FeedbackConfig, type FeedbackPrefill, type FeedbackReason, type FeedbackSignal, type SavedRating, type SurveySchedule, type Thumb } from '../api'
 import { useApp } from '../store'
 import { CloseIcon, ThumbDownIcon, ThumbUpIcon } from './Icons'
 
@@ -58,9 +59,13 @@ function loadRatings(chatId: string) {
   return found
 }
 
-/** Keep this tab's copy in step with a rating just sent (from a thumb or from the full form). */
-export function noteRating(chatId: string, answer: number, rating: SavedRating) {
+function keepRating(chatId: string, answer: number, rating: SavedRating) {
   void savedRatings.get(chatId)?.then((ratings) => { ratings[String(answer)] = rating })
+}
+
+/** Keep this tab's copy in step with a rating just sent (from a thumb or from the full form), and redraw its thumbs. */
+export function noteRating(chatId: string, answer: number, rating: SavedRating) {
+  keepRating(chatId, answer, rating)
   window.dispatchEvent(new CustomEvent('square-rating', { detail: { chatId, answer, rating } }))
 }
 
@@ -81,6 +86,8 @@ export function RateAnswer({ chatId, index }: { chatId: string; index: number })
   const [include, setInclude] = useState(true)
   const [state, setState] = useState<'idle' | 'sending' | 'sent' | 'failed'>('idle')
   const recorded = useRef<Promise<string | null> | null>(null)
+  // The latest click: an earlier click's late answer must not change what the panel shows.
+  const clicks = useRef(0)
   const box = useRef<HTMLDivElement>(null)
   const show = (rating: SavedRating) => {
     setThumb(rating.value); setChosen(rating.reasons); setComment(rating.comment)
@@ -89,7 +96,8 @@ export function RateAnswer({ chatId, index }: { chatId: string; index: number })
   useEffect(() => {
     if (!config?.ratings) return
     let current = true
-    void loadRatings(chatId).then((ratings) => { const rating = ratings[String(index)]; if (current && rating) show(rating) })
+    // A thumb clicked before the saved ratings arrive is newer than them: it is not replaced.
+    void loadRatings(chatId).then((ratings) => { const rating = ratings[String(index)]; if (current && rating && !clicks.current) show(rating) })
     const changed = (event: Event) => {
       const { detail } = event as CustomEvent<{ chatId: string; answer: number; rating: SavedRating }>
       if (detail.chatId === chatId && detail.answer === index) show(detail.rating)
@@ -110,12 +118,17 @@ export function RateAnswer({ chatId, index }: { chatId: string; index: number })
   if (!config?.ratings || !config.reasons) return null
   const pick = (value: Thumb) => {
     if (value === thumb) { setOpen((now) => !now); return }
-    // Another thumb is a new event; the analysis keeps the last one for this answer.
+    // Another thumb is a new event; the analysis keeps the last one for this answer. Clicks are sent one after the
+    // other so that the server keeps the last; the reply only fills the cache: the panel keeps what is being chosen.
     setThumb(value); setChosen([]); setComment(''); setInclude(true); setState('idle'); setOpen(true)
-    recorded.current = api.feedbackEvent({ type: 'rating', chat_id: chatId, answer: index, value, trigger: 'answer' })
+    const click = ++clicks.current
+    recorded.current = (recorded.current || Promise.resolve(null)).catch(() => null)
+      .then(() => api.feedbackEvent({ type: 'rating', chat_id: chatId, answer: index, value, trigger: 'answer' }))
       .then((result) => {
-        if (result.context) setContext(result.context)
-        noteRating(chatId, index, { value, reasons: [], comment: '', event: result.id })
+        if (click === clicks.current) {
+          if (result.context) setContext(result.context)
+          keepRating(chatId, index, { value, reasons: [], comment: '', event: result.id })
+        }
         return result.id
       }, () => null)
   }
@@ -177,44 +190,61 @@ export function surveyChance(schedule: SurveySchedule, record: SurveyRecord) {
   return base / schedule.shown_divisor ** record.shown
 }
 
-/** "How is Square Harness doing?" above the composer, now and then after a new answer (the server's schedule).
- * Never while the conversation works or a message is being typed. Bad offers the full form; ✕ sends nothing.
- * `answers`: the transcript indices of the conversation's final answers. Keyed by conversation by its parent. */
-export function SurveyBanner({ chatId, answers, busy }: { chatId: string; answers: number[]; busy: boolean }) {
+/** "How is Square Harness doing?" above the composer, now and then after a new answer (the server's schedule), or
+ * after a signal: the person stopped or paused the conversation's work or reverted a revision (`signal_chance`, at
+ * most once while this conversation stays open). Never while the conversation works or a message is being typed.
+ * Each choice offers the full form, empty; ✕ sends nothing. `answers`: the transcript indices of the conversation's
+ * final answers, counted once `ready` (the conversation loaded: those already there are not new). Keyed by
+ * conversation by its parent. */
+export function SurveyBanner({ chatId, answers, ready, busy }: { chatId: string; answers: number[]; ready: boolean; busy: boolean }) {
   const config = useFeedbackConfig()
-  const [pending, setPending] = useState<number | null>(null)
+  // The answer the survey follows (null: none yet) and the signal that brought it, if any.
+  const [pending, setPending] = useState<{ answer: number | null; signal?: FeedbackSignal } | null>(null)
   const [answered, setAnswered] = useState<'bad' | 'okay' | 'good' | null>(null)
   // Answers already there when the conversation opened draw nothing: only one written while it is open does.
   const seen = useRef<number | null>(null)
+  const signalled = useRef(false)
   const count = answers.length
   const schedule = config?.ratings ? config.survey : null
+  // Either way of appearing counts as an appearance: afterwards the survey is rarer everywhere.
+  const appear = (record: SurveyRecord, shown: { answer: number | null; signal?: FeedbackSignal }) => {
+    saveSurveyRecord({ shown: record.shown + 1, since: 0 })
+    setPending(shown)
+  }
   useEffect(() => {
+    if (!ready) return
     if (seen.current === null) { seen.current = count; return }
     if (count <= seen.current) { seen.current = count; return }
     seen.current = count
     if (!schedule || pending !== null || answered) return
     const record = surveyRecord()
     record.since += 1
-    if (Math.random() < surveyChance(schedule, record)) {
-      saveSurveyRecord({ shown: record.shown + 1, since: 0 })
-      setPending(answers[count - 1])
-    } else saveSurveyRecord(record)
-  }, [count, schedule, chatId, answers, pending, answered])
+    if (Math.random() < surveyChance(schedule, record)) appear(record, { answer: answers[count - 1] })
+    else saveSurveyRecord(record)
+  }, [count, schedule, chatId, answers, pending, answered, ready])
   useEffect(() => {
-    if (answered !== 'okay' && answered !== 'good') return
-    const timer = window.setTimeout(() => { setPending(null); setAnswered(null) }, 4000)
-    return () => window.clearTimeout(timer)
-  }, [answered])
-  if (pending === null || (busy && !answered)) return null
+    const signal = (event: Event) => {
+      const { detail } = event as CustomEvent<{ chat: string; signal: FeedbackSignal }>
+      if (detail.chat !== chatId || !schedule || pending !== null || answered || signalled.current) return
+      signalled.current = true
+      if (Math.random() < schedule.signal_chance) appear(surveyRecord(), { answer: answers.length ? answers[answers.length - 1] : null, signal: detail.signal })
+    }
+    window.addEventListener('square-signal', signal)
+    return () => window.removeEventListener('square-signal', signal)
+  }, [chatId, schedule, pending, answered, answers])
+  // Once answered, the thanks stays for Tell us more until the person closes it or goes on writing.
+  useEffect(() => { if (busy && answered) { setPending(null); setAnswered(null) } }, [busy, answered])
+  if (pending === null || busy) return null
   const answer = (value: 'bad' | 'okay' | 'good') => {
     setAnswered(value)
-    void api.feedbackEvent({ type: 'survey', chat_id: chatId, answer: pending, value, trigger: 'survey' }).catch(() => undefined)
+    void api.feedbackEvent({ type: 'survey', chat_id: chatId, answer: pending.answer, value,
+      ...(pending.signal ? { trigger: 'signal', signal: pending.signal } : { trigger: 'survey' }) }).catch(() => undefined)
   }
   const close = () => { setPending(null); setAnswered(null) }
   return <div className="survey-banner" role="region" aria-label="Survey">
-    {answered ? <p className="survey-thanks">Thanks!{answered === 'bad' && <> <button type="button" className="link-btn" onClick={() => {
-      openFeedback({ thumb: 'down', answer: pending }); close()
-    }}>Tell us more</button></>}</p> : <>
+    {answered ? <p className="survey-thanks">Thanks! <button type="button" className="link-btn" onClick={() => {
+      openFeedback(); close()
+    }}>Tell us more</button></p> : <>
       <p className="survey-question">How is Square Harness doing?</p>
       <div className="survey-choices">
         {(['bad', 'okay', 'good'] as const).map((value) => <button key={value} type="button" className="btn btn-small"

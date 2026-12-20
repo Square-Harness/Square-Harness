@@ -13,6 +13,8 @@ import re
 import urllib.parse
 import urllib.request
 
+from .. import runtime
+
 
 class DeliveryError(ValueError):
     """A safe error whose text never contains a credential or Slack response body."""
@@ -182,6 +184,8 @@ def _context_line(event):
 def _signal(event, channel):
     if event['type'] == 'survey':
         head = 'Survey · How is Square Harness doing? · ' + {'bad': 'Bad', 'okay': 'Okay', 'good': 'Good'}[event['value']]
+        if event.get('signal'):
+            head += ' · after ' + {'stop': 'Stop', 'pause': 'Pause', 'revert': 'a revert'}[event['signal']]
     elif event['type'] == 'report':
         head = 'Report · ' + {'answer': 'About an answer', 'bug': 'Bug', 'suggestion': 'Idea', 'math': 'Mathematical issue',
                               'other': 'Other'}[event['category']]
@@ -223,8 +227,10 @@ def _detail(event, channel):
 def _post(token, message, previous=None):
     """Post a message, or update the one this event already has (`previous` = (channel, ts))."""
     if previous:
+        # chat.update takes parse and link_names, not the unfurl options: user text stays plain here too.
         update = {key: value for key, value in message.items() if key in ('text', 'blocks', 'metadata')}
-        _api(token, 'chat.update', {'channel': previous[0], 'ts': previous[1], **update})
+        _api(token, 'chat.update', {'channel': previous[0], 'ts': previous[1], **update,
+                                    **{key: _PLAIN[key] for key in ('parse', 'link_names')}})
         return previous[1]
     result = _api(token, 'chat.postMessage', {**message, **_PLAIN})
     timestamp = result.get('ts')
@@ -236,8 +242,9 @@ def _post(token, message, previous=None):
 def post_event(event, checkpoint):
     """Post (or update) a thumb's or a survey answer's compact message, and a thumb down's details.
 
-    Returns None when Slack is not configured, True once every message is acknowledged."""
-    configured = settings()
+    Returns None when Slack is not configured or in the desktop app (its feedback stays on the computer),
+    True once every message is acknowledged."""
+    configured = None if runtime.desktop else settings()
     if configured is None:
         return None
     token, main = configured
@@ -248,7 +255,9 @@ def post_event(event, checkpoint):
     checkpoint()
     detailed = event['type'] == 'rating' and event['value'] == 'down' and (
         event.get('reasons') or event.get('comment') or event.get('question'))
-    if detailed:
+    # Details already posted are updated even when they were all taken back: an unticked question and answer
+    # must leave the message too, not only the private copy.
+    if detailed or progress.get('detail_ts'):
         message = _detail(event, main)
         if signals == main:  # One channel: the details go in the thread of the compact message.
             message['thread_ts'] = progress['ts']
@@ -263,7 +272,7 @@ def post_event(event, checkpoint):
 def post_report_signal(report):
     """A report's compact message in the signals channel, when it has its own (the report itself carries the
     metadata in the reports' channel). Returns whether one was posted."""
-    configured = settings()
+    configured = None if runtime.desktop else settings()
     if configured is None or not report.get('event'):
         return False
     token, main = configured
