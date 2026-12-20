@@ -6,8 +6,9 @@
   view, preamble included, so an error that LaTeX reports far from its cause,
   such as an unusual character in the running head, can now be fixed. Such a
   repair changes only the LaTeX setup around the text: the abstract, the
-  bibliography and your own notation stay as they are, and a change it makes to
-  the title is reported.
+  bibliography, the end of the document and your own notation stay as they
+  are, the title can be corrected but not removed, and a change it makes to
+  the title is reported. An answer that is not the whole document is refused.
 - The write-up's writer now writes the title itself in LaTeX, with a short
   form for the running heads or the slide footline when the document class
   prints one. The plan's plain-text short title is no longer pasted into the

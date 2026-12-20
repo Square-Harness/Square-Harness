@@ -6526,10 +6526,9 @@ class WriteupRunner(ResearchRunner):
         self.state['block'] = '' if self.state.get('readiness') == 'ready' or laid_out else self._checks_block(body)
         document = before + preamble + addition + '\n\n' + head + self.state['block'] + '\n'
         ending = '\n' + closing + '\n\\end{document}\n'
-        # What a repair of the whole document changed around the body, made again on every assembly.
+        # What a repair of the whole document changed in the preamble, made again on every assembly.
         fixes = self.state.get('document_fixes') or []
         document = apply_line_changes(document, [(f['old'], f['new']) for f in fixes if f['where'] == 'head'])
-        ending = apply_line_changes(ending, [(f['old'], f['new']) for f in fixes if f['where'] == 'tail'])
         self.state['body_line'] = document.count('\n') + 1
         self.state['document'] = self.state['draft'] = document + body + ending
 
@@ -9643,17 +9642,17 @@ class WriteupRunner(ResearchRunner):
             return
         finally:
             self._repairing = False
-        # A whole document gives its body and the changes around it; any other answer is read as a body.
+        # The call was asked for the whole document: it gives the body and the changes around it. Any other answer
+        # (one not recognised as a whole document, or whose body cannot be told apart) is not read as a body, which
+        # would bring what surrounds the body (the abstract, a manuscript the text is added to) into it.
         answer = document_reply(result['text'], self.state['document'])
         taken = self._repaired_document(answer) if answer is not None else None
-        if answer is not None and taken is None:
-            # Read as a body, a whole document would bring what surrounds the body (the front matter, a manuscript
-            # the text is added to) into it.
+        if taken is None:
             self.state['warnings'].append('The repair call did not return a corrected document; the errors are on its page.')
             self.state['phase'] = 'check'
             return
-        text, fixes, retitled = taken if taken else (result['text'], [], None)
-        if taken and not fixes and not retitled and text.split('\n') == [line.rstrip() for line in body.split('\n')]:
+        text, fixes, retitled = taken
+        if not fixes and not retitled and text.split('\n') == [line.rstrip() for line in body.split('\n')]:
             # The same document again: compiling it again would only give the same errors.
             self.state['warnings'].append('The repair call returned the document unchanged; the LaTeX errors are on its page.')
             self.state['phase'] = 'check'
@@ -9682,14 +9681,16 @@ class WriteupRunner(ResearchRunner):
 
     def _repaired_document(self, answer):
         """The whole document a repair returned (document_reply), set against the one compiled: (its body, the
-        changes around the body as `document_fixes`, which every assembly makes again, and the new (title, short
+        changes to its preamble as `document_fixes`, which every assembly makes again, and the new (title, short
         title) when it changed the \\title command, else None), or None when its body cannot be told apart. Lines the
-        answer inserts at either end of the body belong to the body, where the repair guard reads them. Around the
-        body, a repair may change the LaTeX setup only: the preamble from the class line to \\begin{document}, and
-        what closes the document. A change before the class line (the bibliography made from the material) or after
-        \\begin{document} (the title block, the abstract, the points to check), to a line of the user's own material
-        (a template, the request's notation, Personalization, the saved style) or a new definition of one of its
-        commands, or any change to the manuscript a write-up is added to, is not kept, and is said."""
+        answer inserts at either end of the body, or between its end and the next line of the document, belong to
+        the body, where the repair guard reads them. Around the body, a repair may change the LaTeX setup only: the
+        preamble from the class line to \\begin{document}, and the title's own text. A change before the class line
+        (the bibliography made from the material), after \\begin{document} (the title block, the abstract, the points
+        to check) or after the body (the bibliography, the end of the document), a \\title command removed, added or
+        moved, a change to a line of the user's own material (a template, the request's notation, Personalization,
+        the saved style) or a new definition of one of its commands, and any change to the manuscript a write-up is
+        added to (its title included) is not kept, and is said."""
         old = [line.rstrip() for line in self.state['document'].split('\n')]
         new = [line.rstrip() for line in answer.split('\n')] + ['']
         start = self.state.get('body_line', 1) - 1
@@ -9706,14 +9707,21 @@ class WriteupRunner(ResearchRunner):
             if i1 == i2:
                 return j2 if after else j1
             return j1 if p == i1 else j2 if p == i2 else j1 + min(p - i1, j2 - j1)
-        top, bottom = place(start, False), place(end, True)
+        closing = end  # the next line of the document after the body
+        while closing < len(old) and not old[closing]:
+            closing += 1
+        top, bottom = place(start, False), place(closing, True)
+        if closing - end <= bottom - top and new[bottom - (closing - end):bottom] == old[end:closing]:
+            bottom -= closing - end  # the blank lines after the body, as they were
         if top > bottom:
             return None
         # The title is the writer's text: a change to it changes the title itself, not the preamble around it. Both
-        # sides get the same command (a new title as assembly will write it), so that no fix holds the title.
+        # sides get the same command (a new title as assembly will write it), so that no fix holds the title. The
+        # title of a manuscript the write-up is added to is the manuscript's.
         head, above, retitled = old[:start], new[:top], None
         was, now = title_command('\n'.join(head)), title_command('\n'.join(above))
-        if was and now:
+        appended = bool(self.state.get('append_source'))
+        if was and now and not appended:
             joined, answered = '\n'.join(head), '\n'.join(above)
             title, short, document_class = ascii_punctuation(now[3]), ascii_punctuation(now[2]), class_of(joined)
             command = title_line(title, short, document_class)
@@ -9727,12 +9735,11 @@ class WriteupRunner(ResearchRunner):
                         + [self.state.get('user_preamble') or ''])
         protected = {line.strip() for line in own.split('\n') if line.strip()}
         notation = set(template_vocabulary([{'content': own}])[0])
-        appended = bool(self.state.get('append_source'))
         classed = next((i for i, line in enumerate(head) if line.lstrip().startswith('\\documentclass')), None)
         opening = next((i for i in range(len(head) - 1, -1, -1) if head[i].strip() == '\\begin{document}'), None)
         setup = lambda i1, i2: classed is not None and opening is not None and classed <= i1 and i2 <= opening
         fixes, refused = [], []
-        for where, before, after in (('head', head, above), ('tail', old[end:], new[bottom:])):
+        for where, before, after in (('head', head, above), ('tail', old[closing:], new[bottom:])):
             for run, replaced in line_changes(before, after):
                 at = next(i for i in range(len(before) - len(run) + 1) if before[i:i + len(run)] == run)
                 reasons = []
@@ -9745,9 +9752,13 @@ class WriteupRunner(ResearchRunner):
                     touched += [line for line in added if notation & set(template_vocabulary([{'content': line}])[0])]
                     if appended:
                         reasons.append(('the manuscript the text is added to', (removed + added)[0]))
+                    elif title_command('\n'.join(removed)) or title_command('\n'.join(added)):
+                        reasons.append(('the title', (removed + added)[0]))
                     elif touched:
                         reasons.append(('your own lines', touched[0]))
-                    elif where == 'head' and not setup(at + i1, at + i2):
+                    elif where == 'tail':
+                        reasons.append(('the end of the document', (removed + added)[0]))
+                    elif not setup(at + i1, at + i2):
                         reasons.append(('the front matter or the bibliography', (removed + added)[0]))
                 if reasons:
                     refused.append(reasons[0])

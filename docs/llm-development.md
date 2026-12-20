@@ -4050,21 +4050,23 @@ files and the figures the text includes; commands and environments the text
 uses without defining are supplied) → `repair` (one call per error passage of
 the body; then, when that does not help and the document fits one call, one call
 on the whole document as compiled, preamble included: `_repaired_document` takes
-the body back from its answer (lines inserted at either end of the body belong to it, so
-the guard reads them), a change to the `\title` command goes back to
+the body back from its answer (lines inserted at either end of the body, or between its
+end and the next line of the document, belong to it, so the guard reads them), a change to the `\title` command goes back to
 `state['title']` and `state['short_title']` (both sides are compared with the command
 written as `title_line` writes it, so no fix holds the title; the title the document
 printed before is kept in `state['written_title']`, and `_title_note` tells the
-Assistant what the repair changed), and its other changes around the body go to
+Assistant what the repair changed), and its changes to the preamble go to
 `state['document_fixes']`, which `_assemble` makes again on every assembly. Only the LaTeX
-setup is changed there: the preamble from the class line to `\begin{document}`, and what
-closes the document. A change before the class line (the made bibliography), after
-`\begin{document}` (the title block, the abstract, the points to check), to the user's own
-lines (templates, `state['user_preamble']`) or a new definition of one of their commands
-(`template_vocabulary`), or any change to a manuscript the text is added to (whose assembly,
-`_assemble_append`, replays no fix), is not kept and is said; an answer that changes nothing
-ends the repair without another compile. A whole document whose body cannot be told apart
-is refused, never read as a body. `line_changes` gives each change the context that makes it
+setup is changed there: the preamble from the class line to `\begin{document}`. A change
+before the class line (the made bibliography), after `\begin{document}` (the title block,
+the abstract, the points to check) or after the body (the bibliography, the end of the
+document), a `\title` command removed, added or moved, a change to the user's own lines
+(templates, `state['user_preamble']`) or a new definition of one of their commands
+(`template_vocabulary`), and any change to a manuscript the text is added to, its title
+included (its assembly, `_assemble_append`, replays no fix), is not kept and is said; an
+answer that changes nothing ends the repair without another compile. The call is asked for
+the whole document: an answer not recognised as one, or whose body cannot be told apart, is
+refused, never read as a body. `line_changes` gives each change the context that makes it
 unique, with a new `SequenceMatcher` per width (`get_grouped_opcodes` trims the matcher's own
 opcodes). Candidates keep `short_title` and `document_fixes`, and `_select` restores them.
 A whole document is cut from an answer by `document_reply`, by where it begins and ends,
