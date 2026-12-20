@@ -18,6 +18,7 @@ import threading
 import uuid
 
 from ..ledger import MAX_FILE_BYTES, _ID, _atomic_write, _directory, _now, _regular
+from ..tools import text_name
 
 _PREFIX = '<!-- Square Harness project: '
 # Deleting a project renames its notebook: the project leaves every list, its files stay where
@@ -77,6 +78,8 @@ def _validate(name, notes):
         raise ValueError('A project name cannot contain line breaks or control characters')
     if not isinstance(notes, str) or '\x00' in notes:
         raise ValueError('Project notes must be text without NUL characters')
+    if not text_name(name) or not text_name(notes):
+        raise ValueError('Project names and notes must be valid UTF-8 text.')
     return name.strip(), notes
 
 
@@ -118,6 +121,11 @@ def _read_notebook(path, project_id):
         notices.append('The project header in PROJECT.md is missing or damaged; saving the notes restores it.')
     elif metadata.get('id') != project_id:
         notices.append('PROJECT.md names another project ID; the folder name is used.')
+    # A JSON escape can introduce a lone surrogate even in an otherwise valid UTF-8 notebook.
+    for key in ('name', 'created_at', 'updated_at'):
+        if isinstance(metadata.get(key), str) and not text_name(metadata[key]):
+            del metadata[key]
+            notices.append(f'The {key} field in PROJECT.md has invalid text. Saving the notes restores it.')
     try:
         name = _validate(metadata.get('name'), '')[0]
     except ValueError:
@@ -203,7 +211,7 @@ def folder_label(path):
         except (OSError, ValueError):
             metadata = {}
         title = metadata.get('name') if isinstance(metadata, dict) else None
-        return {'id': path.name, 'name': title.strip() if isinstance(title, str) and title.strip() else 'Untitled project',
+        return {'id': path.name, 'name': title.strip() if isinstance(title, str) and text_name(title) and title.strip() else 'Untitled project',
                 'deleted': deleted}
     return None
 
@@ -225,10 +233,10 @@ def list_files(root, project_id, limit=None):
     folder, base = notebook.parent, Path(root)
     files, truncated = [], False
     for current, folders, names in os.walk(folder):
-        folders[:] = sorted(name for name in folders
-                            if not name.startswith('.') and not os.path.islink(os.path.join(current, name)))
+        folders[:] = sorted(name for name in folders if not name.startswith('.') and text_name(name)
+                            and not os.path.islink(os.path.join(current, name)))
         for name in sorted(names, key=str.casefold):
-            if name.startswith('.') or (Path(current) == folder and name in ('PROJECT.md', DELETED)):
+            if name.startswith('.') or not text_name(name) or (Path(current) == folder and name in ('PROJECT.md', DELETED)):
                 continue
             path = Path(current) / name
             try:

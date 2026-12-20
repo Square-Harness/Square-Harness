@@ -4103,10 +4103,8 @@ class PaperReviewRunner(ReviewBase):
         read = [r for r in self._reads() if self._reading_usable(f'L{r[0]}')]
         hidden = self._hidden_presentation()
         presentation = [c for i, c in enumerate(s['presentation']) if i not in hidden]
-        typo = s.get('typo_check') or {}
-        removed = f'; {typo["rejected"]} wrong or unnecessary correction(s) removed by a check against the paper' if typo.get('rejected') else ''
-        self._headline = (f'**Typo check: {len(presentation)} remark(s){removed}. '
-                          'The proofs were not checked.**')
+        # No count line under the title: the tables show the remarks, and "What was checked" says the proofs were not.
+        self._headline = ''
         body = []
         if s['phase'] != 'done' and s['status'] in ('running', 'paused', 'budget_exhausted', 'partial'):
             body += ['*Reading in progress; this list is rewritten as each step finishes.*', '']

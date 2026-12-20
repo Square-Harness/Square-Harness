@@ -910,7 +910,7 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
         {conflict && <p className="warning-note" role="alert">This file changed on disk after you opened it, so your changes were not saved. <button type="button" className="link-btn" onClick={reload}>Reload it</button> (this discards them), or copy your text before reloading.</p>}
         {changedPdf ? <ErrorNote>The PDF changed. Open it again from the source.</ErrorNote> : !file && !snapshot && !error && <Loading />}
         {snapshot && <CodeView name={snapshot.title} text={snapshot.text} syntax={snapshot.syntax} lines={lines} />}
-        {file?.kind === 'pdf' && <PdfView {...(writeup ? { url: writeup.pdfUrl } : { path, sha256: file.sha256 })} name={file.name} version={file.updated_at} place={target.place}
+        {file?.kind === 'pdf' && <PdfView {...(writeup ? { url: writeup.pdfUrl } : { path, sha256: file.sha256, size: file.size })} name={file.name} version={file.updated_at} place={target.place}
           handle={file.pair ? pdfHandle : undefined} onSource={file.pair ? (point) => void toSource(point) : undefined} />}
         {file?.kind === 'image' && <div className="file-view-image"><img src={fileRawUrl(path)} alt={file.name} /></div>}
         {(file?.kind === 'docx' || file?.kind === 'xlsx') && <OfficeFilePreview format={file.kind} name={file.name}

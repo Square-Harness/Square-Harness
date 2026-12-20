@@ -31,7 +31,9 @@ span.pdf-outline-toggle { cursor: default; }
 :is(.pdf-outline-link, .pdf-outline-toggle):focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 
 /* The page tops the component computes are PAD (12px) and then each page's height plus GAP (12px). */
-.pdf-view-pages { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; padding: 12px 12px 0; outline: none; }
+/* The view keeps its place itself when the pages change size (a zoom, a page drawn at its own size): the browser's
+   scroll anchoring would correct it a second time. */
+.pdf-view-pages { flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; scrollbar-gutter: stable; padding: 12px 12px 0; outline: none; }
 .pdf-view-pages:focus-visible { box-shadow: inset 0 0 0 2px var(--focus); }
 .pdf-page { position: relative; margin: 0 auto 12px; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25); }
 .pdf-page canvas { display: block; }
@@ -61,3 +63,6 @@ span.pdf-outline-toggle { cursor: default; }
 .textLayer br::selection { background: transparent; }
 .textLayer .endOfContent { display: block; position: absolute; inset: 100% 0 0; z-index: 0; cursor: default; user-select: none; }
 .textLayer.selecting .endOfContent { top: 0; }
+.pdf-view-page { display: inline-flex; align-items: center; gap: 6px; margin-left: 8px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pdf-view-page input { font: inherit; color: var(--text); background: transparent; border: 1px solid var(--line); border-radius: 4px; padding: 1px 4px; text-align: center; }
+.pdf-view-page input:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }

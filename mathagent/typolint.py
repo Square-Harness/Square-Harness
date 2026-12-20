@@ -3,22 +3,23 @@
 
 """Typos a program can find: the model-free part of the typo check.
 
-A model that reads a paper misses about half of its small slips, and the ones below it misses most often are
-the ones a rule finds every time: "the \\cref{alg:x}" (printed "the Algorithm 1"), a display that ends with
-\\cdot where a period was meant, a comma before a new sentence, "allows to conclude", "component wise", a word
-typed twice, two spellings of one term. Each rule here is meant to be right almost always, so its findings need
-no second opinion; what needs judgement (most grammar, every formula) is left to the model.
+The typo check's models read the words of a paper well; what they do not show is what a program sees at once:
+a label defined twice or missing, a display that ends with \\cdot where a period was meant or with a comma before a
+new sentence, a space before a comma, "the \\cref{alg:x}" (printed "the Algorithm 1"), two spellings of one term
+at two ends of the paper, a compound adjective without its hyphen. The rules here are for those. A slip a reading
+corrects (a wrong article, a word typed twice, most grammar) has no rule: see PHRASES. A label fact is shown as it
+is; every other finding is a proposal that a model checks in its passage (typocheck).
 
 lint(lines) works on the numbered lines of one source. Findings have the fields of a reading comment
 (start_line, end_line, quote, kind, importance, comment, suggestion) plus `rule`, and `lines` when the finding
 is a pattern that occurs in several places.
 
-The rules that do not depend on the language (displays, paragraph ends, labels, two spellings of one term, two fonts
+The rules that do not depend on the language (displays, labels, two spellings of one term, two fonts
 for one object) run on every paper; the rules on words are English and run on the lines in English only, so each line
-is given its language first (`languages`). No other language has rules on words: its text is read by the models and
-by LanguageTool. Spelling is not decided here: `unknown_words` lists the words no
-dictionary knows, and a model judges them with the paper in front (typocheck), since a name, a term of the field and
-a slip look alike to a dictionary. `engine_text` is the source as a grammar engine reads it (languagetool).
+is given its language first (`languages`). No other language has rules on words: its text is read by the models.
+Spelling is not decided here: `unknown_words` lists the words no dictionary knows, and a model judges them with the
+paper in front (typocheck), since a name, a term of the field and a slip look alike to a dictionary. `engine_text` is
+the source as a dictionary reads it.
 """
 
 import bisect
@@ -47,7 +48,8 @@ LAYOUT_COMMANDS = (r'pagestyle|thispagestyle|fancyhead|fancyfoot|fancyhf|[lcr]he
 REPEATS = 3  # from this many identical remarks, one remark lists the places
 OPEN, FILL, CLOSE, ARG = '\u27e6', '\u00b7', '\u27e7', '\u2022'  # math is masked as ⟦···⟧, arguments as •••
 
-# Rules whose suggestion is the corrected words (not an instruction such as "Add a period.").
+# Rules whose suggestion is the corrected words (not an instruction such as "Add a period."). Only 'phrase' is still
+# made; the others are named for the findings of jobs saved before their rules were removed (see PHRASES).
 WORD_RULES = {'phrase', 'article', 'doubled-word', 'lowercase-sentence-start', 'capital-in-parenthesis'}
 
 # Printed names of theorem-like environments when the source has no \newtheorem for them.
@@ -59,9 +61,6 @@ ENV_KINDS = {'theorem': 'Theorem', 'thm': 'Theorem', 'theo': 'Theorem', 'lemma':
              'hypothesis': 'Hypothesis', 'conjecture': 'Conjecture', 'claim': 'Claim'}
 REF_WORDS = ('Theorem', 'Lemma', 'Proposition', 'Corollary', 'Definition', 'Remark', 'Section', 'Figure', 'Table',
              'Algorithm', 'Appendix', 'Example', 'Assumption', 'Conjecture', 'Claim')
-ABBREVIATIONS = {'e', 'g', 'i', 'cf', 'resp', 'etc', 'al', 'vs', 'fig', 'figs', 'eq', 'eqs', 'a', 's', 'w', 'r', 't',
-                 'p', 'pp', 'no', 'vol', 'ed', 'eds', 'thm', 'prop', 'sect', 'sec', 'approx', 'const', 'st', 'ch',
-                 'th', 'lem', 'cor', 'def', 'rem', 'ex', 'viz', 'ca', 'dr', 'prof', 'mr', 'ms', 'n', 'b', 'd', 'h'}
 
 # The words the typo check accepts as written when the user has not changed them (Personalization, "Typo check:
 # words to keep"): terms of mathematics that dictionaries lack. One line per initial letter.
@@ -131,34 +130,23 @@ BRITISH_PAIRS = (('behaviour', 'behavior'), ('neighbour', 'neighbor'), ('colour'
                  ('centre', 'center'), ('modelling', 'modeling'), ('modelled', 'modeled'), ('labelled', 'labeled'),
                  ('labelling', 'labeling'), ('analyse', 'analyze'), ('analysed', 'analyzed'), ('fulfil', 'fulfill'))
 
+# The rules on English words that still find what the model's readings do not. Measured in Dec 2026 on a paper holding
+# one slip per rule (5 typo checks) and on 37 checks of four papers: the readings corrected every slip of the rules
+# removed since then 5 times out of 5 (a wrong article, a doubled word, a sentence starting in lowercase, "(See" in
+# mid-sentence, a paragraph without its period, and fourteen expressions such as "depends of", "an other", "more
+# easier"), and none of those rules ever found a place a reading had not. They also found three slips those patterns
+# missed for a capital letter ("In the contrary"). Do not add a pattern here for a slip a reading corrects: it is a
+# proposal a model then has to check, for nothing. What stays is hyphenation and usage the readings leave as the
+# authors' style, where a proposal is the only way the place is shown.
 PHRASES = (
     (r'\b(allow|allows|allowing|permit|permits|permitting|enable|enables|enabling)\s+to\s+(?!be\b)([a-z]+)', 'grammar', 'typo',
      '"{0} to {1}" has no object: in English one allows someone to do something.', '{0} us to {1}'),
     (r'\bat\s+the\s+(first|second|leading|lowest|next)\s+order\b', 'grammar', 'typo',
      '"at the {0} order" is not idiomatic.', 'at {0} order'),
-    (r'\b(component|point|piece|pair|element|entry|coordinate|term|row|column)\s+wise\b', 'typo', 'typo',
-     '"{0} wise" is one word.', '{0}wise'),
     (r'\bnon\s+([a-z]{3,})\b', 'typo', 'typo', '"non" is a prefix, not a word.', 'non-{0}'),
-    (r'\b(denote|denotes|denoted|denoting)\s+(\u27e6[^\u27e7]*\u27e7)\s+(the|a|an)\b', 'grammar', 'typo',
-     'One denotes an object by a symbol: "by" is missing.', None),
-    (r'(?:(?<=[.;:]\s)|(?<=[.;:]\n)|\b(?:then|hence|thus|therefore|so|and)\s+)([Ii]t)\s+exists\s+(a|an|some|\u27e6)', 'grammar', 'typo',
-     '"it exists" for "there exists".', None),
-    (r'\bthere\s+exists\s+(two|three|four|several|many|infinitely\s+many|finitely\s+many|constants|positive\s+constants)\b',
-     'grammar', 'typo', '"there exists" with a plural.', 'there exist {0}'),
     (r'\b(first|second|third|higher|leading|lower|zeroth)\s+order\s+(asymptotic|asymptotics|expansion|expansions|term|terms|'
      r'approximation|correction|corrections|condition|conditions|derivative|derivatives|operator|scheme|method|accuracy|'
      r'differential|elliptic|system|optimality)\b', 'typo', 'typo', 'A compound adjective before a noun takes a hyphen.', '{0}-order {1}'),
-    (r'\binformations\b', 'grammar', 'typo', '"information" has no plural.', 'information'),
-    (r'\b(depend|depends|depending|depended)\s+of\b', 'grammar', 'typo', 'One depends on something.', '{0} on'),
-    (r'\bin\s+function\s+of\b', 'grammar', 'typo', '"in function of" is not English.', 'as a function of'),
-    (r'\bthe\s+same\s+(\w+\s+)?than\b', 'grammar', 'typo', '"the same … than" for "the same … as".', None),
-    (r'\bsimilar\s+(\w+\s+)?as\b', 'grammar', 'suggestion', '"similar … as" for "similar to".', None),
-    (r'\bmore\s+(easier|simpler|larger|smaller|better|higher|lower|faster|weaker|stronger)\b', 'grammar', 'typo',
-     'Double comparative.', '{0}'),
-    (r'\ban\s+other\b', 'typo', 'typo', '"another" is one word.', 'another'),
-    (r'\bin\s+the\s+contrary\b', 'grammar', 'typo', '"in the contrary" for "on the contrary".', 'on the contrary'),
-    (r'\b(?:we|us|to)\s+precise\b', 'grammar', 'typo', '"precise" is not a verb.', None),
-    (r'\bin\s+a\s+(first|second)\s+time\b', 'grammar', 'typo', '"in a {0} time" is not English.', None),
     (r'\b(LHS|RHS|l\.h\.s\.?|r\.h\.s\.?)(?![\w}])', 'clarity', 'suggestion', 'Abbreviation in running text.',
      lambda m: 'left-hand side' if m.group(1).lower().startswith('l') else 'right-hand side'),
 )
@@ -276,33 +264,6 @@ def _phrases(src):
             yield src.finding(m.start(), m.end(), kind, importance, comment.format(*groups), fix, 'phrase')
 
 
-def _vowel_sound(word):
-    w = word.lower()
-    if re.match(r'(?:hour|honest|hono|heir)', w):
-        return True
-    if re.match(r'(?:uni(?!mp|nt|nf|nh|ns|nv|d[^i]|ll|rr)|use|usu|uti|ubi|ura|uro|uto|eu|ewe|one\b|once\b|one-)', w):
-        return False
-    return w[0] in 'aeiou'
-
-
-def _articles(src):
-    for m in re.finditer(r'\b([Aa]n?)\s+([A-Za-z][a-z]{2,})\b', src.prose):
-        article, word = m.group(1), m.group(2)
-        if word[0].isupper() or word[0] == 'h' or src.prose[m.end():m.end() + 1] == '.':
-            continue  # a name (an Euler scheme), "an historic", an abbreviation read letter by letter
-        vowel = _vowel_sound(word)
-        if (article.lower() == 'a') == vowel:
-            fix = ('an' if vowel else 'a') if article[0].islower() else ('An' if vowel else 'A')
-            yield src.finding(m.start(), m.end(), 'grammar', 'typo', f'"{article} {word}": wrong article.',
-                              f'{fix} {word}', 'article')
-
-
-def _doubled(src):
-    for m in re.finditer(r'\b([A-Za-z]{2,})\s+\1\b', src.prose):
-        if m.group(1).lower() not in {'that', 'had'} and '\n\n' not in m.group():
-            yield src.finding(m.start(), m.end(), 'typo', 'typo', f'"{m.group(1)}" is written twice.', m.group(1), 'doubled-word')
-
-
 LOWER = 'a-zß-öø-ÿœ'
 
 
@@ -312,17 +273,6 @@ def _spacing(src):
             start = max(m.start() - 20, src.starts[src.line(m.start()) - 1])
             yield src.finding(src.context_start(start, m.end()), m.end(), 'typo', 'typo',
                               f'Space before "{m.group(1)}".', '', 'space-before-punctuation')
-    for m in re.finditer(r'(?<=[a-z0-9,\u27e7}])\s*\((See|Cf\.?)\b', src.prose):
-        yield src.finding(m.start(1) - 1, m.end(), 'typo', 'typo', f'"{m.group(1)}" is capitalised in the middle of a sentence.',
-                          '(' + m.group(1).lower(), 'capital-in-parenthesis')
-    for m in re.finditer(r'\b([A-Za-z]+)([.!?])[ \t]*\n?[ \t]*([a-z]{2,})\b', src.prose):
-        if m.group(2) == '.' and (m.group(1).lower() in ABBREVIATIONS or len(m.group(1)) == 1
-                                  or src.prose[m.start() - 1:m.start()] == '.'):
-            continue
-        if m.group(3) in {'e', 'g', 'i', 'cf', 'resp', 'etc'} or src.prose[m.end():m.end() + 1] == '.':
-            continue
-        yield src.finding(m.start(3), m.end(), 'typo', 'typo', 'A sentence starts with a lowercase letter.',
-                          m.group(3).capitalize(), 'lowercase-sentence-start')
 
 
 _PEEL = re.compile(r'(?:\s+|' + LABEL + r'|\\(?:nonumber|notag|qedhere)\b|\\end\{[a-zA-Z*]+\}|\\right\s*[.)\]|]|\\right\\[a-zA-Z}|]+'
@@ -382,25 +332,6 @@ def _displays(src):
         elif habit and nxt in ('capital', 'end') and not body.endswith(('.', ',', ';', ':', '?')):
             yield src.finding(at, tail, 'typo', 'typo', 'The display ends a sentence without a period.',
                               'Add a period.', 'display-no-period')
-
-
-def _paragraph_ends(src):
-    """A paragraph of prose that stops without a period, before a blank line or the start of a proof."""
-    for m in re.finditer(r'^([^\n]*(?:[^\W_]|[\u2022\u27e7])\}?)[ \t]*\n(?=[ \t]*\n\s*(\S[^\n]*)|[ \t]*\\begin\{proof\})', src.prose, re.M):
-        line, nxt = m.group(1), m.group(2) or '\\begin{proof}'
-        stripped = line.strip()
-        if (stripped.startswith(('\\', ARG, OPEN, '&')) or len(re.findall(r'[^\W\d_]{2,}', line)) < 6
-                or re.match(r'\\begin\{(?:%s)|\\\[|\$\$|[%s]|\\item|%s|%s' % ('|'.join(DISPLAY_ENVS), LOWER, OPEN, ARG), nxt)
-                or line.count('{') != line.count('}') or re.search(r'\\(?:caption|title|author|section|subsection|item)\b', line)):
-            continue
-        # A long terminal formula can occupy the entire quote window. Anchor in the preceding prose.
-        end = line.rfind(OPEN) if line.endswith(CLOSE) and OPEN not in line[-60:] else len(line)
-        if end <= 0:
-            continue
-        stop = m.start(1) + end
-        start = max(stop - 60, m.start(1) + len(line) - len(line.lstrip()))
-        yield src.finding(src.context_start(start, stop), stop, 'typo', 'typo',
-                          'The paragraph ends without a period.', 'Add a period.', 'paragraph-no-period')
 
 
 def _cref_articles(src, kinds):
@@ -826,14 +757,14 @@ def paragraphs(lines, tex=True):
     return out
 
 
-# -- what a grammar engine and a dictionary read --------------------------------------------------------------------
+# -- what a dictionary reads -----------------------------------------------------------------------------------------
 
 _CITED = re.compile(r'\\(?:eq|c|C|auto|page|name|v|V)?ref\*?\s*\{[^{}\n]*\}|\\[cC]refrange\s*\{[^{}\n]*\}\s*\{[^{}\n]*\}'
                     r'|(\\cite[a-zA-Z]*\*?\s*(?:\[[^\]\n]*\]\s*)*\{[^{}\n]*\})')
 
 
 def engine_text(src):
-    """The source as a grammar engine or a dictionary reads it, character for character, so that an offset in it is
+    """The source as a dictionary reads it, character for character, so that an offset in it is
     an offset in the source: the prose kept; a formula read as "X" (a display keeps its last punctuation); a
     reference read as "1"; a citation, commands, braces, masked arguments and comments read as spaces."""
     out = list(src.prose)
@@ -866,36 +797,6 @@ def engine_text(src):
         elif g == '~':
             out[m.start()] = ' '
     return ''.join(out)
-
-
-def engine_view(src):
-    """(text, offsets): engine_text made compact for a grammar engine, and the source offset of each of its
-    characters. The spaces that stand for markup are one space, or nothing before punctuation (a citation before a
-    comma); a display is a word of its sentence ("telles que X pour tout"), not a paragraph break, which the engine
-    read as a sentence start; a paragraph break is a blank line of the source."""
-    full, raw = engine_text(src), src.raw
-    text, offsets, i, n = [], [], 0, len(full)
-    while i < n:
-        if not full[i].isspace():
-            text.append(full[i])
-            offsets.append(i)
-            i += 1
-            continue
-        j = i
-        while j < n and full[j].isspace():
-            j += 1
-        if not text or j == n:
-            i = j
-            continue
-        paragraph = re.search(r'\n[ \t]*\n', raw[i:j]) is not None
-        if paragraph:
-            text += ['\n', '\n']
-            offsets += [i, i]
-        elif not (full[j] in ',.;:!?)' and not raw[i:j].isspace()):
-            text.append(' ')
-            offsets.append(i)
-        i = j
-    return ''.join(text), offsets
 
 
 def glued(src, offset, length):
@@ -1055,7 +956,7 @@ def lint(lines, *, tex=True, preamble='', complete=True, line_languages=None, gr
     in_language = lambda code, found: [f for f in found if line_languages[f['start_line'] - 1] == code]
     findings = []
     if 'en' in line_languages:  # the rules on words are English: they run on the lines in English, and on no other
-        findings += in_language('en', list(_phrases(src)) + list(_articles(src)) + list(_doubled(src)) + list(_spacing(src))
+        findings += in_language('en', list(_phrases(src)) + list(_spacing(src))
                                 + (list(_english_variants(src, keep)) if tex else []))
     if tex:
         declarations = '\n'.join(manuscript._active_tex(preamble.splitlines(), keep_definitions=True))
@@ -1065,7 +966,7 @@ def lint(lines, *, tex=True, preamble='', complete=True, line_languages=None, gr
         src.definitions.extend((*definition[:-1], None) for definition in packages)
         kinds = label_kinds(src.body, declarations + '\n' + src.preamble)
         complete = complete and not (OTHER_SOURCES.search(src.raw) or OTHER_SOURCES.search(declarations))
-        findings += list(_displays(src)) + list(_paragraph_ends(src)) + in_language('en', list(_cref_articles(src, kinds)))
+        findings += list(_displays(src)) + in_language('en', list(_cref_articles(src, kinds)))
         findings += list(_labels(src, kinds, complete, declarations)) + list(_variants(src))
     seen, out, groups = set(), [], {}
     for finding in sorted(findings, key=lambda f: (f['start_line'], f['rule'])):
