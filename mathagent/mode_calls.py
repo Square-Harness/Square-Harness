@@ -1887,6 +1887,7 @@ class ModeOrchestrator(Orchestrator):
                 raise AgentError('The request needs a routing decision, but further actions are disabled; saved work is unchanged.')
             if getattr(self.agent, 'writeup_targets', None) and not state.get('notes'):
                 state.setdefault('writeup_targets', dict(self.agent.writeup_targets))
+                state.setdefault('writeup_documents', dict(getattr(self.agent, 'writeup_documents', None) or {}))
             state['proof_routing'] = {'status': 'running'}
             self._save()
             self.emit('progress', 'Selecting the appropriate workflow…')
@@ -1915,6 +1916,7 @@ class ModeOrchestrator(Orchestrator):
                                              notebook_inspection=bool(state.get('notebook_source')),
                                              notes_context=state.get('notes'),
                                              known_files=state.get('workspace_paths', ()), inspect=self._routing_inspect,
+                                             revision_designated=self._designated,
                                              conversation_files=(versions.listing() if (versions := getattr(self.agent, 'file_versions', None)) is not None else ()),
                                              # What the settings allow; the restriction the user states for this
                                              # turn is the routing step's to read (its web_restriction).

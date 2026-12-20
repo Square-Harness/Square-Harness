@@ -1,13 +1,26 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-"""Decode model JSON without depending on provider grammar support.
+"""Encode UTF-8 JSON and decode model JSON without depending on provider grammar support.
 
 Extraction tolerates prose, Markdown fences and thinking blocks. Consumers
 still validate their own schemas; incomplete JSON is never invented.
 """
 import json
 import re
+
+
+def utf8_bytes(text, error):
+    """Keep diagnostics independent of the payload. Even a short excerpt can include private notes."""
+    try:
+        return text.encode('utf-8')
+    except UnicodeEncodeError:
+        raise error('Cannot encode text as UTF-8. Check the text and file names for invalid characters.') from None
+
+
+def utf8_json(value, error=ValueError, *, sort_keys=False):
+    """Use the same strict encoding for payloads, size estimates and cache keys."""
+    return utf8_bytes(json.dumps(value, ensure_ascii=False, sort_keys=sort_keys), error)
 
 
 def _answer(text, *, allow_missing_open=False):

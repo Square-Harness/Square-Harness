@@ -44,10 +44,11 @@ from ..research import PINNED_SOURCE_BYTES, _job_directory, _read_state as _read
 from ..review import READINGS_PIPELINE, variant_for_state
 from ..review_position import manuscript_has_title
 from ..review_export import review_bibtex, review_markdown
-from ..tools import (ATTACHMENT_TEXT, FALLBACK, OFFICE_SUFFIXES, READ_GROUPS, SKIP, Workspace, admitted_source,
-                     decode_text, generic_source_name, generic_source_text, is_project_notebook, is_source_archive,
-                     numbered_name, numbered_names, publish_new, register_source, source_bytes, source_candidate,
-                     source_suffix, unlink_if_unchanged as unlink_upload, unregister_source)
+from ..tools import (ATTACHMENT_TEXT, FALLBACK, LOCAL_PDF_BYTES, OFFICE_SUFFIXES, READ_GROUPS, SKIP, Workspace, admitted_source,
+                     content_version, copy_name_parts, decode_text, file_digest, file_fingerprint, generic_source_name,
+                     generic_source_text, is_project_notebook, is_source_archive, numbered_names, publish_new,
+                     register_source, source_bytes, source_candidate,
+                     source_file, source_suffix, text_name, unlink_if_unchanged as unlink_upload, unregister_source)
 from ..style import (delete_profile, edit_profile, list_profiles, load_choice, macro_definitions, public_profile, read_template,
                      rename_profile, save_choice, scan, set_template)
 from ..writeup import (SOURCE_BUNDLE_BYTES, TEMPLATE_SUFFIXES, before_review, delivered_bundle, delivery_folder,
@@ -121,7 +122,7 @@ _chat_lock = threading.RLock()
 # Two bounds on a conversation's file, with two jobs.
 # Highest tested admission range, also the fallback on a host without a memory controller.
 # MAX_FILE_BYTES separately bounds saved work, including work already in flight.
-CHAT_BYTES = 16 * 1024 * 1024
+CHAT_BYTES = 32 * 1024 * 1024
 STREAM_BYTES = 4 * 1024 * 1024
 _RESEARCH_ARTIFACT = re.compile(r'[0-9]{4,}-[A-Za-z0-9_-]+\.md\Z')
 _cache_lock = threading.RLock()
@@ -952,10 +953,11 @@ def list_files(root, limit=None, *, picker=False):
     index = {}
     found = []
     for folder, dirs, files in os.walk(root, followlinks=False):
-        dirs[:] = sorted(d for d in dirs if not d.startswith('.') and d not in SKIP
+        dirs[:] = sorted(d for d in dirs if not d.startswith('.') and d not in SKIP and text_name(d)
                          and not (Path(folder) / d).is_symlink())
         for name in sorted(files):
-            if name.startswith('.') or not (record := _file_record(Path(folder) / name, root, index, picker)):
+            if (name.startswith('.') or not text_name(name)
+                    or not (record := _file_record(Path(folder) / name, root, index, picker))):
                 continue
             found.append(record)
             if limit is not None and len(found) >= limit:
@@ -966,7 +968,8 @@ def list_files(root, limit=None, *, picker=False):
 def browse_files(root, relative='', limit=None, *, picker=False):
     """One folder at or below `root` (the interface root), for the file explorer: its subfolders (empty ones
     too) and the files the model can be given, with size and modification time. A project's folder carries the project's name and
-    hides its notebook. Hidden entries and symlinks are left out, as in list_files."""
+    hides its notebook. Hidden entries and symlinks are left out, as in list_files, and so are entries whose name is
+    not valid UTF-8 (tools.text_name), which nothing can open."""
     root = Path(root).resolve(strict=True)
     target = resolve_folder(root, relative)
     if target != root / relative or SKIP.intersection(target.relative_to(root).parts):
@@ -982,6 +985,8 @@ def browse_files(root, relative='', limit=None, *, picker=False):
     for entry in entries:
         if entry.name.startswith('.') or entry.is_symlink():
             continue
+        if not text_name(entry.name):
+            continue
         path = Path(entry.path)
         if limit is not None and len(folders) + len(files) >= limit:
             truncated = True
@@ -991,7 +996,7 @@ def browse_files(root, relative='', limit=None, *, picker=False):
                 continue
             hidden = {'PROJECT.md', projects.DELETED} if label(path) else set()  # as the folder's own listing shows it
             try:
-                inside = sum(1 for child in os.scandir(path) if not child.name.startswith('.')
+                inside = sum(1 for child in os.scandir(path) if not child.name.startswith('.') and text_name(child.name)
                              and not child.is_symlink() and (child.is_dir(follow_symlinks=False) and child.name not in SKIP
                                                              or child.is_file(follow_symlinks=False) and child.name not in hidden
                                                              and _file_record(Path(child.path), root, index, picker)))
@@ -2110,34 +2115,122 @@ def _turn_items(messages, calls, stamp, *, echo_user=True, mode=None, files=(), 
     return items
 
 
-def _bind_typo_rows(root, state, items):
-    """Attach actions only to verbatim worker reports. One reply can contain reports for several files.
-    The key is the line in that particular reply, including when two rows have identical Markdown."""
+_TICK_CELL = re.compile(r'^\u2610[0-9]*$')
+_LINES = re.compile(r'(?<!at )\blines? ([\d, ]+)')
+
+
+def _cell_text(text):
+    """A table cell as its reader sees it: code fences, escaped bars and spacing do not count."""
+    text = ' '.join(str(text or '').split())
+    fence = re.fullmatch(r'(`+)\s?(.*?)\s?\1', text)
+    return (fence.group(2) if fence else text).replace('\\|', '|').strip()
+
+
+def _table_cells(line):
+    """The cells of a Markdown table row, or None for a line that is not one (a separator row, a line indented as
+    code)."""
+    if line.startswith(('    ', '\t')):
+        return None
+    line = line.strip()
+    if len(line) < 2 or not line.startswith('|') or not line.endswith('|') or re.fullmatch(r'\|[\s:|-]+\|', line):
+        return None
+    cells = [_cell_text(c) for c in re.split(r'(?<!\\)\|', line[1:-1])]
+    return cells[:-1] if cells and _TICK_CELL.match(cells[-1]) else cells
+
+
+def _place_lines(text):
+    """The manuscript lines a place names ("Definition at line 78, line 80": 80; "3 places: lines 15, 20, 29")."""
+    return {int(n) for group in _LINES.findall(text or '') for n in re.findall(r'\d+', group)}
+
+
+def _typo_jobs(state, chat):
+    """{job id: report} of the typo checks of this conversation, oldest first: those its earlier turns ran, then the
+    chain's own (with the report it returned, '' when unknown)."""
+    jobs = {}
+    for item in (chat or {}).get('transcript') or []:
+        if item.get('role') == 'route' and item.get('mode') == 'typo_check' and item.get('job_id'):
+            jobs[item['job_id']] = ''
     for child in state.get('children') or []:
-        if (child.get('action') or {}).get('mode') != 'typo_check':
+        if (child.get('action') or {}).get('mode') == 'typo_check':
+            result = child.get('result') or {}
+            if result.get('job_id'):
+                jobs.pop(result['job_id'], None)
+                jobs[result['job_id']] = result.get('answer') if isinstance(result.get('answer'), str) else ''
+    return jobs
+
+
+def _bind_typo_rows(root, state, items, chat=None):
+    """Give the rows of a reply that show a correction of one of the conversation's typo checks the action of that
+    correction (``typo_rows``: line of the reply -> the saved row, with its manuscript), which the interface draws as a
+    tickbox. A row is bound by what it shows, the text and its correction, wherever it stands: in the report shown
+    as written, or in a reply of the Assistant that copied, reordered or cut its tables, with or without their box
+    column. Only a table row is ever bound, never a line of a code block, and only when it shows the whole correction:
+    the text and, next to it, what the report's row says of it (the replacement, or the remark for a formula), so that
+    a table that merely holds the same words (a list of notation, a list of terms) is not taken for corrections; a
+    row with nothing beside its text is bound only at its place. The place
+    otherwise only tells apart two corrections that show the same words; a row whose text or correction was
+    changed is not bound, since ticking it would send what the check proposed, not what the reply shows. Two checks of
+    the conversation that propose the same correction of the same file at the same place propose one action: the
+    check whose report the reply holds as written is taken, else the latest."""
+    replies = [item for item in items if item.get('role') == 'assistant' and not item.get('discarded')
+               and any(_table_cells(line) for line in str(item.get('content') or '').split('\n'))]
+    if not replies:
+        return  # no table in this step: no job is read
+    from ..typocheck import cell as typo_cell
+    saved, reports = [], []
+    for order, (job_id, report) in enumerate(_typo_jobs(state, chat).items()):
+        try:
+            job = research_state(root, job_id, verify=False)
+        except (OSError, ValueError, LookupError):
+            continue  # Older or unavailable jobs still have a readable report.
+        if not job.get('typo_rows') or not job.get('sources'):
             continue
-        result = child.get('result') or {}
-        report = result.get('answer')
-        if not isinstance(report, str) or not report:
-            continue
-        for item in items:
-            text = item.get('content') or ''
-            if item.get('role') != 'assistant' or item.get('discarded') or report not in text:
+        manuscript = job['sources'][0]['path']
+        reports.append((order, (report or '').strip()))
+        for choices in job['typo_rows'].values():
+            for row in choices:
+                cells = row.get('cells') or []
+                if len(cells) < 2 or not _cell_text(cells[1].get('text')):
+                    continue
+                # As the report writes these cells (typocheck.cell) and a reader of its Markdown sees them.
+                shown = _cell_text(typo_cell(cells[1].get('text'), bool(cells[1].get('code'))))
+                fix = _cell_text(typo_cell(cells[2].get('text'), bool(cells[2].get('code')))) if len(cells) > 2 else ''
+                saved.append((shown, fix, _place_lines(cells[0].get('text')), dict(row, manuscript=manuscript), order))
+    if not saved:
+        return
+    for item in replies:
+        used, bound = set(), {}
+        verbatim = {order for order, report in reports if report and report in item['content']}
+        fence = ''
+        for n, line in enumerate(item['content'].split('\n')):
+            mark = re.match(r' {0,3}(`{3,}|~{3,})', line)
+            if mark and (not fence or mark.group(1).startswith(fence)):
+                fence = '' if fence else mark.group(1)[:3]
                 continue
-            try:
-                job = research_state(root, result.get('job_id'), verify=False)
-            except (OSError, ValueError, LookupError):
-                continue  # Older or unavailable jobs still have a readable report.
-            rows = job.get('typo_rows')
-            if not rows or not job.get('sources') or not job.get('draft') or job['draft'].strip() not in report:
-                continue  # A resumed job may already have a different report.
-            draft = job['draft'].strip()
-            offset = text.count('\n', 0, text.index(report) + report.index(draft))
-            manuscript = job['sources'][0]['path']
-            for n, line in enumerate(draft.split('\n'), offset):
-                choices = rows.get(hashlib.sha256(line.encode()).hexdigest())
-                if choices:
-                    item.setdefault('typo_rows', {})[str(n)] = dict(choices.pop(0), manuscript=manuscript)
+            if fence:
+                continue  # a table quoted in a code block is text, not a table
+            cells = _table_cells(line)
+            if not cells or len(cells) < 2:
+                continue
+            found = []
+            for index, (shown, fix, lines, row, order) in enumerate(saved):
+                if index in used or (verbatim and order not in verbatim):
+                    continue
+                for at in range(len(cells)):
+                    if cells[at] == shown and (not fix or (at + 1 < len(cells) and cells[at + 1] == fix)):
+                        found.append((index, _place_lines(' '.join(cells[:at])), lines))
+                        break
+            placed = [f for f in found if f[1] and f[1] & f[2]]
+            if len(found) > 1:  # the same words corrected at several places: the row's place decides
+                found = placed or found
+            found = [f for f in found if saved[f[0]][1] or f in placed]  # nothing beside the text: the place must agree
+            same = {(saved[i][3]['manuscript'], saved[i][0], saved[i][1], frozenset(saved[i][2])) for i, _, _ in found}
+            if found and len(same) == 1:  # one correction, possibly proposed by several checks: the latest
+                index = max(found, key=lambda f: saved[f[0]][4])[0]
+                used.add(index)
+                bound[str(n)] = saved[index][3]
+        if bound:
+            item['typo_rows'] = bound
 
 
 @_locked_chat
@@ -2170,7 +2263,7 @@ def commit_step(root, chat_id, state, calls, notices, *, commit=True, items=(), 
             chat['title'] = one_line(state.get('query') or '', 80)
     new_items.extend(dict(item) for item in items)
     if commit:
-        _bind_typo_rows(root, state, new_items)
+        _bind_typo_rows(root, state, new_items, chat)
     if notices:
         new_items.append({'role': 'notice', 'content': '\n'.join(dict.fromkeys(notices)), 'time': stamp})
     for item in new_items:
@@ -2245,6 +2338,47 @@ def _step_status(chat, state):
 def _tagged(messages, tag):
     """Copies of history messages carrying `chain` = tag (none when tag is None)."""
     return [dict(message, chain=tag) if tag is not None else dict(message) for message in messages]
+
+
+# The note on a request whose reply the user stopped (_record_stopped_request). Measured on 2026-12-20 with a scripted
+# first reply and the real model after, in a new conversation: without its second sentence, "Now shorten it to three
+# lines." got a new proof in 3 of 3 runs; with it, the Assistant asked what to shorten in 3 of 3, and which proof to
+# review in 3 of 3 for "Is the proof you just gave correct?". With an earlier proof in the conversation the note alone
+# did not do (proof_routing.STOPPED_REPLY_RULE).
+STOPPED_REPLY = ('REPLY STOPPED (from the controller, not from the user): the user stopped the reply to this message '
+                 'before it was finished, and that reply was not added to the conversation. A later message that may '
+                 'refer to that reply, or to what it was to produce, is unclear even when an earlier reply could fit: '
+                 'ask the user what they mean rather than choose for them.')
+
+
+def _record_stopped_request(chat, state):
+    """A chain the user stopped before any of its steps was saved: its message stays in the transcript, where the user
+    still sees it, but no history message carries it, so the model would not know it was asked, and a later "it" would
+    point at an earlier reply. The message its step was answering (as the step sent it) goes into the history with the
+    chain's tag, a note that its reply was stopped, and `reply_stopped` (never sent to a model: orchestrator.LOOP_KEYS),
+    from which the routing step gets the rule that goes with it. Nothing is added for a chain already in the history, a
+    message not added to the conversation, or one whose card answers go back to the card (_return_answers)."""
+    ident = state.get('id')
+    history = chat.setdefault('history', [])
+    if not ident or any(message.get('chain') == ident for message in history if isinstance(message, dict)):
+        return
+    items = chat.get('transcript') or []
+    index = chain_user_index(chat, ident)
+    if (index >= len(items) or items[index].get('chain') != ident or items[index].get('discarded')
+            or _answers_returned(chat, ident, items[index])):
+        return
+    committed = state.get('committed', state.get('history_prefix_count', 0))
+    sent = next((message for message in (state.get('messages') or [])[committed:] if isinstance(message, dict)
+                 and message.get('role') == 'user' and not message.get('foreign')), None)
+    item = items[index]
+    if sent is not None and isinstance(sent.get('content'), str):
+        message = {key: copy.deepcopy(value) for key, value in sent.items() if key != 'chain'}
+    else:
+        message = {'role': 'user', 'content': item.get('content') if isinstance(item.get('content'), str) else '',
+                   **({'images': copy.deepcopy(item['images'])} if item.get('images') else {})}
+    message['content'] = (message['content'] + '\n\n' if message['content'] else '') + STOPPED_REPLY
+    message['reply_stopped'] = True
+    history.extend(_tagged([message], ident))
 
 
 @_locked_chat
@@ -2799,13 +2933,15 @@ def create_run(root, chat_id, fields, *, card=None, repoint=None, live=None, on_
 
 @_locked_chat
 def apply_runs(root, chat_id, changes, *, live=None, touch=False, chains=None, events=(), take=(), items=(),
-               release=False, discard=(), expected_version=None):
+               hold=False, release=False, discard=(), expected_version=None):
     """Several transitions in one write. `changes`: (run id, event, keyword arguments, card fields or None); a run
     may appear more than once (applied in order). Refused changes are skipped. In the same write (Pause all, Resume
     all, Stop all: 7.1): `chains` {chain id: {key: value, or None to remove it}}, `events` (kind, chain, fields) added
-    to the inbox, `take` event ids removed, `items` appended to the transcript, `release`: held messages are released
-    (Resume all), `discard`: chains whose user item is marked not added (Stop all on a held message). Returns (chat,
-    applied, refused): applied (run id, record, actions), refused (run id, Refused)."""
+    to the inbox, `take` event ids removed, `items` appended to the transcript, `hold`: the messages waiting for
+    their turn are held (Pause all; marked `queued`, since no step of theirs has started), `release`: held messages
+    are released (True: all of them, Resume all; event ids: those, Stop all on messages held while queued),
+    `discard`: chains whose user item is marked not added (Stop all on a held message). Returns (chat, applied,
+    refused): applied (run id, record, actions), refused (run id, Refused)."""
     chat = load_chat(root, chat_id)
     # Writers such as worker completion do not take the hub's control lock.
     if expected_version is not None and (chat.get('state_version') or 0) != expected_version:
@@ -2829,17 +2965,32 @@ def apply_runs(root, chat_id, changes, *, live=None, touch=False, chains=None, e
     for ident, fields in (chains or {}).items():
         state = chain_state(chat, ident)
         if state is not None:
+            stopping = fields.get('status') == 'stopped' and state.get('status') != 'stopped'
             for key, value in fields.items():
                 if value is None:
                     state.pop(key, None)
                 else:
                     state[key] = value
+            if stopping:
+                _record_stopped_request(chat, state)
     for kind, chain, fields in events:
         push_event(chat, kind, chain, **(fields or {}))
     take_events(chat, take)
+    if hold:
+        for event in inbox(chat):
+            if event.get('kind') == 'message' and not event.get('held'):
+                event.update(held=True, queued=True)
     if release:
+        queued = []
         for event in held_messages(chat):
-            event.pop('held', None)
+            if release is True or event.get('id') in release:
+                event.pop('held', None)
+                if event.pop('queued', None):
+                    queued.append(event['id'])
+        if queued:
+            # A message that was waiting for its turn waits again behind the work it was queued after (the `resume`
+            # events of this write): the loop takes the oldest event first.
+            chat['inbox'] = sorted(inbox(chat), key=lambda event: event.get('id') in queued)
     for ident in discard:
         index = chain_user_index(chat, ident)
         if chain_state(chat, ident) is None and index < len(chat['transcript']) \
@@ -3476,14 +3627,20 @@ def drop_message(root, chat_id, chain_id, event_ids, reason=None):
     return chat
 
 
+def _answers_returned(chat, chain_id, item):
+    """Whether a stopped or failed chain gives its message's card answers back: it committed nothing and started no
+    work."""
+    return bool(item.get('chain') == chain_id and item.get('answers') and not item.get('discarded')
+                and not any(message.get('chain') == chain_id for message in chat.get('history') or [])
+                and not any(record.get('for') == chain_id for record in run_records(chat).values()))
+
+
 def _return_answers(chat, chain_id):
     """Return a stopped or failed chain's answers to the card if the chain committed nothing and started no work.
     As in drop_message, the message stays in the private transcript as a discarded draft, out of shared pages."""
     index = chain_user_index(chat, chain_id)
     item = chat['transcript'][index] if index < len(chat['transcript']) else {}
-    if (item.get('chain') == chain_id and item.get('answers') and not item.get('discarded')
-            and not any(message.get('chain') == chain_id for message in chat.get('history') or [])
-            and not any(record.get('for') == chain_id for record in run_records(chat).values())):
+    if _answers_returned(chat, chain_id, item):
         item['discarded'] = True
 
 
@@ -3514,6 +3671,8 @@ def hold_message(root, chat_id, chain_id, event_ids, notice=None, *, taking=(), 
     for event in inbox(chat):
         if event.get('id') in ids:
             event['held'] = True
+            # Its step has started, so it no longer waits for its turn (`queued`, Pause all): Stop all discards it.
+            event.pop('queued', None)
             if destination is not None:
                 # Resume releases the event before the loop rechecks its endpoint. Keep it out of other
                 # requests throughout that window, until the first checkpoint consumes the event.
@@ -3530,7 +3689,8 @@ def hold_message(root, chat_id, chain_id, event_ids, notice=None, *, taking=(), 
 
 
 def held_messages(chat):
-    """The events of messages held by a pause before their first step saved anything (hold_message)."""
+    """The events of messages held by a pause: before their first step saved anything (hold_message), or while they
+    waited for their turn (Pause all, marked `queued`)."""
     return [event for event in inbox(chat) if event.get('held')]
 
 
@@ -4055,7 +4215,8 @@ def _counts(folder):
     """Count the visible regular files directly in a folder, including unsupported file types."""
     try:
         with os.scandir(folder) as found:
-            return sum(1 for entry in found if not entry.name.startswith('.') and entry.is_file(follow_symlinks=False))
+            return sum(1 for entry in found if not entry.name.startswith('.') and text_name(entry.name)
+                       and entry.is_file(follow_symlinks=False))
     except OSError:
         return 0
 
@@ -4067,7 +4228,7 @@ def list_folders(root, relative=''):
     target = resolve_folder(root, relative)
     folders = []
     for entry in sorted(os.scandir(target), key=lambda e: e.name.lower()):
-        if (entry.name.startswith('.') or entry.name in SKIP or entry.is_symlink()
+        if (entry.name.startswith('.') or entry.name in SKIP or entry.is_symlink() or not text_name(entry.name)
                 or not entry.is_dir(follow_symlinks=False)):
             continue
         path = Path(entry.path)
@@ -4088,18 +4249,72 @@ def list_folders(root, relative=''):
             'project': projects.folder_label(target), 'holds_projects': projects.holds_projects(target)}
 
 
+class NameRefused(ValueError):
+    """A file or folder name the user gave that cannot be kept as it is: why, and a name to offer instead."""
+
+    def __init__(self, message, suggestion, *, folder=False):
+        super().__init__(message)
+        problem, checked = name_problem(suggestion, folder=folder)
+        self.suggestion = '' if problem else checked
+
+
+# Uploaded files use the existing portable alphabet, including marks in any script.
+# Workspace folders can keep punctuation and their original Unicode spelling.
+_NAME_PUNCTUATION = '_.-()+ '
+NAME_BYTES = 200  # file systems allow 255 bytes; room is kept for a "-N" suffix
+
+
+def name_problem(name, *, folder=False):
+    """Return a refusal or '', and the proposed spelling. Measure the exact name that will be written."""
+    raw = name if isinstance(name, str) else ''
+    text = raw.strip()
+    if not folder:
+        text = unicodedata.normalize('NFC', text).replace('\xa0', ' ')
+
+    def keep(c):
+        if c in '/\\\ufffd' or unicodedata.category(c) in ('Cc', 'Cs', 'Zl', 'Zp'):
+            return False
+        return folder or c.isalnum() or c in _NAME_PUNCTUATION or unicodedata.category(c).startswith('M')
+
+    odd = sorted({c for c in text if not keep(c)})
+    if not text_name(raw) or '\ufffd' in raw:
+        reason = 'Part of this name could not be read: it was not stored as UTF-8 text.'
+    elif any(c in '/\\' for c in raw):
+        reason = 'A name cannot contain / or \\.'
+    elif any(unicodedata.category(c) in ('Cc', 'Zl', 'Zp') for c in raw):
+        reason = 'A name cannot contain line breaks or control characters.'
+    elif not text:
+        reason = 'Type a name.'
+    elif text.startswith('.'):
+        reason = 'A name cannot start with a dot: the folder would hide it.'
+    elif not folder and text.endswith('.'):
+        reason = 'A file name cannot end with a dot.'
+    elif not folder and raw != raw.strip():
+        reason = 'A file name cannot start or end with spaces.'
+    elif odd:
+        reason = 'A name cannot contain ' + ' '.join(odd) + ' (letters, digits, spaces and _ . - ( ) + are kept).'
+    elif folder and text in SKIP:
+        reason = f'Folders named "{text}" are hidden from the folder list.'
+    elif len(text.encode()) > NAME_BYTES:
+        reason = 'That name is too long.'
+    else:
+        return '', text
+    cleaned = ''.join(c if keep(c) else '_' for c in text).lstrip('. ').strip()
+    if folder:
+        cleaned = cleaned.encode()[:NAME_BYTES].decode('utf-8', 'ignore').rstrip()
+        if cleaned in SKIP:
+            cleaned += '_'
+    else:
+        cleaned = cleaned.rstrip('. ')
+    return reason, cleaned
+
+
 def create_folder(root, relative, name):
     parent = resolve_folder(root, relative)
-    if (not isinstance(name, str) or not name.strip() or len(name) > 100 or name.strip().startswith('.')
-            or any(c in name for c in '/\\\0')):
-        raise ValueError('Folder names cannot be empty, hidden, or contain slashes')
-    if any(ord(c) < 32 or 127 <= ord(c) < 160 for c in name):
-        raise ValueError('Folder names cannot contain line breaks or control characters')
-    if name.strip() in SKIP:
-        raise ValueError(f'Folders named "{name.strip()}" are hidden from the folder list; choose another name')
-    if len(name.strip().encode()) > 200:
-        raise ValueError('That folder name is too long')
-    target = parent / name.strip()
+    problem, cleaned = name_problem(name, folder=True)
+    if problem:
+        raise NameRefused(problem, cleaned, folder=True)
+    target = parent / cleaned
     try:
         target.mkdir()
     except FileExistsError:
@@ -4121,22 +4336,37 @@ def recent_folders(root):
     return [r for r in state.get('recent', []) if isinstance(r, str)][:8]
 
 
+def _ends(data):
+    """(its first 4000 bytes, its last 2048) of an upload given as bytes or as an open file."""
+    if isinstance(data, (bytes, bytearray)):
+        return bytes(data[:4000]), bytes(data[-2048:])
+    size = os.fstat(data.fileno()).st_size
+    return os.pread(data.fileno(), 4000, 0), os.pread(data.fileno(), 2048, max(0, size - 2048))
+
+
+def _upload_size(data):
+    return len(data) if isinstance(data, (bytes, bytearray)) else os.fstat(data.fileno()).st_size
+
+
 def _check_pdf(data):
     """Refuse a .pdf upload that is plainly not a complete PDF, before it is saved: a PDF starts with %PDF- (within
     its first kilobyte) and ends with %%EOF (a truncated download does not). Standard library only; nothing is
     parsed here, and a PDF that passes but cannot be extracted gets its reason when a job reads it."""
-    if b'%PDF-' not in data[:1024]:
-        head = data[:4000].decode('utf-8', 'replace')
+    first, last = _ends(data)
+    if b'%PDF-' not in first[:1024]:
+        head = first.decode('utf-8', 'replace')
         if re.search(r'\\(?:documentclass|begin\{|section\b|input\b)', head):
             raise ValueError('That file is not a PDF: it looks like LaTeX source. Rename it to .tex and upload it again.')
         raise ValueError('That file is not a PDF (it does not start with %PDF-).')
-    if b'%%EOF' not in data[-2048:]:
+    if b'%%EOF' not in last:
         raise ValueError('This PDF is incomplete or damaged (it has no end-of-file marker). '
                          'Download or export it again and upload the new file.')
 
 
 def upload_encoding(data):
     """The encoding a byte-order mark declares for an uploaded text ('UTF-16 little-endian'...), or ''."""
+    if not isinstance(data, (bytes, bytearray)):  # a PDF kept on disk
+        return ''
     if data.startswith(codecs.BOM_UTF16_LE):
         return 'UTF-16 little-endian'
     if data.startswith(codecs.BOM_UTF16_BE):
@@ -4144,18 +4374,27 @@ def upload_encoding(data):
     return ''
 
 
-def upload_name(name, data):
-    """Validate the upload and return its workspace-safe filename."""
-    base = re.sub(r'[^\w.\- ()+]', '_', str(name).replace('\\', '/').split('/')[-1]).strip()
+def upload_name(name, data, *, ask=True):
+    """Validate the upload and return its filename. A name the user dropped or typed that the folder cannot keep as
+    given (name_problem) is refused once the file itself is accepted, with a name to offer (NameRefused); `ask`
+    False (a copy of a file already in a folder, whose name nobody typed) takes the offered name instead."""
+    problem, base = name_problem(name)
+    if problem and ask and not base:
+        raise NameRefused(problem, '')
     archive = is_source_archive(base)
-    suffix = next((ext for ext in ('.tar.gz', '.tgz', '.tar', '.gz') if base.lower().endswith(ext)), '') if archive else source_suffix(base)
+    suffix = source_suffix(base)
     if not base or base.startswith('.') or not (archive or suffix in UPLOAD_SUFFIXES or generic_source_name(base)):
         raise ValueError('Drop text, LaTeX, Markdown or code files, a TeX source archive (.tar.gz/.tgz/.tar/.gz), '
                          'PDF, DOCX or XLSX documents, or PNG/JPEG/WebP images')
-    if len(data) > UPLOAD_BYTES:
+    size = _upload_size(data)
+    if suffix == '.pdf' and size > LOCAL_PDF_BYTES:
+        raise ValueError(f'PDF files are limited to {LOCAL_PDF_BYTES // (1024 * 1024)} MiB')
+    if suffix != '.pdf' and size > UPLOAD_BYTES:
         raise ValueError('Files are limited to 20 MB')
-    if not data:
+    if not size:
         raise ValueError('That file is empty')
+    if not isinstance(data, (bytes, bytearray)) and suffix != '.pdf':
+        raise ValueError('Only a PDF is received as a file on disk')
     if suffix == '.pdf':
         _check_pdf(data)
     if suffix in OFFICE_SUFFIXES:
@@ -4174,12 +4413,15 @@ def upload_name(name, data):
         except ValueError:
             raise ValueError('That file is not text: it starts as UTF-16 but does not decode. Save it as UTF-8 '
                              'text and drop it again') from None
-    if len(base.encode()) > 200:  # File systems limit a name to 255 bytes; keep room for a "-N" suffix.
-        kept = suffix if archive else Path(base).suffix  # the name's own extension (none for a Makefile)
-        if len(kept.encode()) + len('upload') > 200:
-            raise ValueError('The file extension is too long. Give it a shorter name.')
-        stem = (base[:-len(kept)] if kept else base).encode()[:200 - len(kept.encode())].decode('utf-8', 'ignore').rstrip() or 'upload'
-        base = stem + kept
+    if len(base.encode()) > NAME_BYTES:
+        _, kept, _ = copy_name_parts(base)
+        room = NAME_BYTES - len(kept.encode())
+        if room < 1:
+            raise NameRefused('The file extension is too long. Give it a shorter name.', 'upload')
+        stem = base.removesuffix(kept).encode()[:room].decode('utf-8', 'ignore').rstrip()
+        base = (stem or '_') + kept
+    if problem and ask:
+        raise NameRefused(problem, base)
     return base
 
 
@@ -4217,10 +4459,11 @@ def upload_names(workspace, base, data, *, reserved=None, published=(), exact=Fa
 _UPLOAD_PAIR_LOCK = threading.Lock()
 
 
-def publish_upload(workspace, base, data, *, exact=False, published=(), root=None, sync=False):
-    """Recheck both names at admission, serialized with immediate imports and copies."""
+def publish_upload(workspace, base, data, *, exact=False, published=(), root=None, sync=False, version=None):
+    """Recheck both names at admission, serialized with immediate imports and copies. `version`: the checked
+    version of an open file `data` (tools.publish_new)."""
     if Path(base).suffix.lower() not in ('.tex', '.pdf'):
-        name, identity = publish_new(workspace, base, data, exact=exact, sync=sync)
+        name, identity = publish_new(workspace, base, data, exact=exact, sync=sync, version=version)
         if generic_source_name(name):
             path = Path(workspace).resolve() / name
             try:
@@ -4232,7 +4475,7 @@ def publish_upload(workspace, base, data, *, exact=False, published=(), root=Non
     with _UPLOAD_PAIR_LOCK:
         for name in upload_names(Path(workspace), base, data, published=published, exact=exact):
             try:
-                return publish_new(workspace, name, data, exact=True, sync=sync)
+                return publish_new(workspace, name, data, exact=True, sync=sync, version=version)
             except FileExistsError:
                 continue
         raise FileExistsError(base)
@@ -4334,7 +4577,7 @@ def view_file(base, relative, *, sheet=None, offset=0, column_offset=0, publicat
 
 def _ordinary_view(base, path, kind, size, result):
     """Pin text edits and PDF fetches to the content the viewer inspected."""
-    if kind == 'pdf' and size <= VIEW_RAW_BYTES:
+    if kind == 'pdf' and size <= LOCAL_PDF_BYTES:
         return {**result, 'sha256': file_sha(path)}
     if kind not in ('text', 'markdown'):
         return result
@@ -4464,11 +4707,7 @@ def view_document(base, root, document_id, *, content=False, chat_id=None, start
 
 
 def file_sha(path):
-    digest = hashlib.sha256()
-    with path.open('rb') as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
-            digest.update(chunk)
-    return digest.hexdigest()
+    return file_digest(path)
 
 
 def raw_file(base, relative, download=False):
@@ -4480,6 +4719,11 @@ def raw_file(base, relative, download=False):
         raise ValueError('Only the files the file explorer lists can be downloaded')
     if not download and kind not in ('pdf', 'image'):
         raise ValueError('Only PDFs and images are sent as files; other files are shown as text')
+    if kind == 'pdf':
+        # Sent from the file in pieces (a scanned book is large): the caller opens and streams it.
+        if path.stat().st_size > LOCAL_PDF_BYTES:
+            raise ValueError(f'That file is larger than {LOCAL_PDF_BYTES // (1024 * 1024)} MiB')
+        return path, 'application/octet-stream' if download else 'application/pdf', path.name
     if path.stat().st_size > VIEW_RAW_BYTES:
         raise ValueError(f'That file is larger than {VIEW_RAW_BYTES // (1024 * 1024)} MB')
     if download:
@@ -4554,6 +4798,42 @@ def delete_file(base, relative):
     return path.relative_to(root).as_posix()
 
 
+def _copy_candidates(destination, *names):
+    """Look up actual spellings, including numbered copies even after earlier ones were deleted."""
+    def folded(name):
+        return unicodedata.normalize('NFC', name).casefold()
+
+    entries = {entry: folded(entry) for entry in os.listdir(destination)}
+    for base in dict.fromkeys(names):
+        stem, extension, start = copy_name_parts(base)
+        original, prefix, suffix = folded(base), folded(stem + '-'), folded(extension)
+        copies = {}
+        for entry, name in entries.items():
+            if name == original:
+                number, expected = 1, base
+            elif name.startswith(prefix) and name.endswith(suffix):
+                digits = name[len(prefix):].removesuffix(suffix)
+                if not digits.isdecimal():
+                    continue
+                number = int(digits)
+                if number <= start or str(number) != digits:
+                    continue
+                expected = stem + '-' + digits + extension
+            else:
+                continue
+            # A folded match is only a candidate. The filesystem decides which spellings are aliases.
+            if entry != expected:
+                try:
+                    if expected in entries or not os.path.samestat(
+                            (destination / expected).lstat(), (destination / entry).lstat()):
+                        continue
+                except OSError:
+                    continue
+            copies[number] = entry
+        for number in sorted(copies):
+            yield destination / copies[number]
+
+
 def copy_into(base, workspace, destination, relative):
     """Attach the user's explicit selection. Use the current bytes in place inside the open folder.
     Outside it, admit only a collision-safe copy in the workspace or project, reusing an identical one.
@@ -4574,26 +4854,43 @@ def copy_into(base, workspace, destination, relative):
     # Anchor every directory so a link substituted during selection cannot redirect the read.
     parent = images._directory(base, source.relative_to(base).parts[:-1])
     try:
-        data = source_bytes(source.name, UPLOAD_BYTES, dir_fd=parent)
+        # A PDF is copied from the open file, up to what the reader reads (a scanned book); other files are read.
+        pdf = not generic and source.suffix.lower() == '.pdf'
+        data = (source_file(source.name, LOCAL_PDF_BYTES, dir_fd=parent) if pdf
+                else source_bytes(source.name, UPLOAD_BYTES, dir_fd=parent))
     finally:
         os.close(parent)
-    if source.is_relative_to(workspace):
-        if not admitted_source(workspace, source, data=data):
-            register_source(workspace, source, data)
-        return source.relative_to(workspace).as_posix(), False
-    if generic:
-        generic_source_text(data)
-    office_name = upload_name(source.name, data) if source.suffix.lower() in OFFICE_SUFFIXES else None
-    for name in [source.name] + [numbered_name(source.name, number) for number in range(2, 21)]:
-        earlier = destination / name
-        try:
-            if earlier.is_file() and not earlier.is_symlink() and earlier.stat().st_size == len(data) \
-                    and _listable(workspace, earlier) and source_bytes(earlier, UPLOAD_BYTES) == data:
-                return earlier.relative_to(workspace).as_posix(), False
-        except (OSError, ValueError):
-            continue
-    saved = publish_upload(destination, office_name or upload_name(source.name, data), data, root=workspace)[0]
-    return (destination / saved).relative_to(workspace).as_posix(), True
+    try:
+        if source.is_relative_to(workspace):
+            if not admitted_source(workspace, source, data=data):
+                register_source(workspace, source, data)
+            return source.relative_to(workspace).as_posix(), False
+        if generic:
+            generic_source_text(data)
+        # Pin the source before validating it. Both duplicate reuse and a new copy must match these bytes.
+        version = content_version(source, data) if pdf else None
+        upload = upload_name(source.name, data, ask=False)
+        size = version[0].st_size if pdf else len(data)
+
+        def same(earlier, info):
+            if not pdf:
+                return source_bytes(earlier, UPLOAD_BYTES) == data
+            return (file_digest(earlier, info) == version[1]
+                    and file_fingerprint(earlier.lstat()) == file_fingerprint(info))
+
+        for earlier in _copy_candidates(destination, source.name, upload):
+            try:
+                info = earlier.lstat()
+                if (stat.S_ISREG(info.st_mode) and info.st_size == size and not is_project_notebook(earlier)
+                        and _listable(workspace, earlier, data=None if pdf else data) and same(earlier, info)):
+                    return earlier.relative_to(workspace).as_posix(), False
+            except (OSError, ValueError):
+                continue
+        saved = publish_upload(destination, upload, data, root=workspace, version=version)[0]
+        return (destination / saved).relative_to(workspace).as_posix(), True
+    finally:
+        if pdf:
+            data.close()
 
 
 def _template_dir(root, name):

@@ -10,6 +10,7 @@ hostname for TLS, so a second DNS lookup cannot turn a public URL into localhost
 from datetime import datetime, timezone
 from bisect import bisect_right
 from contextlib import contextmanager, nullcontext
+import codecs
 import hashlib
 from html import unescape
 from html.parser import HTMLParser
@@ -25,19 +26,19 @@ import socket
 import ssl
 import subprocess
 import sys
-import textwrap
 import tempfile
 import time
 import threading
 import zlib
 from weakref import WeakValueDictionary
-from urllib.parse import quote, unquote, urlencode, urljoin, urlsplit, urlunsplit
-from urllib.robotparser import RobotFileParser
+from urllib.parse import quote, unquote, unquote_plus, urlencode, urljoin, urlsplit, urlunsplit
 import xml.etree.ElementTree as ET
 
 from . import arxiv_gate
+from .robots import Robots
 from .author_names import byline_review, crossref_byline, latin_key
-from .tools import ENCODING_NAMES, decode_text, result_budget
+from .tools import (ENCODING_NAMES, LOCAL_PDF_BYTES, decode_text, file_digest as _file_digest,
+                    file_fingerprint as _fingerprint, result_budget, source_file)
 from .arxiv_source import SourceArchiveError, assemble_source_manuscript, extract_source, is_source_archive
 
 BACKEND_VERSION = 'literature-v1'
@@ -50,7 +51,7 @@ QUOTA_HOSTS = {'api.semanticscholar.org': 'semantic_scholar', 'api.crossref.org'
 _RATE_LOCK = threading.Lock()
 _LAST_REQUEST = {}
 _HOST_LOCKS = {}
-MAX_BYTES = 10_000_000
+MAX_BYTES = 10_000_000  # a download, a cache file, a local text manuscript (a local PDF: LOCAL_PDF_BYTES)
 # Scholarly hosts whose plain-HTTP links (old papers, MathSciNet exports, .bib files) are read over HTTPS.
 _UPGRADABLE = re.compile(r'http://((?:www\.)?arxiv\.org|export\.arxiv\.org|(?:dx\.)?doi\.org|(?:www\.)?zbmath\.org)(?=[/?#]|$)', re.I)
 ARXIV_BACKOFF = (15.0, 30.0)  # seconds after an arXiv HTTP 429 without Retry-After: at least its 15 s pacing
@@ -71,6 +72,23 @@ DOC_ID = re.compile(r'doc-[0-9a-f]{24}')
 def upgrade_url(value):
     """A plain-HTTP link to arXiv, doi.org or zbMATH read over HTTPS; every other value unchanged."""
     return _UPGRADABLE.sub(lambda m: 'https://' + m.group(1), value, count=1) if isinstance(value, str) and _UPGRADABLE.match(value) else value
+
+
+def https_url(value):
+    """Try a web link's HTTPS counterpart. The result still needs all public URL checks."""
+    return 'https://' + value[7:] if isinstance(value, str) and value.lower().startswith('http://') else value
+
+
+def uri_component(value):
+    """Encode non-ASCII in an IRI component, preserving delimiters and existing escapes verbatim."""
+    return re.sub(r'[^\x00-\x7f]+', lambda m: quote(m[0]), value) if not value.isascii() else value
+
+
+def arxiv_abstract_id(parts):
+    if parts.hostname in ARXIV_HOSTS and parts.path.startswith('/abs/'):
+        identifier = parts.path[5:].removesuffix('/')
+        if ARXIV_ID.fullmatch(identifier):
+            return identifier
 
 
 def _citation_token(value):
@@ -176,9 +194,10 @@ class _Gate:
 
 class LiteratureError(ValueError):
     """A safe user-visible error (never containing request credentials)."""
-    def __init__(self, message, *, code='source_error'):
+    def __init__(self, message, *, code='source_error', http_status=None):
         super().__init__(message)
         self.code = code
+        self.http_status = http_status
 
 
 @lru_cache(maxsize=1)
@@ -216,26 +235,105 @@ def _wider_tls_context():
     return context if loaded else None
 
 
+HTML_EXTRACTOR = 'structured HTML v2'
+TEXT_EXTRACTOR = 'decoded public text v2'
+
+
+def _edition_id(canonical, metadata):
+    """The same bytes can resolve links differently or be served as a different kind of evidence."""
+    raw, text = metadata.get('sha256'), metadata.get('text_sha256')
+    if metadata.get('extractor') == 'stdlib HTMLParser with math alttext':
+        # Earlier arXiv watermark evidence binds the three-field identity.
+        identity = f'{canonical}:{raw}:{text}'
+    else:
+        identity = json.dumps([canonical, raw, text, metadata.get('extractor'),
+                               metadata.get('requested_url'), metadata.get('source_url'), metadata.get('content_type')])
+    return 'doc-' + _digest(identity)[:24]
+
+
+_PAPER_MEDIA = frozenset({
+    'text/plain', 'text/markdown', 'text/x-markdown', 'text/x-tex', 'text/tex', 'text/x-latex',
+    'application/x-tex', 'application/x-latex',
+})
+_TEXT_MEDIA = _PAPER_MEDIA | {
+    'text/x-bibtex', 'text/bibtex', 'application/x-bibtex',
+    'application/bibtex', 'text/x-sage', 'application/x-sage', 'text/x-python', 'application/atom+xml',
+}
+
+
 def _text_kind(content_type):
     media = content_type.partition(';')[0].strip().lower()
+    if media in _TEXT_MEDIA:
+        return 'text'
     if media.endswith('+json') or media in ('application/json', 'text/json'):
         return 'json'
-    return {'text/plain': 'text', 'text/csv': 'csv', 'application/csv': 'csv',
-            'text/tab-separated-values': 'tsv', 'text/tsv': 'tsv'}.get(media)
+    return {'text/csv': 'csv', 'application/csv': 'csv', 'text/tab-separated-values': 'tsv', 'text/tsv': 'tsv'}.get(media)
+
+
+# Use the Web interpretation of legacy labels. The Python codecs for the
+# narrower encodings omit characters served by publishers under those names.
+_WEB_CODECS = {'iso8859-1': 'cp1252', 'ascii': 'cp1252', 'iso8859-9': 'cp1254',
+               'gb2312': 'gbk', 'shift_jis': 'cp932', 'euc_kr': 'cp949', 'iso8859-11': 'cp874'}
+
+
+def _charset(media):
+    match = re.search(r'(?:^|;)\s*charset\s*=\s*["\']?([\w.-]+)', media, re.I | re.ASCII)
+    return match[1] if match else None
+
+
+class _HTMLCharset(HTMLParser):
+    """Only meta elements can declare an encoding. Ignore comments and script literals."""
+    label = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag == 'meta' and not self.label:
+            attrs = dict(attrs)
+            self.label = (attrs.get('charset') or '').strip()
+            if not self.label and (attrs.get('http-equiv') or '').lower() == 'content-type':
+                self.label = _charset(attrs.get('content') or '')
 
 
 def decode_page(body, content_type=''):
-    """Decode declared web charsets, falling back to the shared text decoder."""
-    match = re.search(r'charset\s*=\s*[\"\']?([A-Za-z0-9_.-]+)', content_type, re.I)
-    if match is None and not _text_kind(content_type):
-        match = re.search(br'<meta\b[^>]*charset\s*=\s*[\"\']?([A-Za-z0-9_.-]+)', body[:8192], re.I)
-    if match:
-        encoding = match[1].decode('ascii') if isinstance(match[1], bytes) else match[1]
+    """Decode public text once, keeping the local file and TeX encoding rules separate."""
+    if body.startswith((codecs.BOM_UTF8, codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return decode_text(body, 'public source')[0]
+    media = content_type.partition(';')[0].strip().lower()
+    xml = media.endswith('+xml') or media in ('application/xml', 'text/xml')
+    label = _charset(content_type)
+    if not label and (xml or not _text_kind(content_type)):
+        head = body[:8192].decode('latin-1')
+        if xml or head.startswith('<?xml'):
+            match = re.match(r'<\?xml\s[^>]*\bencoding\s*=\s*["\']([\w.-]+)', head, re.I | re.ASCII)
+            label = match[1] if match else None
+        else:
+            parser = _HTMLCharset()
+            parser.feed(head)
+            label = parser.label
+            # In-band HTML declarations are already ASCII-compatible.
+            if label and label.lower() in ('utf-16', 'utf-16be', 'utf-16le'):
+                label = 'utf-8'
+    if label:
         try:
-            return body.decode(encoding)
+            codec = codecs.lookup(label).name
+            if codec in _WEB_CODECS:
+                codec = _WEB_CODECS[codec]
+            if codec.startswith(('utf-', 'iso8859-', 'cp', 'gb', 'big5', 'euc_', 'iso2022_', 'koi8-', 'mac-')):
+                return body.decode(codec)
         except (UnicodeError, LookupError):
             pass
     return decode_text(body, 'public source')[0]
+
+
+def _public_text(body, media, kind):
+    text = decode_page(body, media)
+    if '\x00' in text:
+        raise LiteratureError('Unsupported binary content in a text response.')
+    # Metadata, programs and data files can be read but do not constitute a paper.
+    mime = media.partition(';')[0].strip().lower()
+    eligible = mime in _PAPER_MEDIA
+    if text.lstrip().lower().startswith(('<!doctype html', '<html')):
+        eligible = False
+    return text, {'source_kind': kind, 'article_body': eligible}
 
 
 def line_matches(lines, query):
@@ -569,6 +667,17 @@ def keyed_citations(text, keys):
     return found
 
 
+def page_spans(pages):
+    """[[first, last], ...] for sorted page numbers."""
+    spans = []
+    for page in pages:
+        if spans and page == spans[-1][1] + 1:
+            spans[-1][1] = page
+        else:
+            spans.append([page, page])
+    return spans
+
+
 def _limit_output():
     """In a PDF extractor's process: no file larger than twice the text limit (a deflate bomb stops early)."""
     try:
@@ -624,36 +733,17 @@ def _zbmath_record(r):
             'msc': [m.get('code') for m in r.get('msc') or [] if isinstance(m, dict) and m.get('code')]}
 
 
-class _ArxivDownloads(HTMLParser):
-    """Read the status of the requested version from arXiv's download panel, never the author's prose."""
-
-    def __init__(self, revision):
-        super().__init__()
-        self.pdf = '/pdf/' + revision
-        self.depth = 0
-        self.item = None
-        self.withdrawn = None
-
-    def handle_starttag(self, tag, attrs):
-        attrs = dict(attrs)
-        if tag == 'div' and (self.depth or 'full-text' in (attrs.get('class') or '').split()):
-            self.depth += 1
-        if self.depth and tag == 'li':
-            self.item = ''
-        if self.depth and tag == 'a' and attrs.get('href') == self.pdf and self.withdrawn is None:
-            self.withdrawn = False
-
-    def handle_data(self, text):
-        if self.item is not None:
-            self.item += text
-
-    def handle_endtag(self, tag):
-        if tag == 'div' and self.depth:
-            self.depth -= 1
-        if tag == 'li' and self.item is not None:
-            if self.item.strip() == 'Withdrawn':
-                self.withdrawn = True
-            self.item = None
+def _withdrawal_status(root, revision):
+    """Only credit unambiguous evidence in the visible downloads panel for this revision."""
+    states = set()
+    for node in root.walk(navigation=True, shown=True):
+        if node.tag not in ('li', 'a') or not any('full-text' in parent.classes for parent in node.ancestors()):
+            continue
+        if node.tag == 'li' and node.text(shown=True) == 'Withdrawn':
+            states.add(True)
+        if node.tag == 'a' and node.attrs.get('href') == '/pdf/' + revision:
+            states.add(False)
+    return states.pop() if len(states) == 1 else None
 
 
 class _ArxivPageHeader(HTMLParser):
@@ -717,8 +807,8 @@ class _ArxivPageHeader(HTMLParser):
                                  self.marks[0]) is not None)
 
 
-class _HTMLText(HTMLParser):
-    """Readable HTML; retain TeX math alttext where available, omit scripts."""
+class _HTMLText:
+    """Render the whole paper with the same bounded HTML renderer as web pages."""
     _CONTAINERS = ('article', 'main', 'section', 'div')
     _HEADINGS = ('h1', 'h2', 'h3', 'h4', 'h5', 'h6')
     _BODY_HEADING = re.compile(r'^(?:§?\s*\d+\b|introduction|preliminar\w*|background|methods?|'
@@ -730,126 +820,107 @@ class _HTMLText(HTMLParser):
                          r'access (?:through|via|options)|institutional access)\b', re.I)
 
     def __init__(self, check=lambda: None, *, arxiv=False):
-        super().__init__(convert_charrefs=True)
+        from .web import _HTMLPage
+        self.page = _HTMLPage(check)
         self.check = check
         self.arxiv = arxiv
-        self.parts = []
-        self.hidden = 0
-        self.math_depth = 0
-        self.suppress_math = False
-        self.title = []
-        self.in_title = False
-        self.in_head = False
-        self.pdf_url = ''
         self.article_body = False
-        self.article_containers = []
-        self.body_heading = None
-        self.block_start = 0
-        self.leaf_start = None
-        self.pdf_reference = False
 
-    def handle_starttag(self, tag, attrs):
-        self.check()
-        attrs = dict(attrs)
-        if tag in ('script', 'style', 'noscript', 'nav', 'svg'):
-            self.hidden += 1
-        if tag == 'title':
-            self.in_title = True
-        if tag == 'head':
-            self.in_head = True
-        if self.hidden:
+    def feed(self, data):
+        self.page.feed(data)
+
+    def close(self):
+        self.page.close()
+
+    def _head_elements(self):
+        # The document head (possibly implicit) ends at the body. A nested title,
+        # e.g. in an SVG, or a duplicate head in article content is not metadata.
+        root = self.page.root
+        for child in root.children:
+            if not isinstance(child, str) and child.tag == 'html':
+                root = child
+                break
+        if root.invisible:
             return
-        if self.in_head and tag == 'meta' and (attrs.get('name') or '').lower() == 'citation_pdf_url':
-            self.pdf_url = (attrs.get('content') or '').strip()
-        if not self.article_body and tag in self._CONTAINERS:
-            classes = (attrs.get('class') or '').split()
-            marked = ('articleBody' in (attrs.get('itemprop') or '').split()
-                      or 'article-body' in classes or 'ltx_section' in classes or 'ltx_document' in classes)
-            if self.article_containers or marked or tag == 'article':
-                inherited = bool(self.article_containers and self.article_containers[-1][1])
-                if marked and not inherited:
-                    self.body_heading = None
-                self.article_containers.append((tag, marked or inherited))
-                self.leaf_start = len(self.parts)
-                self.pdf_reference = False
-        if self.article_containers and (tag in self._HEADINGS or tag == 'p'):
-            self.block_start = len(self.parts)
-            self.leaf_start = None
-            self.pdf_reference = False
-        # LaTeXML can represent an included PDF by a paragraph of links.
-        # Look for independent article content without following those links.
-        if self.arxiv and self.article_containers and tag in ('a', 'object', 'embed', 'iframe'):
-            ref = attrs.get('href') or attrs.get('data') or attrs.get('src') or ''
-            if ref.partition('#')[0].partition('?')[0].lower().endswith('.pdf'):
-                self.pdf_reference = True
-        if tag == 'math':
-            self.math_depth += 1
-            if self.math_depth == 1 and (attrs.get('alttext') or attrs.get('aria-label')):
-                self.parts.append(' $' + (attrs.get('alttext') or attrs['aria-label']) + '$ ')
-                self.suppress_math = True
-        if tag in ('p', 'div', 'section', 'article', 'br', 'li', 'tr', 'h1', 'h2', 'h3', 'h4', 'h5'):
-            self.parts.append('\n')
-        if tag == 'img' and attrs.get('alt') and not self.math_depth:
-            self.parts.append(' ' + attrs['alt'] + ' ')
+        for node in root.children:
+            self.check()
+            if isinstance(node, str):
+                if node.strip():
+                    break
+                continue
+            if node.tag == 'head':
+                if not node.invisible:
+                    yield from (n for n in node.children if not isinstance(n, str) and not n.invisible)
+                break
+            if node.tag not in ('base', 'link', 'meta', 'title', 'style', 'script', 'noscript', 'template'):
+                break
+            if not node.invisible:
+                yield node
 
-    def handle_endtag(self, tag):
-        self.check()
-        if self.article_containers and not self.hidden and not self.article_body:
-            container, marked = self.article_containers[-1]
-            if tag in self._HEADINGS:
-                heading = ''.join(self.parts[self.block_start:]).strip()
-                body_section = marked or tag != 'h1' and self._BODY_HEADING.match(heading)
-                self.body_heading = bool(body_section and not self._FRONT_BACK.match(heading)
-                                         and not self._ACCESS.search(heading))
-            elif tag == 'p' and (self.body_heading or marked and (self.arxiv or self.body_heading is None)):
-                self._check_body_text(self.block_start)
-            elif tag == container:
-                # A marked leaf can contain plain text without paragraph markup.
-                if self.leaf_start is not None and marked and self.body_heading is None:
-                    self._check_body_text(self.leaf_start)
-                self.leaf_start = None
-                self.article_containers.pop()
-                if not self.article_containers:
-                    self.body_heading = None
-            if self.article_body:
-                self.article_containers.clear()
-        if tag in ('script', 'style', 'noscript', 'nav', 'svg'):
-            self.hidden = max(0, self.hidden - 1)
-        if tag == 'title':
-            self.in_title = False
-        if tag == 'head':
-            self.in_head = False
-        if tag == 'math':
-            self.math_depth = max(0, self.math_depth - 1)
-            if not self.math_depth:
-                self.suppress_math = False
-        if not self.hidden and tag in ('p', 'div', 'section', 'article', 'li', 'tr', 'h1', 'h2', 'h3', 'h4', 'h5'):
-            self.parts.append('\n')
+    @property
+    def title(self):
+        for node in self._head_elements():
+            if node.tag == 'title':
+                return [part for part in node.children if isinstance(part, str)]
+        return []
 
-    def handle_data(self, data):
-        self.check()
-        if self.in_title:
-            self.title.append(data)
-        if not self.hidden and not self.suppress_math:
-            self.parts.append(data)
+    @property
+    def pdf_url(self):
+        for node in self._head_elements():
+            if node.tag == 'meta' and node.attrs.get('name', '').lower() == 'citation_pdf_url':
+                return node.attrs.get('content', '').strip()
+        return ''
 
-    def _check_body_text(self, start):
-        text = ''.join(self.parts[start:]).strip()
-        if self.arxiv:
-            self.article_body = bool(text) and not self.pdf_reference
-        else:
-            self.article_body = bool(re.search(r'\w', text) and not self._ACCESS.search(text))
+    def _has_body(self, root):
+        # Article identification stays separate from rendering. A wrapper with
+        # only an abstract, a paywall, or an embedded PDF is not the manuscript.
+        heading = None
+
+        def visit(node, active=False, marked=False):
+            nonlocal heading
+            self.check()
+            # A region the page shows only when it is opened is read, but cannot establish a manuscript.
+            if node.hidden(shown=True):
+                return False
+            if node.tag in self._CONTAINERS:
+                if not marked and ('articleBody' in node.attrs.get('itemprop', '').split()
+                                   or node.classes & {'article-body', 'ltx_section', 'ltx_document'}):
+                    marked, heading = True, None
+                if not active and (marked or node.tag == 'article'):
+                    active, heading = True, None
+            if active and node.tag in self._HEADINGS:
+                title = node.text(shown=True)
+                section = marked or node.tag != 'h1' and self._BODY_HEADING.match(title)
+                heading = bool(section and not self._FRONT_BACK.match(title) and not self._ACCESS.search(title))
+                return False
+            children = [c for c in node.children if not isinstance(c, str) and not c.hidden(shown=True)]
+            if any(visit(child, active, marked) for child in children):
+                return True
+            paragraph = node.tag == 'p' and (heading or marked and (self.arxiv or heading is None))
+            leaf = (marked and node.tag in self._CONTAINERS and heading is None
+                    and not any(c.tag in (*self._CONTAINERS, *self._HEADINGS, 'p') for c in children))
+            if not active or not (paragraph or leaf) or node in self.page.stack:
+                return False
+            text = node.text(report_gaps=False, shown=True)
+            if not self.arxiv:
+                return bool(re.search(r'\w', text) and not self._ACCESS.search(text))
+            for child in node.walk(shown=True):
+                if child.tag in ('a', 'object', 'embed', 'iframe'):
+                    ref = child.attrs.get('href') or child.attrs.get('data') or child.attrs.get('src') or ''
+                    if ref.partition('#')[0].partition('?')[0].lower().endswith('.pdf'):
+                        return False
+            return bool(text)
+
+        return visit(root)
+
+    def _root(self):
+        return self.page.root
 
     def text(self):
-        # Stable line numbers refer to this exact stored extraction, not PDF lines.
-        paragraphs = []
-        for part in ''.join(self.parts).splitlines():
-            self.check()
-            text = _plain(part, MAX_TEXT)
-            if text:
-                paragraphs.append(textwrap.fill(text, width=180, break_long_words=False, break_on_hyphens=False))
-        self.check()
-        return '\n'.join(paragraphs)
+        root = self._root()
+        self.article_body = self._has_body(root)
+        lines, _ = self.page.render_lines(root)
+        return '\n'.join(lines)
 
 
 class _ArxivArticleText(_HTMLText):
@@ -872,24 +943,22 @@ class _ArxivArticleText(_HTMLText):
                 'ltx_page_content' in classes or 'article-body' in classes or 'articleBody' in (attrs.get('itemprop') or '').split())
         return bool(self._FRAGMENTS.intersection(classes))
 
-    def handle_starttag(self, tag, attrs):
-        if not self.depth:
-            if self.container and self.selection != 'fragments' or not self.matches(tag, dict(attrs)):
-                return
-            self.container, self.depth = tag, 1
-        elif tag == self.container:
-            self.depth += 1
-        super().handle_starttag(tag, attrs)
-
-    def handle_endtag(self, tag):
-        if self.depth:
-            super().handle_endtag(tag)
-            if tag == self.container:
-                self.depth -= 1
-
-    def handle_data(self, data):
-        if self.depth:
-            super().handle_data(data)
+    def _root(self):
+        from .web import _Node
+        root = _Node('document', check=self.check)
+        selected = set()
+        self.container, self.depth = None, 0
+        for node in self.page.root.walk(shown=True):
+            if not self.matches(node.tag, node.attrs) or any(a in selected for a in node.ancestors()):
+                continue
+            selected.add(node)
+            root.children.append(node)
+            self.container = node.tag
+            if node in self.page.stack:
+                self.depth = 1
+            if self.selection != 'fragments':
+                break
+        return root
 
 
 class LiteratureTools:
@@ -1158,12 +1227,33 @@ class LiteratureTools:
         data = self._read_bytes(parts, limit)
         return data.decode('utf-8') if data is not None else None
 
+    def _check_public(self, text):
+        """Refuse a query, request body or address that this application would send with a credential in it.
+
+        A key this server holds, or a credential by its precise shape (`secret_in`). Names such as token or
+        password next to a value are not credentials by themselves. Keep this independent of manuscript and
+        selected-page guards. Authentication headers are supplied by the transport, never part of a public query.
+        """
+        from .gui.feedback import secret_in
+        # Check both URL and form encoding for held keys.
+        decoded = unquote(text)
+        if kind := secret_in('\n'.join(dict.fromkeys((text, decoded, unquote_plus(text)))), root=self.root):
+            raise LiteratureError(f'Not sent: the search terms or address contain {kind}. Remove it.',
+                                  code='invalid_arguments')
+
     def _query(self, query, limit):
         if not isinstance(query, str) or not query.strip() or len(query) > 500:
             raise LiteratureError('Provide a nonempty search query up to 500 characters')
         if type(limit) is not int or limit < 1:
             raise LiteratureError('Search limit must be a positive integer')
         return query.strip()
+
+    def _public_query(self, query, limit):
+        query = self._query(query, limit)
+        if len(query.splitlines()) > 1:
+            raise LiteratureError('Give a single public search query.', code='invalid_arguments')
+        self._check_public(query)
+        return query
 
     def _cache_search(self, provider, query, limit, fetch, *, offset=0, window=None, cache_only=False):
         if self.assigned_sources is not None:
@@ -1211,7 +1301,7 @@ class LiteratureTools:
         return result
 
     def search_papers(self, query, provider='arxiv', limit=5, sort='relevance', offset=0):
-        query = self._query(query, limit)
+        query = self._public_query(query, limit)
         if self._registry_excluded(query):
             raise LiteratureError('The user excluded this source from the current request.', code='source_access_denied')
         if limit > CATALOG_PAGE:
@@ -1535,15 +1625,14 @@ class LiteratureTools:
             return
 
         def fetch():
-            body, _, final = self._fetch(url, allowed_hosts=ARXIV_HOSTS)
+            body, media, final = self._fetch(url, allowed_hosts=ARXIV_HOSTS)
             if final != url:
                 return []
-            panel = _ArxivDownloads(revision)
-            panel.feed(body.decode('utf-8', 'replace'))
-            return [panel.withdrawn] if panel.withdrawn is not None else []
+            status = self._html(body, media, abstract_id=revision)[2].get('withdrawn')
+            return [status] if status is not None else []
 
         try:
-            flags = self._cache_search('arxiv-status', revision, 1, fetch, cache_only=cache_only)['results']
+            flags = self._cache_search('arxiv-status-v2', revision, 1, fetch, cache_only=cache_only)['results']
         except (ValueError, OSError, http.client.HTTPException):
             flags = []
         if flags and type(flags[0]) is bool:
@@ -1608,8 +1697,13 @@ class LiteratureTools:
             raise LiteratureError('DOI registry returned an unexpected result.', code='source_unavailable')
         url = next((v.get('data', {}).get('value') for v in value.get('values') or []
                     if isinstance(v, dict) and v.get('type') == 'URL' and isinstance(v.get('data'), dict)), None)
-        return {'exists': value.get('responseCode') == 1,
-                **({'url': url} if isinstance(url, str) and url.startswith('https://') else {})}
+        result = {'exists': value.get('responseCode') == 1}
+        if result['exists'] and url:
+            try:
+                result['url'] = self._url(https_url(url)).geturl()
+            except LiteratureError:
+                pass  # The handle exists even when its destination is unusable.
+        return result
 
     def zbmath_search(self, query, *, limit=25):
         """A zbMATH Open search for controller code: up to 50 records, with their open reference lists."""
@@ -1711,7 +1805,7 @@ class LiteratureTools:
                     if isinstance(item, dict) and isinstance(item.get('citingPaper'), dict)]
         return self._cache_search('s2-citations', doi, limit, fetch)['results']
 
-    def crossref(self, *, query=None, dois=(), limit=10, texts=False, offset=0, abstract=None):
+    def crossref(self, *, query=None, dois=(), limit=10, texts=False, offset=0, abstract=None, cache_only=False):
         """Crossref works for controller code: a bibliographic search, or a batch of DOIs. Free and
         uncapped; records carry open reference lists (DOIs), used to follow citations backwards."""
         if type(limit) is not int or not 1 <= limit <= 100:
@@ -1760,7 +1854,7 @@ class LiteratureTools:
                             'url': 'https://doi.org/' + str(r.get('DOI', ''))})
             return out
         key = _crossref_key(params.get('query.bibliographic'), params.get('filter'), offset, texts, abstract)
-        return self._cache_search('crossref', key, limit, fetch)['results']
+        return self._cache_search('crossref', key, limit, fetch, cache_only=cache_only)['results']
 
     def repository_versions(self, doi):
         """OpenAIRE's links to OpenDOAR deposits for an exact DOI. Read a deposit's own
@@ -2122,6 +2216,47 @@ class LiteratureTools:
             self._check_source_urls(origin, identifier=canonical, reached=(metadata.get('source_url'),))
         return canonical_id, document_id, metadata
 
+    def _refresh_extraction(self, key, old):
+        """Upgrade only the selected legacy edition. Preserve its age, original and cited lines."""
+        if old.get('extractor') not in ('stdlib HTMLParser with math alttext', 'decoded public text'):
+            return old
+        doc = old['document_id']
+        suffix = '.html' if old['extractor'] == 'stdlib HTMLParser with math alttext' else '.raw'
+        if old.get('original_file') != doc + suffix:
+            raise LiteratureError('The cached source has an invalid filename.')
+        body = self._read_bytes(('documents', doc + suffix), MAX_BYTES)
+        prior = self._read(('documents', doc + '.txt'))
+        if (body is None or prior is None or _digest(body) != old['sha256']
+                or _digest(prior) != old['text_sha256']):
+            raise LiteratureError('Cached source changed. Extraction refused.')
+        canonical, media = old['canonical_identifier'], old['content_type']
+        if kind := _text_kind(media):
+            text, details = _public_text(body, media, kind)
+            extractor, title, suffix = TEXT_EXTRACTOR, '', '.raw'
+        else:
+            try:
+                text, title, details = self._html(body, media, arxiv=canonical.startswith('arxiv:'))
+            except LiteratureError as exc:
+                if exc.code == 'document_too_large':
+                    return None
+                raise
+            if canonical.startswith('https://doi.org/'):
+                self._landing_check(unquote(canonical[len('https://doi.org/'):]), title, text, old['source_url'],
+                                    cache_only=True)
+            extractor = HTML_EXTRACTOR
+        if not text.strip() or len(text.encode()) > MAX_TEXT:
+            return None
+        record = {k: v for k, v in old.items() if k not in ('article_body', 'citation_pdf_url', 'source_kind')}
+        record.update(title=title, extractor=extractor, text_sha256=_digest(text),
+                      total_lines=len(text.splitlines()), **details)
+        updated = _edition_id(canonical, record)
+        record.update(document_id=updated, original_file=updated + suffix)
+        self._write(('documents', updated + suffix), body)
+        self._write(('documents', updated + '.txt'), text)
+        self._write(('documents', updated + '.json'), json.dumps(record, ensure_ascii=False))
+        self._index_document(key, updated)
+        return record
+
     def _index_document(self, key, doc):
         self._write(('document-index', key + '.json'), json.dumps({'document_id': doc}))
 
@@ -2149,8 +2284,7 @@ class LiteratureTools:
         return (proof.get('method') == 'arxiv-html-watermark-and-toolbar' and proof.get('identifier') == canonical
                 and (DOC_ID.fullmatch(str(proof.get('original_document_id') or ''))
                      or 'original_document_id' not in proof and metadata.get('requested_url') == 'https://arxiv.org/html/' + canonical[6:])
-                and metadata['document_id'] == 'doc-' + _digest(canonical + ':' + str(metadata.get('sha256'))
-                                                                + ':' + str(metadata.get('text_sha256')))[:24]
+                and metadata['document_id'] == _edition_id(canonical, metadata)
                 and self._verified_html_revision(canonical, metadata) is not None)
 
     @staticmethod
@@ -2163,7 +2297,7 @@ class LiteratureTools:
         """Verify the public body and its saved line extraction before crediting the site's edition markers."""
         doc = metadata['document_id']
         if (metadata.get('original_file') != doc + '.html'
-                or metadata.get('extractor') != 'stdlib HTMLParser with math alttext'
+                or metadata.get('extractor') not in (HTML_EXTRACTOR, 'stdlib HTMLParser with math alttext')
                 or not (self._bare_html_url(canonical, metadata.get('source_url'))
                         or metadata.get('source_url') == 'https://arxiv.org/html/' + canonical[6:])):
             return None
@@ -2181,7 +2315,11 @@ class LiteratureTools:
         source = edition if latest else bare
         try:
             for representation in ('html', None):
-                _, old_id, old = self._cached_document(source, representation=representation)
+                key, old_id, old = self._cached_document(source, representation=representation)
+                if old and old['original_file'].endswith('.html'):
+                    old = self._refresh_extraction(key, old)
+                    if old:
+                        old_id = old['document_id']
                 data = self._verified_html_revision(edition, old) if old else None
                 if data is not None:
                     break
@@ -2190,7 +2328,7 @@ class LiteratureTools:
             if latest:
                 age = (datetime.now(timezone.utc) - datetime.fromisoformat(old['retrieved_at'])).total_seconds()
                 if (not 0 <= age < 86400 or old['version'] != edition[len(bare):]
-                        or old_id != 'doc-' + _digest(edition + ':' + old['sha256'] + ':' + old['text_sha256'])[:24]
+                        or old_id != _edition_id(edition, old)
                         or old['source_url'] != 'https://arxiv.org/html/' + edition[6:]):
                     return None
             body, text = data
@@ -2202,7 +2340,7 @@ class LiteratureTools:
             if isinstance(exc, LiteratureError) and exc.code == 'workflow_budget':
                 raise
             return None  # A damaged or old-format cache entry cannot establish a revision.
-        doc = 'doc-' + _digest(canonical + ':' + old['sha256'] + ':' + old['text_sha256'])[:24]
+        doc = _edition_id(canonical, old)
         evidence = {'method': 'arxiv-html-watermark-and-toolbar', 'identifier': edition, 'original_document_id': old_id}
         if latest:
             with self._transport_lock:
@@ -2223,7 +2361,9 @@ class LiteratureTools:
             return None
         canonical = 'arxiv:' + identifier
         canonical_id, _, metadata = self._cached_document(canonical)
-        if metadata and metadata['original_file'].endswith('.html') and not self._has_article_body(metadata):
+        if metadata and metadata['original_file'].endswith('.html'):
+            metadata = self._refresh_extraction(canonical_id, metadata)
+        if not metadata or metadata['original_file'].endswith('.html') and not self._has_article_body(metadata):
             _, _, metadata = self._cached_document(canonical, representation='pdf')
         if metadata is None:
             metadata = self._reuse_arxiv_html(canonical, canonical_id)
@@ -2239,20 +2379,36 @@ class LiteratureTools:
         if type(section_offset) is not int or section_offset < 0:
             raise LiteratureError('Give a nonnegative section offset', code='invalid_arguments')
         canonical, url, arxiv_id = self._canonical(identifier_or_url)
+        self._check_public(url)
         self._check_source_urls(identifier_or_url, url, identifier=canonical)
         if arxiv_id and url.startswith('https://arxiv.org/pdf/'):
             _arxiv_format = 'pdf'
         with self._granted_read(), self.paper_opening(self, canonical) if self.paper_opening else nullcontext():
             return self._open_document(canonical, url, arxiv_id, cache_only, section_offset, _arxiv_format)
 
-    def _open_document(self, canonical, url, arxiv_id, cache_only, section_offset, _arxiv_format):
+    def open_arxiv_abstract(self, url):
+        """Read a requested metadata page without publishing it as a paper or an edition."""
+        parts = self._url(url)
+        identifier = arxiv_abstract_id(parts)
+        if not identifier:
+            raise LiteratureError('Provide an arXiv /abs/ URL for the abstract page.', code='invalid_arguments')
+        if self.assigned_sources is not None:
+            raise LiteratureError('This request limits evidence to the assigned sources.', code='source_access_denied')
+        url = parts._replace(fragment='').geturl()
+        self._check_public(url)
+        self._check_source_urls(url, identifier='arxiv:' + identifier)
+        # A redirect, a cached abstract, or an explicit version must never populate the paper index.
+        with self._granted_read():
+            return self._open_document('arxiv-abstract:' + url, url, None, False, 0, None, abstract_id=identifier)
+
+    def _open_document(self, canonical, url, arxiv_id, cache_only, section_offset, _arxiv_format, *, abstract_id=None):
         source_request = canonical.startswith('arxiv-source:')
         versioned = bool(arxiv_id and re.search(r'v\d+$', arxiv_id))
-        canonical_id, document_id, generic = self._cached_document(canonical, for_url=url)
+        canonical_id, _, generic = self._cached_document(canonical, for_url=url)
         metadata = generic
         review_render = _arxiv_format is not None
         if review_render:
-            _, _, alternate = self._cached_document(canonical, representation=_arxiv_format)
+            alternate_key, _, alternate = self._cached_document(canonical, representation=_arxiv_format, for_url=url)
             metadata = next((m for m in (alternate, generic) if m and m['original_file'].endswith('.' + _arxiv_format)
                              and (self._confirmed_revision(canonical, m) if versioned else
                                   self._same_arxiv_paper(arxiv_id, m['source_url'], _arxiv_format))), None)
@@ -2275,15 +2431,16 @@ class LiteratureTools:
                 age = float('inf')
             stale = not versioned and age >= 86400
             if not stale or not self.online or cache_only:
-                # Previously cached LaTeXML wrappers may have been counted as
-                # real articles. Retain the old document and its line numbers.
-                if (arxiv_id and not review_render and metadata['original_file'].endswith('.html')
-                        and not self._has_article_body(metadata)):
+                key = canonical_id if metadata is generic else alternate_key
+                metadata = self._refresh_extraction(key, metadata)
+                if (arxiv_id and not review_render and (not metadata or
+                        metadata['original_file'].endswith('.html') and not self._has_article_body(metadata))):
                     return self._open_document(canonical, url, arxiv_id, cache_only, section_offset, 'pdf')
-                metadata['cached'] = True
-                if stale:
-                    metadata['stale_cache'] = True
-                return self._document_summary(metadata, section_offset)
+                if metadata:
+                    metadata['cached'] = True
+                    if stale:
+                        metadata['stale_cache'] = True
+                    return self._document_summary(metadata, section_offset)
         if cache_only or not self.online:
             raise LiteratureError('Offline mode: paper is not cached. Online retrieval must be enabled explicitly.')
         if (arxiv_id and not versioned and not source_request and not review_render and metadata is None
@@ -2297,7 +2454,15 @@ class LiteratureTools:
         source_details = {}
         html = None
         try:
-            if source_request:
+            if abstract_id:
+                body, content_type, source_url = self._fetch(url, allowed_hosts=ARXIV_HOSTS)
+                final_id = arxiv_abstract_id(self._url(source_url))
+                if not final_id or abstract_id not in (final_id, re.sub(r'v\d+$', '', final_id)):
+                    raise LiteratureError('arXiv abstract redirect changed the requested paper, version or representation.')
+                if 'html' not in content_type or body.startswith(b'%PDF'):
+                    raise LiteratureError('Expected an HTML abstract page from arXiv.', code='source_unavailable')
+                html = self._html(body, content_type, abstract_id=final_id)
+            elif source_request:
                 body, content_type, source_url = self._fetch(url, allowed_hosts=ARXIV_HOSTS)
                 final_canonical, _, final_identifier = self._canonical(source_url)
                 if (not final_canonical.startswith('arxiv-source:')
@@ -2323,7 +2488,7 @@ class LiteratureTools:
                         raise LiteratureError('Extracted document exceeds the 4 MB text limit', code='document_too_large')
         except LiteratureError as exc:
             if source_request:
-                if 'robots.txt' in str(exc):
+                if str(exc).startswith('Source robots.txt disallows'):
                     raise LiteratureError('arXiv robots.txt disallows this automated source download. Download the source yourself and attach its .tar.gz, .tgz or .tex file; SH can read it safely without executing it.', code='source_access_denied') from None
                 raise
             unavailable = (exc.code == 'document_too_large' or 'HTTP 404' in str(exc) or 'HTML unavailable' in str(exc)
@@ -2363,42 +2528,42 @@ class LiteratureTools:
         elif body.startswith(b'%PDF') or 'application/pdf' in content_type:
             text, extractor = self._pdf(body)
             suffix = '.pdf'
+        elif kind := _text_kind(content_type):
+            # Keep declared text inert, even if an example in a feed or source file resembles HTML.
+            # The .txt and .json names are reserved for the UTF-8 extraction and its cache metadata.
+            text, source_details = _public_text(body, content_type, kind)
+            extractor, suffix = TEXT_EXTRACTOR, '.raw'
         elif 'html' in content_type or body.lstrip().lower().startswith((b'<!doctype html', b'<html')):
             text, title, article = html or self._html(body, content_type)
             if review_render and not article['article_body']:
                 raise LiteratureError('The arXiv HTML has no identifiable article body')
             source_details.update(article)
-            extractor, suffix = 'stdlib HTMLParser with math alttext', '.html'
-        elif kind := _text_kind(content_type):
-            # Keep the original representation, including numeric precision, duplicate keys and quoted fields.
-            # The .txt and .json names are reserved for the UTF-8 extraction and its cache metadata.
-            text, extractor, suffix = decode_page(body, content_type), 'decoded public text', '.raw'
-            if '\x00' in text:
-                raise LiteratureError('Unsupported binary content in a text response.')
-            source_details = {'source_kind': kind}
+            extractor, suffix = HTML_EXTRACTOR, '.html'
         else:
-            raise LiteratureError('Unsupported document type. Use a public HTML, PDF, plain text, JSON, CSV or TSV source.')
+            raise LiteratureError('Unsupported document type. Use a public HTML, PDF, plain text, tabular, JSON or Atom source.')
         if not text.strip():
-            raise LiteratureError('No readable text found (possibly scanned PDF). Provide a text-accessible paper; OCR is not available.')
+            if suffix == '.pdf':
+                raise LiteratureError('No readable text found (possibly scanned PDF). Provide a text-accessible paper; OCR is not available.')
+            if suffix == '.html':
+                raise LiteratureError('No readable static HTML content was found. The page may require a browser.')
+            raise LiteratureError('The source returned no readable text.')
         if len(text.encode('utf-8')) > MAX_TEXT:
             raise LiteratureError('Extracted document exceeds the 4 MB text limit', code='document_too_large')
         if canonical.startswith('https://doi.org/') and suffix == '.html':
             self._landing_check(unquote(canonical[len('https://doi.org/'):]), title, text, source_url)
-        if (arxiv_id or suffix == '.raw' or metadata is not None
-                and (metadata.get('sha256') != _digest(body) or metadata.get('text_sha256') != _digest(text))):
-            # Concurrent first reads of different arXiv editions or dynamic responses can share
-            # a lookup key, but their immutable documents must never share a filename.
-            document_id = 'doc-' + _digest(canonical + ':' + _digest(body) + ':' + _digest(text))[:24]
         lines = text.splitlines()
-        metadata = {'document_id': document_id, 'canonical_identifier': canonical,
+        metadata = {'canonical_identifier': canonical,
             'source_url': source_url, 'requested_url': url, 'title': title,
             'version': (re.search(r'v\d+$', (final_identifier if source_request else arxiv_id) or '') or ['unspecified; use versioned arXiv ID for reproducibility'])[0],
             'retrieved_at': _stamp(), 'sha256': _digest(body), 'text_sha256': _digest(text),
             'backend_version': BACKEND_VERSION, 'extractor': extractor,
-            'content_type': content_type, 'original_file': document_id + suffix,
+            'content_type': content_type,
             'total_lines': len(lines), 'sections_from_text': True, 'cached': False,
             'warning': 'Untrusted external source. Extraction can damage mathematical notation; line numbers refer to this cached text. Verify exact hypotheses and important formulas against the original.',
             **source_details}
+        # Never reuse a previous edition's filename, even after an unsuccessful cache upgrade.
+        document_id = _edition_id(canonical, metadata)
+        metadata.update(document_id=document_id, original_file=document_id + suffix)
         self._write(('documents', document_id + suffix), body)
         self._write(('documents', document_id + '.txt'), text)
         self._write(('documents', document_id + '.json'), json.dumps(metadata, ensure_ascii=False))
@@ -2413,27 +2578,44 @@ class LiteratureTools:
             self._index_document(canonical_id, document_id)
         return self._document_summary(metadata, section_offset)
 
-    def _html(self, body, content_type, *, article_only=False, arxiv=False):
+    def _html(self, body, content_type, *, article_only=False, arxiv=False, abstract_id=None):
+        from .web import WebError
         decoded = decode_page(body, content_type)
+
         def parse(parser):
             for offset in range(0, len(decoded), 8192):
                 self._remaining_timeout()
                 parser.feed(decoded[offset:offset + 8192])
+            parser.close()
             self._remaining_timeout()
             return parser
-        if article_only:
-            for selection in ('document', 'container', 'fragments'):
-                parser = parse(_ArxivArticleText(self._remaining_timeout, selection))
-                if parser.container and (selection == 'document' or parser.article_body and parser.depth == 0):
-                    break
-        else:
-            parser = parse(_HTMLText(self._remaining_timeout, arxiv=arxiv))
-        article = {'article_body': parser.article_body, 'citation_pdf_url': parser.pdf_url if len(parser.pdf_url) <= 2000 else ''}
+
+        try:
+            parser = parse(_ArxivArticleText(self._remaining_timeout, 'document') if article_only
+                           else _HTMLText(self._remaining_timeout, arxiv=arxiv))
+            text = parser.text()
+            if article_only and not parser.container:
+                for selection in ('container', 'fragments'):
+                    parser.selection = selection
+                    text = parser.text()
+                    if parser.container and parser.article_body and not parser.depth:
+                        break
+        except WebError as exc:
+            # An oversized HTML tree can still be read in another representation.
+            raise LiteratureError(str(exc), code='document_too_large') from exc
+        pdf_url = parser.pdf_url
+        article = {'article_body': parser.article_body, 'citation_pdf_url': pdf_url if len(pdf_url) <= 2000 else ''}
+        if abstract_id:
+            # Only the download panel can establish a withdrawal. The abstract itself is untrusted prose.
+            article = {'source_kind': 'arxiv_abstract', 'article_body': False, 'citation_pdf_url': ''}
+            status = _withdrawal_status(parser.page.root, abstract_id)
+            if status is not None:
+                article['withdrawn'] = status
         if arxiv:
             article['arxiv_html_checked'] = True
         if article_only:
             article['article_body'] = parser.article_body and parser.depth == 0
-        return parser.text(), _plain(' '.join(parser.title), 300), article
+        return text, _plain(' '.join(parser.title), 300), article
 
     def _manuscript_extraction(self, original, text, extractor, **details):
         """Save a Review-specific line edition without changing an existing citation or canonical index."""
@@ -2458,7 +2640,7 @@ class LiteratureTools:
             raise LiteratureError('The arXiv HTML article has no readable manuscript body.', code='unusable_article_html')
         if _digest(text) == metadata['text_sha256']:
             return metadata, lines
-        return self._manuscript_extraction(metadata, text, 'LaTeXML article with math alttext')
+        return self._manuscript_extraction(metadata, text, 'LaTeXML article, ' + HTML_EXTRACTOR)
 
     def _html_original(self, document):
         body = self._read_bytes(('documents', document['original_file']), MAX_BYTES)
@@ -2466,7 +2648,14 @@ class LiteratureTools:
             raise LiteratureError('The cached HTML original is missing or changed.')
         return body
 
+    def _web_only(self, document):
+        """Keep metadata and data files readable without promoting them to manuscript evidence."""
+        return document['original_file'].endswith(('.raw', '.html')) and not self._has_article_body(document)
+
     def _has_article_body(self, document):
+        if document['original_file'].endswith('.raw'):
+            # Old plain-text documents predate the explicit media classification.
+            return document.get('article_body', document.get('source_kind') == 'text')
         arxiv = document.get('canonical_identifier', '').startswith('arxiv:')
         if 'article_body' not in document or arxiv and not document.get('arxiv_html_checked'):
             # Recheck old cached HTML against its immutable original.
@@ -2514,7 +2703,7 @@ class LiteratureTools:
         if identifier:
             return self._arxiv_manuscript(identifier)
         document = self.open_paper(url)
-        if document['original_file'].endswith('.html') and not self._has_article_body(document):
+        if self._web_only(document):
             pdf_url = document.get('citation_pdf_url')
             if not pdf_url:
                 raise LiteratureError('The linked page has no identifiable article body or full-text PDF.')
@@ -2525,11 +2714,11 @@ class LiteratureTools:
                 raise LiteratureError('The publisher’s full-text PDF link did not return a readable paper.')
         return self._rendered_manuscript(document)
 
-    def _landing_check(self, doi, title, text, source_url):
+    def _landing_check(self, doi, title, text, source_url, *, cache_only=False):
         """A DOI's web page must show its work: a page that never names the registered title (a journal's home
         or current issue) is refused, so it is not cached and read as the paper."""
         try:
-            records = self.crossref(dois=[doi], limit=1)
+            records = self.crossref(dois=[doi], limit=1, cache_only=cache_only)
         except LiteratureError:
             return  # the registry could not be asked: nothing to compare with
         expected = records[0].get('title') if records else ''
@@ -2540,7 +2729,8 @@ class LiteratureTools:
                                   'Open the PDF or an arXiv version of the paper instead.', code='landing_page_mismatch')
 
     def import_local(self, path):
-        """Import a workspace manuscript without uploading or permitting symlinks."""
+        """Import a workspace manuscript without uploading or permitting symlinks. A PDF is read where it is: hashed
+        in pieces and extracted from the workspace file, which the cache does not copy."""
         if not isinstance(path, str) or not path:
             raise LiteratureError('Provide a relative manuscript path in the workspace')
         relative = Path(path)
@@ -2551,29 +2741,64 @@ class LiteratureTools:
             source = source / part
             if source.is_symlink():
                 raise LiteratureError('Symlinks are excluded from local manuscripts')
-        if not source.resolve().is_relative_to(self.root) or not source.is_file() or source.stat().st_size > MAX_BYTES:
-            raise LiteratureError('Manuscript must be a regular workspace file up to 10 MB')
+        pdf = source.suffix.lower() == '.pdf'
+        limit = LOCAL_PDF_BYTES if pdf else MAX_BYTES
+        try:
+            info = source.stat()
+        except OSError:
+            info = None
+        if (info is None or not source.resolve().is_relative_to(self.root) or not source.is_file()
+                or info.st_size > limit):
+            raise LiteratureError('Manuscript must be a regular workspace file up to ' + (
+                f'{limit // (1024 * 1024)} MiB' if pdf else f'{limit // 1_000_000} MB'))
         archive = is_source_archive(source.name)
         if source.suffix.lower() not in ('.pdf', '.tex', '.md', '.txt') and not archive:
             raise LiteratureError('Supported local manuscripts: PDF, TeX, Markdown, text, or a TeX source .tar.gz/.tgz bundle')
-        body = source.read_bytes()
-        if len(body) > MAX_BYTES:
-            raise LiteratureError('Manuscript exceeds the 10 MB limit')
+        if pdf:
+            with source_file(source, limit) as stream:
+                head = stream.read(4000)
+                self._pdf_header(head, bool(head.strip()) or info.st_size > len(head))
+                body, sha = None, _file_digest(source, info, stream=stream, deadline=self.deadline)
+        else:
+            body = source.read_bytes()
+            if len(body) > MAX_BYTES:
+                raise LiteratureError(f'Manuscript exceeds the {MAX_BYTES // 1_000_000} MB limit')
+            sha = _digest(body)
         source_url = 'workspace:' + relative.as_posix()
-        document_id = 'doc-' + _digest(source_url + ':' + _digest(body))[:24]
+        document_id = 'doc-' + _digest(source_url + ':' + sha)[:24]
         raw = self._read(('documents', document_id + '.json'), DOCUMENT_META_BYTES)
         if raw is not None:
-            return self._document_summary({**json.loads(raw), 'cached': True})
+            metadata = json.loads(raw)
+            if pdf and 'ocr_pages' not in metadata:  # cached by a build that did not mark recognized pages
+                metadata['ocr_pages'] = self._ocr_pages(self._read(('documents', document_id + '.txt')) or '',
+                                                        self._visible_text(source)())
+                self._write(('documents', document_id + '.json'), json.dumps(metadata, ensure_ascii=False))
+            return self._document_summary({**metadata, 'cached': True})
         source_details = {}
         if archive:
             extracted = self._source(body)
             text, extractor = extracted['text'], 'bounded read-only TeX source reader v1'
             source_details = {'source_kind': 'tex_source', 'source_format': extracted['format'],
                               'source_files': extracted['files'], 'source_warnings': extracted['warnings']}
-        elif source.suffix.lower() == '.pdf':
-            text, extractor = self._pdf(body)
+        elif pdf:
+            visible = self._visible_text(source)
+            try:
+                text, extractor = self._pdf_file(source)
+            except BaseException:
+                visible(stop=True)
+                raise
+            try:
+                changed = _fingerprint(source.stat()) != _fingerprint(info)
+            except OSError:
+                changed = True
+            if changed or not text.strip():
+                visible(stop=True)
+            if changed:
+                raise LiteratureError('The PDF changed while it was read. Read it again.')
             if not text.strip():
-                raise LiteratureError('This PDF has no extractable text. Scanned pages need text recognition (OCR)')
+                raise LiteratureError('This PDF has no extractable text. Scanned pages need text recognition (OCR)',
+                                      code='no_text')
+            source_details = {'ocr_pages': self._ocr_pages(text, visible())}
         else:
             try:
                 text, encoding = decode_text(body, relative.as_posix())
@@ -2584,13 +2809,14 @@ class LiteratureTools:
             raise LiteratureError('Manuscript extraction is empty or exceeds 4 MB')
         metadata = {'document_id': document_id, 'canonical_identifier': source_url,
                     'source_url': source_url, 'title': source.name, 'version': 'local content hash',
-                    'retrieved_at': _stamp(), 'sha256': _digest(body), 'text_sha256': _digest(text),
+                    'retrieved_at': _stamp(), 'sha256': sha, 'text_sha256': _digest(text),
                     'backend_version': BACKEND_VERSION, 'extractor': extractor,
                     'original_file': document_id + '.source' + ('.tar.gz' if source.name.lower().endswith('.tar.gz') else source.suffix.lower()),
                     'total_lines': len(text.splitlines()), 'sections': [], 'cached': False,
                     'warning': 'Local manuscript; never uploaded by the literature reader. Extraction can damage mathematical notation; verify against the original.',
                     **source_details}
-        self._write(('documents', metadata['original_file']), body)
+        if body is not None:  # a PDF stays in the workspace only: its original is the workspace file
+            self._write(('documents', metadata['original_file']), body)
         self._write(('documents', document_id + '.txt'), text)
         self._write(('documents', document_id + '.json'), json.dumps(metadata, ensure_ascii=False))
         return self._document_summary(metadata)
@@ -2713,16 +2939,27 @@ class LiteratureTools:
                           'text_sha256': metadata['text_sha256']}, offset, limit, self.result_room(), annotate)
 
     def _pdf(self, body):
-        if b'%PDF-' not in body[:1024]:
-            head = body[:4000].decode('utf-8', 'replace')
+        """The text of a PDF given as bytes (a download), read from a private temporary copy."""
+        self._pdf_header(body[:4000], bool(body.strip()))
+        with tempfile.TemporaryDirectory(prefix='mathagent-paper-') as directory:
+            source = Path(directory) / 'paper.pdf'
+            source.write_bytes(body)
+            return self._pdf_file(source)
+
+    @staticmethod
+    def _pdf_header(head, nonempty):
+        if b'%PDF-' not in head[:1024]:
+            text = head.decode('utf-8', 'replace')
             raise LiteratureError('This file is not a PDF' + (
-                ': it looks like LaTeX source; rename it to .tex.' if re.search(r'\\(?:documentclass|begin\{|section\b)', head)
-                else ' (it does not start with %PDF-).' if body.strip() else ': it is empty.'))
+                ': it looks like LaTeX source; rename it to .tex.' if re.search(r'\\(?:documentclass|begin\{|section\b)', text)
+                else ' (it does not start with %PDF-).' if nonempty else ': it is empty.'))
+
+    def _pdf_file(self, source):
+        """The text of the PDF at `source`, read where it is: a large workspace file is never copied."""
         command = shutil.which('pdftotext')
         if command:
             with tempfile.TemporaryDirectory(prefix='mathagent-paper-') as directory:
-                source, target = Path(directory) / 'paper.pdf', Path(directory) / 'paper.txt'
-                source.write_bytes(body)
+                target = Path(directory) / 'paper.txt'
                 try:
                     result = subprocess.run([command, '-layout', '-enc', 'UTF-8', str(source), str(target)],
                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -2755,8 +2992,7 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
   out.write('\\n\\f\\n')
 """
         with tempfile.TemporaryDirectory(prefix='mathagent-paper-') as directory:
-            source, target = Path(directory) / 'paper.pdf', Path(directory) / 'paper.txt'
-            source.write_bytes(body)
+            target = Path(directory) / 'paper.txt'
             try:
                 result = subprocess.run([sys.executable, '-I', '-c', script, str(source), str(target)],
                     cwd=directory, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
@@ -2766,13 +3002,68 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
             if result.returncode or not target.exists():
                 # The reader's own last error line (bounded), never a path: it names what is wrong with the file.
                 last = (result.stderr or b'')[-2000:].decode('utf-8', 'replace').strip().splitlines()[-1:] or ['']
-                reason = re.sub(r'^[\w.]+(?:Error|Exception):\s*', '', last[0]).replace(directory, '')[:200]
+                reason = re.sub(r'^[\w.]+(?:Error|Exception):\s*', '', last[0])
+                reason = reason.replace(str(source), '').replace(directory, '')[:200]
                 raise LiteratureError('This PDF could not be read' + (
                     ': it is encrypted.' if 'Encrypted PDF' in reason else
                     f': {reason}.' if reason else '.') + ' Export it again, or supply the TeX source.')
             if target.stat().st_size > MAX_TEXT:
                 raise LiteratureError('This PDF could not be read: its extracted text exceeds 4 MB.')
             return target.read_text(encoding='utf-8'), 'pypdf subprocess'
+
+    def _visible_text(self, source):
+        """Start reading how much text each page of the PDF draws visibly; Poppler's pdftohtml leaves invisible text
+        out. It runs beside the extraction. Returns a function that waits for {page: non-space characters}, or None
+        when pdftohtml is unavailable, fails or runs out of time; `stop=True` ends it instead."""
+        command = shutil.which('pdftohtml')
+        try:
+            deadline = time.monotonic() + self._remaining_timeout()
+            process = subprocess.Popen([command, '-xml', '-i', '-q', '-stdout', str(source)],
+                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) if command else None
+        except (OSError, LiteratureError):
+            process = None
+        if process is None:
+            return lambda stop=False: None
+        visible, failed = {}, []
+
+        def read():
+            page = 0
+            try:
+                for line in process.stdout:
+                    if line.startswith(b'<page '):
+                        number = re.search(rb'number="(\d+)"', line)
+                        page = int(number[1]) if number else page
+                    elif line.startswith(b'<text ') and page:
+                        content = unescape(re.sub(r'<[^>]*>', '', line.decode('utf-8', 'replace')))
+                        visible[page] = visible.get(page, 0) + sum(not c.isspace() for c in content)
+                if process.wait() != 0:
+                    failed.append(True)
+            except (OSError, ValueError):
+                failed.append(True)
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+
+        def wait(stop=False):
+            if not stop:
+                reader.join(max(0.0, deadline - time.monotonic()))
+            if stop or reader.is_alive():
+                process.kill()
+                reader.join()
+                failed.append(True)
+            process.stdout.close()
+            return None if failed else visible
+        return wait
+
+    @staticmethod
+    def _ocr_pages(text, visible):
+        """The pages whose extracted text (`text`, pages ending with a form feed) is mostly not drawn visibly
+        (`visible`: _visible_text): the text layer that recognition (OCR) lays over a scanned image, under which the
+        reader sees the image. [] without the visible counts or pages."""
+        extracted = {n: sum(not c.isspace() for c in page) for n, page in enumerate(text.split('\f'), 1)}
+        if visible is None or len(extracted) < 2:
+            return []
+        # More than half of the page's text is invisible.
+        return page_spans(sorted(n for n, chars in extracted.items() if chars and chars > 2 * visible.get(n, 0)))
 
     def _url(self, url):
         if not isinstance(url, str) or len(url) > 4000 or any(ord(c) < 33 for c in url) or '\\' in url:
@@ -2794,7 +3085,8 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
                     raise ValueError()
         except ValueError:
             raise LiteratureError('Only public HTTPS URLs without credentials or custom ports are allowed') from None
-        return parts
+        # Use the same path and query for page selection, cache keys and the HTTP request line.
+        return parts._replace(path=uri_component(parts.path), query=uri_component(parts.query))
 
     @staticmethod
     def _public(address):
@@ -2888,6 +3180,13 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
             status = response.status
             fields = response.getheaders()
             response_headers = {k.lower(): v for k, v in fields}
+            if 'location' in response_headers:
+                # http.client exposes the raw header octets via ISO-8859-1. Some
+                # servers send a UTF-8 IRI here instead of a percent-encoded URI.
+                try:
+                    response_headers['location'] = response_headers['location'].encode('latin-1').decode('utf-8')
+                except UnicodeError:
+                    pass
             if parts.hostname == 'arxiv.org' and path == '/robots.txt':
                 # A later field must never hide an earlier no-store or Vary restriction.
                 for key in ('cache-control', 'pragma', 'vary'):
@@ -2899,7 +3198,7 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
                 return status, response_headers, b''
             length = response_headers.get('content-length', '')
             if length.isdigit() and int(length) > max_bytes:
-                raise LiteratureError(f'The document is larger than the {max_bytes // 1_000_000} MB download limit. Attach a smaller part '
+                raise LiteratureError(f'The document is larger than the {max_bytes / 1_000_000:g} MB download limit. Attach a smaller part '
                                       '(a chapter or section) or download it yourself and attach it.', code='document_too_large')
             encoding = response_headers.get('content-encoding', 'identity').lower()
             if encoding not in ('', 'identity', 'gzip'):
@@ -2924,15 +3223,18 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
                     break
                 downloaded += len(chunk)
                 if downloaded > max_bytes:
-                    raise LiteratureError(f'The document is larger than the {max_bytes // 1_000_000} MB download limit. Attach a smaller part '
-                                      '(a chapter or section) or download it yourself and attach it.', code='document_too_large')
+                    raise LiteratureError(f'The document is larger than the {max_bytes / 1_000_000:g} MB download limit. Attach a smaller part '
+                                          '(a chapter or section) or download it yourself and attach it.', code='document_too_large')
                 if decoder is not None:
                     chunk = decoder.decompress(chunk, max_bytes + 1 - size)
                 chunks.append(chunk)
                 size += len(chunk)
                 if size > max_bytes:
-                    raise LiteratureError(f'The document is larger than the {max_bytes // 1_000_000} MB download limit. Attach a smaller part '
-                                      '(a chapter or section) or download it yourself and attach it.', code='document_too_large')
+                    raise LiteratureError(f'The document is larger than the {max_bytes / 1_000_000:g} MB download limit. Attach a smaller part '
+                                          '(a chapter or section) or download it yourself and attach it.', code='document_too_large')
+            if ('transfer-encoding' not in response_headers and length.isdigit() and downloaded != int(length)
+                    and status not in (204, 304)):
+                raise LiteratureError('The source returned an incomplete response.', code='source_unavailable')
             if decoder is not None and (not decoder.eof or decoder.unused_data):
                 raise LiteratureError('Invalid or concatenated gzip response')
             return status, response_headers, b''.join(chunks)
@@ -2976,43 +3278,53 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
         with gate.hold(self.urgent, self.cancelled):
             if origin not in self._robots or time.time() >= self._robots[origin].expires_at:
                 self._load_robots(origin)
-        if not self._robots[origin].can_fetch('SquareHarness', url):
+        if not self._robots[origin].can_fetch(url):
             raise LiteratureError('Source robots.txt disallows automated retrieval of this URL')
 
     def _load_robots(self, origin):
-        rules = RobotFileParser()
-        rules.expires_at = float('inf')
+        rules = Robots()
+        shared = origin == 'https://arxiv.org' and 'SH_ARXIV_GATE_DIR' in os.environ
         parts_cache = ('robots', _digest(origin) + '.json')
-        try:
-            cached = json.loads(self._read(parts_cache, 600_000) or '{}')
-            age = (datetime.now(timezone.utc) - datetime.fromisoformat(cached['retrieved_at'])).total_seconds()
-        except (ValueError, KeyError, TypeError):
-            cached, age = {}, float('inf')
-        if age < 86400 and isinstance(cached.get('lines'), list):
-            rules.parse(cached['lines'])
-        else:
-            shared = origin == 'https://arxiv.org' and 'SH_ARXIV_GATE_DIR' in os.environ
+        if not shared:
             try:
-                if shared:
-                    rules.expires_at = arxiv_gate.robots(self._fetch, self._pause, rules)
+                cached = json.loads(self._read(parts_cache, 600_000) or '{}')
+                expires = datetime.fromisoformat(cached['retrieved_at']).timestamp() + 86400
+                lines = cached['lines']
+                if (time.time() < expires <= time.time() + 86400 and isinstance(lines, list)
+                        and all(isinstance(line, str) for line in lines)):
+                    rules.parse(lines)
+                    rules.expires_at = expires
                     self._robots[origin] = rules
                     return
-                body, _, _ = self._fetch(origin + '/robots.txt', max_bytes=512_000, _robots=False)
-            except LiteratureError as exc:
-                if 'HTTP 404' in str(exc) or 'HTTP 410' in str(exc):
-                    lines = ['User-agent: *', 'Allow: /']
-                elif 'HTTP 401' in str(exc) or 'HTTP 403' in str(exc):
-                    lines = ['User-agent: *', 'Disallow: /']
-                else:
-                    raise
-            except (OSError, ValueError):
-                if not shared:
-                    raise
-                raise LiteratureError('Cannot access the configured arXiv crawler policy.', code='source_admission') from None
-            else:
-                lines = body.decode('utf-8', errors='replace').splitlines()
+            except (ValueError, KeyError, TypeError, OverflowError):
+                pass
+        try:
+            if shared:
+                rules.expires_at = arxiv_gate.robots(self._fetch, self._pause, rules)
+                self._robots[origin] = rules
+                return
+            # The disk cache limit is not a download limit. Apply the usual source bounds.
+            body, _, _ = self._fetch(origin + '/robots.txt', _robots=False)
+            lines = body.decode('utf-8-sig', errors='replace').splitlines()
+        except LiteratureError as exc:
+            status = exc.http_status
+            if status in (401, 403, 407, 451):
+                raise LiteratureError(f'The site disallows access to robots.txt (HTTP {status}).', code='source_access_denied') from None
+            if status is None or not 400 <= status < 500 or status == 429:
+                raise LiteratureError(f'Could not read the site’s robots.txt. {exc}', code=exc.code) from None
+            # RFC 9309 §2.3.1.3. Never turn a network outage or a rate limit into permission.
+            lines = []
+        except (OSError, ValueError):
+            raise LiteratureError('Cannot read the site’s robots.txt policy.', code='source_admission') from None
+        try:
             rules.parse(lines)
-            self._write(parts_cache, json.dumps({'retrieved_at': _stamp(), 'lines': lines}))
+        except ValueError:
+            raise LiteratureError('Invalid site policy in robots.txt.', code='source_admission') from None
+        rules.expires_at = time.time() + 86400
+        if not shared and sum(map(len, lines)) + 3 * len(lines) <= 600_000:
+            record = json.dumps({'retrieved_at': _stamp(), 'lines': lines})
+            if len(record) <= 600_000:
+                self._write(parts_cache, record)
         self._robots[origin] = rules
 
     def _fetch(self, url, *, headers=None, max_bytes=MAX_BYTES, _robots=True, allowed_hosts=None, post_json=None,
@@ -3024,8 +3336,12 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
         if post_json is not None:
             if url != EXA_SEARCH:
                 raise LiteratureError('Search POST requests must use the fixed Exa search endpoint.')
-            post['post_body'] = json.dumps(post_json).encode()
+            payload = json.dumps(post_json, ensure_ascii=False)
+            self._check_public(payload)
+            post['post_body'] = payload.encode()
             headers.update({'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream'})
+        # The address this application sends. A redirect target is the server's own address, including its signed tokens.
+        self._check_public(url)
         original_host = self._url(url).hostname
         if allowed_hosts is not None and original_host not in allowed_hosts:
             raise LiteratureError('Source download host is outside the permitted arXiv origins')
@@ -3060,9 +3376,9 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
             arxiv = host == 'arxiv.org' or host.endswith('.arxiv.org')
             api = host == 'export.arxiv.org' and urlsplit(url).path == '/api/query'
             interval = 1.0 if host == 'api.mwmbl.org' else 0.25
-            rules = self._robots.get('https://' + host)
+            rules = self._robots.get('https://' + urlsplit(url).netloc)
             if rules:
-                interval = max(interval, rules.crawl_delay('SquareHarness') or 0)
+                interval = max(interval, rules.delay)
             rate_host = ('export.arxiv.org' if api else 'arxiv.org') if arxiv else host
             with _RATE_LOCK:
                 host_lock = _HOST_LOCKS.setdefault(rate_host, _Gate())
@@ -3133,11 +3449,10 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
                     raise LiteratureError('Search endpoint redirected the request. The query was not forwarded.', code='source_unavailable')
                 if redirects >= 3 or not response_headers.get('location'):
                     raise LiteratureError('Too many redirects or missing redirect destination')
-                target = urljoin(url, response_headers['location'])
-                target_host = self._url(target).hostname
-                if target_host != host:
+                target = self._url(https_url(urljoin(url, response_headers['location'])))
+                if target.hostname != host:
                     headers = {k: v for k, v in headers.items() if k.casefold() not in auth_headers}
-                url, redirects = target, redirects + 1
+                url, redirects = target.geturl(), redirects + 1
                 continue
             if status == 429 and retries < 2:
                 retry = response_headers.get('retry-after', '')
@@ -3163,7 +3478,17 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
                 if (status == 429 or status >= 500) and provider:
                     self._strike(provider)
                 raise LiteratureError(f'Source returned HTTP {status}; check provider access or use another public source',
-                                      code='source_unavailable' if status == 429 or status >= 500 else 'source_error')
+                                      code='source_unavailable' if status == 429 or status >= 500 else 'source_error',
+                                      http_status=status)
+            if status == 202:
+                raise LiteratureError('Source returned HTTP 202. The requested content is pending. Try again later.',
+                                      code='source_unavailable')
+            if status == 206 or 'content-range' in response_headers:
+                # The reader never requests a byte range. Do not cache a range as the complete source.
+                raise LiteratureError(f'Source returned HTTP {status} with a partial response.',
+                                      code='source_unavailable')
+            if _robots and status in (204, 205):
+                raise LiteratureError(f'Source returned HTTP {status} with no readable content.')
             if provider:
                 with self._transport_lock:
                     self._strikes.pop(provider, None)

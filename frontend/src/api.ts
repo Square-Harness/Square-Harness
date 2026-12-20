@@ -1245,14 +1245,17 @@ export const api = {
   memoryImportSave: (target: { scope: 'user' | 'project'; project: string | null; notes: MemoryProposal[] }) =>
     post<{ saved: number }>('/api/memory/import/save', target),
   memoryExport: () => zip('/api/memory/export', {}),
-  /** `pending`: dropped on a message box, so the file stays only once that message is sent. */
-  upload: async (file: File, project_id?: string | null, pending = false) => {
-    const response = await apiFetch('/api/files/upload?name=' + encodeURIComponent(file.name) + (project_id ? '&project_id=' + encodeURIComponent(project_id) : '') + (pending ? '&pending=1' : ''), {
+  /** `pending`: dropped on a message box, so the file stays only once that message is sent. `name`: the name the
+   * user typed after the server refused the file's own (NameDialog); a stray UTF-16 half, which cannot be sent,
+   * goes as U+FFFD, which the server refuses with its reason. */
+  upload: async (file: File, project_id?: string | null, pending = false, name = file.name) => {
+    const sendable = name.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '\uFFFD')
+    const response = await apiFetch('/api/files/upload?name=' + encodeURIComponent(sendable) + (project_id ? '&project_id=' + encodeURIComponent(project_id) : '') + (pending ? '&pending=1' : ''), {
       method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file,
     })
     const data = await response.json().catch(() => ({}))
     if (!response.ok) {
-      throw new ApiError(response.status, data.error || response.statusText)
+      throw new ApiError(response.status, data.error || response.statusText, data && typeof data === 'object' ? data : null)
     }
     return data as FileUpload
   },

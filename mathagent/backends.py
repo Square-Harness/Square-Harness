@@ -16,8 +16,8 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, build_opener, ProxyHandler
 
 from . import images
-from .agent import AgentError, Ollama, _NoModelRedirects
-from .jsonutil import loads_strict
+from .agent import AgentError, ModelNotDispatched, Ollama, _NoModelRedirects
+from .jsonutil import loads_strict, utf8_json
 
 
 MAX_SSE_BYTES = 4 * 1024 * 1024
@@ -270,7 +270,7 @@ class OpenAICompatible:
 
     def _request_url(self, url, data=None, *, optional=False):
         request = Request(url,
-                          data=None if data is None else json.dumps(data, ensure_ascii=False).encode(),
+                          data=None if data is None else utf8_json(data, ModelNotDispatched),
                           headers={'Content-Type': 'application/json', 'Accept': 'text/event-stream' if data else 'application/json'})
         try:
             return self.opener.open(request, timeout=self.timeout)
@@ -334,14 +334,14 @@ class OpenAICompatible:
         return count
 
     def _cached_token_count(self, request):
-        key = hashlib.sha256(json.dumps(request, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+        key = hashlib.sha256(utf8_json(request, ModelNotDispatched, sort_keys=True)).hexdigest()
         cached = self._token_count_cache.get(key)
         if cached is not None and cached[1] == getattr(self, 'observed_context_tokens', None):
             return cached[0]
         return None
 
     def _remember_token_count(self, request, count):
-        key = hashlib.sha256(json.dumps(request, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+        key = hashlib.sha256(utf8_json(request, ModelNotDispatched, sort_keys=True)).hexdigest()
         if len(self._token_count_cache) >= 8:
             self._token_count_cache.clear()
         self._token_count_cache[key] = (count, getattr(self, 'observed_context_tokens', None))
