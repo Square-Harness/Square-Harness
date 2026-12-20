@@ -45,7 +45,7 @@ from .writeup import WriteupRunner, template_preamble
 # Characters of output shown for each sandbox run that did not finish (timeout, error, memory).
 FAILED_RUN_OUTPUT = 1000
 # The tools of the Document and Revise workers, beside the folder index: they read the user's files, nothing else.
-WRITER_TOOLS = ('list_files', 'search_text', 'read_file')
+WRITER_TOOLS = ('list_files', 'search_text', 'read_file', 'view_pdf_page')
 _DOCUMENT_SAVE_LOCK = threading.Lock()
 
 # detailed_review, the former name of the review, runs the review; typo_check is the typo check. A saved child of
@@ -701,6 +701,13 @@ def run_worker(host, parent, budget, action, child, save):
             agent.notes_gate = gate
         agent.notes_context = '' if agent.notes_gate is None or agent.notes_gate() else getattr(parent.agent, 'notes_context', '')
     images.bind(agent, image_refs)
+    if kind in ('explore', 'document', 'tikz') and images.supported(agent.client, agent.model):
+        from . import pdf_figures
+        if pdf_figures.available():
+            # The model can ask to see a PDF page (a scan, a formula, a figure), within the images a request
+            # carries beside the task's own. The pages stay in this run: the answer keeps none of them.
+            agent.workspace.enable_page_views(images.MAX_IMAGES - len(image_refs),
+                                              images.MAX_TOTAL_BYTES - sum(ref['bytes'] for ref in image_refs))
     local_files = [f for f in files if f not in docs]
     selected_only = (numerical_assignment or workspace.selected_files_only or bool(local_files or document_source)
                      or scope == 'given_sources_only')

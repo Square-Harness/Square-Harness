@@ -134,7 +134,7 @@ def robots(fetch, pause, rules):
                     rules.parse(data[40:].decode('utf-8', errors='replace').splitlines())
                     return expiry
         headers = {}
-        body, content_type, final = fetch(url, max_bytes=limit, _robots=False, _policy_headers=headers)
+        body, content_type, final = fetch(url, _robots=False, _policy_headers=headers)
         if ('content-length' in headers and headers.get('content-encoding', 'identity').lower() == 'identity'
                 and int(headers['content-length']) != len(body)):
             raise ValueError('Incomplete arXiv crawler policy')
@@ -142,7 +142,7 @@ def robots(fetch, pause, rules):
         if not headers or final != url or content_type.partition(';')[0].strip() != 'text/plain':
             return float('inf')
         expiry = _policy_expiry(headers)
-        if expiry <= time.time() or not (rules.entries or rules.default_entry):
+        if expiry <= time.time() or len(body) > limit or not rules.rules:
             return expiry
         payload = struct.pack('!d', expiry) + body
         data = hashlib.sha256(__version__.encode() + payload).digest() + payload

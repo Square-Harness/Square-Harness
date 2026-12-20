@@ -63,7 +63,7 @@ from ..tools import (ATTACHMENT_TEXT, Workspace, decode_text, generic_source_nam
                      is_project_notebook, is_source_archive, source_suffix)
 from ..writeup import WriteupRunner, requested_package_removal
 from ..worker_errors import WorkerInputError
-from .. import briefs, images, memory, notes, questions, quotes as reply_quotes, revisions, runtime
+from .. import briefs, images, memory, notes, questions, quotes as reply_quotes, revisions, runtime, texcheck
 from . import effort, memory_review, office, personalization, projects, store, thinking
 from .uploads import PendingUploads
 from .inference import MAX_CAPACITY, InferencePool
@@ -1976,14 +1976,17 @@ class Hub:
         return {'run': run, 'state': applied[0][1].get('state')}
 
     def _pause_all(self, chat_id, state, step=True):
-        """Pause every waiting or running run, hold every open chain (one write), pause the live step (7.1). `step`
-        false: the live step goes on (the Assistant's pause_run all, 7.3)."""
+        """Pause every waiting or running run, hold every open chain and every message waiting for its turn (one
+        write), pause the live step (7.1). A message waiting for its turn includes the start message of a card started
+        a moment before: its record is scheduled, and only its message can wait. `step` false: the live step goes on
+        and messages are not held (the Assistant's pause_run all, 7.3: the user who asked for it may be writing)."""
         chat, seen = self._seen_runs(chat_id)
         changes = [(rid, 'pause', {'reason': 'user'}, {'status': 'stopped'} if r.get('kind') != 'delegated'
                     and r.get('state') == 'waiting' else None)
                    for rid, r in seen.items() if r.get('state') in ('waiting', 'running')]
         held = {chain['id']: {'held': True} for chain in store.open_chains(chat)}
-        _, applied, _ = store.apply_runs(self.root, chat_id, changes, live=self.runs.live_check, chains=held)
+        _, applied, _ = store.apply_runs(self.root, chat_id, changes, live=self.runs.live_check, chains=held,
+                                         hold=step)
         self._stop_command_waits(chat_id)
         live = self.loop.step_task(chat_id) if step else None
         if live is not None and live.state in ('starting', 'running'):
@@ -2135,16 +2138,19 @@ class Hub:
                           and (store.investigation_run(chat, c['id']) or {}).get('id') not in carried]
         closing = [c for c in closing if not c.get('investigation') and not store.investigation_run(chat, c['id'])]
         ids = {c['id'] for c in closing}
-        # A message held by a pause before its first step saved anything is stopped like a reply paused later.
+        # A message held by a pause before its first step saved anything is stopped like a reply paused later. One held
+        # by Pause all while it waited for its turn stays, as any waiting message does: it is released.
+        queued = [e['id'] for e in store.held_messages(chat) if e.get('queued')]
         held = list(dict.fromkeys(e.get('chain') for e in store.held_messages(chat) if e.get('chain')
-                                  and store.chain_state(chat, e.get('chain')) is None))
+                                  and not e.get('queued') and store.chain_state(chat, e.get('chain')) is None))
         _, applied, _ = store.apply_runs(
             self.root, chat_id, changes, live=self.runs.live_check,
             expected_version=expected_version,
             chains={c['id']: {'status': 'stopped', 'held': None, 'pending_commit': None} for c in closing},
             take=[e['id'] for e in store.inbox(chat) if e.get('chain') in ids or e.get('chain') in held],
             items=[{'role': 'notice', 'discarded': True, 'time': store._now(), 'content': self.STOP_NOTICE,
-                    'chain': ident} for ident in [*(c['id'] for c in closing), *held]], discard=held)
+                    'chain': ident} for ident in [*(c['id'] for c in closing), *held]], discard=held,
+            release=queued)
         self._stop_command_waits(chat_id)
         for chain in investigations:
             self._stop_investigation(chat_id, chain)
@@ -4598,6 +4604,7 @@ class Hub:
             main.review_reference = review_reference
             main.scope_chat_id = chat_id
             main.writeup_targets = {}
+            main.writeup_documents = {}  # what each of those targets is (_writeup_document)
             main.file_versions = revisions.Versions(root, chat_id, main.workspace)  # the files its workers wrote (file_changes)
 
             def earlier_result(job_id, transcript=fresh['transcript'], run=None, source=chat_id):
@@ -4772,7 +4779,7 @@ class Hub:
                     main.current_work = [*(main.current_work or ()), *commands]
             # Its own finished work, and that of other conversations given a file of this message (_linked_results).
             main.earlier_results = None if resume else (
-                [*(self._routing_results(fresh, main.writeup_targets) or ()),
+                [*(self._routing_results(fresh, main.writeup_targets, main.writeup_documents) or ()),
                  *self._linked_results(fresh, [*attached_files, *([notes_turn['context']['path']] if notes_turn else [])])]
                 or None)
             main.project_context = projects.context(project_snapshot)
@@ -5456,31 +5463,65 @@ class Hub:
             return job
         return None
 
-    def _routing_results(self, chat, writeup_targets=None):
+    def _routing_results(self, chat, writeup_targets=None, writeup_documents=None):
         """Finished work and saved partial answers for routing (proof_routing.EARLIER_RESULTS): run id, skill,
-        request and how it ended, oldest first; an investigation's plan tasks belong to its run and are left out."""
-        found = []
+        request and how it ended, oldest first; an investigation's plan tasks belong to its run and are left out.
+        A run that continued the job of an earlier one from its page (Resume) takes that run's place, with how the
+        job ended when it says nothing new itself: one job, one row. A delivered Write-up's row says what document
+        it is (_writeup_document), which `writeup_documents` also gets by edit target, for the Assistant."""
+        found = {}
         copies = None
         for record in self._model_runs(chat).values():
             if ((record.get('state') != 'finished' and not runs.partial_answer(record))
                     or (record.get('origin') or {}).get('by') == 'investigation'):
                 continue
             result = record.get('result') if isinstance(record.get('result'), dict) else {}
-            found.append({'run': record.get('id'), 'mode': record.get('skill'),
-                          'skill': store.ROUTE_NAMES.get(record.get('skill'), record.get('skill') or 'Work'),
-                          'request': record.get('request') or '',
-                          'outcome': result.get('outcome') or result.get('status') or 'finished'})
+            job = (record.get('job') or {}).get('id') if isinstance(record.get('job'), dict) else None
+            earlier = found.get((record.get('origin') or {}).get('previous'))
+            continued = earlier if job and earlier and earlier.get('job') == job else None
+            if continued:
+                del found[continued['run']]
+            row = found[record.get('id')] = {
+                'run': record.get('id'), 'mode': record.get('skill'),
+                'skill': store.ROUTE_NAMES.get(record.get('skill'), record.get('skill') or 'Work'),
+                'request': record.get('request') or '',
+                'outcome': result.get('outcome') or result.get('status') or (continued or {}).get('outcome') or 'finished',
+                'job': job}
             if writeup_targets is not None and (job := self._delivered_writeup(chat, record)):
                 if copies is None:
                     copies = self._writeup_copies()
+                document = self._writeup_document(chat, record, job)
+                if document:
+                    row['document'] = document
                 try:
                     path = store.root_file(self.base, (copies.get(job) or {}).get('tex'))
-                    found[-1]['folder_copy'] = path.relative_to(self.root).as_posix()
+                    row['folder_copy'] = path.relative_to(self.root).as_posix()
                 except (LookupError, ValueError, OSError):
                     target = 'writeup://' + record['id']
-                    found[-1]['edit_target'] = target
+                    row['edit_target'] = target
                     writeup_targets[target] = job
-        return found or None
+                    if writeup_documents is not None and document:
+                        writeup_documents[target] = document
+        for row in found.values():
+            del row['job']
+        return list(found.values()) or None
+
+    def _writeup_document(self, chat, record, job):
+        """What a delivered Write-up is, for whoever must tell it from the files of the folder: its title, the name
+        of its file on its card, and whether it compiled (with LaTeX's first error when it did not)."""
+        try:
+            state = store.research_state(self.root, job)
+        except (ValueError, OSError, store.NotFound):
+            return None
+        _, card = store._run_card(chat, record['id'])
+        compiled = state.get('compile') if isinstance(state.get('compile'), dict) else {}
+        document = {'title': state.get('title') or '', 'file': ((card or {}).get('outputs') or {}).get('download') or ''}
+        if compiled.get('available'):
+            document['compiles'] = bool(compiled.get('ok'))
+            errors = compiled.get('errors') or []
+            if not compiled.get('ok') and errors:
+                document['compile_error'] = texcheck.plain_error(errors[0].get('message') or '')
+        return document
 
     # Workers whose result is the file they write: the file itself holds their work.
     _FILE_WRITERS = ('revise', 'document', notes.MODE)

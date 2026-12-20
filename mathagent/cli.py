@@ -439,9 +439,7 @@ def main(*, desktop_runtime=False, desktop_command=None):
         workspace.literature = literature
         workspace.web = WebTools(literature)
         workspace.checker = None
-        workspace.pinned.clear()
-        workspace.selected_files_only = False
-        workspace.readable = workspace.allowed_types.copy()
+        workspace.reset_file_selection()
 
     def ensure_model():
         nonlocal model_checked

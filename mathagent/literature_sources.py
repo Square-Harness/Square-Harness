@@ -192,8 +192,11 @@ def verified_pages(lib, data, *, web_observations=None, web_excerpts=None):
         if data.get('page_id'):
             page, viewed = WebTools(lib)._page(data['page_id'])
             meta, lines = lib._document(page['document_id'])
-            if (page['source_kind'] not in ('pdf', 'html') or page['source_kind'] != data['source_kind']
-                    or not meta['original_file'].endswith('.' + page['source_kind'])
+            kind = page['source_kind']
+            if kind == 'arxiv_abstract' and meta.get('source_kind') == kind and not lib._has_article_body(meta):
+                kind = 'html'  # Browser-only excerpt below. It cannot supply a manuscript passage.
+            if (kind not in ('pdf', 'html') or page['source_kind'] != data['source_kind']
+                    or not meta['original_file'].endswith('.' + kind)
                     or page['source_sha256'] != meta['sha256'] or page['text_sha256'] != data['text_sha256']):
                 return
         else:
@@ -203,7 +206,7 @@ def verified_pages(lib, data, *, web_observations=None, web_excerpts=None):
             viewed = lines
         if meta['source_url'] != data['source_url'] or meta['source_url'].startswith('workspace:'):
             return
-        web_only = meta['original_file'].endswith('.html') and not lib._has_article_body(meta)
+        web_only = lib._web_only(meta)
         if web_only and (web_observations is None or not data.get('page_id')):
             return
         if not web_only and viewed != lines:

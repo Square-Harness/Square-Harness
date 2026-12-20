@@ -15,10 +15,12 @@ export { rehypeTickTables } from '../tickTables'
 type Ticks = { rows: TickRows; selected: Set<string>; set: (ids: string[], on: boolean) => void }
 const TickContext = createContext<Ticks | null>(null)
 
-/** The box of one row; nothing outside a conversation. */
+/** The box of one row; nothing where nothing can be sent (the column is then left out); an empty cell for a row of a
+ * tick table that is no correction of the check (the Assistant changed it), so that the table keeps its shape. */
 export function TickCell({ id }: { id: string }) {
   const ticks = useContext(TickContext)
-  if (!ticks?.rows[id]) return null
+  if (!ticks) return null
+  if (!ticks.rows[id]) return <td className="tick-cell" />
   const on = ticks.selected.has(id)
   return <td className="tick-cell">
     <input type="checkbox" className="task-box" checked={on} aria-label={on ? 'Ticked: untick this row' : 'Tick this row to send it'}
@@ -29,11 +31,14 @@ export function TickCell({ id }: { id: string }) {
 /** The header box: ticks or unticks every row of its table; half ticked when only some are. */
 export function TickAllCell({ rows: list }: { rows: string }) {
   const ticks = useContext(TickContext)
-  const items = useMemo(() => JSON.parse(list) as string[], [list])
+  const all_ = useMemo(() => JSON.parse(list) as string[], [list])
+  // The rows of the table that are corrections of the check: the header box ticks those.
+  const items = useMemo(() => all_.filter(id => !!ticks?.rows[id]), [all_, ticks?.rows])
   const box = useRef<HTMLInputElement>(null)
   const count = ticks ? items.filter(id => ticks.selected.has(id)).length : 0
   useEffect(() => { if (box.current) box.current.indeterminate = count > 0 && count < items.length }, [count, items.length])
-  if (!ticks || !items.every(id => ticks.rows[id])) return null
+  if (!ticks) return null
+  if (!items.length) return <th className="tick-cell" />
   const all = count === items.length && count > 0
   return <th className="tick-cell">
     <input ref={box} type="checkbox" className="task-box" checked={all}

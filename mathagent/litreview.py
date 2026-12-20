@@ -2191,7 +2191,9 @@ class ReviewRunner(SurveyRunner):
             if not doc.get('document_id'):
                 return None
             try:
-                lines = lit._document(doc['document_id'])[1]
+                meta, lines = lit._document(doc['document_id'])
+                if meta['original_file'].endswith('.raw') and lit._web_only(meta):
+                    return None
             except (LiteratureError, ValueError, OSError):
                 return None
             if r.get('arxiv'):

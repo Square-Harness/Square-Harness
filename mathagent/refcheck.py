@@ -551,7 +551,10 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
             raise ValueError('Unknown check phase: ' + phase)
 
     def _plan_evidence(self):
-        """Resolve unplanned checks once. Parsing a bibliography never authorizes a registry audit."""
+        """Resolve unplanned checks once. Parsing a bibliography never authorizes a registry audit. A check the user
+        asked for (no asker) is always resolved by the scope question, a single question included: it alone reads the
+        user's words with the definitions of the four kinds, and an unresolved check would read sources as a precise
+        one."""
         s, check = self.state, self.state['check']
         evidence = check.get('evidence', check.get('lookup', 'precise'))
         entries = []
@@ -568,12 +571,19 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
         direct = check.get('engine') == 'explore-v1'
         has_list = any(e['key'] or e['kind'] in ('bibtex', 'malformed') for e in entries) if audit else bool(entries)
         unparsed = direct and evidence == 'bibliography' and not has_list and bool(s.get('reference_context'))
-        if (evidence == 'auto' and (has_list or len(entries) > 1 or not direct)) or unparsed:
-            prompt = ('Does the user want individual verdicts on supplied bibliography entries? '
-                      'If so, choose bibliography. The list may span the message and files. '
-                      'If citations are context for a focused question, choose standard for a reference or '
-                      'recommendation, precise for evidence or attribution, statement for exact wording '
-                      'or hypotheses. Return the choice in the evidence field. Selected files: '
+        if (evidence == 'auto' and (check.get('asker') is None or not direct)) or unparsed:
+            prompt = ('Choose the kind of check the user asks for. bibliography: a verdict on each entry of a '
+                      'reference list the user supplied; the list may span the message and files. standard: a '
+                      'suitable reference for a result or a topic, or a recommendation. precise: evidence for a '
+                      'claim or an attribution, or the exact place of a result in a source. statement: the exact '
+                      'wording or the hypotheses of a result. Citations that only give context to a focused '
+                      'question do not make it an audit. '
+                      + ('The QUESTION was written for this check from the user\'s message and can ask for more '
+                         'than the user did. Decide from what the user\'s message asks of this check. The user\'s '
+                         'message: ' + json.dumps(human, ensure_ascii=False) + '. '
+                         if isinstance(human := (s.get('reference_context') or {}).get('query'), str)
+                         and human.strip() and human.strip() != s['goal'].strip() else '')
+                      + 'Return the choice in the evidence field. Selected files: '
                       + json.dumps([src['path'] for src in s.get('sources', [])]) + '.')
             if audit:
                 marked = sum(bool(e['key']) for e in entries)
