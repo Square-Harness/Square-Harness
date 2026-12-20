@@ -10,6 +10,27 @@ import json
 import re
 
 
+
+def readable(text):
+    """Text as the user can read it when it holds characters that are not valid UTF-8 (the surrogates by which Python
+    keeps the bytes of a name read from disk in another encoding): those bytes written as \\xNN."""
+    try:
+        return text.encode('utf-8', 'surrogateescape').decode('utf-8', 'backslashreplace')
+    except UnicodeEncodeError:
+        return text.encode('utf-8', 'backslashreplace').decode('utf-8')
+
+
+def utf8_json(value, error=ValueError, what='request'):
+    """A request body as UTF-8 JSON. Text that is not valid UTF-8 cannot be sent: `error` says where, quoting the text
+    around it as the user can read it, instead of failing inside the transport without naming it."""
+    text = json.dumps(value, ensure_ascii=False)
+    try:
+        return text.encode('utf-8')
+    except UnicodeEncodeError as exc:
+        near = readable(text[max(0, exc.start - 60):exc.end + 60]).replace('\\n', ' ')
+        raise error(f'This {what} holds text that is not valid UTF-8, often the name of a file saved in another '
+                    f'encoding; renaming that file lets it be sent. The text: ...{near}...') from None
+
 def _answer(text, *, allow_missing_open=False):
     """Remove reasoning outside quoted strings. A provider may omit the opening marker."""
     if '</think>' not in text and '<think>' not in text:

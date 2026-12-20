@@ -46,6 +46,22 @@ BINARY_NAMES = {'.pdf', '.zip', '.7z', '.rar', '.bz2', '.xz', '.zst', '.doc', '.
 READ_GROUPS = {'tex': {'.tex', '.bib', '.sty', '.cls'}, 'pdf': {'.pdf'}, 'py': {'.py'},
                'text': {'.md', '.txt', '.json', '.ipynb', '.yaml', '.yml', '.toml', '.csv'}, 'code': CODE}
 SKIP = {'__pycache__', 'node_modules', 'venv', 'build', 'dist'}
+
+
+def text_name(name):
+    """Whether a file or folder name is text. A name that is not valid UTF-8 on disk reaches Python with stray
+    surrogates (os.fsdecode), and no JSON answer, request or model call can carry it: such a file cannot be opened
+    through the interface or by the model, so the listings leave it out; list_files names it when asked (shown_name)."""
+    try:
+        name.encode('utf-8')
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def shown_name(name):
+    """A name as the user can read it: the bytes that are not UTF-8 written as \\xNN."""
+    return os.fsencode(name).decode('utf-8', 'backslashreplace')
 MAX_BYTES = 20 * 1024 * 1024  # Same per-file storage guard as GUI uploads.
 MAX_RESULT = 6000
 
@@ -468,10 +484,12 @@ def workspace_overview(workspace, max_files=None, max_chars=None, title_seconds=
     max_chars = workspace.result_chars if max_chars is None else max_chars
     found = []
     for folder, dirs, names in os.walk(root, followlinks=False):
-        dirs[:] = sorted(d for d in dirs if not d.startswith('.') and d not in SKIP and not (Path(folder) / d).is_symlink())
+        # A name that is not valid UTF-8 cannot be sent to the model: left out here; list_files says so when asked.
+        dirs[:] = sorted(d for d in dirs if not d.startswith('.') and d not in SKIP and text_name(d)
+                         and not (Path(folder) / d).is_symlink())
         for name in names:
             path = Path(folder) / name
-            if (name.startswith('.') or path.is_symlink() or is_project_notebook(path)
+            if (name.startswith('.') or not text_name(name) or path.is_symlink() or is_project_notebook(path)
                     or path in workspace.excluded_files
                     or (source_suffix(path) not in allowed and path not in workspace.pinned)):
                 continue
@@ -642,7 +660,10 @@ class Workspace:
         return value
 
     def files(self, suffixes=None):
+        """The readable files of the folder. Those whose name, or a folder's on their path, is not valid UTF-8 are
+        left out and kept in `unreadable` as the user can read them (shown_name), for list_files to say so."""
         allowed = TEXT if suffixes is None else suffixes
+        self.unreadable = []
         if not allowed or self.selected_files_only:
             return
         for folder, dirs, files in os.walk(self.root, followlinks=False):
@@ -650,10 +671,16 @@ class Workspace:
                 raise KeyboardInterrupt
             dirs[:] = sorted(d for d in dirs if not d.startswith('.') and d not in SKIP
                              and not (Path(folder) / d).is_symlink())
+            self.unreadable += [shown_name((Path(folder) / d).relative_to(self.root).as_posix()) + '/'
+                                for d in dirs if not text_name(d)]
+            dirs[:] = [d for d in dirs if text_name(d)]
             for name in sorted(files):
                 p = Path(folder) / name
                 if (name.startswith('.') or source_suffix(p) not in allowed or p.is_symlink()
                         or p in self.excluded_files or is_project_notebook(p)):
+                    continue
+                if not text_name(name):
+                    self.unreadable.append(shown_name(p.relative_to(self.root).as_posix()))
                     continue
                 yield p
 
@@ -671,6 +698,10 @@ class Workspace:
             size += len(name) + 1
         next_offset = offset + len(selected)
         suffix = (f'\n[Continue list_files with offset={next_offset}]' if next_offset < len(names) else '')
+        unreadable = sorted(getattr(self, 'unreadable', ()))
+        if unreadable and next_offset >= len(names):
+            suffix += ('\n[Not listed, because the name is not valid UTF-8 (the user can rename them to use them): '
+                       + ', '.join(unreadable[:20]) + (f' and {len(unreadable) - 20} more' if len(unreadable) > 20 else '') + ']')
         return ('\n'.join(selected) or '(no readable files at this offset)') + suffix
 
     def _document_lines(self, p, deadline=None, needle=None):

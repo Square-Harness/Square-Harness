@@ -367,7 +367,7 @@ export function FilesDialog({ onClose, onBack }: { onClose: () => void; onBack?:
     <Modal title="My files" icon={<FileIcon />} onClose={busy ? undefined : onClose} wide>
       <p className="modal-lede">{removing
         ? 'Select the files to delete: click each one (Shift-click selects a range). You can open other folders or search; the selection is kept.'
-        : 'Double-click a file to attach its current version to your next message. Files marked “Attach as text” must be UTF-8 and become available to Square when you attach them.'}</p>
+        : 'Double-click a file to attach its current version to your next message.'}</p>
       <FileExplorer selected={selected} onSelect={setSelected} multiple checking={removing}
         // A row's bin starts the deletion with that file selected: the red button below confirms it, and more files can be added first.
         onDelete={(file) => { setRemoving(true); setSelected([file.path]); setError('') }}
@@ -429,7 +429,7 @@ export function AttachFromWorkspace({ attached, onAttach, onClose, startFolder, 
   }
   return (
     <Modal title="Attach files from the workspace" icon={<FileIcon />} onClose={busy ? undefined : onClose} wide>
-      <p className="modal-lede">Select the files to attach to your next message. Attaching a file marked “Attach as text” lets Square read its current UTF-8 contents.</p>
+      <p className="modal-lede">Select the files to attach to your next message.</p>
       <FileExplorer selected={selected} onSelect={setSelected} multiple unavailable={unavailable}
         onOpen={(file) => { if (!busy) void attach([file.path]) }} onView={(file) => { onClose(); openFile(file.path) }}
         startFolder={startFolder ? prefix + startFolder.replace(/\/+$/, '') : undefined}

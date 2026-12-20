@@ -2141,7 +2141,20 @@ uploads while editing. The server releases abandoned uploads after 24 hours of
 inactivity or when it restarts. Publish exactly the submitted uploads
 at successful turn or queue admission, using the original destination and
 the usual collision-safe names. `store.upload_names` accounts for a standalone
-TeX file's companion PDF in either order. Matching attachments in the same
+TeX file's companion PDF in either order. A name the user drops or types is
+checked by `store.name_problem` (uploads and new folders): one the folder cannot
+keep as it is raises `NameRefused`, which the server answers with
+`code: invalid_name` and a `suggestion`; the interface's `NameDialog` asks for
+another name and sends each one back to the same check. `copy_into`
+(attaching a file of another folder) keeps its own behaviour and takes the
+cleaned name (`upload_name(..., ask=False)`). Every listing
+(`store.list_files`, `browse_files`, `list_folders`, `projects.list_files`,
+`Workspace.files`, `workspace_overview`) leaves out names that are not valid
+UTF-8 (`tools.text_name`). Only `Workspace.list_files`, which runs when a request
+asks for the files, names them (`tools.shown_name`): no listing warns about them
+unasked. The server's
+answer and the model request go through `jsonutil.utf8_json`, which fails with
+the text quoted instead of a dropped connection or a bare encoding error. Matching attachments in the same
 submission may share a stem. Recheck at publication and roll back a late
 collision. Forms and the workspace browser support
 immediate imports. In `Hub.post_message`, keep the upload and image transactions open through

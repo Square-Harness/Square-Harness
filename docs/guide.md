@@ -1159,7 +1159,14 @@ refused with a short message and the buttons redraw to the current state.
   Attach a source and PDF together in one message to keep their names
   together. They still need a verified build for source navigation.
   Empty files are refused, and so is a `.pdf`
-  that is not a PDF (a LaTeX file named `.pdf`) or is cut short. Dropped files
+  that is not a PDF (a LaTeX file named `.pdf`) or is cut short. A file whose
+  name the folder cannot keep as it is (a quote, a comma, `#`, a slash, a
+  leading dot, a name too long, or a name your system did not store as
+  UTF-8) opens a dialog with a name that works: save it as offered, type
+  another, or do not add the file. The same rule applies to a new folder's
+  name. A file or folder already in the folder whose name is not UTF-8 is not
+  listed, since nothing here can open it; the Assistant names it when it lists
+  the folder's files for you, so that you can rename it. Dropped files
   stay private to the draft while you preview or remove them. They appear
   in the folder when the message is sent. A rejected send keeps the
   attachments available for retry in the same draft. If another file takes

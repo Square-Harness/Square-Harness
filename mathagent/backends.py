@@ -17,7 +17,7 @@ from urllib.request import Request, build_opener, ProxyHandler
 
 from . import images
 from .agent import AgentError, Ollama, _NoModelRedirects
-from .jsonutil import loads_strict
+from .jsonutil import loads_strict, utf8_json
 
 
 MAX_SSE_BYTES = 4 * 1024 * 1024
@@ -270,7 +270,7 @@ class OpenAICompatible:
 
     def _request_url(self, url, data=None, *, optional=False):
         request = Request(url,
-                          data=None if data is None else json.dumps(data, ensure_ascii=False).encode(),
+                          data=None if data is None else utf8_json(data, AgentError),
                           headers={'Content-Type': 'application/json', 'Accept': 'text/event-stream' if data else 'application/json'})
         try:
             return self.opener.open(request, timeout=self.timeout)

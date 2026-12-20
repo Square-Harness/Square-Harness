@@ -18,6 +18,7 @@ import threading
 import uuid
 
 from ..ledger import MAX_FILE_BYTES, _ID, _atomic_write, _directory, _now, _regular
+from ..tools import text_name
 
 _PREFIX = '<!-- Square Harness project: '
 # Deleting a project renames its notebook: the project leaves every list, its files stay where
@@ -225,10 +226,10 @@ def list_files(root, project_id, limit=None):
     folder, base = notebook.parent, Path(root)
     files, truncated = [], False
     for current, folders, names in os.walk(folder):
-        folders[:] = sorted(name for name in folders
-                            if not name.startswith('.') and not os.path.islink(os.path.join(current, name)))
+        folders[:] = sorted(name for name in folders if not name.startswith('.') and text_name(name)
+                            and not os.path.islink(os.path.join(current, name)))
         for name in sorted(names, key=str.casefold):
-            if name.startswith('.') or (Path(current) == folder and name in ('PROJECT.md', DELETED)):
+            if name.startswith('.') or not text_name(name) or (Path(current) == folder and name in ('PROJECT.md', DELETED)):
                 continue
             path = Path(current) / name
             try:

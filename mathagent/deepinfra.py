@@ -37,6 +37,7 @@ from .agent import AgentError, ModelNotDispatched
 from .backends import (MeasuredStreamCancellation, OpenAICompatible, ProviderStreamError, RepetitionLoop,
                        SilentStreamStart, StalledStream, StreamDeadline, ToolStreamError)
 from .call_policy import CONTEXT_MARGIN
+from .jsonutil import utf8_json
 from .model_limits import HOSTED_DS4, MODEL_OUTPUT_TOKENS
 
 
@@ -687,7 +688,7 @@ class DeepInfra(OpenAICompatible):
         # Only omit the key for explicitly public routes. Some catalogs require account access.
         if parsed.path not in set(self.public_routes):
             headers['Authorization'] = 'Bearer ' + self._api_key
-        request = Request(url, data=None if data is None else json.dumps(data, ensure_ascii=False).encode(),
+        request = Request(url, data=None if data is None else utf8_json(data, AgentError),
                           headers=headers)
         completion = parsed.path.endswith('/chat/completions')
         deadline = generation_deadline(self.timeout)
@@ -857,7 +858,8 @@ class DeepInfra(OpenAICompatible):
 
     @staticmethod
     def _bytes(value):
-        return len(json.dumps(value, ensure_ascii=False).encode('utf-8'))
+        # An estimate: a character that is not valid UTF-8 is refused when the request is sent (jsonutil.utf8_json).
+        return len(json.dumps(value, ensure_ascii=False).encode('utf-8', 'surrogatepass'))
 
     def _bounded_input_tokens(self, payload, data):
         """The input tokens of a validated nonthinking title or routing call; CONTEXT_TOKENS for any other call."""

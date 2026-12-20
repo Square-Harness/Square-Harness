@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A file or folder whose name is not valid UTF-8 no longer breaks the file
+  list, the file explorer, the folder picker or every Assistant message: it is
+  left out, and the Assistant names it when it lists the folder's files. A
+  dropped file whose name cannot be kept as it is opens a dialog to save
+  it under another name, instead of being renamed silently; new folder names
+  follow the same rule.
+
 ## 1.4.0 — 2026-12-19
 
 - Revise can fill in missing information in a file that Document just
