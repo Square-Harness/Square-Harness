@@ -211,6 +211,9 @@ a page or replacing a delivered result with a marker creates no new evidence.
 If the schema itself cannot fit, keep the assignment and report the fallback.
 Crossref records retain volume, issue and page when supplied. A reader can
 scope `search_text` to a single allowed path, including on continuation.
+A wider search names each file it could not read, with the reason, instead
+of counting it as a file without matches. When time runs out while a file
+is read, the continuation starts with that file.
 
 When a delegated list has no structural markers, ask the model to
 distinguish an audit from a focused question. A confirmed list can include

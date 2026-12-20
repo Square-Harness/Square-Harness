@@ -16,6 +16,11 @@
 - A large PDF opens in the viewer on the pages in view, fetched in pieces: a scanned book shows its first
   page in about a second over an ordinary connection instead of after the whole download. Zooming keeps
   the same place of the same page, also far into a long document.
+- A search that cannot read a file, such as a scanned PDF without text or a
+  damaged one, now says so with the reason. The Assistant no longer reports
+  that nothing was found in a file it could not search. A PDF that takes
+  long to extract is searched in the next part of the search instead of
+  being skipped.
 - The Assistant sees a Write-up's title, download name and compilation
   result so it can distinguish the draft from a similar file in the folder.
   A resumed job appears once with its latest status.

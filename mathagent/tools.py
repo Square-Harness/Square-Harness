@@ -951,8 +951,14 @@ class Workspace:
             raise ValueError('Use a nonnegative file offset')
         if type(start_line) is not int or start_line < 1:
             raise ValueError('Use a positive starting line')
-        hits, room, needle = [], self.result_chars - 180, pattern.casefold()
+        hits, unread, room, needle = [], [], self.result_chars - 180, pattern.casefold()
         deadline = time.monotonic() + 10
+        unread_note = '[Not searched because they could not be read: {}]'
+
+        def answer(empty, cursor=None):
+            # A file of the search set that could not be read is named with the reason: its silence is not a "no match".
+            parts = ['\n'.join(hits) or empty] + ([unread_note.format('; '.join(unread))] if unread else [])
+            return '\n'.join(parts + ([f'[{cursor}]'] if cursor else []))
         # PDFs are searched in their local text extraction (as read_file reads them): pinned ones,
         # and all readable ones when the user allows PDFs. Nothing is uploaded.
         pins = set(self._visible_pins())
@@ -974,25 +980,34 @@ class Workspace:
             if self.cancelled():
                 raise KeyboardInterrupt()
             if time.monotonic() >= deadline:
-                return ('\n'.join(hits) or '(no matches in files scanned so far)') + f'\n[Search time limit; continue search_text with {scope}offset={index}, start_line={start_line if index == offset else 1}]'
+                return answer('(no matches in files scanned so far)', f'Search time limit; continue search_text with {scope}offset={index}, start_line={start_line if index == offset else 1}')
             try:
                 lines, page_starts, _ = self._document_lines(p, deadline=deadline, needle=needle)
-            except (OSError, ValueError, UnicodeError):  # LiteratureError is a ValueError
+            except (OSError, ValueError, UnicodeError) as exc:  # LiteratureError is a ValueError
                 if path is not None:
                     raise ValueError('The selected file could not be searched. Try read_file for details.') from None
+                if index > offset and time.monotonic() >= deadline:
+                    # The time ran out while this file was read: the next search starts with it and has all its time.
+                    return answer('(no matches in files scanned so far)', f'Search time limit; continue search_text with {scope}offset={index}, start_line=1')
+                entry = f'{p.relative_to(self.root)} ({" ".join(str(exc).split())[:200] or type(exc).__name__})'
+                framing = 0 if unread else len(unread_note.format('')) + 1
+                if (hits or unread) and len(entry) + 2 + framing > room:
+                    return answer('(no matches in files scanned so far)', f'Continue search_text with {scope}offset={index}, start_line=1')
+                unread.append(entry[:max(1, room - framing)])
+                room -= len(unread[-1]) + 2 + framing
                 continue
             for i in range(start_line - 1 if index == offset else 0, len(lines)):
                 line = lines[i]
                 if self.cancelled():
                     raise KeyboardInterrupt
                 if time.monotonic() >= deadline:
-                    return ('\n'.join(hits) or '(no matches in files scanned so far)') + (
-                        f'\n[Search time limit; continue search_text with {scope}offset={index}, start_line={i+1}]')
+                    return answer('(no matches in files scanned so far)',
+                                  f'Search time limit; continue search_text with {scope}offset={index}, start_line={i+1}')
                 if needle not in line.casefold():
                     continue
                 prefix = f'{p.relative_to(self.root)}:{i+1}: ' + pdf_page_label(page_starts, i+1, first=True)
-                if hits and len(prefix) + len(line) + 1 > room:
-                    return '\n'.join(hits) + f'\n[Continue search_text with {scope}offset={index}, start_line={i+1}]'
+                if (hits or unread) and len(prefix) + len(line) + 1 > room:
+                    return answer('(no matches in files scanned so far)', f'Continue search_text with {scope}offset={index}, start_line={i+1}')
                 if len(prefix) + len(line) + 1 > room:
                     # An isolated very long line is still addressable with read_file at this line and column.
                     match = re.search(re.escape(pattern), line, re.I)
@@ -1003,7 +1018,7 @@ class Workspace:
                     excerpt = line
                 hits.append(prefix + excerpt)
                 room -= len(hits[-1]) + 1
-        return '\n'.join(hits) or '(no matches in supported files scanned)'
+        return answer('(no matches in supported files scanned)')
 
     def write_file(self, path, content):
         return self._write_file(path, content, max_bytes=MAX_BYTES)
