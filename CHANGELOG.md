@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The memory tools now say that a note's description holds at most 200 characters, and a refused description is told
+  its length. The model learned the limit only from the refusal and overshot it again when correcting, so the
+  background memory review could run out of rounds, keep the stretch and send the same too-long note after the next
+  turn (bug-reports#48). The tools also say which characters a note's name may hold: the model learned that from a
+  refusal too, and wrote a name the notes refuse in about one French conversation in three.
 - The typo check's rule step no longer proposes the slips its readings correct anyway: a wrong article, a doubled
   word, a sentence starting in lowercase, "(See" in mid-sentence, a paragraph without its period and fourteen English
   expressions ("depends of", "an other"…). On a test paper the readings corrected each of them 5 times out of 5, and
