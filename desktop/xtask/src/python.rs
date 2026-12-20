@@ -248,7 +248,7 @@ from matplotlib import pyplot
 from importlib.metadata import distribution
 for package in ('pypdf','openpyxl','python-docx','xlsxwriter','defusedxml'):
     assert distribution(package).version
-import square_desktop, github_read
+import square_desktop, github_read, dictation
 assert github_read.schema()['function']['name'] == 'github_read'
 assert files('mathagent').joinpath('desktop_launch.json').is_file()
 from mathagent.desktop_launch import load as load_desktop_launch
@@ -337,8 +337,8 @@ pub fn build(desktop: &Path, target: &str) -> Result<()> {
         "pip",
     ]))?;
     prune(&runtime)?;
-    // The command capability belongs to the desktop bundle, outside the server wheel.
-    for module in ["square_desktop.py", "github_read.py"] {
+    // The command capability and offline dictation belong to the desktop bundle, outside the server wheel.
+    for module in ["square_desktop.py", "github_read.py", "dictation.py"] {
         fs::copy(
             desktop.join("runtime").join(module),
             runtime.join(LIB).join("site-packages").join(module),

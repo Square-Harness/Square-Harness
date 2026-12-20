@@ -8,6 +8,7 @@ mod automatic;
 mod command_card;
 mod commands;
 mod contract;
+mod dictation;
 mod everyday;
 mod github_reads;
 mod harness;
@@ -1060,6 +1061,7 @@ fn main() {
                 origin,
             )
             .initialization_script(command_script)
+            .initialization_script(dictation::initialize(&handle)?)
             .initialization_script(format!(
                 "if (window === window.top && location.origin.startsWith('http://127.0.0.1:') && location.pathname === '/') \
                  Object.defineProperty(window, 'squareDesktopBuild', {{value: {}}});",
@@ -1086,6 +1088,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             command_card::chat_command,
+            dictation::dictate,
             launcher_state,
             launcher_progress,
             choose_folder,
@@ -1118,6 +1121,7 @@ fn main() {
             }
             RunEvent::Exit => {
                 command_card::shutdown(app);
+                dictation::shutdown(app);
                 // Last resort: never leave the harness running behind the app.
                 let launcher = app.state::<Launcher>();
                 launcher.cancel_connection();

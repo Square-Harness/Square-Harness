@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The desktop app can dictate a message: click the microphone in the message field (or press ⌘D, Ctrl+D on Linux),
+  speak French or English, then press Enter: the text goes in at the cursor, unsent. Speech is
+  transcribed on the computer, offline, by the Parakeet model (660 MB, downloaded once when you agree)
+  or by a copy you already have. Personalization shows the model in use and its folder, and lets you
+  change, install or delete it (Square only deletes a copy it installed). Not available on Intel Macs.
 - PDFs up to 250 MiB can be uploaded, opened, read and attached from another folder, so a scanned
   textbook works. A large PDF is read where it is, without a second copy or loading it into memory.
   A hosted instance behind the tester gateway still accepts uploads up to 32 MiB for now.

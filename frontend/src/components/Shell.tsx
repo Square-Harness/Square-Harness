@@ -664,7 +664,7 @@ function WorkspacePanel({ about, account }: { about: boolean; account: Account |
           <span className="side-menu-label">Parallel work</span>
           <span className="side-menu-value">{active}/{limits.chats}{queued > 0 && ` +${queued}`}</span>
         </button>
-        <button type="button" className="side-menu-item" title="How the interface looks: theme, ink and background" onClick={() => setPersonalization(true)}>
+        <button type="button" className="side-menu-item" title={'How the interface looks: theme, ink and background' + (globalThis.customElements?.get('square-dictation-settings') ? '; dictation' : '')} onClick={() => setPersonalization(true)}>
           <SlidersIcon size={16} />
           <span className="side-menu-label">Personalization</span>
         </button>

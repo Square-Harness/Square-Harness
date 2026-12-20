@@ -26,5 +26,5 @@ commands.allow = [
 
 [[permission]]
 identifier = "chat-commands"
-description = "Authenticate one inline command card request on the active desktop chat."
-commands.allow = ["chat_command"]
+description = "Authenticate inline command card and dictation requests on the active desktop chat."
+commands.allow = ["chat_command", "dictate"]

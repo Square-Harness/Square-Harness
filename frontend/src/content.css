@@ -644,7 +644,7 @@ div.queued-note > span > span { margin-left: 0.3em; }
 .composer-top :is(.workspace-open, .composer-chip, .attach-menu > .btn, .reasoning-button):hover { border-color: var(--line-strong); background: var(--sheet); }
 .composer-top :is(.workspace-open, .composer-chip, .attach-menu > .btn, .reasoning-button) > svg { color: var(--text-2); }
 .composer-attached { display: flex; flex-wrap: wrap; gap: 6px; }
-.composer-field { display: flex; align-items: stretch; gap: 8px; }
+.composer-field { --composer-actions: 104px; display: flex; align-items: stretch; gap: 8px; }
 .composer textarea {
   display: block; flex: 1; min-width: 0; min-height: 72px; max-height: 40vh; padding: 7px 16px; resize: none;
   font: var(--writing); background: var(--field); color: var(--text); border: 1px solid var(--line-strong); border-radius: var(--r-card);
@@ -663,8 +663,20 @@ div.queued-note > span > span { margin-left: 0.3em; }
   border: 0; border-radius: var(--r-control); background: none; color: var(--text-3); cursor: default;
 }
 .composer-enter-ready { color: var(--ink); cursor: pointer; }
+/* The desktop microphone (<square-dictation>) sits at the end of the field: before Enter in a conversation, before
+   the Pause and Stop column while work runs. */
+.composer-field-dictation { position: relative; }
+.composer-field-dictation > square-dictation { position: absolute; right: 8px; bottom: 8px; z-index: 1; }
+.composer-field-keyed > square-dictation { right: 40px; }
+.composer-actions ~ square-dictation { right: calc(var(--composer-actions) + 16px); }
+.composer .composer-field-dictation textarea { padding-right: 48px; }
+.composer .composer-field-keyed.composer-field-dictation textarea { padding-right: 80px; }
+/* Its settings, under Personalization: the model's folder in full, then the actions. */
+square-dictation-settings { display: block; }
+square-dictation-settings code { display: block; margin: 0 0 8px; font: 12px/1.4 var(--font-mono); overflow-wrap: anywhere; }
+.dictation-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 8px; }
 .composer-enter:focus-visible { outline: 2px solid var(--focus); outline-offset: 0; }
-.composer-actions { flex: none; display: flex; flex-direction: column; justify-content: flex-end; gap: 4px; width: 104px; }
+.composer-actions { flex: none; display: flex; flex-direction: column; justify-content: flex-end; gap: 4px; width: var(--composer-actions); }
 .composer-actions-pair { display: flex; flex-direction: column; gap: 4px; }
 .composer-send { height: 34px; min-height: 34px; padding: 0 10px; font-weight: 600; }
 .composer-send-tall { flex: 1; height: auto; min-height: 72px; }

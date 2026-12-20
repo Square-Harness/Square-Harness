@@ -895,6 +895,32 @@ Completion sends no automatic reply. After restarting, a saved record may
 show only that the job started. The standalone web server and terminal
 have no desktop command tools. Python Lab retains its own sandbox and limits.
 
+**Dictation.** On a Mac with Apple silicon and on Linux, you can dictate a
+message instead of typing it. Click the microphone at the end of the message
+field, or press ⌘D (Ctrl+D on Linux), and speak French or English. Press
+Enter, ⌘D or the microphone again to stop: the text goes in at the cursor and
+is not sent, so you can correct it first. Escape cancels and leaves your draft
+as it was. If you edited the draft while speaking, the text waits above the
+field with **Insert**.
+
+- **The first click** records nothing. It asks which speech model to use. If
+  Square Harness finds the Parakeet model on your computer, it offers to use
+  it where it is. Otherwise it offers to download it once (660 MB, the same
+  space on disk). **Change folder** picks where it goes; **Use an existing
+  model…** picks a copy you already have. Nothing is downloaded until you
+  click.
+- **Your voice stays on your computer.** It is transcribed there, even
+  offline, kept in memory only and never saved or sent to your model
+  provider. The first dictation asks for access to the microphone.
+- **Settings** are under **Personalization**, or a right-click on the
+  microphone: the model in use and its folder, **Show in Finder**, **Change
+  model** and **Forget this model**. Forgetting offers **Stop using this
+  model**, which keeps its files, or **Delete current model**, only for a copy
+  Square Harness downloaded itself. A copy you chose elsewhere is never
+  deleted.
+- Dictation is not available on Intel Macs. On Linux it needs PortAudio
+  (`libportaudio2`), which the `.deb` installs.
+
 **The Workspace menu.**
 
 - **Change Folder…** switches to another work folder, keeping your connection.
@@ -939,7 +965,8 @@ open in your browser. Linked workspace attachments open in the app.
 
 **Uninstalling.** Delete the app (on a Mac, from Applications; on Linux, with
 your software manager or by deleting the AppImage). Your work folder stays. To
-also remove the saved key, the app's LaTeX and the settings, use **Model Provider… → Forget key** for each saved provider first, then
+also remove the saved key, the app's LaTeX, the dictation model it downloaded
+(unless you chose another folder for it) and the settings, use **Model Provider… → Forget key** for each saved provider first, then
 delete `~/Library/Application Support/org.squareharness.desktop` (macOS) or
 `~/.local/share/org.squareharness.desktop` (Linux).
 
