@@ -213,8 +213,10 @@ the writing skill while leaving room for the jobs that must run first.
 You can limit research to the supplied sources, rule out online lookup for
 one answer, or keep that restriction for the conversation. A worker can have
 a narrower scope. Asking to use more files or to lift a standing restriction
-needs a current instruction from you. When the source is ambiguous, identify
-the file or the result you want the Assistant to use.
+needs a current instruction from you. A request that needs what a standing
+restriction rules out does not lift it: the Assistant asks whether to lift it
+for that request or for the rest of the conversation. When the source is
+ambiguous, identify the file or the result you want the Assistant to use.
 
 In a conversation, you can ask Explore or Literature to use only a
 particular public paper. Give its arXiv identifier or DOI and ask the
@@ -1131,7 +1133,10 @@ refused with a short message and the buttons redraw to the current state.
   which turns into **Resume** when nothing works and something is paused, and
   under it **Stop**, which ends that work for good (scheduled jobs included;
   proposals stay; a reply that had started nothing gives your message back to the
-  empty box). Enter still sends a message while they show; when nothing works, a
+  empty box). A stopped reply is not added to the conversation, and the Assistant
+  knows it: if your next message refers to what that reply would have said
+  ("shorten it", "is that proof right?"), it asks what you mean rather than
+  pick an earlier reply. Enter still sends a message while they show; when nothing works, a
   message you type puts the Enter symbol in their place. With nothing to pause,
   resume or stop, only the Enter symbol is there. An
   Explore conversation keeps its own **Stop**. The start page and a project's page
@@ -1705,7 +1710,10 @@ it, and what you change in it.
 3. **Pause, Resume and Stop**, on the right of the text box, act on everything
    in the conversation, the reply being written included; Pause turns into
    Resume when only paused work is left. A reply paused before it wrote anything
-   keeps your message, and **Resume** answers it. When the model provider
+   keeps your message, and **Resume** answers it. A message waiting for its
+   turn when you press **Pause**, or a card you started a moment before, waits
+   for **Resume** too, after the paused reply; **Stop** keeps that message and
+   answers it. When the model provider
    pauses a job (busy, rate limit), a line or the Assistant says so, and
    **Resume** continues it. A job whose progress cannot be saved (a full
    disk) pauses the same way before its next model call. Once a conversation
@@ -2238,6 +2246,11 @@ read and continued as ordinary mathematical chats.
 
 Use it for "a reference for the tubular neighbourhood theorem", or "is Theorem
 9.26 of Brezis about this?".
+
+Your own message decides what kind of check runs: a suitable reference, the
+evidence or exact place of a result, its exact statement and hypotheses, or a
+verdict on each entry of a list you give. The check reads your message for
+this, even when the request passed to it asks for more.
 
 One reader follows your question, searches bibliographic indexes and can
 open public papers or read the files you select. It chooses the searches and

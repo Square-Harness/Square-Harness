@@ -1977,14 +1977,17 @@ class Hub:
         return {'run': run, 'state': applied[0][1].get('state')}
 
     def _pause_all(self, chat_id, state, step=True):
-        """Pause every waiting or running run, hold every open chain (one write), pause the live step (7.1). `step`
-        false: the live step goes on (the Assistant's pause_run all, 7.3)."""
+        """Pause every waiting or running run, hold every open chain and every message waiting for its turn (one
+        write), pause the live step (7.1). A message waiting for its turn includes the start message of a card started
+        a moment before: its record is scheduled, and only its message can wait. `step` false: the live step goes on
+        and messages are not held (the Assistant's pause_run all, 7.3: the user who asked for it may be writing)."""
         chat, seen = self._seen_runs(chat_id)
         changes = [(rid, 'pause', {'reason': 'user'}, {'status': 'stopped'} if r.get('kind') != 'delegated'
                     and r.get('state') == 'waiting' else None)
                    for rid, r in seen.items() if r.get('state') in ('waiting', 'running')]
         held = {chain['id']: {'held': True} for chain in store.open_chains(chat)}
-        _, applied, _ = store.apply_runs(self.root, chat_id, changes, live=self.runs.live_check, chains=held)
+        _, applied, _ = store.apply_runs(self.root, chat_id, changes, live=self.runs.live_check, chains=held,
+                                         hold=step)
         self._stop_command_waits(chat_id)
         live = self.loop.step_task(chat_id) if step else None
         if live is not None and live.state in ('starting', 'running'):
@@ -2136,16 +2139,19 @@ class Hub:
                           and (store.investigation_run(chat, c['id']) or {}).get('id') not in carried]
         closing = [c for c in closing if not c.get('investigation') and not store.investigation_run(chat, c['id'])]
         ids = {c['id'] for c in closing}
-        # A message held by a pause before its first step saved anything is stopped like a reply paused later.
+        # A message held by a pause before its first step saved anything is stopped like a reply paused later. One held
+        # by Pause all while it waited for its turn stays, as any waiting message does: it is released.
+        queued = [e['id'] for e in store.held_messages(chat) if e.get('queued')]
         held = list(dict.fromkeys(e.get('chain') for e in store.held_messages(chat) if e.get('chain')
-                                  and store.chain_state(chat, e.get('chain')) is None))
+                                  and not e.get('queued') and store.chain_state(chat, e.get('chain')) is None))
         _, applied, _ = store.apply_runs(
             self.root, chat_id, changes, live=self.runs.live_check,
             expected_version=expected_version,
             chains={c['id']: {'status': 'stopped', 'held': None, 'pending_commit': None} for c in closing},
             take=[e['id'] for e in store.inbox(chat) if e.get('chain') in ids or e.get('chain') in held],
             items=[{'role': 'notice', 'discarded': True, 'time': store._now(), 'content': self.STOP_NOTICE,
-                    'chain': ident} for ident in [*(c['id'] for c in closing), *held]], discard=held)
+                    'chain': ident} for ident in [*(c['id'] for c in closing), *held]], discard=held,
+            release=queued)
         self._stop_command_waits(chat_id)
         for chain in investigations:
             self._stop_investigation(chat_id, chain)

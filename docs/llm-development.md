@@ -2396,8 +2396,8 @@ instruction.
 The open-problem offer is a proposed record named by its reply item
 (`run`). Routing's `accepts_offer` adds it to `state['due']`. Stop all stops
 scheduled records and leaves proposals. Pause all holds chains and their
-`due` events. Resume all is also enabled by a startable event older than
-this process. `state['later_runs']` maps each deferred task to its run ID.
+`due` events, and every message waiting for its turn (below). Resume all is
+also enabled by a startable event older than this process. `state['later_runs']` maps each deferred task to its run ID.
 
 `store._mirror_plan` mirrors an investigation's plan in the write that saves
 its state. Each pending task gets a scheduled record (origin `investigation`, `after` its tasks' records, no card, no buttons, never
@@ -2410,6 +2410,20 @@ above the box: the controls sit beside it, below).
 reply: the chain has no state yet) keeps its message: `store.hold_message` marks the message's inbox events `held`
 and adds `Hub.PAUSE_NOTICE`, in one write; `conversation.can_start` skips held events; Resume all releases them
 (`apply_runs(release=True)`) and Stop all discards them (`discard`, the Stop notice); a shutdown leaves them unheld.
+Pause all also holds, in its write, every `message` event still waiting for its turn (`apply_runs(hold=True)`):
+a message sent while a reply was written, and the start message a card's Start posts (its record is `scheduled`,
+which cannot be paused). They are marked `queued`, since no step of theirs started. Resume all puts them back behind
+the `resume` events of its write, so a paused reply finishes first; Stop all releases them (`release=` their ids), as
+it leaves any waiting message. The Assistant's `pause_run` all holds no message: the user may be writing.
+A chain the user stops after its first checkpoint but before any of its steps was committed keeps its message in the
+transcript but had none in the history: the model never saw the request, and a follow-up such as "shorten it" bound
+to an earlier reply. When `apply_runs` makes such a chain `stopped`, `store._record_stopped_request` adds, in the same
+write, the message as its step sent it, with the `STOPPED_REPLY` note and `reply_stopped` (one of
+`orchestrator.LOOP_KEYS`, never sent to a model). While no reply follows it, routing gets it as `stopped_reply` with
+`STOPPED_REPLY_RULE`: a request that relies on what the stopped reply was to give is clarified, even when an earlier
+result could fit; one that names what it means, refers to the stopped request or its files, or stands on its own is
+routed as before. A message marked not added, or one whose card answers go back to the card (`_return_answers`),
+gets nothing.
 A chain whose step raises `ProviderChanged` (a restart on another endpoint, images on a model without images) is
 held the same way, with one line giving the reason, and Resume all tries again; a saved chain is still never sent to
 another endpoint unasked. `Hub._routing_work` supplies the run ID, skill,
@@ -5876,9 +5890,20 @@ conservative when a decision is missing. A provider failure gives no new access.
 
 `web_scope` distinguishes a single turn, a standing rule, a release and a
 one-turn exception. Standing changes persist on the originating user item.
+Under an inherited standing restriction, only an explicit lift in the current
+message is a release or an exception; work that needs what the restriction
+excludes makes the routing step ask whether to lift it, and an answer is
+followed without asking again. `standing` with `web_restriction` `none` under
+an inherited restriction is recorded as the release it means
+(`source_tasks.source_flags`), held to the same quoted clause.
 The effective scope intersects the installation, parent and worker limits.
 A scoped comparison beside a review goes through the existing public brief.
-The plan supplies evidence depth to Check and coverage and a locator to readers.
+The plan supplies coverage and a locator to readers. It does not choose a
+Check's evidence level: `refcheck.CheckRunner._plan_evidence` asks its scope
+question for every check the user asked for (no `asker`), a single question
+included, and quotes the user's message beside the request written for the
+check, whose wording can ask for more than the user did. Investigations still
+give their own checks a level.
 A citation alone cannot satisfy a request for direct statement verification.
 
 Office and Write-up receive the operation chosen for the available resources.

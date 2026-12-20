@@ -43,6 +43,21 @@
   you can review it or skip the file before saving. New folders still accept
   punctuation. Attaching the same file from another folder again reuses an
   identical copy even when the name was adjusted.
+- Pause also holds a message sent while a reply was being written, and a card
+  started a moment before: they wait for Resume, after the paused reply.
+  Stop keeps such a message and answers it, as it does any waiting message.
+- After you stop a reply, the Assistant knows your request went unanswered. A
+  follow-up that refers to what the stopped reply would have said ("shorten
+  it", "is that proof right?") gets a question about what you mean, instead of
+  an answer about an earlier reply or the stopped work done anyway.
+- A Literature check reads your own message to decide what kind of check
+  runs (a reference, evidence or an exact place, an exact statement, or an
+  audit of each entry). A request for a textbook reference no longer turns
+  into a long search for theorem numbers and pages.
+- A standing "no internet" instruction is recorded reliably and stays in
+  force until you lift it. When a request needs the internet, the Assistant
+  asks whether to lift the instruction for that request or for the rest of
+  the conversation. Lifting it "from now on" is recorded as such.
 
 ## 1.4.0 — 2026-12-19
 

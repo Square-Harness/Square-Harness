@@ -274,8 +274,9 @@ evade it. Use an available independent capability or explain the blocker.
 """
 
 # Keys the conversation loop puts on messages (2.6, 3.5 of the stage-2 specification); never sent to a model.
-# `questions`: the card of the reply that called ask_user (questions.py), validated when the call ran.
-LOOP_KEYS = ('chain', 'foreign', 'work_update', 'for_call', 'questions')
+# `questions`: the card of the reply that called ask_user (questions.py), validated when the call ran. `reply_stopped`:
+# a request whose reply the user stopped (store._record_stopped_request); its note is in its content.
+LOOP_KEYS = ('chain', 'foreign', 'work_update', 'for_call', 'questions', 'reply_stopped')
 
 # A step of the interface's conversation loop: delegated work runs in the background (stage 2). The text is assembled
 # for each call from the tools offered in it (background_policy): a sentence about a tool is sent only with that tool,
