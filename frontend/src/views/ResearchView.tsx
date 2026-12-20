@@ -6,7 +6,7 @@ import { api, LIST_PIPELINE, REVIEW_PIPELINE, type Evidence, type ResearchDetail
 import { SkillStats, useLiveSeconds } from '../components/AgentGroup'
 import { Collapse, ErrorNote, Loading, SourceLines, WorkProgressNote, useLoad } from '../components/common'
 import { ResumeMore } from '../components/JobActions'
-import { SkillTab, viewOf, type SkillViews, type ViewId } from '../components/SkillTab'
+import { SkillTab, viewOf, type Progress, type SkillViews, type ViewId, WorkerAbout } from '../components/SkillTab'
 import { Inline, Markdown } from '../components/Markdown'
 import { researchLook, researchResumable, Square, type Variant } from '../components/Square'
 import { ago, count, firstLine, plural } from '../format'
@@ -16,6 +16,7 @@ import { useApp, useTick } from '../store'
 import { Files, Request } from './ProofView'
 import { ActivityLog, ArtifactViewer, BusyNote, JobErrors, JobFrame, JobLoading, jobSentence, PauseStop, Prompt, ResumeButton, RunningFor, StreamBody, roleInfo, toolLine, useChatHint, useJobControl, useLiveStream, type Embedded } from './shared'
 import { FIXED_VARIANTS, READINGS_PIPELINE, PIPELINE_STEPS, VARIANT_CAVEATS, VARIANT_NAMES, VARIANT_STEP_NAMES, VARIANT_STEPS, VERDICTS, resumeAdditionalSeconds } from '../review'
+import { workerName } from '../modeCalls'
 
 const STEPS = ['plan', 'investigate', 'draft', 'review', 'revise', 'done']
 // Earlier reviews followed fixed stages. New surveys show their actual calls in order.
@@ -62,6 +63,8 @@ export function ResearchView({ id, tab, embedded }: { id: string; tab: string | 
   if (!data) return <JobLoading error={error} />
   const issues = [...new Set([...data.citation_issues, ...data.review_context_issues, ...data.warnings])]
   const look = researchLook(data.status, data.running, data.kind)
+  // Running or paused: Result keeps what it does and where it stands open; folded once the work has ended.
+  const unfinished = data.running || look.variant === 'paused'
   const exhausted = data.status === 'budget_exhausted'
   const additionalSeconds = exhausted ? 0 : resumeAdditionalSeconds(data.budget.seconds)
   const additionalMinutes = additionalSeconds / 60
@@ -73,14 +76,14 @@ export function ResearchView({ id, tab, embedded }: { id: string; tab: string | 
   const extendable = !ours && !data.running && canExtend && (standalone || exhausted) && data.kind !== 'style'
   const extension = extendable && <ResumeMore kind="research" id={data.id} disabled={queued} run={data.run}
     usage={{ ...data.budget, exhausted: data.budget_resource, serverInputLimit: data.server_input_limit }} />
-  const kindName = data.variant ? VARIANT_NAMES[data.variant] : data.kind === 'referee' ? 'Review' : data.pipeline === REVIEW_PIPELINE ? 'Literature review' : data.pipeline ? 'Reading list' : 'Literature report'
+  const kindName = data.variant ? VARIANT_NAMES[data.variant] : data.kind === 'referee' ? workerName('referee') : data.pipeline === REVIEW_PIPELINE ? workerName('literature') : data.pipeline ? 'Reading list' : 'Literature report'
   const reason = { input_tokens: 'Input limit reached', tokens: 'Output limit reached', seconds: 'Working time used up' }
   const sentence = jobSentence(control, 'Working', resumable && look.variant === 'paused',
     data.budget_resource ? reason[data.budget_resource] : look.label)
   const partialReview = !['complete', 'reviewed'].includes(data.status)
   const download = data.outputs?.review ? <a className="btn" href={api.reviewMarkdownUrl(data.id)} download>{partialReview ? 'Download partial review (.md)' : 'Download review (.md)'}</a>
     : data.outputs?.bib ? <a className="btn" href={api.researchBibDownloadUrl(data.id)} download>BibTeX (.bib)</a> : null
-  const action = ours ? null
+  const action = ours ? <PauseStop control={control} />
     : exhausted && extension ? extension
     : resumable ? control.run ? <ResumeButton queued={queued} busy={busy} onResume={() => control.resume(() => api.resumeResearch(data.id, true))}
         what="work" label={control.resumeLabel} conversation={control.run.chat_title} />
@@ -88,8 +91,15 @@ export function ResearchView({ id, tab, embedded }: { id: string; tab: string | 
         alone={!!shownIn} what="work" name={kindName.toLowerCase()} extra={additionalSeconds ? ` (+${extensionLabel} min)` : ''} />
     : download
   const evidence = data.review_evidence_count ?? data.evidence.length
+  // The worker whose page this is: a review's kind is a worker of its own (Proof Check, Typo Check).
+  const worker = data.kind === 'referee' ? { quick: 'quick_review', typos: 'typo_check', explain: 'explain' }[data.variant as string] || 'referee' : data.kind
   const views: SkillViews = {
-    result: { content: <Report data={data} flagged={flagged} issues={issues} onCite={openCite} onChecks={() => onView('checks')} headDownload={!ours && !resumable && !!download} /> },
+    result: { content: <>
+      {unfinished && <WorkerAbout mode={worker} working progress={researchProgress(data)}
+        live={data.running && data.pipeline !== READINGS_PIPELINE && data.live && <LiveResearch id={data.id} role={data.live.role} file={data.live.file} request={data.calls.find((call) => call.stream === data.live!.file)?.request} pipeline={data.pipeline} owner={data.owner_task} />} />}
+      <Report data={data} flagged={flagged} issues={issues} onCite={openCite} onChecks={() => onView('checks')} headDownload={!ours && !resumable && !!download} live={false} />
+      {!unfinished && <WorkerAbout mode={worker} working={false} progress={researchProgress(data)} />}
+    </> },
     steps: data.variant ? null : { content: data.survey ? <SurveySteps data={data} onArtifact={setArtifact} />
       : <><Workflow data={data} /><Notes data={data} /></> },
     checks: issues.length || data.review || cite ? { count: issues.length || undefined, content: <>
@@ -107,7 +117,7 @@ export function ResearchView({ id, tab, embedded }: { id: string; tab: string | 
   return (
     <JobFrame embedded={embedded}
       after={artifact && <ArtifactViewer job="research" id={id} name={artifact} pipeline={data.pipeline} onClose={() => setArtifact(null)} />}>
-      <SkillTab variant={ours ? 'running' : look.variant} sentence={sentence} action={action} more={<PauseStop control={control} />}
+      <SkillTab variant={ours ? 'running' : look.variant} sentence={sentence} action={action}
         // A review counts no rounds (its count is of model calls); a pipeline's are model calls, as Details names them.
         progress={!data.variant && data.budget.rounds.limit ? { label: data.pipeline ? 'Model call' : 'Round', used: data.budget.rounds.used, limit: data.budget.rounds.limit, running: data.running } : undefined}
         seconds={seconds} views={views} view={viewOf(tab, LEGACY)} onView={onView}
@@ -165,17 +175,46 @@ function SurveySteps({ data, onArtifact }: { data: ResearchDetail; onArtifact: (
   </div>
 }
 
-/** The workflow's phases, each with its square: done, in progress (or paused), to come. */
-function Workflow({ data }: { data: ResearchDetail }) {
+/** The workflow's phases, each with its state and its name: done, in progress (or paused), to come. */
+function phases(data: ResearchDetail) {
   const steps = data.variant ? (data.pipeline && PIPELINE_STEPS[data.pipeline]) || VARIANT_STEPS[data.variant] : data.pipeline === REVIEW_PIPELINE ? REVIEW_STEPS : data.pipeline ? LIST_STEPS : STEPS
   const names = data.variant ? VARIANT_STEP_NAMES : STEP_NAMES
   const current = steps.indexOf(data.phase === 'plan' && data.pipeline && !data.variant ? 'scope' : data.phase)
+  return steps.map((step, index) => {
+    const variant: Variant = index < current || data.phase === 'done' ? 'complete' : index === current ? (data.running ? 'running' : 'paused') : 'ready'
+    return { step, variant, name: data.pipeline === READINGS_PIPELINE && step === 'plan' ? 'Prepare' : data.variant === 'explain' && step === 'check' ? 'Accuracy' : names[step] }
+  })
+}
+
+/** The workflow's phases, each with its square. */
+function Workflow({ data }: { data: ResearchDetail }) {
   return <ol className="phases phases-wide" aria-label="Workflow">
-    {steps.map((step, index) => {
-      const variant: Variant = index < current || data.phase === 'done' ? 'complete' : index === current ? (data.running ? 'running' : 'paused') : 'ready'
-      return <li key={step} className={'phase phase-' + variant}><Square variant={variant} size={10} />{data.pipeline === READINGS_PIPELINE && step === 'plan' ? 'Prepare' : data.variant === 'explain' && step === 'check' ? 'Accuracy' : names[step]}</li>
-    })}
+    {phases(data).map(({ step, variant, name }) => <li key={step} className={'phase phase-' + variant}><Square variant={variant} size={10} />{name}</li>)}
   </ol>
+}
+
+/** Result's list of where the work stands, the stage under way marked: a review's independent readings and the
+ * final reading that checks them (the readings run side by side, so they are counted, not named), or the phases. */
+function researchProgress(data: ResearchDetail): Progress {
+  const at = (variant: Variant) => variant === 'running' ? 'Now' : undefined
+  const progress = data.progress
+  if (data.pipeline === READINGS_PIPELINE && progress && progress.total > 1) {
+    const going: Variant = data.running ? 'running' : 'paused'
+    const reading = data.phase === 'review' || data.phase === 'done'
+    const readings = progress.total - 1
+    const done = Math.min(progress.completed, readings)
+    const final: Variant = data.phase === 'done' || progress.completed > readings ? 'complete' : reading && done === readings ? going : 'ready'
+    const stages = [
+      { title: 'Prepare the manuscript', variant: (reading ? 'complete' : going) as Variant },
+      ...Array.from({ length: readings }, (_, index) => {
+        const variant: Variant = index < done ? 'complete' : reading ? going : 'ready'
+        return { title: `Reading ${index + 1}`, variant }
+      }),
+      { title: 'Final reading: both checked against the paper', variant: final },
+    ]
+    return { label: 'Its stages', stages: stages.map((stage) => ({ ...stage, line: at(stage.variant) })) }
+  }
+  return { label: 'Its stages', stages: phases(data).filter(({ step }) => step !== 'done').map(({ variant, name }) => ({ variant, title: name, line: at(variant) })) }
 }
 
 /** Details: what it cost, how it ran, what was asked, and every file of the run. */
@@ -209,8 +248,10 @@ function reviewCaveat(data: ResearchDetail) {
     : 'Every reference comes from a returned bibliographic record. Statements of results come from abstracts and, where marked, from full texts; this is a model-written survey to check against the papers.'
 }
 
-export function Report({ data, flagged, issues, onCite, onChecks, headDownload = false }: {
+export function Report({ data, flagged, issues, onCite, onChecks, headDownload = false, live = true }: {
   data: ResearchDetail; flagged: Set<string>; issues: string[]; onCite: (ref: string) => void
+  /** Show what is being written now, above the report (the page's Result shows it under So far instead). */
+  live?: boolean
   /** Open the Checks view, where every gap is listed. */
   onChecks?: () => void
   /** The head already offers the review's download: Result offers only the others. */
@@ -235,7 +276,7 @@ export function Report({ data, flagged, issues, onCite, onChecks, headDownload =
   const bibDownload = data.outputs?.bib && (data.outputs.review || !headDownload)
   return (
     <div className={data.pipeline === REVIEW_PIPELINE ? 'report literature-review' : 'report'}>
-      {!readings && data.running && data.live && <LiveResearch id={data.id} role={data.live.role} file={data.live.file} request={data.calls.find((call) => call.stream === data.live!.file)?.request} pipeline={data.pipeline} owner={data.owner_task} />}
+      {live && !readings && data.running && data.live && <LiveResearch id={data.id} role={data.live.role} file={data.live.file} request={data.calls.find((call) => call.stream === data.live!.file)?.request} pipeline={data.pipeline} owner={data.owner_task} />}
       {state}
       {data.variant === 'quick' && data.verdict && VERDICTS[data.verdict] && (
         <p className={'verdict verdict-' + VERDICTS[data.verdict].variant}>

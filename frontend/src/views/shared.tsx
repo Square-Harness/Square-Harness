@@ -6,15 +6,15 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { activeTasks, capacityFull, concurrencyLimits, taskForJob } from '../concurrency'
 import { api, REVIEW_PIPELINE, type Artifact, type ConversationState, type JobRun, type Review, type TaskSummary, type ToolCall } from '../api'
 import { Collapse, ErrorNote, Loading, Modal } from '../components/common'
-import { FileIcon } from '../components/Icons'
+import { BrainIcon, FileIcon } from '../components/Icons'
 import { StopTurn } from '../components/JobActions'
 import { Inline, Markdown, StreamingMarkdown } from '../components/Markdown'
 import { taskHref } from '../components/Shell'
 import { issueLook, Square } from '../components/Square'
 import { bytes, count, firstLine } from '../format'
-import { researchModeName } from '../outputs'
 import { href, useRouteValue } from '../router'
 import { applyConversationState, applyRefusal, conversationAction, onStream, useApp } from '../store'
+import { workerName } from '../modeCalls'
 
 /** Explains what happens when every chat slot is occupied. */
 export function BusyNote({ queue = false }: { queue?: boolean }) {
@@ -328,57 +328,65 @@ function receiptOf(result?: string): Record<string, unknown> {
   } catch { return {} }
 }
 
-/** A tool call as one short line. `result`: the saved tool result, read for the run tools and work updates (their
- * skill is in the receipt, not in the call). */
+/** A tool call as one short line, in words: never a tool's own name or a run's id. Empty for a step that another
+ * line already reports (a change of a note has its own line with Undo). `result`: the saved tool result, read for
+ * the run tools and work updates (their skill is in the receipt, not in the call). */
 export function toolLine(call: ToolCall, result?: string): string {
   const fn = call.function || { name: '?', arguments: {} }
   let args: Record<string, unknown> = {}
   if (typeof fn.arguments === 'string') {
-    try { args = JSON.parse(fn.arguments) } catch { return `${fn.name} ${fn.arguments}` }
+    try { args = JSON.parse(fn.arguments) } catch { args = {} }
   } else args = fn.arguments || {}
   const receipt = receiptOf(result)
+  const line = stepLine(fn.name, args, receipt, call.id || '')
+  return receipt.error && line ? line + ' · Failed' : line
+}
+
+function stepLine(name: string, args: Record<string, unknown>, receipt: Record<string, unknown>, id: string): string {
   const field = (value: unknown) => typeof value === 'string' ? value : ''
-  const runName = (mode: unknown, run: unknown) => {
-    const name = field(mode) ? researchModeName(field(mode)) : 'work'
-    return field(run) ? `${name} (${field(run)})` : name
-  }
+  const worker = (mode: unknown) => field(mode) ? workerName(field(mode)) : 'work'
   // A work update (a run's result, pause or due start, recorded by the controller) or a run tool of the Assistant.
-  const update = /_(update|due)_\d+$/.exec(call.id || '')
-  if (fn.name === 'read_result' && update) {
-    const run = receipt.run || args.run
-    if (update[1] === 'due') return `The scheduled ${runName(receipt.skill, run)} is due`
-    if (receipt.status === 'paused') return `The ${runName(receipt.mode, run)} paused`
-    return `Result of the ${runName(receipt.mode, run)}`
+  const update = /_(update|due)_\d+$/.exec(id)
+  if (name === 'read_result' && update) {
+    if (update[1] === 'due') return `The scheduled ${worker(receipt.skill)} is due`
+    if (receipt.status === 'paused') return `The ${worker(receipt.mode)} paused`
+    return `Result of the ${worker(receipt.mode)}`
   }
-  if (receipt.error) return fn.name.replaceAll('_', ' ') + ' · Failed'
-  if (fn.name === 'start_run') return `Started the ${runName(receipt.mode, args.run)}`
-  if (fn.name === 'propose_run') return `Proposed a ${runName(args.skill, receipt.run)}`
-  if (fn.name === 'schedule_run') return `Scheduled ${field(args.run) ? 'the proposed ' + field(args.run) : 'a ' + runName(args.skill, null)}`
-  if (fn.name === 'cancel_run') return `Cancelled ${field(args.run) || 'a run'}`
-  if (fn.name === 'pause_run') return field(args.run) === 'all' ? 'Paused all the work' : `Paused ${field(args.run) || 'a run'}`
-  if (fn.name === 'stop_run') return field(args.run) === 'all' ? 'Stopped all the work' : `Stopped ${field(args.run) || 'a run'}`
-  if (fn.name === 'resume_run') return field(args.run) === 'all' ? 'Resumed the paused work' : `Resumed ${field(args.run) || 'a run'}`
-  if (fn.name === 'delegate') {
-    const mode = typeof args.mode === 'string' ? args.mode.replaceAll('_', ' ') : 'task'
-    const effort = typeof args.effort === 'string' ? ` · ${args.effort} effort` : ''
-    return `Start ${mode}${effort}`
-  }
-  const text = (key: string) => typeof args[key] === 'string' ? args[key] as string : ''
+  const all = field(args.run) === 'all'
+  if (name === 'start_run') return `Started the ${worker(receipt.mode)}`
+  if (name === 'propose_run') return `Proposed a ${worker(args.skill)}`
+  if (name === 'schedule_run') return field(args.run) ? 'Scheduled the proposed work' : `Scheduled a ${worker(args.skill)}`
+  if (name === 'cancel_run') return 'Cancelled planned work'
+  if (name === 'pause_run') return all ? 'Paused all the work' : 'Paused a worker'
+  if (name === 'stop_run') return all ? 'Stopped all the work' : 'Stopped a worker'
+  if (name === 'resume_run') return all ? 'Resumed the paused work' : 'Resumed a worker'
+  if (name === 'delegate') return `Started the ${worker(args.mode)}` + (field(args.effort) ? ` · ${field(args.effort)} effort` : '')
+  const text = (key: string) => field(args[key])
   const short = (value: string, n = 80) => value.length > n ? value.slice(0, n - 1) + '…' : value
-  switch (fn.name) {
+  switch (name) {
     case 'read_result': return 'Read an earlier result again'
     case 'read_conversation': return 'Read earlier messages of this conversation'
     case 'list_index': return 'Looked through the findings of this project'
     case 'read_index': return 'Read a saved finding'
     case 'read_experiment': return 'Read a saved computation'
     case 'execute_python': return 'Ran a computation' + (text('purpose') ? ': ' + short(text('purpose')) : '')
+    case 'run_python': return 'Ran Python on this computer'
+    case 'read_skill_reference': return 'Read how to compute in the sandbox'
     case 'read_guide': return 'Read the Square Harness guide'
     case 'read_file': return 'Read ' + (text('path') || 'a file')
+    case 'write_file': return 'Prepared ' + (short(text('path')) || 'a file') + ' for your approval'
+    case 'replace_text': return 'Prepared a change to ' + (short(text('path')) || 'a file') + ' for your approval'
     case 'file_changes': return 'Compared ' + (short(text('path')) || 'a file') + ' with the version saved here'
     case 'inspect_office': return 'Read ' + (short(text('path')) || 'an earlier office file')
     case 'create_office': return 'Prepared ' + (short(text('name')) || 'an office file')
     case 'list_files': return 'Listed the files of the folder'
     case 'search_text': return 'Searched the files for “' + short(text('query') || text('pattern'), 60) + '”'
+    case 'web_lookup': return 'Looked it up on the web: “' + short(text('request')) + '”'
+    case 'memory':
+      // A change of a note has its own line, with Undo; reading another project's notes or an earlier conversation
+      // too, with a way to open it.
+      if (text('command') === 'search') return 'Searched the memory for “' + short(text('query'), 60) + '”'
+      return text('command') === 'view' ? 'Looked in the memory' : ''
     case 'open_url': return 'Opened ' + short(text('url'))
     case 'read_page': case 'search_page': return 'Read a web page'
     case 'read_references': return 'Read the references of a web page'
@@ -397,17 +405,31 @@ export function toolLine(call: ToolCall, result?: string): string {
     case 'read_research_evidence': return 'Revisit ' + text('evidence_id')
     case 'check_reference': return 'Checked a reference'
   }
-  const parts = Object.entries(args).map(([key, value]) => `${key} ${typeof value === 'string' ? value : JSON.stringify(value)}`)
-  return `${fn.name}${parts.length ? ': ' + parts.join(', ') : ''}`
+  // Any other step by what it does, in words.
+  const words = name.replaceAll('_', ' ')
+  return words.charAt(0).toUpperCase() + words.slice(1)
+}
+
+/** What a step found, when it reads as text: the answer of a web lookup (Markdown) or what a computation printed.
+ * Other results are the harness's own data; their line says enough. */
+export function stepFound(call: ToolCall, result?: string): { markdown?: string; output?: string } | null {
+  const receipt = receiptOf(result)
+  const name = call.function?.name
+  if (name === 'web_lookup' && typeof receipt.answer === 'string' && receipt.answer.trim()) return { markdown: receipt.answer }
+  const sandbox = receipt.sandbox_result as Record<string, unknown> | undefined
+  const printed = name === 'execute_python' ? sandbox?.stdout : name === 'run_python' ? receipt.stdout : undefined
+  return typeof printed === 'string' && printed.trim() ? { output: printed } : null
 }
 
 /** Bookkeeping steps whose result is internal data: the label is enough, no raw body. */
 export const QUIET_TOOLS = new Set(['read_result', 'propose_run', 'start_run', 'schedule_run', 'cancel_run', 'pause_run', 'stop_run', 'resume_run', 'read_guide', 'read_conversation', 'list_index', 'read_index', 'read_experiment', 'inspect_office', 'create_office'])
 
+/** The model's reasoning, folded: a brain, its length, and its first line in grey to say what it is about. */
 export function Thinking({ text, live }: { text: string; live?: boolean }) {
   if (!text) return null
   return (
-    <Collapse className="thinking" summary={<>{live ? 'Thinking' : 'Thought'} <span className="muted">{count(text.length)} characters</span></>}>
+    <Collapse className="thinking" summary={<><BrainIcon size={15} /><span>{live ? 'Thinking' : 'Thought'} <span className="muted">{count(text.length)} characters</span></span>
+      <Inline className="thinking-lead">{text.trimStart().split('\n', 1)[0]}</Inline></>}>
       <Markdown className="thinking-text">{text}</Markdown>
     </Collapse>
   )

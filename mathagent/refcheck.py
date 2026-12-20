@@ -1840,7 +1840,7 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
             supported = not self.state.get('qualification')
             self.state['status'] = 'answered' if supported else 'partial'
             self.state['stop_reason'] = (self.state.get('qualification') or self.state.get('evidence_scope')
-                                         or 'Literature check finished.')
+                                         or 'Literature Check finished.')
             return
         self._finish_status()
         missing = [i['identifier'] for i in self.state.get('identifier_checks') or [] if i.get('found') is False]

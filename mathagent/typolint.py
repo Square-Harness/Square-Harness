@@ -917,7 +917,7 @@ def words(src, text=None):
 
 
 def keep_list(text):
-    """(words, notes) of the "Typo check: words to keep" setting: a line of words separated by spaces or commas
+    """(words, notes) of the "Typo Check: words to keep" setting: a line of words separated by spaces or commas
     lists words accepted as written; a sentence (it ends with a period, or has a colon, quotes or parentheses) is a
     note the typo check's models follow ('Keep "well-posedness" with its hyphen.')."""
     keep, notes = set(), []

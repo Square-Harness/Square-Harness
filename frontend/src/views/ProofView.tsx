@@ -6,15 +6,15 @@ import { api, type Call, type Candidate, type Pending, type ProofDetail, type Re
 import { SkillStats, useLiveSeconds } from '../components/AgentGroup'
 import { Collapse, ErrorNote, Loading, SourceLines, useLoad } from '../components/common'
 import { DeleteProof, ResumeMore } from '../components/JobActions'
-import { Piece, SkillTab, StepRow, viewOf, type SkillViews, type ViewId } from '../components/SkillTab'
+import { Piece, SkillTab, StepRow, viewOf, type Progress, type SkillViews, type ViewId, WorkerAbout } from '../components/SkillTab'
 import { Markdown } from '../components/Markdown'
 import { candidateLook, proofLook, proofResumable, Square, type Variant } from '../components/Square'
 import { ago, bytes, count, duration, plural } from '../format'
-import { researchModeName } from '../outputs'
 import { go, useRouteValue } from '../router'
 import { taskForJob } from '../concurrency'
 import { useApp, useTick } from '../store'
 import { ActivityLog, ArtifactViewer, BusyNote, JobErrors, JobFrame, JobLoading, jobSentence, PauseStop, Prompt, ResumeButton, ReviewBody, ROLES, RunningFor, StreamBody, useChatHint, useJobControl, useLiveStream, type Embedded } from './shared'
+import { workerName } from '../modeCalls'
 
 const KINDS: Record<string, string> = {
   initial: 'initial solve', repair: 'repair', continue: 'continuation', retry: 'fresh solve',
@@ -76,6 +76,8 @@ export function ProofView({ id, tab, embedded }: { id: string; tab: string | nul
 
   if (!data) return <JobLoading error={error} />
   const look = proofLook(data.status, data.running, data.version)
+  // Running or paused: Result keeps what it does and where it stands open; folded once the work has ended.
+  const unfinished = data.running || look.variant === 'paused'
   const standalone = proofResumable(data.status, data.version)
   // A proof a conversation owns resumes with its conversation (Resume all), or continues once its run has ended.
   const resumable = control.resumable(standalone)
@@ -93,7 +95,7 @@ export function ProofView({ id, tab, embedded }: { id: string; tab: string | nul
     : selected && data.answer !== null && !data.running ? (selected.review_status === 'no_issue_found' ? 'Finished: the review found no blocking issue'
       : selected.review_status === 'issues_found' ? 'Finished, with open objections' : look.label)
     : look.label)
-  const action = ours ? null
+  const action = ours ? <PauseStop control={control} />
     : resumable ? <ResumeButton queued={queued} busy={busy} onResume={() => control.resume(() => api.resumeProof(data.id, true))} alone={!!shownIn && !control.run}
         what="proof" label={control.resumeLabel} conversation={control.run?.chat_title} />
     : selected && data.answer ? <DownloadAnswer text={data.answer} /> : null
@@ -108,11 +110,14 @@ export function ProofView({ id, tab, embedded }: { id: string; tab: string | nul
     result: { content: <>
       {/* The solver's question, once: here, two lines of it until asked for the whole. */}
       {asking && <Request goal={asking.question} label={`The ${asking.role} asks`} more="Read all of it" />}
+      {unfinished && <WorkerAbout mode="prove" working progress={data.legacy ? null : attemptProgress(data)}
+        live={data.running && data.live && <LiveCall id={data.id} role={data.live.role} file={data.live.file} request={data.calls.find((call) => call.stream === data.live!.file)?.request} ours={ours} />} />}
       {data.legacy ? <LegacyWork data={data} /> : <ProofResult data={data} ours={ours} onArtifact={setArtifact} onSteps={() => onView('steps')} />}
       {(data.legacy || data.calls.length > 0) && <ReportCollapse id={data.id} tick={tick} open={tab === 'report'} />}
+      {!unfinished && <WorkerAbout mode="prove" working={false} progress={data.legacy ? null : attemptProgress(data)} />}
     </> },
     steps: data.legacy || !list.length ? null : { count: list.length, content: <div className="sk-steps">
-      {list.map((attempt, i) => <AttemptStep key={attempt.index} attempt={attempt} data={data} ours={ours} open={i === 0} onArtifact={setArtifact} />)}
+      {list.map((attempt, i) => <AttemptStep key={attempt.index} attempt={attempt} data={data} open={i === 0} onArtifact={setArtifact} />)}
       {data.selection_history.length > 1 && <p className="muted small">
         Selection: {data.selection_history.map((entry) => `${answerOf(data, entry.selected)} (${SELECTIONS[entry.reason] || entry.reason})`).join(' → ')}.
         The first answer is always kept.</p>}
@@ -123,7 +128,7 @@ export function ProofView({ id, tab, embedded }: { id: string; tab: string | nul
   }
   return (
     <JobFrame embedded={embedded} after={artifact && <ArtifactViewer job="proof" id={id} name={artifact} onClose={() => setArtifact(null)} />}>
-      <SkillTab variant={ours ? 'running' : look.variant} sentence={sentence} action={action} more={<PauseStop control={control} />}
+      <SkillTab variant={ours ? 'running' : look.variant} sentence={sentence} action={action}
         progress={data.legacy ? undefined : { label: 'Attempt', used: data.budget.rounds.used, limit: data.budget.rounds.limit, running: data.running }}
         seconds={seconds} views={views} view={viewOf(tab, LEGACY)} onView={onView}
         notes={<>
@@ -181,8 +186,8 @@ export function Request({ goal, label, more }: { goal: string; label: string; mo
 }
 
 /** A line of Steps: the attempt, what came of it, its time; opened, its answer, its review and its model calls. */
-function AttemptStep({ attempt, data, ours, open, onArtifact }: { attempt: Attempt; data: ProofDetail; ours: boolean; open: boolean; onArtifact: (name: string) => void }) {
-  const { index, written, candidate, reviews, calls, pending } = attempt
+/** Where an attempt stands: what it is (an initial solve, a repair of an answer), its square and its line. */
+function attemptState({ written, candidate, reviews, pending }: Attempt, data: ProofDetail) {
   // The attempt is what its first answer was (an initial solve, a repair); its continuations are part of it.
   const first = written[0]
   const kind = first?.kind || pending?.kind || 'initial'
@@ -195,6 +200,20 @@ function AttemptStep({ attempt, data, ours, open, onArtifact }: { attempt: Attem
   const line = current ? (data.running ? (pending!.phase === 'review' ? 'Being reviewed' : 'Writing its answer') : `Stopped in the ${(PHASES[pending!.phase] || pending!.phase).toLowerCase()} phase`)
     : review ? (review.response!.verdict === 'no_issue_found' ? 'The reviewer found no blocking issue' : plural(issues, 'objection') + ' from the reviewer')
     : candidate ? candidateLook(candidate).label : ''
+  return { kind, parent, current, variant, line }
+}
+
+/** Result's list of the attempts, the one under way marked: where the proof stands. */
+function attemptProgress(data: ProofDetail): Progress {
+  return { label: 'Its attempts', stages: attempts(data).map((attempt) => {
+    const { kind, parent, variant, line } = attemptState(attempt, data)
+    return { variant, line, title: <><strong>Attempt {attempt.index}</strong>, {KINDS[kind] || kind}{parent ? ` of ${answerOf(data, parent)}` : ''}</> }
+  }) }
+}
+
+function AttemptStep({ attempt, data, open, onArtifact }: { attempt: Attempt; data: ProofDetail; open: boolean; onArtifact: (name: string) => void }) {
+  const { index, written, reviews, calls, pending } = attempt
+  const { kind, parent, current, variant, line } = attemptState(attempt, data)
   const seconds = calls.reduce((sum, call) => sum + (call.seconds || 0), 0)
   return <StepRow variant={variant} open={open} time={seconds >= 1 ? duration(seconds) : undefined} line={line}
     title={<><strong>Attempt {index}</strong>, {KINDS[kind] || kind}{parent ? ` of ${answerOf(data, parent)}` : ''}</>}>
@@ -205,7 +224,6 @@ function AttemptStep({ attempt, data, ours, open, onArtifact }: { attempt: Attem
     {written.map((item) => <CandidateEntry key={item.id} id={data.id} candidate={item} calls={calls}
       selected={item.id === data.selected_candidate} onArtifact={onArtifact} />)}
     {reviews.map((item) => <ReviewEntry key={item.id} review={item} data={data} />)}
-    {current && data.running && data.live && data.live.round === index && <LiveCall id={data.id} role={data.live.role} file={data.live.file} request={data.calls.find((call) => call.stream === data.live!.file)?.request} ours={ours} />}
     {current && !data.running && <p className="muted small">Resuming continues from its last saved checkpoint; saved calls are not repeated.</p>}
     {calls.length > 0 && <Collapse summary={plural(calls.length, 'model call')}><CallList calls={calls} onArtifact={onArtifact} /></Collapse>}
   </StepRow>
@@ -330,7 +348,7 @@ function ReviewEntry({ review, data }: { review: Review; data: ProofDetail }) {
 /** Names the skill that works for the proof while its request is served: its usage is counted with the proof's, in
  * the figures of Details. */
 function EvidenceNote({ request }: { request: NonNullable<ProofDetail['evidence_request']> }) {
-  const skill = researchModeName(request.kind || 'check').toLowerCase()
+  const skill = workerName(request.kind || 'check').toLowerCase()
   const role = (ROLES[request.role]?.name || request.role).toLowerCase()
   return <p className="muted small">{`A ${skill} is running for the ${role}. Its output tokens and working time are counted under Details.`} Question: {request.question}</p>
 }

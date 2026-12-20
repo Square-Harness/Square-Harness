@@ -17,6 +17,7 @@ from .. import images, project_index, revisions
 from ..agent import AgentError
 from ..investigation import load_record
 from ..numerics.artifacts import ExperimentStore
+from ..router import WORKER_NAMES
 from ..style import macro_definitions
 from ..tools import decode_text, is_project_notebook
 from . import share_outputs, store
@@ -400,7 +401,7 @@ class _Snapshot:
                             match = re.search(r'^## Answer\n(.*?)(?=^## (?:Controller notes|Guesses and verdicts|Search and reading log)\s*$|\Z)',
                                               report, re.MULTILINE | re.DOTALL)
                             answer = match[1].strip() if match else ''
-                    self.entry(self.notebook, 'Worker answer' if folder == 'answers' else 'Literature check',
+                    self.entry(self.notebook, 'Worker answer' if folder == 'answers' else WORKER_NAMES['check'],
                                _paragraphs(status, answer), section='Results')
             except _UNAVAILABLE:
                 label = {'experiments': 'experiment', 'answers': 'worker answer', 'proofs': 'proof', 'checks': 'check',

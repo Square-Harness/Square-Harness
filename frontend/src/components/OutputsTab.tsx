@@ -392,8 +392,8 @@ function LiteratureReading({ output, data, error }: { output: WorkOutput; data?:
   const issues = useMemo(() => data ? [...new Set([...data.citation_issues, ...data.review_context_issues, ...data.warnings])] : [], [data])
   const flagged = useMemo(() => data ? flaggedCitations(data) : undefined, [data])
   const status = data?.status || output.status
-  return <article className="work-output-preview literature-reading" aria-label="Literature review">
-    <div className="literature-reading-head"><ResultMark mode="literature" /><h3>Literature review</h3>
+  return <article className="work-output-preview literature-reading" aria-label="Literature Review">
+    <div className="literature-reading-head"><ResultMark mode="literature" /><h3>Literature Review</h3>
       <small>{resultState(status)}</small></div>
     {output.page && <a className="btn btn-small literature-full-link" href={output.page}>Open full review <span aria-hidden="true">→</span></a>}
     <ErrorNote>{error}</ErrorNote>

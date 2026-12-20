@@ -528,10 +528,10 @@ limits explicitly use `--assistant-input-tokens`, `--assistant-tokens` and
 `--assistant-seconds` for the whole turn, `--research-input-tokens`,
 `--research-tokens` and `--research-seconds` for research jobs, or
 `--proof-tokens` and `--proof-seconds` for Proof. These settings also apply
-inside Investigate. For example, `--assistant-seconds` limits the whole
+inside an Investigation. For example, `--assistant-seconds` limits the whole
 investigation and `--proof-seconds` limits each of its Proof tasks. The scoped API key's
 spending allowance is independent of workflow settings. Proof workers can search scholarly sources online directly and during delegated reference checks. Automatic Proof calculations use the same
-optional numerical sandbox as Explore. Both roles can still work by hand when
+optional numerical sandbox as Exploration. Both roles can still work by hand when
 the sandbox is unavailable.
 
 The profile pins `deepseek-ai/DeepSeek-V4.1-Flash-1017` at
@@ -1004,7 +1004,7 @@ on macOS).
 
 Install the parts the user chose in step 1:
 
-- **Python sandbox** (`@python_lab`, and the automatic numerical checks of Explore, Proof and Review): requires Docker (Docker
+- **Python sandbox** (`@python_lab`, and the automatic numerical checks of Exploration, Proof and Review): requires Docker (Docker
   Engine on Linux, Docker Desktop on macOS). From the repository, run
   `.venv/bin/python -m mathagent.numerics build` (builds the required version 4 image and leaves an installed version 3 available for older checkouts), then
   `.venv/bin/python -m mathagent.numerics doctor`; the doctor must report the
@@ -1025,7 +1025,7 @@ Install the parts the user chose in step 1:
   1.5 GB of memory) and stops it after ten idle minutes. Without it, the typo check works and its report says what
   was not checked. Spelling in a language LanguageTool lacks uses the system's `hunspell` or `aspell` dictionaries
   when they are installed (`hunspell-fr`, `aspell-de`...).
-- **Write-up compilation**: `latexmk` with a TeX distribution (TeX Live, or MacTeX
+- **Write-Up compilation**: `latexmk` with a TeX distribution (TeX Live, or MacTeX
   on macOS); bibliographies also use BibTeX or Biber, which both include. Without
   `latexmk`, write-ups produce `.tex` files that are not compiled.
   On Linux, provide writable disk space for compiler output. If the temporary

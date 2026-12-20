@@ -529,7 +529,7 @@ def review(author, files, goal, emit, state, checkpoint, *, requested, coverage_
                    answer_tools=state.get('answer_tools') or _answer_tools(author.history))
         # Approve edits from the same durable inputs on uninterrupted and resumed reviews.
         author.history = []
-        emit('notice', 'Explore answer saved. Checking it against the sources.')
+        emit('notice', 'Exploration answer saved. Checking it against the sources.')
 
     try:
         reader = _reader(author, cancel)

@@ -12,7 +12,6 @@ import { chatOutputs } from '../outputs'
 import { FilePanel, hasDraft, InNotebookTab } from '../views/FileView'
 import { ResultPanel } from './ResultPanel'
 import { FileIcon } from './Icons'
-import { researchModeName } from '../outputs'
 import { useApp } from '../store'
 import { ProofView } from '../views/ProofView'
 import { ResearchView } from '../views/ResearchView'
@@ -28,6 +27,7 @@ import { RecordTab } from './RecordTab'
 import { CloseIcon, ExpandIcon, NotebookIcon, RestoreIcon } from './Icons'
 import { PanelGrip, useFittedNotebook, useListFolds, useNotebookBeside, usePanelWidth, usePublishedWidth } from './PanelResize'
 import './WorkPanel.css'
+import { workerName } from '../modeCalls'
 
 const DEFAULT_WIDTH = 500
 type FixedTab = 'contents' | 'record' | 'plan'
@@ -63,7 +63,7 @@ function usePageInfo(page: NotebookPage) {
   const { research } = useApp()
   const variant = page.mode === 'referee' ? research?.find((job) => job.id === page.id)?.variant : null
   const mode = page.mode === 'referee' ? (variant && REVIEW_MODES[variant]) || 'referee' : page.mode
-  return { mode, name: page.mode === 'literature' ? 'Literature review' : researchModeName(mode) }
+  return { mode, name: workerName(mode) }
 }
 
 function PageTab({ page, front, onClose, onKey }: { page: NotebookPage; front: boolean; onClose: () => void; onKey: (event: KeyboardEvent) => void }) {

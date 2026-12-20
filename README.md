@@ -85,24 +85,24 @@ Mac. For smaller machines and other model servers, see the
 
 - **Conversations.** Ask in plain words. The Assistant can answer directly
   or start jobs in the background. Type `@` to choose a skill yourself.
-- **Prove**: solve, verify and repair, with every attempt kept.
+- **Proof**: solve, verify and repair, with every attempt kept.
 - **Proof Check**: is this proof correct? A verdict and located issues.
-- **Review** and **Typo**: a pre-submission report on the statements and proofs
+- **Review** and **Typo Check**: a pre-submission report on the statements and proofs
   of a manuscript, and a list of its typos, each correction checked.
 - **Literature Check** verifies a citation, locates a result or recommends
   further reading. The report lists the sources consulted. It can also
   compare a reference list with registry records.
-- **Literature**: a survey of a question through its main results, methods and
+- **Literature Review**: a survey of a question through its main results, methods and
   sources, built from verified records.
-- **Explain**: a result, a passage or a whole paper explained from its source.
+- **Explanation**: a result, a passage or a whole paper explained from its source.
 - **Write-Up**: LaTeX in your own style (a template, or a style learnt from your
   articles), with numbered equations and checked references; from a paper, the
   plan of a talk and then its Beamer slides.
-- **Revise** and **TikZ**: a change to a file of your folder, shown line by
+- **Revision** and **TikZ Figure**: a change to a file of your folder, shown line by
   line and reversible, and a figure drawn as a standalone TikZ file.
-- **Investigate**: a research plan, several lines of work, and a report linked
+- **Investigation**: a research plan, several lines of work, and a report linked
   to its evidence.
-- **Python Lab**: your computations and plots, run in a Docker sandbox. Explore,
+- **Python Lab**: your computations and plots, run in a Docker sandbox. Exploration,
   Proof and Review use the same sandbox for short numerical checks of their own.
 - **Projects**: private saved conversations, project notes and research files.
 

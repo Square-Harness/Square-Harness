@@ -28,6 +28,7 @@ from .model_limits import UNLIMITED_SECONDS
 from .orchestrator import Orchestrator, WorkerInterrupted
 from .prompts import with_notebook_evidence
 from .refcheck import EVIDENCE
+from .router import WORKER_NAMES
 from .source_tasks import excludes_outside, restrict
 from .tools import schema
 
@@ -349,15 +350,13 @@ def list_records(root):
     return records
 
 
-STEP_NAMES = {'explore': 'Exploration', 'check': 'Literature check', 'literature': 'Literature review',
-              'prove': 'Proof', 'quick_review': 'Proof check'}  # as the notebook names them (outputs.ts)
 
 
 def _step_name(tasks, key):
     """A plan step as the reader sees it (e.g. "step 2 (Exploration)"), never its internal ID."""
     index = next((i for i, t in enumerate(tasks, 1) if t['id'] == key), None)
     mode = next((t['mode'] for t in tasks if t['id'] == key), '')
-    return f"step {index} ({STEP_NAMES.get(mode, mode)})" if index else 'an earlier step'
+    return f"step {index} ({WORKER_NAMES.get(mode, mode)})" if index else 'an earlier step'
 
 
 def _uncovered(inv):

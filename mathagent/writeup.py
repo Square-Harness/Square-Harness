@@ -10320,7 +10320,7 @@ class WriteupRunner(ResearchRunner):
                     f'failed to compile ({len(compile_state.get("errors", []))} errors)' if compile_state else 'not compiled yet')
         if compile_state.get('ok') and self._compiled_references().get('unresolved'):
             compiled = 'PDF compiled with unresolved references'
-        out = ['# Summary' if s.get('variant') == 'summary' else '# Write-up', '',
+        out = ['# Summary' if s.get('variant') == 'summary' else '# Write-Up', '',
                '**Model draft: check the mathematics and the compiled document before using it.**', '',
                f'Status: `{s["status"]}`. Phase: `{s["phase"]}`. Job ID: `{s["id"]}`.', '',
                s.get('stop_reason', 'The write-up is in progress.'), '', '## Output', '',

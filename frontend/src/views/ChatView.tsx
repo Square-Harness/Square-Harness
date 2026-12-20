@@ -19,8 +19,8 @@ import { PaneFigure } from '../components/Figures'
 import { ProjectSelector } from '../components/Projects'
 import { ReasoningMenu } from '../components/ReasoningMenu'
 import { ImageGallery, isImagePath, PinnedImages } from '../components/ImageAttachments'
-import { callName, callPayload, NOTES_EXCLUDED, typedCall, validCall, type ModeCall } from '../modeCalls'
-import { ProjectHero, ProjectLists, SkillShowcase, StartHero } from './StartPage'
+import { callName, callPayload, NOTES_EXCLUDED, typedCall, validCall, type ModeCall, workerName } from '../modeCalls'
+import { ProjectHero, ProjectLists, StartHero, TaskShowcase } from './StartPage'
 import { clampPanel, NOTEBOOK_BESIDE, useWide } from '../components/PanelResize'
 import { workPreferences } from '../panels'
 import { chatNow, keptChat } from '../chatAhead'
@@ -45,7 +45,7 @@ import { ConversationPlan, InvestigationReport, WorkingAnswer } from '../compone
 import { go, goStart, href, openFile, openResult, openViewer, parse, useRoute, viewerHref, viewHref } from '../router'
 import { literatureReviewLink, literatureReviewState } from '../outputs'
 import { applyConversationState, conversationAction, currentThinking, getState, refreshLists, runAction, setProjectFilter, useApp, useNow, useTick } from '../store'
-import { BusyNote, QUIET_TOOLS, Thinking, toolLine } from './shared'
+import { BusyNote, QUIET_TOOLS, stepFound, Thinking, toolLine } from './shared'
 
 import { activeAgent, deriveAgents, groupsOf, type AgentLane } from '../agents'
 import { AgentGroup, FirstReading, ReviewOffer, SlidesAnswer, WaitingForResults } from '../components/AgentGroup'
@@ -98,23 +98,23 @@ type Kind = 'answer' | 'check' | 'prove' | 'literature' | 'referee' | 'detailed_
 // `cover` names the mark (components/Glyph.tsx) and its colour class.
 const KINDS: Record<Kind, { noun: string; label: string; cover: Cover }> = {
   answer: { noun: 'an answer', label: 'Answer', cover: 'free' },
-  check: { noun: 'a literature check', label: 'Literature Check', cover: 'check' },
-  web_research: { noun: 'a web search', label: 'Web research', cover: 'web_research' },
-  prove: { noun: 'a proof', label: 'Proof', cover: 'prove' },
-  literature: { noun: 'a literature review', label: 'Literature Review', cover: 'literature' },
-  referee: { noun: 'a review', label: 'Review', cover: 'referee' },
-  detailed_review: { noun: 'a review', label: 'Review', cover: 'referee' },
-  typo_check: { noun: 'a typo check', label: 'Typo', cover: 'typo' },
-  quick_review: { noun: 'a proof check', label: 'Proof Check', cover: 'proof_check' },
-  explain: { noun: 'an explanation', label: 'Explanation', cover: 'explain' },
-  writeup: { noun: 'a write-up', label: 'Write-Up', cover: 'writeup' },
-  summarize: { noun: 'a summary', label: 'Summary', cover: 'writeup' },
-  document: { noun: 'a document', label: 'Document', cover: 'document' },
-  revise: { noun: 'a revision', label: 'Revision', cover: 'revise' },
-  notes: { noun: 'a change to the notes', label: 'Notes', cover: 'revise' },
-  tikz: { noun: 'a TikZ figure', label: 'TikZ figure', cover: 'tikz' },
-  python_lab: { noun: 'a Python Lab run', label: 'Python Lab', cover: 'python_lab' },
-  sanity_check: { noun: 'a numerical sanity check', label: 'Numerical Sanity Check', cover: 'sanity_check' },
+  check: { noun: 'a literature check', label: workerName('check'), cover: 'check' },
+  web_research: { noun: 'a web search', label: workerName('web_research'), cover: 'web_research' },
+  prove: { noun: 'a proof', label: workerName('prove'), cover: 'prove' },
+  literature: { noun: 'a literature review', label: workerName('literature'), cover: 'literature' },
+  referee: { noun: 'a review', label: workerName('referee'), cover: 'referee' },
+  detailed_review: { noun: 'a review', label: workerName('detailed_review'), cover: 'referee' },
+  typo_check: { noun: 'a typo check', label: workerName('typo_check'), cover: 'typo' },
+  quick_review: { noun: 'a proof check', label: workerName('quick_review'), cover: 'proof_check' },
+  explain: { noun: 'an explanation', label: workerName('explain'), cover: 'explain' },
+  writeup: { noun: 'a write-up', label: workerName('writeup'), cover: 'writeup' },
+  summarize: { noun: 'a summary', label: workerName('summarize'), cover: 'writeup' },
+  document: { noun: 'a document', label: workerName('document'), cover: 'document' },
+  revise: { noun: 'a revision', label: workerName('revise'), cover: 'revise' },
+  notes: { noun: 'a change to the notes', label: workerName('notes'), cover: 'revise' },
+  tikz: { noun: 'a TikZ figure', label: workerName('tikz'), cover: 'tikz' },
+  python_lab: { noun: 'a Python Lab run', label: workerName('python_lab'), cover: 'python_lab' },
+  sanity_check: { noun: 'a numerical check', label: workerName('sanity_check'), cover: 'sanity_check' },
 }
 const kindOf = (mode: RouteMode | 'critic' | 'free'): Kind => (mode === 'critic' || mode === 'explore' || mode === 'free' || mode === 'investigate' ? 'answer' : mode)
 const effortKind = (mode: RouteMode): EffortKind | null =>
@@ -128,8 +128,8 @@ const paged = (mode: RouteMode | 'critic' | 'free'): mode is Paged =>
 const pageOf = (mode: Paged) => (mode === 'quick_review' || mode === 'explain' || mode === 'detailed_review' || mode === 'typo_check' ? 'referee' : mode === 'summarize' ? 'writeup' : mode)
 const effortLabel = (effort?: string) => EFFORTS.find((item) => item.id === (isLevel(effort) ? effort : 'high'))!.label
 /** A skill's name on a card's line ("Starts after r5 Proof (running)"). */
-const skillLabel = (skill?: string | null) => !skill ? 'work' : skill === 'explore' ? 'Exploration'
-  : KINDS[kindOf(skill as RouteMode)]?.label || callName(skill as RouteMode)
+const skillLabel = (skill?: string | null) => !skill ? 'work' : skill === 'explore' ? workerName('explore')
+  : KINDS[kindOf(skill as RouteMode)]?.label || workerName(skill)
 const RUN_BUTTONS: Record<RunAction, { label: string; title: string }> = {
   start: { label: 'Start now', title: 'Start this work now' },
   start_after: { label: 'Start after the current work', title: 'Start it once the work under way has ended' },
@@ -914,7 +914,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
         {!blocked && capacityFull(app.snapshot, app.status) && <BusyNote queue />}
         <ErrorNote>{sendError || (!errorInChat && taskError)}</ErrorNote>
       </form>
-      {start && (startProject ? <ProjectLists key={'below' + startProject.id} project={startProject} /> : awaitingProject ? null : <SkillShowcase key="below" paused={!!draft.trim()} />)}
+      {start && (startProject ? <ProjectLists key={'below' + startProject.id} project={startProject} /> : awaitingProject ? null : <TaskShowcase key="below" paused={!!draft.trim()} />)}
     </div>
     {/* An open file is a tab of the notebook; until the conversation has loaded, the viewer stands alone. */}
     {data ? <WorkPanel key={data.id} chat={data} /> : viewing ? <FilePanel key={viewing.kind + viewing.path} target={viewing} />
@@ -963,7 +963,7 @@ function Intro({ mode, onPick }: { mode: ChatMode; onPick: (text: string) => voi
         <h1 className="page-title">{intro.title}</h1>
         <p className="lede">{intro.text}</p>
         {mode === 'free' && <>
-          <p className="muted intro-about">See the <a href={href('about')}>About</a> page for the available skills.</p>
+          <p className="muted intro-about">See <a href={href('about')}>What it can do</a> for examples and the workers.</p>
           <p className="muted small intro-feedback">Found an issue or have an idea? <button type="button" className="link-btn" onClick={() => window.dispatchEvent(new Event('square-feedback'))}>Send feedback</button>.</p>
         </>}
         {intro.examples.length > 0 && <div className="examples">
@@ -1302,7 +1302,7 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
     if (!blocks.length) return
     out.push(
       <div key={'answer' + String(blocks[0].key)} className="entry message message-model">
-        <ModelMark title={mark === 'investigate' ? 'Investigation' : mark === 'check' ? 'Literature Check' : mark === 'free' ? undefined : MODES[mark].label} />
+        <ModelMark title={mark === 'investigate' || mark === 'check' ? workerName(mark) : mark === 'free' ? undefined : MODES[mark].label} />
         <div className="message-body">{blocks}</div>
       </div>,
     )
@@ -1345,13 +1345,16 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
       blocks.push(
         <div key={index} className="step">
           <Thinking text={item.thinking || ''} />
-          {calls.map((call, n) => hidden(call) ? null :
-            QUIET_TOOLS.has(call.function?.name || '') ? <p key={n} className="tool-step tool-line">{results[n]
-              ? toolLine(call, results[n]?.content) : (call.function.name + ' · No matching result')}</p> : (
-            <Collapse key={n} className="tool-step" summary={<span className="tool-line">{toolLine(call)}</span>}>
-              <pre className="plain">{results[n]?.content ?? 'No matching result was recorded.'}</pre>
+          {calls.map((call, n) => {
+            // Each step in words; what it found is folded under it only when it reads as text.
+            const line = hidden(call) ? '' : toolLine(call, results[n]?.content)
+            const found = line ? stepFound(call, results[n]?.content) : null
+            if (!line) return null
+            if (!found) return <p key={n} className="tool-step tool-line">{line}</p>
+            return <Collapse key={n} className="tool-step" summary={<span className="tool-line">{line}</span>}>
+              {found.markdown ? <Markdown>{found.markdown}</Markdown> : <pre className="plain">{found.output}</pre>}
             </Collapse>
-          ))}
+          })}
           {[...unused].map((result, n) => QUIET_TOOLS.has(result.tool_name || '') ? null : <Collapse key={'unmatched' + n} className="tool-step"
             summary={<span className="tool-line">{result.tool_name || 'Tool'} result · Unmatched</span>}>
             <pre className="plain">{result.content}</pre>
@@ -1450,9 +1453,9 @@ function RouteCard({ chatId, chatMode, index, item, run }: { chatId: string; cha
   const mode = item.mode
   const kind = kindOf(mode)
   const info = mode === 'critic'
-    ? { noun: 'a critique', label: 'Critique', cover: 'critic' as const }
+    ? { noun: 'a critique', label: workerName('critic'), cover: 'critic' as const }
     : item.orchestrated && mode === 'explore'
-      ? { noun: 'an exploration', label: 'Exploration', cover: 'explore' as const }
+      ? { noun: 'an exploration', label: workerName('explore'), cover: 'explore' as const }
       : KINDS[kind]
   const effort = kind === 'answer' || FIXED_EFFORT[mode as RouteMode] ? '' : `${effortLabel(item.effort)} effort`
   const act = async (action: () => Promise<unknown>) => {

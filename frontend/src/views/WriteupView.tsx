@@ -5,7 +5,7 @@ import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { api, type ResearchDetail, type WriteupPlan } from '../api'
 import { SkillStats, useLiveSeconds } from '../components/AgentGroup'
 import { Collapse, ErrorNote, WorkProgressNote, useLoad } from '../components/common'
-import { SkillTab, viewOf, type SkillViews, type ViewId } from '../components/SkillTab'
+import { SkillTab, viewOf, type Progress, type SkillViews, type ViewId, WorkerAbout } from '../components/SkillTab'
 import { Inline, Markdown } from '../components/Markdown'
 import { researchLook, researchResumable, Square, type Variant } from '../components/Square'
 import { ago } from '../format'
@@ -48,6 +48,8 @@ export function WriteupView({ id, tab, embedded }: { id: string; tab: string | n
   if (!data) return <JobLoading error={error} />
   const issues = [...new Set([...data.citation_issues, ...data.warnings])]
   const look = researchLook(data.status, data.running)
+  // Running or paused: Result keeps what it does and where it stands open; folded once the work has ended.
+  const unfinished = data.running || look.variant === 'paused'
   // A write-up a conversation owns resumes with its conversation (Resume all), or continues once its run has ended.
   const resumable = control.resumable(data.progress?.resumable ?? researchResumable(data.status))
   const stoppedReview = data.review_pending && !data.running && !ours && !queued
@@ -61,7 +63,7 @@ export function WriteupView({ id, tab, embedded }: { id: string; tab: string | n
   const waiting = !ours && !data.running && data.status === 'needs_input'
   const needs = (data.needs || []).filter((need) => need.blocking)
   const decide = (choice: 'waive' | 'stop') => { setDeciding(true); act(api.writeupNeeds(data.id, choice).finally(() => setDeciding(false))) }
-  const action = ours ? null
+  const action = ours ? <PauseStop control={control} />
     : waiting ? <><button type="button" className="btn btn-primary" disabled={deciding} onClick={() => decide('waive')}>Write anyway</button>
         <button type="button" className="btn" disabled={deciding} onClick={() => decide('stop')}>Stop</button></>
     : resumable ? <ResumeButton queued={queued} busy={busy} onResume={() => control.resume(() => api.resumeResearch(data.id, true))} alone={!!shownIn && !control.run}
@@ -69,12 +71,18 @@ export function WriteupView({ id, tab, embedded }: { id: string; tab: string | n
     : data.compile?.pdf ? <a className="btn" href={api.researchPdfDownloadUrl(data.id)} download>Download PDF</a>
     : data.outputs?.source ? <a className="btn" href={api.researchSourceUrl(data.id)} download={data.outputs.source}>Download all (.zip)</a> : null
   // Every file action once in the tab, by the names the conversation's card uses: Download PDF in the head, the PDF
-  // and its .tex in Result, the other downloads beside them. Details keeps Pause and Stop only.
+  // and its .tex in Result, the other downloads beside them. While it runs here, the head holds Pause and Stop.
   const headFile = !action || ours || waiting || resumable ? null : data.compile?.pdf ? 'pdf' : 'zip'
   const rounds = data.review_round || 0
   const checks = issues.length + (data.compile?.errors.length || 0)
+  const worker = String(data.variant) === 'summary' ? 'summarize' : 'writeup'
   const views: SkillViews = {
-    result: { content: <WriteupResult data={data} ours={ours} onCite={openCite} headFile={headFile} /> },
+    result: { content: <>
+      {unfinished && <WorkerAbout mode={worker} working progress={phaseProgress(data)}
+        live={data.running && data.live && <LiveWriteup id={data.id} role={data.live.role} file={data.live.file} request={data.calls.find((call) => call.stream === data.live!.file)?.request} ours={ours} owner={data.owner_task} />} />}
+      <WriteupResult data={data} onCite={openCite} headFile={headFile} />
+      {!unfinished && <WorkerAbout mode={worker} working={false} progress={phaseProgress(data)} />}
+    </> },
     steps: { content: <><Workflow data={data} />{data.outline && <OutlineTab data={data} />}</> },
     checks: { count: checks || undefined, content: <>
       <div className="ledger-tab"><Aside data={data} issues={issues} cite={cite} onCite={setCite} sources={sources.data?.sources || null} /></div>
@@ -91,7 +99,6 @@ export function WriteupView({ id, tab, embedded }: { id: string; tab: string | n
       after={artifact && <ArtifactViewer job="research" id={id} name={artifact} onClose={() => setArtifact(null)} />}>
       <SkillTab variant={ours ? 'running' : look.variant} sentence={sentence}
         action={stoppedReview ? <>{action}<button type="button" className="btn" disabled={deciding} onClick={skipReview}>Skip review</button></> : action}
-        more={<PauseStop control={control} />}
         progress={data.budget.rounds.limit ? { label: 'Review round', used: rounds, limit: data.budget.rounds.limit, running: data.running } : undefined}
         seconds={seconds} views={views} view={viewOf(tab, LEGACY)} onView={onView}
         notes={<>
@@ -111,7 +118,7 @@ export function WriteupView({ id, tab, embedded }: { id: string; tab: string | n
 /** Result: the PDF when there is one, its LaTeX source one click away, each at the place of the other (Cmd+click or
  * Ctrl+click a page or a line); while it is written, the source as it comes.
  * Where it was saved and the downloads the head does not offer follow the switch. */
-function WriteupResult({ data, ours, onCite, headFile }: { data: ResearchDetail; ours: boolean; onCite: (ref: string) => void; headFile: 'pdf' | 'zip' | null }) {
+function WriteupResult({ data, onCite, headFile }: { data: ResearchDetail; onCite: (ref: string) => void; headFile: 'pdf' | 'zip' | null }) {
   const pdf = !!data.compile?.pdf && (!data.running || data.review_pending)
   const [view, setView] = useState<'pdf' | 'tex'>('pdf')
   const showing = pdf && view === 'pdf' ? 'pdf' : 'tex'
@@ -163,23 +170,33 @@ function WriteupResult({ data, ours, onCite, headFile }: { data: ResearchDetail;
     </p>}
     {showing === 'pdf' ? <div className="writeup-pdf"><PdfView url={api.researchPdfUrl(data.id)} name={typeof data.outputs?.pdf === 'string' ? data.outputs.pdf : 'The PDF'} version={data.updated_at}
         place={place} onSource={data.document ? (point) => void toSource(point) : undefined} /></div>
-      : <DocumentTab data={data} ours={ours} onCite={onCite} target={target} onLine={pdf ? (line) => void toPdf(line) : undefined} />}
+      : <DocumentTab data={data} onCite={onCite} target={target} onLine={pdf ? (line) => void toPdf(line) : undefined} />}
     {saved && <p className="muted small">Saved as <code>{saved}</code>{typeof data.outputs?.pdf === 'string' && <>, <code>{data.outputs.pdf}</code></>}{data.outputs?.body && <> and the body alone, <code>{data.outputs.body}</code>,</>} in your folder.</p>}
   </>
 }
 
-/** The workflow's phases, each with its square. */
-function Workflow({ data }: { data: ResearchDetail }) {
+/** The workflow's phases, each with its state and its name. */
+function phases(data: ResearchDetail) {
   const phase = data.phase === 'repair' || data.phase === 'assemble' ? 'compile'
     : data.phase === 'check' || data.phase === 'revise' || data.phase === 'select' ? 'review' : data.phase
   const steps = data.conversion_source ? CONVERSION_STEPS : STEPS
   const current = steps.indexOf(phase)
+  return steps.map((step, index) => {
+    const variant: Variant = index < current || data.phase === 'done' ? 'complete' : index === current ? (data.running ? 'running' : 'paused') : 'ready'
+    return { step, variant, name: step === 'compile' && data.phase === 'repair' ? 'Repair' : STEP_NAMES[step] }
+  })
+}
+
+/** The workflow's phases, each with its square. */
+function Workflow({ data }: { data: ResearchDetail }) {
   return <ol className="phases phases-wide" aria-label="Workflow">
-    {steps.map((step, index) => {
-      const variant: Variant = index < current || data.phase === 'done' ? 'complete' : index === current ? (data.running ? 'running' : 'paused') : 'ready'
-      return <li key={step} className={'phase phase-' + variant}><Square variant={variant} size={10} />{step === 'compile' && data.phase === 'repair' ? 'Repair' : STEP_NAMES[step]}</li>
-    })}
+    {phases(data).map(({ step, variant, name }) => <li key={step} className={'phase phase-' + variant}><Square variant={variant} size={10} />{name}</li>)}
   </ol>
+}
+
+/** Result's list of the phases, the one under way marked: where the write-up stands. */
+function phaseProgress(data: ResearchDetail): Progress {
+  return { label: 'Its stages', stages: phases(data).map(({ variant, name }) => ({ variant, title: name, line: variant === 'running' ? 'Now' : undefined })) }
 }
 
 /** Details: what it cost, the style and template, what was asked, and every file of the run. */
@@ -204,13 +221,12 @@ function WriteupDetails({ data, onArtifact }: { data: ResearchDetail; onArtifact
 /** A line of the document to show (from a click in its PDF): `key` tells one click from the next on the same line. */
 type SourceTarget = { line: number; approximate: boolean; key: number }
 
-function DocumentTab({ data, ours, onCite, target, onLine }: { data: ResearchDetail; ours: boolean; onCite: (ref: string) => void; target?: SourceTarget | null
+function DocumentTab({ data, onCite, target, onLine }: { data: ResearchDetail; onCite: (ref: string) => void; target?: SourceTarget | null
   onLine?: (line: number) => void }) {
   const flagged = flaggedCitations(data)
   const errorLines = new Set((data.compile?.errors || []).filter((e) => e.file === 'document.tex' && e.line).map((e) => e.line as number))
   return (
     <div className="document">
-      {data.running && data.live && <LiveWriteup id={data.id} role={data.live.role} file={data.live.file} request={data.calls.find((call) => call.stream === data.live!.file)?.request} ours={ours} owner={data.owner_task} />}
       {data.document ? (
         <>
           <p className="caveat">{data.conversion_source ? 'Converted from the saved Markdown source.' : data.document.includes('% src:')

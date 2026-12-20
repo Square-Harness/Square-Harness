@@ -1021,7 +1021,7 @@ def run_worker(host, parent, budget, action, child, save):
                 outcome = runner.state['stop_reason']
             if runner._direct():
                 references.pop('answer', None)  # The worker result already carries the complete answer.
-                outcome = runner.state.get('stop_reason') or 'Literature check finished.'
+                outcome = runner.state.get('stop_reason') or 'Literature Check finished.'
             elif references.get('lookup') == 'standard':
                 outcome = ('Standard reference lookup finished; precise place unconfirmed.'
                            if references.get('references') else
@@ -1055,7 +1055,7 @@ def run_worker(host, parent, budget, action, child, save):
                                     previous_sources=child['context'].get('previous_public_sources'),
                                     leads=child['context'].get('web_leads'))
             result['job_id'] = answer_id
-            outcome = result.get('stop_reason') or ('Web research finished.' if result['status'] == 'complete' else 'Web research has gaps.')
+            outcome = result.get('stop_reason') or ('Web Search finished.' if result['status'] == 'complete' else 'Web Search has gaps.')
         elif kind in ('literature', 'writeup', 'summarize') or kind in REVIEW_MODES:
             # Literature writes a review from verified records; the exact conversation sets its scope.
             # Independent review calls use the same bounded global inference pool.

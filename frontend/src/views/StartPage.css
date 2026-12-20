@@ -23,10 +23,11 @@
 .start-label { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 10px; font: var(--label); color: var(--text-3); }
 .start-label h2 { margin: 0; font: inherit; }
 .start-label > span { text-align: right; }
+/* The way to the full list, with an example to try for each task (AboutView.tsx). */
+.start-label .start-all { font: var(--small); }
 .showcase-example { min-height: 82px; animation: showcase-in 0.5s ease backwards; }
 .showcase-ask { margin: 0; font: var(--writing); color: var(--text); }
 .showcase-calls { margin: 2px 0 0; font: var(--small); color: var(--text-3); }
-.showcase-calls strong { font-weight: 600; color: var(--text-2); }
 .showcase-calls code { font: 12px/16px var(--font-mono); color: var(--text-2); }
 @keyframes showcase-in { from { opacity: 0; transform: translateY(5px); } }
 /* The skills are a legend, not controls (no pointer). All are dimmed, name and mark; the lit one alone is at full

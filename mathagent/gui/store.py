@@ -39,6 +39,7 @@ from ..worker_errors import WorkerInputError
 from ..literature import LiteratureError, LiteratureTools, UNLIMITED_SOURCE
 from ..litreview import ReviewRunner, STATEMENT, _has_locator, _publication_record
 from ..reporting import job_output_budget, output_totals, reported_output
+from ..router import WORKER_NAMES
 from ..model_limits import UNLIMITED_SECONDS
 from ..research import PINNED_SOURCE_BYTES, _job_directory, _read_state as _read_research, exhausted_resource
 from ..review import READINGS_PIPELINE, variant_for_state
@@ -58,10 +59,8 @@ from . import agent_views, chat_format, personalization, projects, runs
 CHAT_MODES = ('explore', 'free')
 SAVED_CHAT_MODES = (*CHAT_MODES, 'critic')
 # How the interface names a suggestion in chat previews, including saved suggestions.
-ROUTE_NAMES = {'prove': 'Proof', 'critic': 'Answer', 'explore': 'Answer', 'literature': 'Literature review', 'web_research': 'Web research',
-               'referee': 'Review', 'detailed_review': 'Review', 'typo_check': 'Typo', 'quick_review': 'Proof check',
-               'explain': 'Explanation', 'writeup': 'Write-up', 'summarize': 'Summary', 'document': 'Document', 'revise': 'Revision', 'notes': 'Notes', 'tikz': 'TikZ figure', 'clarify': 'Question', 'python_lab': 'Python Lab',
-               'sanity_check': 'Numerical sanity check'}
+# A conversation's own answer is an Answer there, whichever worker wrote it.
+ROUTE_NAMES = {**WORKER_NAMES, 'critic': 'Answer', 'explore': 'Answer', 'clarify': 'Question'}
 _EXPERIMENT = re.compile(r'^exp-\d{8}-\d{6}-[0-9a-f]{6}$')
 _ARTIFACT_NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
 # Types a sandbox run may return and the interface can show (served by /api/artifacts).
@@ -585,7 +584,12 @@ def _research_listing(state):
         # Older reading lists saved the review in the draft without publishing separate files.
         job.update(has_review=bool(outputs.get('review') or (state.get('draft') or '').strip()), outputs=outputs)
     elif state['kind'] == 'writeup':
-        job.update(review_offer=state.get('review_offer'))
+        # What the write-up was given of the person's own (its conversation card says it): the style it follows,
+        # once chosen, how many of their LaTeX macros it had, and whether it had their standing instructions.
+        style, personal = state.get('style'), state.get('personal') or {}
+        job.update(review_offer=state.get('review_offer'), style=style.get('label') if isinstance(style, dict) else None,
+                   style_checked=bool(state.get('style_checked')), personal_macros=len(personal.get('macros') or {}),
+                   personal_instructions=bool(str(personal.get('instructions') or '').strip()))
         if state.get('outputs'):
             job['outputs'] = state['outputs']  # A later compile can add a PDF to an existing chat card.
     elif state.get('pipeline') == READINGS_PIPELINE:
@@ -4581,10 +4585,6 @@ def delete_style(root, name):
         raise NotFound('Unknown style') from None
 
 
-_RESULT_NAMES = {'prove': 'Proof', 'critic': 'Critique', 'explore': 'Exploration', 'check': 'Literature check', 'web_research': 'Web research',
-                 'literature': 'Literature review', 'referee': 'Review', 'detailed_review': 'Review', 'typo_check': 'Typo',
-                 'quick_review': 'Proof check', 'explain': 'Explanation', 'writeup': 'Write-up', 'summarize': 'Summary',
-                 'document': 'Document', 'revise': 'Revision', 'notes': 'Notes', 'tikz': 'TikZ figure'}
 _PROOF_STATUS = {'candidate_complete': 'response reviewed; it may be a proof or counterexample', 'uncertain': 'the model review is uncertain',
                  'review_unavailable': 'not reviewed'}
 
@@ -5009,10 +5009,10 @@ def conversation_record(root, chat, before=None):
             if mode in ('writeup', 'summarize'):
                 # A document about the results above, not a further result.
                 if text:
-                    parts.append(f'## {_RESULT_NAMES[mode]} saved\n\nA {_RESULT_NAMES[mode].lower()} of the results above was written.')
+                    parts.append(f'## {WORKER_NAMES[mode]} saved\n\nA {WORKER_NAMES[mode].lower()} of the results above was written.')
             elif isinstance(text, str) and text.strip():
                 results.add(text.strip())
-                parts.append(f'## {_RESULT_NAMES.get(mode, mode)} result' + (f' ({status})' if status else '')
+                parts.append(f'## {WORKER_NAMES.get(mode, mode)} result' + (f' ({status})' if status else '')
                              + '\n\nTask: ' + ' '.join(str(item.get('request') or '').split())[:1500] + '\n\n' + text.strip())
     return '\n\n'.join(parts)
 

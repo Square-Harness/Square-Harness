@@ -826,9 +826,9 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
   // The source's draft parked by the switch to this PDF: said here, since nothing else on screen shows it.
   const parked = file?.kind === 'pdf' && file.pair && drafts.has(file.pair) ? file.pair.split('/').pop() : ''
   // A write-up kept with its job: said, with what brings it into the folder.
-  const kept = writeup && (file?.kind === 'pdf' ? 'Write-up · not in your folder'
-    : outdated ? 'Write-up · newer than its copy in your folder; Save, Compile or Reply copies this version there'
-    : 'Write-up · not in your folder yet: Save, Compile or Reply copies it there')
+  const kept = writeup && (file?.kind === 'pdf' ? 'Write-Up · not in your folder'
+    : outdated ? 'Write-Up · newer than its copy in your folder; Save, Compile or Reply copies this version there'
+    : 'Write-Up · not in your folder yet: Save, Compile or Reply copies it there')
   const download = !file ? undefined : !writeup ? fileDownloadUrl(path, file.kind === 'pdf' ? file.sha256 : undefined)
     : file.kind === 'pdf' ? writeup.pdfDownload || writeup.pdfUrl : writeup.texUrl
   const meta = (snapshot ? 'Cited source' : '') + (folder ? folder + ' · ' : '')

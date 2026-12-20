@@ -248,7 +248,7 @@ function SavedStyles({ styles, choice, onChoice, onSaved, onChanged }: {
     <section className="style-saved" aria-labelledby="style-saved-title">
       <h2 className="style-heading" id="style-saved-title">Your styles</h2>
       <p className="field-hint">
-        Choose the style that @writeup, summaries and the Write-up form follow, in every folder you open here. What you
+        Choose the style that @writeup, summaries and the Write-Up form follow, in every folder you open here. What you
         ask for in a request always comes first (for example “list the contributions as bullet points”).
       </p>
       <ul className="style-options" role="radiogroup" aria-labelledby="style-saved-title">

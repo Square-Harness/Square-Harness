@@ -54,7 +54,7 @@ from ..source_tasks import (RESTRICTIONS, apply_source_plan, exclude_file, explo
 from ..explore_samples import MAX_EXPLORE_SAMPLES, combined_reading
 from ..proof_routing import resolve_source_scope
 from ..mode_calls import ModeOrchestrator
-from ..router import JOB_MODES, reviewed_proof
+from ..router import JOB_MODES, WORKER_NAMES, reviewed_proof
 from ..orchestrator import (DEFAULT_ACTIONS, MAIN_PREDICT, TALK_DESIGN, WRITEUP_NEEDS, WorkerInterrupted, assistant_transport,
                             check_assistant_transport, talk_kind, talk_step)
 from ..numerics import PythonSandbox
@@ -72,9 +72,8 @@ from .store import one_line
 
 TASK_SLOTS = 10
 RUNNING = ('starting', 'running', 'pausing')
-LABELS = {'literature': 'Literature review', 'referee': 'Review', 'writeup': 'Write-up', 'summarize': 'Summary', 'document': 'Document', 'revise': 'Revision', 'notes': 'Notes', 'tikz': 'TikZ figure', 'style': 'Writing style', 'check': 'Literature check',
-          'quick_review': 'Proof check', 'explain': 'Review · explanation', 'typo_check': 'Typo'}
-LABELS['detailed_review'] = 'Review'  # the former detailed review is the review
+# A task is named by its worker; the retired Explain job was a page of the Review.
+LABELS = {**WORKER_NAMES, 'explain': 'Review · explanation'}
 VARIANT_LABELS = {'review': 'Review', 'journal': 'Review', 'typos': LABELS['typo_check'], 'quick': LABELS['quick_review'],
                   'explain': LABELS['explain']}
 
@@ -130,11 +129,11 @@ class _ChatWorkerHost:
         run = target.removeprefix('writeup://')
         record = self.hub._model_runs(chat).get(run)
         if not job_id or self.hub._delivered_writeup(chat, record) != job_id:
-            raise WorkerInputError('This conversation no longer has that saved Write-up.')
+            raise WorkerInputError('This conversation no longer has that saved Write-Up.')
         if previous:
             copy = self.hub.writeup_copy(job_id)
             if not copy or copy['tex'] != previous:
-                raise WorkerInputError('The working copy of the Write-up changed or was removed.')
+                raise WorkerInputError('The working copy of the Write-Up changed or was removed.')
         else:
             copy = self.hub.writeup_to_folder(job_id, self.chat_id, for_revision=self.child['id'])
         path = store.root_file(self.base, copy['tex'])
@@ -3184,7 +3183,7 @@ class Hub:
                         and not any(part in ('', '.', '..') or part.startswith('.') for part in Path(name).parts)}
         except (store.NotFound, LedgerError, OSError, ValueError, zipfile.BadZipFile) as exc:
             if required:
-                raise WorkerInputError('The saved Write-up source bundle could not be verified.') from exc
+                raise WorkerInputError('The saved Write-Up source bundle could not be verified.') from exc
             return {}
 
     def writeup_to_folder(self, job_id, chat_id=None, update=False, text=None, *, for_revision=None):
@@ -3229,7 +3228,7 @@ class Hub:
                 prior = copies[job_id]
                 if (prior.get('revision_child') != for_revision or earlier['outdated']
                         or store.root_file(self.base, earlier['tex']).read_bytes() != document):
-                    raise WorkerInputError('This Write-up now has a working copy. Select that file for the revision.')
+                    raise WorkerInputError('This Write-Up now has a working copy. Select that file for the revision.')
             tex = None
             if earlier is not None:
                 wanted = update and earlier['outdated']
@@ -3253,10 +3252,10 @@ class Hub:
                         or any(Path(name).suffix.lower() not in revisions.ASSET_SUFFIXES
                                or len(Path(name).parts) > revisions.ASSET_DEPTH + 1
                                or set(Path(name).parts[:-1]).intersection(revisions.SKIP) for name in assets)):
-                    raise WorkerInputError('The folder compiler cannot load every asset in this Write-up. '
+                    raise WorkerInputError('The folder compiler cannot load every asset in this Write-Up. '
                                            'The original source bundle remains available.')
                 if for_revision and not set((state.get('compile') or {}).get('figure_inputs') or {}).issubset(assets):
-                    raise WorkerInputError('A verified figure is missing from the saved Write-up bundle.')
+                    raise WorkerInputError('A verified figure is missing from the saved Write-Up bundle.')
                 # Never compile an automatic copy against unrelated neighbours, even with no bundled assets.
                 if assets or for_revision:
                     # Its own folder, new: the files it needs keep their names beside it.
@@ -3306,7 +3305,7 @@ class Hub:
                 'after_sha': revisions.sha256(document), 'after_pdf_sha': revisions.sha256(after_pdf) if after_pdf else None,
                 'warnings': []}, after=document, after_pdf=after_pdf)
         if for_revision and not built['ok'] and (state.get('outputs') or {}).get('pdf'):
-            raise WorkerInputError('The original Write-up compiled, but the folder could not reproduce its PDF. '
+            raise WorkerInputError('The original Write-Up compiled, but the folder could not reproduce its PDF. '
                                    'The source and original PDF were kept without applying any edits.')
         return {'tex': relative(tex), 'pdf': relative(pdf) if published_pdf else None, 'compiled': built['ok'],
                 'replaced': replaced, 'kept': kept}
@@ -4083,7 +4082,7 @@ class Hub:
             return None
         if required_mode in notes.WRITERS:
             raise ValueError('In the conversation of a notes file, ask for the change to the notes themselves: '
-                             'Write-Up, Summary, Document and Revise are not available here.')
+                             'Write-Up, Summary, Document and Revision are not available here.')
         return path
 
     def _related(self, chat):
@@ -4358,6 +4357,15 @@ class Hub:
                 for key in ('history', 'messages'):
                     previous[key] = store.image_history(fresh, previous[key])
             source_request = previous['query'] if previous else query
+            if (not resume and project_snapshot and project_snapshot.get('notes', '').strip()
+                    and not any(item.get('role') == 'assistant' for item in fresh.get('transcript') or ())):
+                # Every reply in a project is given the project's notes (projects.context): the first reply of the
+                # conversation says so once, with a way to read them.
+                store.append_items(root, chat_id, [{'role': 'notice', 'time': store._now(),
+                                                    'content': f'Read the notes of the project “{project_snapshot["name"]}”',
+                                                    'memory': {'action': 'read', 'scope': 'project', 'name': memory.OWN['project'],
+                                                               'project': project_snapshot['id']}}])
+                self.bus.publish('chat_saved', chat=chat_id)
             # The controller resolves unplanned requests inside the turn budget and saves their scope.
             scope = (previous or {}).get('proof_routing') or start_info or {}
             main, library = self._engine(task, mode='explore', think=False,

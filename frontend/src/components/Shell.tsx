@@ -35,7 +35,7 @@ export function taskMode(task: TaskSummary | null, app: AppState): Mode | null {
   if (task.kind === 'proof') return 'prove'
   if (task.kind === 'research') {
     const job = app.research?.find((item) => item.id === task.target)
-    return job ? job.kind : /^(Review|Proof check|Typo)\b/.test(task.label) ? 'referee' : task.label.startsWith('Writing style') ? 'style' : /^(Write-up|Summary)/.test(task.label) ? 'writeup' : 'literature'
+    return job ? job.kind : /^(Review|Proof Check|Typo Check)\b/.test(task.label) ? 'referee' : task.label.startsWith('Writing Style') ? 'style' : /^(Write-Up|Summary)/.test(task.label) ? 'writeup' : 'literature'
   }
   const chat = app.chats?.find((item) => item.id === task.target)
   return chat ? chat.kind : null
@@ -669,9 +669,9 @@ function WorkspacePanel({ about, account }: { about: boolean; account: Account |
           <NotesIcon size={16} />
           <span className="side-menu-label">Memory</span>
         </button>
-        <a className="side-menu-item" href={href('about')} aria-current={about ? 'page' : undefined} title="What Square Harness does and the skills you can call">
+        <a className="side-menu-item" href={href('about')} aria-current={about ? 'page' : undefined} title="What Square Harness can do, with examples to try, and the workers you can call">
           <InfoIcon size={16} />
-          <span className="side-menu-label">About</span>
+          <span className="side-menu-label">What it can do</span>
         </a>
       </nav>
       {account ? <AccountMenu account={account} allowance={allowance} />

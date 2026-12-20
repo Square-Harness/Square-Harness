@@ -55,7 +55,7 @@ const REVIEW: Record<ReviewVariant, Copy> = {
   },
   explain: {
     title: 'Explain a result',
-    lede: 'Explain now answers in a conversation: select @explain there.',
+    lede: 'Explanation now answers in a conversation: select @explain there.',
     placeholder: '', pinHint: '', field: 'Request', files: 'Source', noun: 'explanation',
   },
 }

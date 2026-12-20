@@ -303,7 +303,7 @@ export function MemorySettings({ onClose, initial = null }: { onClose: () => voi
               </label>
             </div>
             <label className="field">
-              <span className="field-label">Typo check: words to keep</span>
+              <span className="field-label">Typo Check: words to keep</span>
               <span className="field-hint">Words the typo check accepts as written (names, terms of your field, your own spellings), separated by spaces or commas. A sentence is an instruction it follows, for example <i>Keep “well-posedness” with its hyphen.</i> It starts with common terms of mathematics. A spelling you ask the assistant to keep is saved as one of its notes below, which the typo check reads too.</span>
               <textarea className="mono-input" rows={4} maxLength={20000} spellCheck={false} value={own.value.typo_words} onBlur={() => { void own.persist() }}
                 onChange={(event) => own.edit({ typo_words: event.target.value })} />
@@ -394,6 +394,29 @@ function ProjectNotes({ id, onClose }: { id: string; onClose: () => void }) {
       </div>
     </Modal>
   )
+}
+
+/** What a write-up was given of the person's own, under its card: the style it follows (a saved one, or the usual
+ * style of the field, with the way to learn one's own), said once it is chosen; and their LaTeX macros and standing
+ * instructions, which Memory keeps. */
+export function WriteupReceipts({ job }: { job: string }) {
+  const item = useApp().research?.find((entry) => entry.id === job)
+  const [macros, setMacros] = useState(false)
+  if (!item || (!item.style_checked && !item.personal_macros && !item.personal_instructions)) return null
+  return <div className="receipts">
+    {item.style_checked && <div className="notice memory-notice">
+      <span className="receipt-mark" aria-hidden="true"><Glyph mode="style" /></span>
+      <span>{item.style ? `Written in your style “${item.style}”` : 'Written in the usual style of the field'}</span>
+      <a className="memory-notice-action" href={href('style')}>{item.style ? 'Your styles' : 'Learn yours from your papers'}</a>
+    </div>}
+    {(!!item.personal_macros || item.personal_instructions) && <div className="notice memory-notice">
+      <span className="receipt-mark" aria-hidden="true">{item.personal_macros ? '\\' : <NotesIcon size={13} />}</span>
+      <span>{item.personal_macros && item.personal_instructions ? 'Your standing instructions and LaTeX macros were given to the Write-Up'
+        : item.personal_macros ? 'Your LaTeX macros were given to the Write-Up' : 'Your standing instructions were given to the Write-Up'}</span>
+      <button type="button" className="memory-notice-action" onClick={() => setMacros(true)}>See them</button>
+      {macros && <MemorySettings onClose={() => setMacros(false)} />}
+    </div>}
+  </div>
 }
 
 /** The line a conversation shows when the Assistant changed a note, with what the reader can do about it; or when

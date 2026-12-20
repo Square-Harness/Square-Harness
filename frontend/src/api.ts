@@ -551,6 +551,13 @@ export type ResearchListItem = {
   has_preliminary?: boolean
   /** A delivered write-up asks whether its review should run: 'offered' until the author answers. */
   review_offer?: 'pending' | 'offered' | 'accepted' | 'declined' | null
+  /** A write-up's saved style (its label), once chosen (`style_checked`); null: the usual style of the field. */
+  style?: string | null
+  style_checked?: boolean
+  /** How many of the person's LaTeX macros (Memory) the write-up was given. */
+  personal_macros?: number
+  /** A write-up: it was given the person's standing instructions. */
+  personal_instructions?: boolean
   outputs?: TranscriptItem['outputs']
 }
 

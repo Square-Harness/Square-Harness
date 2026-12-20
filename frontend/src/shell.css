@@ -837,6 +837,9 @@ a.icon-btn { display: inline-grid; place-items: center; color: inherit; }
   .memory-group-body { padding-left: 14px; }
 }
 .memory-notice { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+/* A write-up's receipts (WriteupReceipts): the memory line's look, each with its own mark in place of the notes icon. */
+.receipts { display: flex; flex-direction: column; gap: 2px; margin-top: 6px; }
+.receipt-mark { display: inline-grid; flex: none; place-items: center; width: 14px; height: 14px; font: 13px/1 var(--font-text); }
 .memory-proposal { display: flex; align-items: flex-start; gap: 8px; padding: 6px 4px; }
 .memory-proposal > input { margin-top: 3px; }
 .memory-proposal-text { display: block; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-2); font-size: .92em; }

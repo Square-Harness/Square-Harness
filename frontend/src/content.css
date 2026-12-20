@@ -60,6 +60,18 @@
 .about-skills code { font-size: 12px; color: var(--text-2); overflow-wrap: anywhere; }
 .about-skills p { margin: 3px 0 0; font: var(--small); color: var(--text-2); }
 .about-style { margin: 18px 0 0; color: var(--text-2); }
+/* What it can do: a search, then what the person has (the Skill page's switch), and its examples, each with Try.
+   The workers' catalog is folded under them. */
+.about-task-head { display: flex; align-items: center; gap: 12px; margin: 0 0 8px; }
+.about-task-head h2 { margin: 0; font: var(--title); color: var(--text); }
+.about-examples { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
+.about-examples li { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 7px 0; border-bottom: 1px solid var(--line); }
+.about-examples q { min-width: 0; font: var(--writing); color: var(--text); overflow-wrap: anywhere; }
+.about-examples .btn { flex: none; }
+.about-by { margin: 8px 0 0; font: var(--small); color: var(--text-3); }
+.about-by code { font-size: 12px; color: var(--text-2); }
+.about-none { margin: 0; font: var(--small); color: var(--text-3); }
+.about-workers { margin-top: 16px; }
 
 /* Typeset writing */
 .prose { font-family: var(--font-text); font-size: 17px; line-height: 1.6; color: var(--text); overflow-wrap: break-word; }
@@ -161,7 +173,11 @@
    answer into a scroll box and add stray vertical bars; display math scrolls in its own wrapper already.) */
 .stream-body > * { overflow-wrap: anywhere; }
 .json-live { max-height: 300px; margin: 4px 0; overflow: auto; white-space: pre-wrap; word-break: break-word; font: 12px/16px var(--font-mono); color: var(--text-2); }
-.thinking > summary { color: var(--text-3); }
+.thinking > summary { display: flex; min-width: 0; color: var(--text-3); }
+.thinking > summary > svg { flex: none; }
+/* Its first line, until it is opened: one line, cut where it ends. */
+.thinking-lead { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: italic 400 14px/20px var(--font-text); color: var(--text-3); }
+.thinking[open] .thinking-lead { display: none; }
 .thinking-text.prose { font-size: 14px; color: var(--text-2); }
 .tool-list { margin: 6px 0 0; padding: 0; list-style: none; }
 .tool-line { font: 12px/16px var(--font-mono); color: var(--text-2); overflow-wrap: anywhere; }

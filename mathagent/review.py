@@ -58,7 +58,7 @@ LEGACY_PIPELINES = {'review-v1': 'review', 'journal-v1': 'review'}
 V4_PIPELINE = 'review-v4'
 READINGS_PIPELINE = 'review-readings-v1'
 SKILLS = {'quick': 'review-quick', 'review': 'review', 'typos': 'typo-check'}
-TITLES = {'quick': 'Proof check', 'review': 'Referee report', 'typos': 'Typos and presentation', 'explain': 'Explanation'}
+TITLES = {'quick': 'Proof Check', 'review': 'Referee report', 'typos': 'Typos and presentation', 'explain': 'Explanation'}
 MANUSCRIPT_VARIANTS = ('review', 'typos')  # they need a pinned manuscript
 LEVELS = ('low', 'medium', 'high')  # of a quick check; a review and a typo check have none
 
@@ -141,7 +141,7 @@ def runner_for_state(state):
     """The runner that resumes a saved referee job (older jobs keep the generic research loop)."""
     variant = variant_for_state(state)
     if state.get('pipeline') in RETIRED_PIPELINES:
-        raise ValueError('This explanation was written by an earlier Explain and cannot be resumed. '
+        raise ValueError('This explanation was written by an earlier version of Explanation and cannot be resumed. '
                          'Ask @explain again in a conversation.')
     if variant == 'review' and state.get('pipeline') == V4_PIPELINE:
         from .referee import RefereeRunner
@@ -1461,15 +1461,15 @@ class ReviewBase(ResearchRunner):
         stated = [u['name'] for u in mapping['units'] if not u['proofs']][:8] if name is None else [name]
         raise WorkerInputError(
             'Nothing to check: no proof was found' + (f' (the source states {", ".join(stated)} without proof)' if stated else '') +
-            '. Quick review checks proofs; it did not judge whether the statements or formulas themselves are true. '
-            'Paste the statement with its proof, ask Explore (@explore) to test a formula numerically, '
+            '. Proof Check checks proofs; it did not judge whether the statements or formulas themselves are true. '
+            'Paste the statement with its proof, ask Exploration (@explore) to test a formula numerically, '
             'or @prove to look for a proof.', code='no_proof', details={'checked': False})
 
     def _one_result_only(self, candidates, source):
         names = [u['name'] for u in candidates]
         listed = ', '.join(names[:15]) + (f' and {len(names) - 15} more' if len(names) > 15 else '')
         raise WorkerInputError(
-            f'Quick review checks one proof at a time, and {source["path"]} contains {len(names)} proofs ({listed}). '
+            f'Proof Check checks one proof at a time, and {source["path"]} contains {len(names)} proofs ({listed}). '
             f'Nothing was checked. Say which result to check (for example "{names[0]}"), or use @detailed_review '
             'to check the proofs of the whole document.',
             code='one_result_only', details={'source': source['path'], 'proofs': names, 'suggested_mode': 'detailed_review'})
@@ -4105,7 +4105,7 @@ class PaperReviewRunner(ReviewBase):
         presentation = [c for i, c in enumerate(s['presentation']) if i not in hidden]
         typo = s.get('typo_check') or {}
         removed = f'; {typo["rejected"]} wrong or unnecessary correction(s) removed by a check against the paper' if typo.get('rejected') else ''
-        self._headline = (f'**Typo check: {len(presentation)} remark(s){removed}. '
+        self._headline = (f'**Typo Check: {len(presentation)} remark(s){removed}. '
                           'The proofs were not checked.**')
         body = []
         if s['phase'] != 'done' and s['status'] in ('running', 'paused', 'budget_exhausted', 'partial'):

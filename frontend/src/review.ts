@@ -5,6 +5,7 @@ import type { Budget, ReviewVariant, RouteMode } from './api'
 import type { EffortLevel } from './effort'
 import type { Cover } from './components/Glyph'
 import type { Variant } from './components/Square'
+import { workerName } from './modeCalls'
 
 /** The kinds of review behind the Review notebook; the engine kind stays 'referee'. */
 // 'journal' is the former detailed review: saved jobs stay readable and resume as a review. 'explain' is the
@@ -12,7 +13,8 @@ import type { Variant } from './components/Square'
 export const VARIANTS: ReviewVariant[] = ['quick', 'review', 'typos']
 
 export const VARIANT_NAMES: Record<ReviewVariant, string> = {
-  quick: 'Proof Check', review: 'Review', journal: 'Review', typos: 'Typo', explain: 'Explanation',
+  quick: workerName('quick_review'), review: workerName('referee'), journal: workerName('referee'), typos: workerName('typo_check'),
+  explain: workerName('explain'),
 }
 
 /** The mark of each kind (components/Glyph.tsx): a ticked square, the pilcrow, a letter underlined, a bulb. */
@@ -61,7 +63,7 @@ export const VARIANT_CAVEATS: Record<ReviewVariant, string> = {
   review: 'Model draft of a referee report. The report identifies the results examined, the objections raised and the checks still open. Links open the manuscript lines.',
   typos: 'Model proofreading, not a referee report: typos and presentation only. Each correction was given a second look by a model in its context; none is verified. No proof was checked. Links open the manuscript lines.',
   journal: 'Model draft of a referee report (an earlier detailed review). The comments on proofs come from checked findings; links open the manuscript lines they cite.',
-  explain: 'Model explanation written by an earlier version of Explain. Links open the source lines each step explains.',
+  explain: 'Model explanation written by an earlier version of Explanation. Links open the source lines each step explains.',
 }
 
 /** Resuming near a time cap requires a visibly labelled, explicit extension. */

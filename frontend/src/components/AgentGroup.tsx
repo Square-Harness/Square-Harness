@@ -7,7 +7,7 @@ import { activeAgent, agentLabels, agentSquares, deriveAgents, skillName, stamp,
 import { count, duration, elapsed, plural } from '../format'
 import { coverOf, MODE_CALLS } from '../modeCalls'
 import { fileTabKey, openFile, openNotebookPage, openResult, openWorkPanel, pageKey, useRoute, type Route } from '../router'
-import { runAction, useApp, useNow, useTick } from '../store'
+import { conversationAction, runAction, useApp, useNow, useTick } from '../store'
 import { JobModel } from './ModelMark'
 import { activityCaption } from '../workNotice'
 import { ErrorNote, useLoad } from './common'
@@ -16,8 +16,10 @@ import { BackIcon, ChevronIcon, CloseIcon } from './Icons'
 import { Glyph } from './Glyph'
 import { changesId, RevisionActions } from './Changes'
 import { DocumentActions, hasDocument, JobDownloads, writeupFiles } from './JobDownloads'
+import { StopTurn } from './JobActions'
 import { Inline, Markdown } from './Markdown'
-import { SkillTab, type SkillViews, type ViewId } from './SkillTab'
+import { WriteupReceipts } from './Memory'
+import { SkillTab, type Progress, type SkillViews, type ViewId, WorkerAbout } from './SkillTab'
 import { CountSquares, countsInSquares, Square, type Variant } from './Square'
 import '../agentGroups.css'
 
@@ -98,7 +100,8 @@ function SkillCard({ lane, chatId }: { lane: AgentLane; chatId?: string }) {
   const route = useRoute()
   const shown = notebookShowing(route, lane)
   const open = () => openLane(lane)
-  return <section className={'skill-card' + (activeAgent(lane) ? ' skill-card-active' : '')} aria-label={skillName(lane.mode) + ' activity'}>
+  const writeup = writeupJob(lane)
+  return <><section className={'skill-card' + (activeAgent(lane) ? ' skill-card-active' : '')} aria-label={skillName(lane.mode) + ' activity'}>
     <div className="skill-card-row">
       <SkillCover mode={lane.mode} />
       <span className="skill-card-text">
@@ -110,7 +113,11 @@ function SkillCard({ lane, chatId }: { lane: AgentLane; chatId?: string }) {
     </div>
     {(lane.documents || (chatId && lane.answer_id && activeAgent(lane))) && <div className="skill-card-more"><LaneDocuments lane={lane} /></div>}
   </section>
+  {writeup && <WriteupReceipts job={writeup} />}</>
 }
+
+/** A write-up's or a summary's job, whose card says what it was given of the person's own (WriteupReceipts). */
+const writeupJob = (lane: AgentLane) => (lane.mode === 'writeup' || lane.mode === 'summarize') && lane.job_id ? lane.job_id : null
 
 /** The model a job ran on, by its name in the model menu when it is one of them. */
 export function useModelName(model?: string) {
@@ -376,6 +383,7 @@ function AgentBatch({ lanes, chatId }: { lanes: AgentLane[]; chatId?: string }) 
           <span className="agent-objective"><Inline mathProse limit={210}>{lane.objective}</Inline></span>
           {lane.notebook && <NotebookAction lane={lane} />}
           <LaneDocuments lane={lane} />
+          {writeupJob(lane) && <WriteupReceipts job={writeupJob(lane)!} />}
           {active && chatId && lane.status === 'finished' && lane.answer_id && <EarlyAnswer chat={chatId} lane={lane} />}
           {chatId && lane.status === 'waiting' && lane.run && <WaitingCancel chat={chatId} run={lane.run.id} />}
         </div>
@@ -554,23 +562,53 @@ export function AgentsTab({ chat, selected, onSelect }: { chat: Chat; selected: 
     <button className="agent-back" ref={backButton} onClick={() => onSelect(null)} type="button"><BackIcon size={15} /> Contents</button>
     {lane ? <section className="agent-details" key={lane.id} aria-label={skillName(lane.mode) + ' activity'}>
       <header><SkillCover mode={lane.mode} /><h3>{skillName(lane.mode)}</h3></header>
-      <LaneTab lane={lane} chat={chat.id} events={events} />
+      <LaneTab lane={lane} chat={chat.id} title={chat.title} events={events} />
     </section> : <p className="empty-note">This task is unavailable.</p>}
   </div>
 }
 
 /** A skill without a page of its own, laid out as every skill's page (SkillTab): its result, its record, its figures. */
-function LaneTab({ lane, chat, events }: { lane: AgentLane; chat: string; events: { time: number; text: string }[] }) {
+/** What a worker that works freely with tools has done, from its activity: each kind of step once, in the order it
+ * first came, with how many times; while it works, the latest is marked as the one under way. Steps keeps the timeline. */
+function laneDone(events: { time: number; text: string }[], working: boolean): Progress {
+  const times = new Map<string, number>()
+  for (const event of events) times.set(event.text, (times.get(event.text) || 0) + 1)
+  const latest = events.at(-1)?.text
+  return { label: 'What it has done', stages: [...times].map(([text, n]) => {
+    const now = working && text === latest
+    return { variant: now ? 'running' : 'complete', title: n > 1 ? `${text} (${n} times)` : text, line: now ? 'Now' : undefined }
+  }) }
+}
+
+/** Pause all and Stop all of the conversation, in the head of a worker's tab while it works: what the Proof's and the
+ * Write-Up's heads offer for conversation work, and the buttons beside the message box. */
+function LaneControls({ chat, title, onError }: { chat: string; title: string; onError: (message: string) => void }) {
+  const state = useApp().conversationStates[chat]
+  if (!state) return null
+  const act = (action: 'pause' | 'stop') => { onError(''); conversationAction(chat, action, state.version).catch((reason: Error) => onError(reason.message)) }
+  return <>
+    <button type="button" className="btn" disabled={!state.controls.pause_all} title={`Pauses every job of ${title}`} onClick={() => act('pause')}>Pause all</button>
+    <StopTurn conversation={title} stopping={!state.controls.stop_all} onStop={() => act('stop')} />
+  </>
+}
+
+function LaneTab({ lane, chat, title, events }: { lane: AgentLane; chat: string; title: string; events: { time: number; text: string }[] }) {
   const [view, setView] = useState<ViewId>('result')
+  const [error, setError] = useState('')
   const now = useNow()
   const seconds = lane.usage?.seconds ?? laneSeconds(lane, now)
+  const working = activeAgent(lane)
+  // Working or paused: Result keeps what it does and what it has done open; folded once the work has ended.
+  const unfinished = working || lane.result.variant === 'paused'
   const views: SkillViews = {
     result: { content: <>
-      {lane.result.label !== laneStatus(lane) && <p className="agent-outcome"><Square variant={lane.result.variant} size={15} /> {lane.result.label}</p>}
-      {lane.step && lane.step !== lane.result.label && <p className="agent-outcome-note">{lane.step}</p>}
+      {unfinished && <WorkerAbout mode={lane.mode} working progress={laneDone(events, working)} />}
+      {!unfinished && lane.result.label !== laneStatus(lane) && <p className="agent-outcome"><Square variant={lane.result.variant} size={15} /> {lane.result.label}</p>}
+      {!unfinished && lane.step && lane.step !== lane.result.label && lane.step !== laneStatus(lane) && <p className="agent-outcome-note">{lane.step}</p>}
       {lane.answer_id && <SavedAnswer key={lane.answer_id} chat={chat} id={lane.answer_id} />}
       {!lane.answer_id && !lane.notebook && lane.result.outputId && <div className="sk-acts">
         <button className="btn" onClick={() => openWorkPanel('outputs', lane.result.outputId)}>View the result <ChevronIcon size={13} /></button></div>}
+      {!unfinished && <WorkerAbout mode={lane.mode} working={false} progress={laneDone(events, false)} />}
     </> },
     steps: events.length ? { count: events.length, content: <ol className="agent-timeline" aria-label="Activity history">
       {events.map(e => <li key={e.time + e.text}><span>{e.text}</span>
@@ -583,6 +621,6 @@ function LaneTab({ lane, chat, events }: { lane: AgentLane; chat: string; events
     </> },
   }
   return <SkillTab variant={lane.status === 'running' ? 'running' : lane.result.variant} sentence={laneStatus(lane)}
-    action={lane.notebook ? <NotebookAction lane={lane} primary /> : undefined} seconds={Number.isFinite(seconds) ? seconds : undefined}
-    views={views} view={view} onView={setView} />
+    action={working ? <LaneControls chat={chat} title={title} onError={setError} /> : lane.notebook ? <NotebookAction lane={lane} primary /> : undefined}
+    seconds={Number.isFinite(seconds) ? seconds : undefined} views={views} view={view} onView={setView} notes={<ErrorNote>{error}</ErrorNote>} />
 }

@@ -249,9 +249,11 @@ function conversationMessages(messages: Message[]) {
 }
 
 const successLine = /^(?:ok|done|finished|complete|completed|ran)(?:\n\n|$)/i
+// A shared page keeps the names it was shared with: pages shared before the one-name change carry the old ones.
 const covers = new Map<string, Cover>([
-  ['Proof', 'prove'], ['Proof check', 'proof_check'], ['Literature check', 'check'], ['Literature review', 'literature'],
-  ['Review', 'referee'], ['Write-up', 'writeup'], ['Explanation', 'explain'], ['Typo', 'typo'],
+  ['Proof', 'prove'], ['Proof Check', 'proof_check'], ['Literature Check', 'check'], ['Literature Review', 'literature'],
+  ['Review', 'referee'], ['Write-Up', 'writeup'], ['Explanation', 'explain'], ['Typo Check', 'typo'],
+  ['Proof check', 'proof_check'], ['Literature check', 'check'], ['Literature review', 'literature'], ['Write-up', 'writeup'], ['Typo', 'typo'],
 ])
 
 function NotebookEntry({ title, cover, children }: {
@@ -306,7 +308,7 @@ function Notebook({ entries, files }: { entries: Entry[]; files: FileIndex }) {
       continue
     }
     const answer = entry.title === 'Worker answer'
-    const text = answer || entry.title === 'Literature check' ? entry.text.replace(successLine, '') : entry.text
+    const text = answer || covers.get(entry.title) === 'check' ? entry.text.replace(successLine, '') : entry.text
     if (text.trim() || entry.files?.length) results.push({ ...entry, title: answer ? 'Answer' : entry.title, text })
   }
   return <section aria-label="Notebook">

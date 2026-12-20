@@ -22,7 +22,7 @@ from ..typolint import DEFAULT_WORDS
 
 _FILE = 'personalization.json'
 _TEXT_LIMIT = 4000
-WORDS_LIMIT = 20000  # "Typo check: words to keep": the default list alone is about 2,000 characters
+WORDS_LIMIT = 20000  # "Typo Check: words to keep": the default list alone is about 2,000 characters
 _DEFINE = re.compile(r'\\(newcommand|renewcommand|providecommand)\*?\s*\{\s*\\([A-Za-z]+)\s*\}\s*(\[\s*[0-9]\s*\])?\s*')
 
 
@@ -52,7 +52,7 @@ def definitions(macros):
 
 def _validate(instructions, macros, typo_words):
     for name, value, limit in [('Instructions', instructions, _TEXT_LIMIT), ('LaTeX macros', macros, _TEXT_LIMIT),
-                               ('Typo check words', typo_words, WORDS_LIMIT)]:
+                               ('Typo Check words', typo_words, WORDS_LIMIT)]:
         if (not isinstance(value, str) or len(value) > limit or '\x00' in value
                 or any('\ud800' <= char <= '\udfff' for char in value)):
             raise ValueError(f'{name} must be text of at most {limit} characters.')

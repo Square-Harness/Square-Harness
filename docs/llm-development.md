@@ -296,7 +296,8 @@ unreleased changes under a dated heading in `CHANGELOG.md` and leave an
 empty Unreleased section for the next change.
 
 In `frontend/src/whatsNew.ts`, key up to three highlights by the full version.
-The start page shows only the version number if it has no entry. A link may
+The start page shows the highlights of every version since the browser's last
+visit (at most three), and only the version number when there are none. A link may
 open part of the interface but must never call a skill. Rebuild the bundled
 interface and verify the version in the wheel, CLI, status API and start page.
 
@@ -423,9 +424,28 @@ interface and verify the version in the wheel, CLI, status API and start page.
     under ⋯; progress and working time) and the views Result, Steps, Checks,
     Sources and Details, each given only when it has something; each view
     maps the sections of its earlier page (`LEGACY`) so that old `tab=` links
-    keep working;
-  - a new conversation's start page (`views/StartPage.tsx`) and the conversation
-    its first message creates are one `ChatView`: `pageMotion.ts` keeps its key
+    keep working. Its Result begins, while the worker works or is paused, with what it gives
+    and how it works (`WorkerAbout`, text in `workerGuide.ts`), where the work
+    stands (`progress`: a proof's attempts, `phases` of a write-up or a research
+    job, a review's readings, or a lane's activity grouped by kind in
+    `AgentGroup.laneDone`) and the live text under So far (`live`); the head's
+    action is then `PauseStop` (a lane: `LaneControls`), the conversation's
+    Pause all and Stop all. Once it has ended the same is folded under the
+    result. A sentence there must stay true of the worker: change it with the
+    worker;
+  - every worker has one name, the same on its card, its notebook tab, the task
+    list, the `@` menu, previews and exports: `workerName` in
+    `frontend/src/modeCalls.ts` and `WORKER_NAMES` in `mathagent/router.py`, the
+    same table twice. The handle typed after `@` is separate (`callName`,
+    `CALL_HANDLES`). Do not name a worker anywhere else;
+  - a new conversation's start page (`views/StartPage.tsx`) shows the tasks of
+    `whatItCanDo.ts` with an example of each, and what is new since this
+    browser's last visit (`whatsNew.ts`). The What it can do page
+    (`views/AboutView.tsx`, `#/about`) shows every task with all its examples,
+    then `SEVERAL`, with a search and **Try**, which puts the example into a new
+    conversation's message box (`drafts.ts`) and never sends it. Every example
+    must be a request the Assistant handles as written. The start page and the
+    conversation its first message creates are one `ChatView`: `pageMotion.ts` keeps its key
     across that message so the message box is never remounted (draft, focus and
     attachments survive) and plays the glide; keep the column's children keyed.
     A project's page is the start page with a project chosen; its address is
@@ -752,7 +772,13 @@ interface and verify the version in the wheel, CLI, status API and start page.
   ignored by a routed Explore. The writers, the reference check and Proof build
   their own prompts and do not receive notes. When the Assistant reads another
   project's notes, `Memory.on_open` adds a conversation line (`memory.action`
-  `read`) from which the interface shows that project's notes as written. A
+  `read`) from which the interface shows that project's notes as written; the
+  first reply of a conversation in a project adds the same line for its own
+  project, whose notes every reply is given (`Hub._assistant_turn`). A
+  write-up's card says the style it follows and whether it was given the
+  person's LaTeX macros and standing instructions (`WriteupReceipts`, from
+  `style`, `style_checked`, `personal_macros` and `personal_instructions` of its
+  research listing). A
   worker's copy of the conversation leaves out the Assistant's exchanges about
   its notes (`orchestrator._without_notes`), earlier turns included: a worker's
   saved requests are plain text in a feedback bundle, where no redaction reaches
@@ -1910,7 +1936,7 @@ interface and verify the version in the wheel, CLI, status API and start page.
   - `sanity_check` and `summarize` are worker modes the user cannot select.
     `mode_calls.RETIRED_CALLS` refuses them in `validated_mode_call`, `hidden`
     in `frontend/src/modeCalls.ts` keeps them out of the `@` menu, typed calls
-    and the About page, and the terminal has no command for them
+    and the What it can do page, and the terminal has no command for them
     (`cli.NOT_COMMANDS`). `summarize` is still delegated by the Assistant and
     started by a bare `@writeup`. The `sanity_check` worker code remains only so
     that saved turns open and resume. Keep both out of user-facing lists and
@@ -2361,7 +2387,10 @@ discarded drafts, assistant tool requests and raw tool results from the public t
 Keep `tool_call_id` on private tool results. The order of execution can differ
 from the order of the calls. Match within a batch by unique ID and tool name.
 An older result without an ID can be paired only if the name is unique on
-both sides. In the private transcript,
+both sides. In the private transcript, each call shows as `toolLine` (`views/shared.tsx`), one
+plain sentence without the tool's name or run ids, or nothing when another line says it (memory
+writes); `stepFound` gives the part of its result worth folding under it (a web answer, a program's
+output). Only a result that matches no call still shows raw under its tool's name. There,
 `stream_task` lets a saved answer replace its live preview in the same render. Match the task ID
 because a single chain can produce multiple answers.
 
@@ -3336,7 +3365,7 @@ host exposes the process's sandbox (`_ChatWorkerHost.sandbox`), which the runner
 
 The v3 Review (`PaperReviewRunner`, pipeline `review-v2`) checks every
 proof at one depth, `review.PAPER` (passes on the main chain and elsewhere, sweeps, the
-number of second opinions): there is no effort to choose. The Typo check
+number of second opinions): there is no effort to choose. The Typo Check
 (`TypoCheckRunner`, a subclass; pipeline `typo-check-v1`, mode `typo_check`, skill
 `typo-check`) only reads the paper and checks its remarks (`_render_typos`). Their saved pipeline identifies fresh jobs. The legacy `review-v2`
 pipeline also used its saved level: Low resumes as Typo, Medium or High as
@@ -3558,7 +3587,7 @@ paper is read (`_extras_on`), two steps follow:
   (`_hidden_presentation`). `_aggregate` keeps exact edits apart, as on the
   readings alone; two edits that leave the same line (`applied`) are one.
   LanguageTool's typography (including French `CAT_TYPOGRAPHIE`, where `--`
-  would become a dash) is off. The user's **Typo check: words to keep**
+  would become a dash) is off. The user's **Typo Check: words to keep**
   (`personalization.json` key `typo_words`, default `typolint.DEFAULT_WORDS`) is
   captured into the job's state at its start (`typo_words`); a line of words
   removes candidates, a sentence is a note for the models (`typolint.keep_list`).

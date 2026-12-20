@@ -5918,8 +5918,8 @@ class ReviewRunner(SurveyRunner):
         s['citation_issues'] = issues
         s['review_complete'] = not issues
         s['status'] = 'complete' if not issues else 'partial'
-        s['stop_reason'] = ('Literature review written.' if not issues else
-                            'Literature review written with gaps: ' + '; '.join(issues) + '.')
+        s['stop_reason'] = ('Literature Review written.' if not issues else
+                            'Literature Review written with gaps: ' + '; '.join(issues) + '.')
 
     def _progress(self):
         s = self.state

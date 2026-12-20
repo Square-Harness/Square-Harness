@@ -21,6 +21,14 @@ OFFERED_MODES = tuple(mode for mode in JOB_MODES if mode != 'detailed_review')
 # name stays accepted as a silent alias (@quick_review, @referee, @typo_check, @check): scripts and saved
 # conversations use it. The interface's list of skills (frontend/src/modeCalls.ts) shows the same handles.
 CALL_HANDLES = {'quick_review': 'proof_check', 'referee': 'review', 'typo_check': 'typo', 'check': 'literature_check'}
+# Every worker's one name, the same wherever the work is named: its card, its notebook tab, the task list, previews and
+# exports. The interface has the same table (frontend/src/modeCalls.ts, workerName).
+WORKER_NAMES = {'prove': 'Proof', 'quick_review': 'Proof Check', 'referee': 'Review', 'detailed_review': 'Review',
+                'typo_check': 'Typo Check', 'explain': 'Explanation', 'explore': 'Exploration', 'investigate': 'Investigation',
+                'literature': 'Literature Review', 'check': 'Literature Check', 'web_research': 'Web Search', 'writeup': 'Write-Up',
+                'summarize': 'Summary', 'document': 'Document', 'revise': 'Revision', 'notes': 'Notes', 'tikz': 'TikZ Figure',
+                'python_lab': 'Python Lab', 'sanity_check': 'Numerical Check', 'numerics': 'Numerical Check', 'critic': 'Critique',
+                'style': 'Writing Style'}
 
 
 def call_handle(mode):

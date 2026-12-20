@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- The interface shows what Square Harness can do. The start page lists eight
+  tasks (proofs, reviews, the literature, writing, your files, code,
+  administrative work, memory and style) with an example of each; **About**
+  becomes **What it can do**, which lists the example requests of every task,
+  with a search and **Try**, which puts an example into a new conversation's
+  message box. What is new is shown since your last visit.
+- Every worker has one name everywhere: its card, its notebook tab, the task
+  list, the `@` menu and exports (Proof, Proof Check, Review, Typo Check,
+  Explanation, Exploration, Literature Review, Literature Check, Write-Up,
+  Revision, TikZ Figure, …). The `@` commands are unchanged.
+- A worker's tab has the same layout for every worker. While it works or is
+  paused, Result says what you will get and how it works, where the work stands (its stages or
+  attempts with the current one marked, or what it has done so far, each kind
+  of step with its count) and what it is writing now; **Pause all** and **Stop
+  all** are in its head. Once it has ended, all this is folded under the result.
+- A write-up's card says which style it follows and whether your standing
+  instructions and LaTeX macros were given to it; the first reply in a project
+  says it read the project's notes. The Assistant's reasoning shows a small
+  brain and its first line.
+- Each step of the Assistant reads as one plain line (“Looked it up on the web:
+  …”, “Ran Python on this computer”, “Stopped a worker”), without tool names,
+  run numbers or raw results; a web answer or a program's output folds under
+  its line.
+
 - Long reading tasks can free room for the answer by keeping references to
   cached pages. Literature Check can reopen individual saved results on Resume
   when the whole collection would crowd out the answer.
@@ -2838,7 +2862,7 @@ reviews and other jobs run in the background.
   lets chats and the Assistant try to falsify claims with small bounded
   experiments (`/sanity-check`, `@sanity_check`; `--no-numerical-checks`).
   Generated figures and files appear in the conversation. See
-  [docs/guide.md](docs/guide.md#python-lab-and-the-sanity-check).
+  [docs/guide.md](docs/guide.md#python-lab-and-the-numerical-check).
 
 - Robustness fixes found in live tests and code review: a structured answer
   that turns into whitespace is stopped and its complete fields kept (a reading

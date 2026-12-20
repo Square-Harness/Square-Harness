@@ -3,6 +3,8 @@
 
 import { useEffect, useState, type ReactNode } from 'react'
 import { elapsed } from '../format'
+import { guideOf } from '../workerGuide'
+import { Collapse } from './common'
 import { CountSquares, Square, type Variant } from './Square'
 import './SkillTab.css'
 
@@ -86,4 +88,33 @@ export function Piece({ variant, name, line, children }: { variant?: Variant; na
     <span className="sk-piece-text"><strong>{name}</strong>{line && <span>{line}</span>}</span>
     {children}
   </div>
+}
+
+/** A stage of a worker's work: its square, its title, and a line (Now, on the stage under way). */
+export type Stage = { title: ReactNode; variant: Variant; line?: ReactNode }
+
+/** Where the work stands, for WorkerAbout: `label` names the list, the stages of a worker with fixed stages or what a
+ * worker that works freely with tools has done so far. */
+export type Progress = { label: string; stages: Stage[] }
+
+/** The same top of Result for every worker. While it works: what you will get and how it works (workerGuide.ts),
+ * where the work stands, and what it is writing now (`live`). Once it has ended, the same is folded under the result. */
+export function WorkerAbout({ mode, working, progress, live }: { mode: string; working: boolean; progress?: Progress | null; live?: ReactNode }) {
+  const guide = guideOf(mode)
+  const stages = progress?.stages.length ? <>
+    <p className="sk-label"><span>{progress.label}</span></p>
+    <div className="sk-steps">{progress.stages.map((stage, index) =>
+      <StepRow key={index} variant={stage.variant} title={stage.title} line={stage.line} />)}</div>
+  </> : null
+  const about = <>
+    {guide && <>
+      <p className="sk-label"><span>What you will get</span></p>
+      <p className="sk-text">{guide.get}</p>
+      {guide.how && <><p className="sk-label"><span>How it works</span></p><p className="sk-text">{guide.how}</p></>}
+    </>}
+    {stages}
+  </>
+  if (working) return <div className="sk-about">{about}{live && <><p className="sk-label"><span>So far</span></p>{live}</>}</div>
+  if (!guide && !stages) return null
+  return <div className="sk-about"><Collapse summary="What it was and how it worked">{about}</Collapse></div>
 }

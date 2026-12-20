@@ -30,6 +30,8 @@
 .sk-title { margin: 0; font: var(--title); font-weight: 400; }
 .sk-text { margin: 0; font: 16px/26px var(--font-text); color: var(--text-2); }
 .sk-label { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: 8px 0 0; font: var(--label); color: var(--text-3); }
+/* What a worker gives and how it works (WorkerAbout): the page's own labels and text. */
+.sk-about { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .sk-acts { display: flex; flex-wrap: wrap; gap: 8px; }
 .sk-acts-more { margin-top: 12px; }
 .sk-acts-more:empty { display: none; }

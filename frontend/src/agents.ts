@@ -4,7 +4,8 @@
 import { REVIEW_PIPELINE } from './api'
 import type { Agent, AgentStatus, Chat, ProofListItem, ResearchListItem, RunSummary, TranscriptItem } from './api'
 import { proofLook, researchLook, type Variant } from './components/Square'
-import { conversationAnswers, literatureReviewLink, literatureReviewState, researchModeName } from './outputs'
+import { workerName } from './modeCalls'
+import { conversationAnswers, literatureReviewLink, literatureReviewState } from './outputs'
 import { href, PAGE_MODES, type NotebookPage, type PageMode } from './router'
 import { VERDICTS } from './review'
 import { PHASES, workProgressText } from './workProgress'
@@ -18,7 +19,7 @@ export const agentLabels: Record<AgentStatus, string> = {
 export const agentSquares: Record<AgentStatus, Variant> = {
   scheduled: 'ready', waiting: 'waiting', running: 'running', finished: 'complete', failed: 'halted', stopped: 'paused',
 }
-export const skillName = researchModeName
+export const skillName = workerName
 
 /** What an open run of an Assistant conversation is doing, in a few words (in Parallel work):
  * "running 3 min", "waiting for a slot", "waits for r4 (writing paper.tex)", "paused", "scheduled after r5", "due".

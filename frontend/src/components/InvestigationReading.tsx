@@ -4,8 +4,8 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { api, apiFetch, type Chat, type RouteMode } from '../api'
 import { readInvestigationReport, type Finding, type ReportStep } from '../investigationText'
-import { coverOf } from '../modeCalls'
-import { researchModeName, taskReference } from '../outputs'
+import { coverOf, workerName } from '../modeCalls'
+import { taskReference } from '../outputs'
 import { href, openWorkPanel } from '../router'
 import { useApp } from '../store'
 import { taskNotice } from '../workNotice'
@@ -26,7 +26,7 @@ export function PlanSteps({ tasks, renderAfter }: { tasks: PlanStep[]; renderAft
   const roots = tasks.filter(task => !task.after.length)
   return <ol className="investigation-steps">{tasks.map(task => <li key={task.id}>
     <ModeMark mode={task.mode as RouteMode} />
-    <div><header><strong>{researchModeName(task.mode)}</strong>
+    <div><header><strong>{workerName(task.mode)}</strong>
       {task.status && <span>{stateLabel[task.status] || task.status}</span>}</header>
       <Markdown mathProse>{task.objective}</Markdown>
       {(task.after.length > 0 || roots.length > 1 || task.claim === 'variant') && <p className="investigation-timing">{
@@ -213,7 +213,7 @@ export function WorkingAnswer({ plan, chatId }: { plan: Plan; chatId: string }) 
       <div className="investigation-answer-head"><h2>Working answer</h2>
         <small role="status"><Square variant={plan.can_stop ? 'paused' : 'running'} size={13} />{plan.can_stop ? 'Paused' : 'In progress'}</small></div>
       {text && <Markdown className="investigation-synthesis" mathProse>{text}</Markdown>}
-      {first && <section className="investigation-first-reading"><h3>From the {researchModeName(first.mode).toLowerCase()}</h3>
+      {first && <section className="investigation-first-reading"><h3>From the {workerName(first.mode).toLowerCase()}</h3>
         <ResultExcerpt chatId={chatId} step={{ mode: first.mode as RouteMode, job: first.job_id! }} /></section>}
       <p className="investigation-coverage" aria-live="polite">{[
         names.length && text ? 'Based on ' + names.join(', ') + '.' : '',
@@ -245,7 +245,7 @@ function EvidenceStep({ step, chat, tasks, anchor }: { step: ReportStep; chat: s
     .map(q => q === 'relative to pinned context' ? 'under the supplied assumptions' : q)
   return <li className="investigation-finding" id={anchor} tabIndex={-1}>
     <ModeMark mode={step.mode} />
-    <div><header><strong>{researchModeName(step.mode)}</strong><span>{partialReview ? 'Partial review' : stateLabel[step.state] || step.state}</span>
+    <div><header><strong>{workerName(step.mode)}</strong><span>{partialReview ? 'Partial review' : stateLabel[step.state] || step.state}</span>
       {step.job && <a className="investigation-result-link" href={linkedResult(chat, step.job)}>{step.mode === 'prove' ? 'Read proof attempt' :
         step.mode === 'literature' ? 'Read literature review' : step.mode === 'explore' ? 'Read exploration' : 'Read result'} <span aria-hidden="true">→</span></a>}</header>
       {step.claim && step.claim !== 'target' && <small className="investigation-timing">Special case</small>}
