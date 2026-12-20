@@ -2412,7 +2412,9 @@ and adds `Hub.PAUSE_NOTICE`, in one write; `conversation.can_start` skips held e
 (`apply_runs(release=True)`) and Stop all discards them (`discard`, the Stop notice); a shutdown leaves them unheld.
 Pause all also holds, in its write, every `message` event still waiting for its turn (`apply_runs(hold=True)`):
 a message sent while a reply was written, and the start message a card's Start posts (its record is `scheduled`,
-which cannot be paused). They are marked `queued`, since no step of theirs started. Resume all puts them back behind
+which cannot be paused). They are marked `queued`, since no step of theirs started. The live step's own message is
+still in the inbox before its first checkpoint: when that step then pauses, `hold_message` removes `queued`, so Stop
+all discards it as above instead of answering it. Resume all puts them back behind
 the `resume` events of its write, so a paused reply finishes first; Stop all releases them (`release=` their ids), as
 it leaves any waiting message. The Assistant's `pause_run` all holds no message: the user may be writing.
 A chain the user stops after its first checkpoint but before any of its steps was committed keeps its message in the

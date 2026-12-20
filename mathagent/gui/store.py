@@ -3583,6 +3583,8 @@ def hold_message(root, chat_id, chain_id, event_ids, notice=None, *, taking=(), 
     for event in inbox(chat):
         if event.get('id') in ids:
             event['held'] = True
+            # Its step has started, so it no longer waits for its turn (`queued`, Pause all): Stop all discards it.
+            event.pop('queued', None)
             if destination is not None:
                 # Resume releases the event before the loop rechecks its endpoint. Keep it out of other
                 # requests throughout that window, until the first checkpoint consumes the event.
