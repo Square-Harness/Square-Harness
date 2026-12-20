@@ -8,7 +8,7 @@ import {
   api, ApiError, onUnauthorized, resumeRequests,
   type ModelChoice, type ChatListItem, type ProofListItem, type ResearchListItem, type ThinkingLevel,
   type Status, type StreamChunk, type TaskSnapshot, type TaskSummary, type Approval, type Activity, type TranscriptItem, type Project,
-  type ConversationState, type RunAction,
+  type ConversationState, type RunAction, type FeedbackSignal,
 } from './api'
 import { activeTasks, reduceActivity, reduceChat, reduceTask, taskById } from './concurrency'
 import { announceEnd } from './attention'
@@ -148,6 +148,12 @@ export function refreshConversationState(chat: string) {
   return request
 }
 
+/** The person stopped or paused a conversation's work, or reverted a revision: the survey may ask how things go
+ * (AnswerFeedback.SurveyBanner, with the server's `signal_chance`). Only the button pressed counts, never text. */
+export function noteSignal(chat: string, signal: FeedbackSignal) {
+  window.dispatchEvent(new CustomEvent('square-signal', { detail: { chat, signal } }))
+}
+
 /** Pause all, Resume all or Stop all of a conversation (Pause, Resume and Stop beside its message box), with the
  * version this tab shows. */
 export async function conversationAction(chat: string, action: 'pause' | 'resume' | 'stop', version: number | undefined) {
@@ -157,6 +163,7 @@ export async function conversationAction(chat: string, action: 'pause' | 'resume
     const result = await (action === 'pause' ? api.pauseAll(chat, version) : action === 'resume' ? api.resumeAll(chat, version)
       : api.stopAll(chat, version))
     applyConversationState(result.state)
+    if (action !== 'resume') noteSignal(chat, action)
     return result
   } catch (reason) {
     return applyRefusal(reason)
@@ -170,6 +177,7 @@ export async function runAction(chat: string, run: string, action: RunAction, ve
   try {
     const result = await api.runAction(chat, run, action, version, options)
     applyConversationState(result.state)
+    if (action === 'cancel') noteSignal(chat, 'stop')
     bump(chat)
     return result
   } catch (reason) {

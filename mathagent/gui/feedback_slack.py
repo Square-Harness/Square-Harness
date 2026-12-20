@@ -13,6 +13,8 @@ import re
 import urllib.parse
 import urllib.request
 
+from .. import runtime
+
 
 class DeliveryError(ValueError):
     """A safe error whose text never contains a credential or Slack response body."""
@@ -41,6 +43,16 @@ def settings():
     return token, channel
 
 
+def signals_channel(main):
+    """Where one compact message per thumb, survey answer and report goes; the reports' channel when unset."""
+    channel = os.environ.get('SH_FEEDBACK_SLACK_SIGNALS_CHANNEL', '')
+    if not channel:
+        return main
+    if not re.fullmatch(r'C[A-Z0-9]{8,32}', channel):
+        raise DeliveryError('Slack signals channel is not configured correctly')
+    return channel
+
+
 def _request(request, limit=1024 * 1024):
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
     try:
@@ -56,7 +68,7 @@ def _request(request, limit=1024 * 1024):
 
 
 def _api(token, method, body):
-    if method not in {'chat.postMessage', 'files.getUploadURLExternal', 'files.completeUploadExternal'}:
+    if method not in {'chat.postMessage', 'chat.update', 'files.getUploadURLExternal', 'files.completeUploadExternal'}:
         raise DeliveryError('Unsupported Slack report operation')
     if method == 'files.getUploadURLExternal':
         data = urllib.parse.urlencode(body).encode('ascii')
@@ -86,7 +98,8 @@ def _upload(url, data):
 
 
 def _message(report, channel):
-    label = {'bug': 'Bug report', 'suggestion': 'Suggestion', 'math': 'Mathematical feedback'}[report['category']]
+    label = {'answer': 'Feedback on an answer', 'bug': 'Bug report', 'suggestion': 'Suggestion',
+             'math': 'Mathematical feedback', 'other': 'Other feedback'}[report['category']]
     title = 'Square Harness · ' + label
     details = [f'Report: {report["id"]}']
     metadata = report.get('metadata') or {}
@@ -105,13 +118,169 @@ def _message(report, channel):
                        'text': description[start:start + 2800], 'emoji': False}})
     fallback = title + '\n' + '\n'.join(details) + '\n\n' + description
     fallback = fallback.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+    summary = _report_lines(report.get('event') or {})
+    if summary:
+        blocks.insert(2, {'type': 'section', 'text': {'type': 'plain_text', 'text': '\n'.join(summary)}})
     message = {'channel': channel, 'blocks': blocks, 'mrkdwn': False,
                'parse': 'none', 'link_names': False, 'unfurl_links': False, 'unfurl_media': False}
     # Slack can derive accessible text from plain-text blocks. Avoid its 40k
     # fallback truncation if escaping an ampersand-heavy description expands it.
     if len(fallback) < 39000:
         message['text'] = fallback
+    if report.get('event'):
+        message['metadata'] = _metadata(report['event'])
     return message
+
+
+_PLAIN = {'mrkdwn': False, 'parse': 'none', 'link_names': False, 'unfurl_links': False, 'unfurl_media': False}
+
+
+def _escape(text):
+    return text.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+
+
+def _metadata(event):
+    from .feedback_events import payload
+    return {'event_type': 'sh_feedback', 'event_payload': payload(event)}
+
+
+def _labels(event, value):
+    from .feedback_events import DOWN, UP
+    names = {item[0]: item[1] for item in (DOWN if value == 'down' else UP)}
+    return ', '.join(names.get(reason, reason) for reason in event.get('reasons') or ())
+
+
+def _tag_labels(event):
+    from .feedback_events import TAGS
+    names = dict(TAGS.get(event.get('category'), ()))
+    return ', '.join(names.get(tag, tag) for tag in event.get('tags') or ())
+
+
+def _report_lines(event):
+    lines = [_rating_line(event)] if event.get('rating') else []
+    if event.get('tags'):
+        lines.append('Kind: ' + _tag_labels(event))
+    return lines
+
+
+def _rating_line(event):
+    value = event.get('value') if event.get('type') == 'rating' else event.get('rating')
+    if value not in ('up', 'down'):
+        return 'Last answer: not rated'
+    # The answer's number in its conversation (1 = its first answer); `answer` is its place in the transcript.
+    number = event.get('answer_number')
+    line = ('👍 Rated up' if value == 'up' else '👎 Rated down') + (f' (answer #{number})' if number else '')
+    reasons = _labels(event, value)
+    return line + (' · ' + reasons if reasons else '')
+
+
+def _context_line(event):
+    parts = [event.get('model'), event.get('workers') and 'workers: ' + ', '.join(event['workers']),
+             event.get('outputs') and 'outputs: ' + ', '.join(event['outputs']),
+             event.get('tester') and 'tester ' + event['tester'], event.get('version') and 'v' + event['version']]
+    return ' · '.join(part for part in parts if part)
+
+
+def _signal(event, channel):
+    if event['type'] == 'survey':
+        head = 'Survey · How is Square Harness doing? · ' + {'bad': 'Bad', 'okay': 'Okay', 'good': 'Good'}[event['value']]
+        if event.get('signal'):
+            head += ' · after ' + {'stop': 'Stop', 'pause': 'Pause', 'revert': 'a revert'}[event['signal']]
+    elif event['type'] == 'report':
+        head = 'Report · ' + {'answer': 'About an answer', 'bug': 'Bug', 'suggestion': 'Idea', 'math': 'Mathematical issue',
+                              'other': 'Other'}[event['category']]
+        head = ' · '.join([head, *_report_lines(event)])
+    else:
+        head = _rating_line(event)
+    lines = [head]
+    if event.get('comment'):
+        lines.append('“' + event['comment'] + '”')
+    if _context_line(event):
+        lines.append(_context_line(event))
+    text = '\n'.join(lines)
+    return {'channel': channel, 'text': _escape(text)[:39000], 'metadata': _metadata(event),
+            'blocks': [{'type': 'section', 'text': {'type': 'plain_text', 'text': chunk, 'emoji': True}}
+                       for chunk in [text[start:start + 2800] for start in range(0, len(text), 2800)][:40]]}
+
+
+def _detail(event, channel):
+    """A thumb down in full, for the maintainers' channel: reasons, comment, and the question and answer if shared."""
+    title = 'Square Harness · Answer rated down'
+    details = [_rating_line(event), _context_line(event), f'Feedback: {event["id"]}']
+    if event.get('reporter_email'):
+        details.insert(0, 'reporter_email: ' + event['reporter_email'])
+    blocks = [{'type': 'header', 'text': {'type': 'plain_text', 'text': title}},
+              {'type': 'section', 'text': {'type': 'plain_text', 'text': '\n'.join(d for d in details if d)}}]
+    sections = [('Comment', event.get('comment') or ''), ('Question', event.get('question') or ''),
+                ('Answer', event.get('answer_text') or '')]
+    for name, text in sections:
+        if not text:
+            continue
+        blocks.append({'type': 'divider'})
+        blocks.append({'type': 'section', 'text': {'type': 'plain_text', 'text': name + ':'}})
+        for start in range(0, len(text), 2800):
+            blocks.append({'type': 'section', 'text': {'type': 'plain_text', 'text': text[start:start + 2800], 'emoji': False}})
+    fallback = _escape(title + '\n' + '\n'.join(d for d in details if d))
+    return {'channel': channel, 'blocks': blocks[:50], 'text': fallback}
+
+
+def _post(token, message, previous=None):
+    """Post a message, or update the one this event already has (`previous` = (channel, ts))."""
+    if previous:
+        # chat.update takes parse and link_names, not the unfurl options: user text stays plain here too.
+        update = {key: value for key, value in message.items() if key in ('text', 'blocks', 'metadata')}
+        _api(token, 'chat.update', {'channel': previous[0], 'ts': previous[1], **update,
+                                    **{key: _PLAIN[key] for key in ('parse', 'link_names')}})
+        return previous[1]
+    result = _api(token, 'chat.postMessage', {**message, **_PLAIN})
+    timestamp = result.get('ts')
+    if result.get('channel') != message['channel'] or not isinstance(timestamp, str) or not re.fullmatch(r'\d+\.\d+', timestamp):
+        raise DeliveryError('Slack feedback message was not acknowledged')
+    return timestamp
+
+
+def post_event(event, checkpoint):
+    """Post (or update) a thumb's or a survey answer's compact message, and a thumb down's details.
+
+    Returns None when Slack is not configured or in the desktop app (its feedback stays on the computer),
+    True once every message is acknowledged."""
+    configured = None if runtime.desktop else settings()
+    if configured is None:
+        return None
+    token, main = configured
+    signals = signals_channel(main)
+    progress = event.setdefault('slack', {})
+    previous = (progress['channel'], progress['ts']) if progress.get('ts') else None
+    progress.update(channel=previous[0] if previous else signals, ts=_post(token, _signal(event, signals), previous))
+    checkpoint()
+    detailed = event['type'] == 'rating' and event['value'] == 'down' and (
+        event.get('reasons') or event.get('comment') or event.get('question'))
+    # Details already posted are updated even when they were all taken back: an unticked question and answer
+    # must leave the message too, not only the private copy.
+    if detailed or progress.get('detail_ts'):
+        message = _detail(event, main)
+        if signals == main:  # One channel: the details go in the thread of the compact message.
+            message['thread_ts'] = progress['ts']
+        else:
+            message['metadata'] = _metadata(event)
+        before = (progress['detail_channel'], progress['detail_ts']) if progress.get('detail_ts') else None
+        progress.update(detail_channel=before[0] if before else main, detail_ts=_post(token, message, before))
+        checkpoint()
+    return True
+
+
+def post_report_signal(report):
+    """A report's compact message in the signals channel, when it has its own (the report itself carries the
+    metadata in the reports' channel). Returns whether one was posted."""
+    configured = None if runtime.desktop else settings()
+    if configured is None or not report.get('event'):
+        return False
+    token, main = configured
+    signals = signals_channel(main)
+    if signals == main:
+        return False
+    report.setdefault('slack', {})['signal_ts'] = _post(token, _signal(report['event'], signals))
+    return True
 
 
 def deliver(report, archive_bytes, screenshots, checkpoint):

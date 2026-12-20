@@ -9,7 +9,7 @@ import { ago, plural } from '../format'
 import { colouredLines, languageOf, MAX_COLOURED, withMarks } from '../highlight'
 import { closeFile, openFile, openResult, openViewer } from '../router'
 import { canRevert } from '../revisions'
-import { useApp, useTick } from '../store'
+import { noteSignal, useApp, useTick } from '../store'
 import { hasDraft, ViewerHead, ViewerPanel } from '../views/FileView'
 import { ErrorNote, Loading, Modal } from './common'
 import { ChevronIcon, UndoIcon } from './Icons'
@@ -134,6 +134,7 @@ export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: s
     setBusy(true); setFailure(''); setNote('')
     try {
       await api.revertRevision(chat.id, revision, changed)
+      noteSignal(chat.id, 'revert')
       setAsking(false)
       await load()
     } catch (reason) {
@@ -149,6 +150,7 @@ export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: s
     setBusy(true); setFailure(''); setNote('')
     try {
       const result = await api.revertRevision(chat.id, revision, false, block, digest)
+      noteSignal(chat.id, 'revert')
       setNote(result.note || '')
       refocus.current = block
       await load()

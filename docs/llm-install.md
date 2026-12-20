@@ -220,9 +220,35 @@ ZIP delivered in one private Slack thread, install a bot with `chat:write` and
 hidden prompt into a private mode-0600 regular file. Set
 `SH_FEEDBACK_SLACK_TOKEN_FILE` to its absolute filename and
 `SH_FEEDBACK_SLACK_CHANNEL` to the fixed private channel ID in the service
-environment. Each backend user must own its credential file. No message-history
-or file-read permission is needed. Never put the token in Git, a command
+environment. Each backend user must own its credential file. Sending needs no
+message-history or file-read permission. Never put the token in Git, a command
 argument, the served workspace or frontend configuration.
+
+Thumbs under answers and the occasional survey appear only with this bot: their
+data is kept in Slack, as message metadata (no extra permission to post it).
+Each thumb, survey answer and report also sends one short message to a
+signals channel: create a second private channel, invite the bot, and set
+`SH_FEEDBACK_SLACK_SIGNALS_CHANNEL` to its ID (without it, these messages go to
+the feedback channel and a thumb down's details go in their thread).
+`SH_FEEDBACK_SURVEY` may change when the survey appears (defaults in
+`mathagent/gui/feedback_events.py`, `SURVEY`), as a JSON object with any of
+`early_answers` (3), `early_chance` (0.05), `later_chance` (0.2),
+`shown_divisor` (10) and `signal_chance` (0.5). After each new answer, the chance
+is `early_chance` during the first `early_answers` answers counted in the browser
+across conversations, from the first one or from the survey's last appearance,
+then `later_chance`; each appearance divides both by `shown_divisor`. When the
+user stops or pauses the conversation's work or reverts a revision, the chance is
+`signal_chance` (not divided), once per open conversation. A malformed value
+turns the survey off. The desktop app shows thumbs and the survey without any
+Slack setting and keeps them on the computer.
+
+To read the feedback back, give the bot `channels:history` (`groups:history` for
+private channels), reinstall the app, and run
+`python scripts/feedback-pull.py --out FOLDER` with the same token file and
+channel settings in the environment, or `--token-file` and `--channel`. It
+writes the events as JSONL and CSV, the last rating of each answer, weekly
+figures, and prints thumbs-down rates by model, worker and version. Reports sent
+before this metadata existed are skipped.
 
 Existing installations may retain `SH_FEEDBACK_WEBHOOK_FILE` for summary-only
 incoming webhooks. A configured bot takes precedence; an invalid bot setup does
@@ -258,7 +284,8 @@ workspace. Scholarly search is online. If the private
 `.local/feedback/slack-webhook` file exists, the launcher uses it for feedback
 unless `SH_FEEDBACK_WEBHOOK_FILE` was explicitly configured. For direct file
 delivery it similarly loads `.local/feedback/slack-bot-token` and the channel ID
-in `.local/feedback/slack-channel`, unless their environment settings were
+in `.local/feedback/slack-channel` (and a signals channel ID in
+`.local/feedback/slack-signals-channel`), unless their environment settings were
 explicitly configured. It sets no model
 or Proof-budget changes for feedback or projects.
 
