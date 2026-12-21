@@ -272,10 +272,22 @@ def describe(name, data):
             'width': width, 'height': height, 'bytes': len(data)}
 
 
+def _workspace_image(root, path):
+    """Read and check one image of the workspace: (ref, bytes). A refusal names the file, so that the bad one among
+    several attached images can be found."""
+    from .agent import AgentError
+    try:
+        name = _name(root, path)
+        if not is_image(name):
+            _fail('Images need a PNG, JPEG or WebP filename')
+        data = _read(root, name)
+        return describe(name, data), data
+    except AgentError as exc:
+        _fail(f'{path}: {exc}')
+
+
 def inspect_file(root, path):
-    root = _root(root)
-    name = _name(root, path)
-    return describe(name, _read(root, name))
+    return _workspace_image(_root(root), path)[0]
 
 
 _snapshot_lock = threading.RLock()
@@ -315,11 +327,7 @@ def _snapshot(root, paths):
         _fail('Attach at most eight images to one task')
     refs, total = [], 0
     for path in paths:
-        name = _name(root, path)
-        if not is_image(name):
-            _fail('Images need a PNG, JPEG or WebP filename')
-        data = _read(root, name)
-        ref = describe(name, data)
+        ref, data = _workspace_image(root, path)
         mime, digest = ref['mime'], ref['sha256']
         total += len(data)
         if total > MAX_TOTAL_BYTES:

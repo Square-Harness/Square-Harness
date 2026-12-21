@@ -2724,7 +2724,10 @@ reading a changed original. Image input must fit the existing effort budget.
 The frontend previews selected sources through authenticated same-origin image
 routes and renders saved transcript refs directly. Preview state is keyed by
 workspace, selected paths and file-change events; late responses cannot replace
-the next selection. Image-only chat requests retain an explicit visible text
+the next selection. The watcher follows the workspace images it last previewed (`Watcher.follow`) and publishes a
+files event when one changes outside the app. The preview checks each file apart: a refused file is named and leaves
+the others' thumbnails. Every send runs the upload validation, uploads or not (`PendingUploads.publish`), and counts
+the conversation's images as the model call does, every occurrence (`Hub._sent_images`, `images.message_images`). Image-only chat requests retain an explicit visible text
 instruction, including when a user selected an `@` skill.
 
 `gui/feedback.py` exports the selected conversation and its linked durable

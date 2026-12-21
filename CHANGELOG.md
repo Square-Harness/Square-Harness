@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Images are checked when you send, every time: a message with an image from
+  your folder that goes past the conversation's eight images, an image attached
+  again, or a text-only follow-up in an image conversation with a model that
+  does not read images is now refused at once, and your text stays in the
+  message box. Such a message was accepted, then thrown away when its reply
+  started, and an image attached again could leave a reply that failed at every
+  Resume. A thumbnail of an image from your folder now follows the file when a
+  program rewrites it, so the picture you see is the one that is sent. When one
+  of the images you attach cannot be used, the others keep their thumbnails and
+  the message names the file.
 - A file name written in a message no longer attaches that file. The files of
   a message are the ones you attach; a file you only name is found by the
   Assistant in your folder and given to the work that needs it, as a file you

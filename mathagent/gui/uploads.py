@@ -139,8 +139,11 @@ class PendingUploads:
 
     @contextmanager
     def publish(self, root, files, ids, validate):
-        """Called under the hub's admission lock; failed admission keeps the private inputs for retry."""
+        """Called under the hub's admission lock; failed admission keeps the private inputs for retry. A message
+        without new uploads is checked the same way (its images against the conversation's limits and the model),
+        so that a refusal comes back at send and the draft stays in the composer."""
         if not ids:
+            validate(list(files), [])
             yield list(files)
             return
         with self._lock, self.publication:

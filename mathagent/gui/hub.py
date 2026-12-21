@@ -2572,6 +2572,16 @@ class Hub:
             raise ValueError('This conversation exceeds the eight-image or 24 MiB limit. Start a new conversation for more images.')
         return list(refs.values())
 
+    @staticmethod
+    def _sent_images(chat, attached):
+        """The limits counted as the model call counts them (images.message_images): every image on every earlier
+        message of the conversation, so an image attached again counts again, and this message's. A message still
+        waiting for its reply holds its images in queued_images until its step. Refused at send, not after."""
+        sent = [ref for item in chat.get('transcript', ()) if item.get('role') == 'user' and not item.get('discarded')
+                for ref in item.get('images') or item.get('queued_images') or ()] + list(attached)
+        if len(sent) > images.MAX_IMAGES or sum(ref['bytes'] for ref in sent) > images.MAX_TOTAL_BYTES:
+            raise ValueError('This conversation exceeds the eight-image or 24 MiB limit. Start a new conversation for more images.')
+
     def _capture_images(self, selected, chat, *, explicit=(), saved=None, draft=None, queued=(), model=None):
         """Freeze new selections now, retaining original bytes for follow-ups."""
         known = copy.deepcopy(saved if saved is not None else store.chat_images(chat))
@@ -2591,6 +2601,7 @@ class Hub:
         selected_refs = [next((ref for ref in fresh if ref['name'] == name), by_name.get(name)) for name in paths]
         refs = self._combined_images(known, fresh)
         attached = [ref for ref in selected_refs if ref and (ref['name'] in explicit or ref['name'] not in by_name)]
+        self._sent_images(chat, attached)
         if draft is not None:
             for ref in known:
                 images.validate(self.root, ref)
