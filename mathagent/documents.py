@@ -96,7 +96,9 @@ def instructions(fmt):
     markdown = ('For free-form Markdown, write ' + notes.STRUCTURE) if fmt in (None, 'md') else ''
     return ('\n\nDOCUMENT TO WRITE: the user asked for a document. Write it as a file that the harness saves in their '
             'folder. The controller handles the requested filename and protects existing files. '
-            'Keep the requested contents and format exact. Never read the destination as a source. '
+            'Keep the requested contents and format exact. For prose, use the language requested for the file, '
+            'otherwise the language of the original user message, even if the delegated brief differs. '
+            'Never read the destination as a source. '
             + chosen + latex + markdown +
             'It is the detailed version of the answer: give everything the objective asks for, in full (every point, '
             'every remark, the whole code), never "etc." or a reference to the conversation for the details. Read the '

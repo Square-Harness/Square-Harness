@@ -119,21 +119,22 @@ SOURCE_SCHEMA = {
         'properties': {'source': {'type': 'string'},
                        'role': {'type': 'string', 'enum': ['primary', 'supporting', 'preamble', 'excluded'],
                                 'description': 'Excluded forbids every actor. Optional material is supporting.'},
-                       'readers': {'type': 'array', 'items': {'type': 'string'},
-                                   'description': 'Only these task IDs or assistant may read. Omit for shared sources.'}}}},
+                       'exclusive_readers': {'type': 'array', 'minItems': 1, 'items': {'type': 'string'},
+                                             'description': 'Only for a user-imposed restriction on who may read the original. Omit for ordinary task assignments.'}}}},
     'prior_source_instruction': {'type': 'string'},
     'web_scope': {'type': 'string', 'enum': ['turn', 'standing', 'release', 'exception']},
     'web_scope_instruction': {'type': 'string'},
 }
 
 SOURCE_POLICY = """
-Use source_roles for source choices, including on inspection turns. Each source is an exact listed path,
+Give each source one role across all tasks, including on inspection turns. Use an exact listed path,
 a prior user attachment in source_context, or a literal URL in the current request. Distinguish the primary
 manuscript from supporting material, which is read for what it says, and mark as excluded only sources no one may use.
 Keep a conditional source available to its permitted readers, who must wait for the user's condition.
-When the user reserves an original to particular readers, set readers to exactly their task IDs or "assistant"
-for the Assistant (including preparation and investigation). Other actors may use a permitted report but cannot
-open that source. Omit readers for shared material. Give a reserved source only to its authorized tasks.
+Use task files for ordinary assignments. Only if the user explicitly reserves an original, put the
+source in exclusive_access with the verbatim restriction and permitted readers (task IDs or "assistant",
+including preparation and investigation). This restriction survives replanning. Other actors may use a
+permitted report but cannot open the original.
 A file the
 request gives only for its look, so that a new document reuses its LaTeX preamble (its class or theme, its
 packages and macros), is read for nothing it says: its role is preamble, never supporting. An earlier version of
@@ -191,6 +192,15 @@ def source_identities(query, files, known_files):
     return set(files) | set(known_files) | set(review_paper_urls(query))
 
 
+def source_readers(item):
+    """Keep the saved readers format. A conflicting declaration cannot release a restriction."""
+    if 'exclusive_readers' in item:
+        if 'readers' in item or not item['exclusive_readers']:
+            raise ValueError('Use one nonempty list for exclusive readers.')
+        return item['exclusive_readers']
+    return item.get('readers', [])
+
+
 def source_flags(decision, source_context, query, files, known_files=()):
     """Validate identities against supplied evidence. A role is never a grant to open an arbitrary path."""
     context = source_context or {}
@@ -209,7 +219,7 @@ def source_flags(decision, source_context, query, files, known_files=()):
         name = item.get('source')
         if not isinstance(name, str) or name not in listed or name in seen:
             raise ValueError('Give each source one role using its exact listed name or URL')
-        readers = item.get('readers', [])
+        readers = source_readers(item)
         if not isinstance(readers, list) or not all(isinstance(uid, str) and uid.strip() for uid in readers):
             raise ValueError('List only the permitted readers for each restricted source.')
         seen.add(name)
@@ -246,7 +256,7 @@ def source_flags(decision, source_context, query, files, known_files=()):
     # A file given for its LaTeX preamble only (the template of a write-up: proof_routing._validated_tasks reads the
     # role from the decision) is, for everything else, a source that is read and never changed.
     flags = {'source_roles': [{'source': item['source'], 'role': 'supporting' if item['role'] == 'preamble' else item['role'],
-                              **({'readers': item['readers']} if item.get('readers') else {})}
+                              **({'readers': readers} if (readers := source_readers(item)) else {})}
                               for item in roles],
              'web_scope': scope, 'web_restriction': restriction}
     return flags
@@ -359,10 +369,11 @@ def apply_source_plan(agent, state, decision, *, inspection=False):
             pages = decision.get('retrieve_urls')
             # Keep turn authority separate from each reader's narrower view.
             library.delegated_urls = ()
-            if (decision.get('web_restriction') == 'given_sources_only' and isinstance(pages, list) and pages
+            if (decision.get('web_restriction') in ('given_sources_only', 'none') and isinstance(pages, list) and pages
                     and not context.get('standing_restriction') and getattr(library, 'restriction', None) != 'no_web'):
                 library.delegated_urls = tuple(u for u in page_candidates(state.get('query', '')) if u in pages)
-            library.retrieve_urls = tuple(u for u in library.delegated_urls if not excluded_url(library, u))
+            library.retrieve_urls = (tuple(u for u in library.delegated_urls if not excluded_url(library, u))
+                                     if decision.get('web_restriction') == 'given_sources_only' else ())
     prior = {name for group in context.get('prior_attachments', ()) for name in group}
     files = list(state.get('files') or ())
     for name, role in roles.items():

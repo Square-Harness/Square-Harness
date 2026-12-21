@@ -260,7 +260,7 @@ evade it. Use an available independent capability or explain the blocker.
 # `questions`: the card of the reply that called ask_user (questions.py), validated when the call ran. `reply_stopped`:
 # a request whose reply the user stopped (store._record_stopped_request); its note is in its content.
 LOOP_KEYS = ('chain', 'foreign', 'work_update', 'worker_observation', 'for_call', 'questions', 'reply_stopped', 'unstarted_request',
-             'unstarted_outputs', 'unstarted_tasks')
+             'unstarted_outputs', 'unstarted_tasks', 'unstarted_roles', 'unstarted_policy', 'unstarted_web_restriction')
 
 # A step of the interface's conversation loop: delegated work runs in the background (stage 2). The text is assembled
 # for each call from the tools offered in it (background_policy): a sentence about a tool is sent only with that tool,
@@ -1659,17 +1659,22 @@ class Orchestrator:
         # Once this step commits, later run ends are ordinary updates again.
         return any(m.get('worker_observation') for m in self.state.get('messages', ())[self.state.get('committed', 0):])
 
-    def _intervening_request(self):
-        return any(m.get('foreign') and m.get('role') == 'user'
-                   for m in self.state['messages'][self.state.get('history_prefix_count', 0):])
+    def _intervening_request(self, *, pending=False):
+        # A committed decision settles the interruption for future scheduling.
+        # Desktop permissions and final synthesis still see the entire conversation.
+        start = self.state.get('history_prefix_count', 0)
+        if pending:
+            start = self.state.get('committed', start)
+        return any(m.get('foreign') and m.get('role') == 'user' for m in self.state['messages'][start:])
 
     def _reconsider(self):
-        return self._worker_observation() or self._intervening_request()
+        return (self._worker_observation() or self._intervening_request(pending=True)
+                or any(e.get('needs_decision') for e in self.state.get('due') or ()))
 
     def _planned_tools(self):
         """The run-state tools offered in this step (6.2); none with a skill the user selected. propose_run in every
         step; start_run for due runs (and, in a step that answers the user's message, every planned record);
-        schedule_run only in a first step. A wake can retire obsolete assignments."""
+        A changed situation can retire a method or schedule a new independent read."""
         if self.state.get('required_mode') or not getattr(self, 'background_runs', False):
             return []
         run_tools = getattr(self, 'run_tools', None) or {}
@@ -1691,11 +1696,12 @@ class Orchestrator:
                                     'request': {'type': 'string', 'description':
                                                 'Omit to continue unchanged. For an amendment keep the skill, '
                                                 'files, destination and prerequisites.'}}, ['run']))
-        if first and callable(run_tools.get('schedule')):
-            tools.append(schema('schedule_run', 'Schedule work to start by itself after runs of this conversation have '
-                                'ended, when the user asks for that ("then write it up"). Name a proposal by run, or '
-                                'give skill and request. Clock-based starts are unavailable. Never start deferred work now.', {
-                                    'run': copy.deepcopy(run), 'skill': {'type': 'string', 'enum': skills},
+        schedule = self._schedule_skills()
+        if schedule and callable(run_tools.get('schedule')):
+            tools.append(schema('schedule_run', 'Schedule requested work after active runs end. '
+                                'Give skill and request. Never start deferred work now.', {
+                                    **({'run': copy.deepcopy(run)} if first else {}),
+                                    'skill': {'type': 'string', 'enum': schedule},
                                     'request': {'type': 'string'}, 'files': copy.deepcopy(files),
                                     'effort': copy.deepcopy(effort),
                                     'after': {'type': 'array', 'items': {'type': 'string'}, 'description':
@@ -1710,6 +1716,19 @@ class Orchestrator:
         if not skills:
             return [t for t in tools if t['function']['name'] in ('start_run', 'cancel_run')]
         return tools
+
+    def _schedule_skills(self):
+        # A wake can change strategy, never issue a fresh publication or execution grant.
+        if (getattr(self, 'run_tools', None) or {}).get('step_kind') == 'first':
+            return self._proposable()
+        if not self._reconsider() or self._execution_withheld():
+            return []
+        from .proof_routing import FILE_WORKERS
+        route = self.state.get('proof_routing') or {}
+        if route.get('unresolved_prerequisite') or route.get('blocked_inputs'):
+            return []
+        reserved = {t['mode'] for t in (*route.get('tasks', ()), *route.get('later', ())) if t.get('user_inputs')}
+        return [s for s in self._proposable() if s not in (*FILE_WORKERS, 'revise') and s not in reserved]
 
     def _planned_action(self, args, name):
         """A proposal's or a new scheduled run's action from propose_run / schedule_run arguments, checked as a
@@ -1862,6 +1881,13 @@ class Orchestrator:
             retired = {rid, *result.get('cancelled_dependents', ())}
             self.state['due'] = [e for e in due if e['run'] not in retired]
             self.state['retired_runs'] = sorted(retired.union(self.state.get('retired_runs', ())))
+            if replacing:
+                # Only a skipped, unstarted method loses its assignment. A user
+                # cancellation, running edit or completed effect is never retried.
+                skipped = set(result.get('cancelled_dependents', ()))
+                if result.get('state') == 'cancelled':
+                    skipped.add(rid)
+                self._release_writers(skipped)
             if replacing and result.get('state') in ('pausing', 'stopped'):
                 # Stop emits no run_end. A result winning the race will still replace this stub.
                 for child in self.state['children']:
@@ -1871,6 +1897,8 @@ class Orchestrator:
             if callable(refresh):
                 refresh()
             return result
+        if run_tools.get('step_kind') != 'first' and ('run' in args or args.get('skill') not in self._schedule_skills()):
+            raise ValueError('Only a new eligible reading can be scheduled on an update.')
         if set(args) - {'run', 'skill', 'request', 'files', 'effort', 'after'}:
             raise ValueError('schedule_run takes run, or skill and request (files, effort), and optionally after')
         after = args.get('after')
@@ -2285,10 +2313,9 @@ class Orchestrator:
                 'and file status. Do not repeat the argument or apply its verdict to your synthesis.'})
         if self._reviews():
             payload['messages'].append({'role': 'user', 'content':
-                'CONTROLLER LITERATURE REVIEW: the finished literature review is shown to the user as is, '
-                'right after your answer. Do not rewrite, re-list, summarize at length or extend it, and never '
-                'add works recalled from memory. ' + ('' if waiting else
-                'Refer to the review briefly if needed for your synthesis or other outstanding work.')})
+                'CONTROLLER LITERATURE REVIEW: the full report is shown verbatim. Give only the other '
+                'requested results. Preserve the limits of the evidence in any requested synthesis. '
+                'Do not recap the report or add claims from memory.'})
         if self._typo_reports():
             payload['messages'].append({'role': 'user', 'content':
                 'CONTROLLER TYPO CHECK: the finished typo check\'s report is shown to the user as is, with its '
@@ -2753,7 +2780,7 @@ class Orchestrator:
                 keys.remove('inputs')
             elif 'inputs' not in args and not (
                     args['mode'] == 'revise' and args.get('target')
-                    and args['target'] == (self.state.get('document_gaps') or {}).get('document')
+                    and self._document_revision(args['target'])
                     or args['mode'] == 'writeup' and (talk_step(args) or self.state.get('compile_job')
                         or self.state.get('conversion_style_mode'))):
                 from .proof_routing import recovery_output
@@ -2885,7 +2912,7 @@ class Orchestrator:
                 self.state.get('compile_job') or self.state.get('previous_experiments')
                 or self.state.get('conversion_style_mode') or talk_step(args)):
             route = self.state.get('proof_routing') or {}
-            if args['mode'] == 'revise' and target and target == (self.state.get('document_gaps') or {}).get('document'):
+            if args['mode'] == 'revise' and target and self._document_revision(target):
                 return  # The exact published receipt and its current digest were checked in _revision_target.
             from .proof_routing import deferred_file
             unassigned = args['mode'] == 'document' and any(
@@ -2910,9 +2937,30 @@ class Orchestrator:
                 args['request'] = self.state['query'] + REVIEWED_PROOF + proof
 
     def _document_revision(self, target):
-        """Bind a follow-up revision to the exact file this turn's Document worker published."""
+        """Bind a revision to the exact version published by the identified Document worker."""
         gaps = self.state.get('document_gaps') or {}
         if not target or target != gaps.get('document'):
+            route = self.state.get('proof_routing') or {}
+            active = route.get('concurrent_documents')
+            if not active or not isinstance(target, str) or not target:
+                return None
+            goals = [d for d in route['deliverables'] if d.get('file') == target]
+            if len(goals) != 1 or goals[0].get('kind') not in ('new_file', 'file_change'):
+                return None
+            goal = goals[0]
+            if goal.get('inputs') != [] or goal.get('proof_source') != 'none' or any(
+                    goal.get(k) for k in ('producer', 'declined', 'blocked', 'after_sha', 'artifact_id', 'rendered')):
+                return None
+            # Pin once. Validation and dispatch must use the same bytes even
+            # if another revision lands between the two or the turn resumes.
+            pinned = self.state.get('document_versions', {}).get(target)
+            if pinned:
+                return pinned
+            versions = getattr(self.agent, 'file_versions', None)
+            record = versions and next((v for v in versions.latest() if v['path'] == target), None)
+            if record and record.get('kind') == 'create' and record.get('child_id') in active and record.get('after_sha'):
+                return self.state.setdefault('document_versions', {}).setdefault(
+                    target, {'path': target, 'sha256': record['after_sha']})
             return None
         receipt = next((c.get('document_result') for c in self.state['children']
                         if c['id'] == gaps.get('child_id') and c['action']['mode'] == 'document'
@@ -3988,6 +4036,40 @@ class Orchestrator:
             self._save()
         return result
 
+    def _release_writers(self, skipped):
+        """Return independent, named files to normal admission without transferring reader rights."""
+        from .source_tasks import stricter
+        route = self.state.get('proof_routing') or {}
+        if route.get('policy_version', 0) < 51:
+            return  # Older records may encode user requirements on the writer alone.
+        scope = self.web_restriction() or 'none'
+        writers = {t['id'] for t, run in zip(route.get('later') or (), self.state.get('later_runs') or ())
+                   if run in skipped and t.get('id') and t['mode'] == 'document'
+                   and stricter(scope, t.get('web_restriction')) == scope
+                   and not t.get('output_folder') and not t.get('user_inputs')}
+        for item in route.get('deliverables', ()):
+            if (item.get('producer') in writers and item.get('kind') == 'new_file' and item.get('file')
+                    and item.get('inputs') == [] and item.get('proof_source') in ('none', 'supplied')
+                    and not any(item.get(k) for k in ('blocked', 'declined', 'after_sha', 'artifact_id'))):
+                item.pop('producer')
+
+    def _can_handover(self):
+        """Read receipts are context. They cannot consume an outstanding delivery."""
+        state = self.state
+        files = (state.get('proof_routing') or {}).get('deliverables', ())
+        if state['children'] or any(item.get('declined') or item.get('after_sha') or item.get('artifact_id')
+                                    for item in files):
+            return False
+        if not state['actions'] or state.get('approval_interrupted'):
+            return True
+        route = state.get('proof_routing') or {}
+        if not (any(item.get('kind') in ('new_file', 'file_change') for item in files)
+                or any(t.get('user_inputs') for t in (*route.get('tasks', ()), *route.get('later', ())))):
+            return False
+        receipts = [m.get('tool_name') for m in state['messages'][state.get('history_prefix_count', 0):]
+                    if m.get('role') == 'tool' and not m.get('work_update')]
+        return len(receipts) == state['actions'] and all(name in READ_ONLY_TOOLS for name in receipts)
+
     def _handover(self):
         """A message can interrupt routing or approval. Keep the requested work, never its grants."""
         messages = self.state['messages']
@@ -4001,18 +4083,46 @@ class Orchestrator:
         for item in route.get('deliverables', ()):
             if item.get('kind') == 'reply' or item.get('after_sha') or item.get('artifact_id') or item.get('declined'):
                 continue
-            pending.append({k: copy.deepcopy(item[k]) for k in ('kind', 'file', 'what', 'inputs', 'producer', 'proof_source', 'blocked', 'rendered')
+            pending.append({k: copy.deepcopy(item[k]) for k in ('kind', 'file', 'goal_id', 'what', 'inputs', 'producer', 'proof_source', 'blocked', 'rendered')
                             if k in item})
-        if pending or prior:
-            messages[-1]['unstarted_outputs'] = pending or history[-1].get('unstarted_outputs', [])
-            tasks = [*route.get('tasks', ()), *route.get('later', ())]
+        # An admitted decision replaces the outstanding list, even when the
+        # user withdrew its last file. An interrupted or skipped route cannot.
+        tasks = [*route.get('tasks', ()), *route.get('later', ())]
+        if route.get('fallback') or (prior and 'deliverables' not in route):
+            if prior:
+                for field in ('unstarted_outputs', 'unstarted_tasks', 'unstarted_roles', 'unstarted_policy',
+                              'unstarted_web_restriction'):
+                    if field in history[-1]:
+                        messages[-1][field] = history[-1][field]
+            # Preserve the abandoned draft's actual limits, never its temporary fallback policy.
+            if 'observed_web_restriction' in route:
+                messages[-1].update(unstarted_roles=copy.deepcopy(route['source_roles']),
+                                    unstarted_web_restriction=route['observed_web_restriction'])
+            return
+        level = route.get('web_restriction') or self.state.get('source_scope')
+        if level in ('no_web', 'given_sources_only'):
+            messages[-1]['unstarted_web_restriction'] = level
+        roles = route.get('source_roles', [])
+        # A reply alone can also carry restrictions on who reads an original or uses the web.
+        if (pending or any(t.get('user_inputs') or t.get('web_restriction') in ('no_web', 'given_sources_only')
+                           for t in tasks) or any(row.get('readers') or row.get('role') == 'excluded' for row in roles)):
+            messages[-1]['unstarted_outputs'] = pending
             if route.get('statement_id'):
                 tasks.append(dict(id=route['statement_id'], mode='prove', request=route['statement'],
                                   files=route.get('statement_files', [])))
-            keep = ('id', 'mode', 'request', 'target', 'output_name', 'files', 'uses', 'required_uses',
-                    'after', 'requires', 'order_only', 'proof_outcomes', 'proof_source')
-            messages[-1]['unstarted_tasks'] = [{k: t[k] for k in keep if k in t} for t in tasks] if pending else (
-                history[-1].get('unstarted_tasks', []))
+            if route.get('policy_version', 0) >= 52:
+                from .proof_routing import goal_evidence
+                tasks = goal_evidence(tasks, pending, roles)
+            keep = ('id', 'mode', 'request', 'coverage', 'locator', 'target', 'output_name', 'files', 'uses', 'required_uses',
+                    'after', 'requires', 'order_only', 'proof_outcomes', 'proof_source', 'user_inputs', 'web_restriction')
+            assignments = []
+            for task in tasks:
+                brief = {k: task[k] for k in keep if k in task}
+                if 'input_request' in task:
+                    brief.update(request=task['input_request'], uses=task.get('used', []))
+                assignments.append(brief)
+            messages[-1].update(unstarted_tasks=assignments, unstarted_roles=copy.deepcopy(roles),
+                                unstarted_policy=route.get('policy_version', 0))
 
     def _message_pending(self):
         check = (getattr(self, 'run_tools', None) or {}).get('message_pending')
@@ -4451,7 +4561,7 @@ class Orchestrator:
             key = edge.get('task')
             if not expected or not isinstance(key, str):
                 return False
-            if item.get('proof_source') == 'saved':
+            if item.get('proof_source') == 'saved' or key in decision.get('saved_proofs', ()):
                 read = getattr(self.agent, 'used_result', None)
                 result = read(key) if callable(read) else None
                 return result and result.get('mode') == 'prove' and accepts_outcome(
@@ -4467,11 +4577,17 @@ class Orchestrator:
                               if c.get('action', {}).get('output_name') == name
                               and (c.get('document_result') or {}).get('after_sha')), {})
             # A clarification can precede work or accompany a real (possibly partial) delivery.
-            if (asking and not child and producer not in blocked
-                    and not any(item.get(k) for k in ('blocked', 'declined', 'artifact_id', 'after_sha'))):
+            if (asking and not child and not any(item.get(k) for k in ('declined', 'artifact_id', 'after_sha'))
+                    and (self.state.get('statement_missing') or producer not in blocked and not item.get('blocked'))):
                 continue
             receipt = child.get('document_result') or {}
             actual = (receipt.get('outputs') or {}).get('document')
+            if not actual and name and name in self.state.get('document_versions', {}) and any(
+                    c.get('document_source') == self.state['document_versions'][name] and c['status'] == 'complete'
+                    and (c.get('result') or {}).get('status') == 'complete'
+                    and (c.get('revision_result') or {}).get('after_sha') for c in self.state['children']):
+                saved.append(name)
+                continue
             result = child.get('result') or {}
             if item.get('rendered') and item['kind'] == 'file_change' and producer != 'office':
                 revision = child.get('revision_result') or {}
@@ -4531,7 +4647,9 @@ class Orchestrator:
                 gaps.append(f"No verified delivery for {description}.")
                 if (not final and deferred_file(item) and item.get('proof_source') in ('new', 'saved')
                         and 'reviewed_at' not in item and not item.get('blocked')):
-                    runs = self._current_proofs() if item['proof_source'] == 'new' else decision.get('saved_proofs')
+                    runs = dict(self._current_proofs()) if item['proof_source'] == 'new' else {}
+                    runs.update((e['task'], e['task']) for e in item.get('inputs', ())
+                                if e.get('task') in decision.get('saved_proofs', ()))
                     if runs:
                         gaps.append('Before saving, call read_result with output_name and inputs. '
                                     'Available run IDs: ' + json.dumps(runs) + '. Required inputs: '
@@ -5240,7 +5358,10 @@ class Orchestrator:
             seen = self.state.get('seen_history')
             clicked = type(seen) is int and any(u.get('run_now_at') == seen and u.get('run') == entry['run']
                                                 for u in self._step_updates)
-            if self._message_pending() or self._worker_observation() or (not clicked and self._intervening_request()):
+            if (self._message_pending() or self._worker_observation()
+                    or not clicked and (entry.get('needs_decision') or self._intervening_request(pending=True))):
+                # Keep this decision open across commits, independently of other starts.
+                entry['needs_decision'] = True
                 if not exact_only:
                     self._warning(f"Scheduled work {entry['run']} needs a decision. Use Run now or Cancel on its card.")
                 continue
@@ -5287,10 +5408,11 @@ class Orchestrator:
             found = read(run) if callable(read) else None
             # A selected input must still exist. Usable partial data can be read without
             # certifying that the earlier task satisfied an explicit success condition.
-            if saved_proof and run in task.get('proof_outcomes', {}) and (not found or found.get('mode') != 'prove'):
+            verdict = run in task.get('proof_outcomes', {})
+            if verdict and (not found or found.get('mode') != 'prove'):
                 raise ValueError(f'The selected Proof {run} is unavailable.')
             if not found or not (found.get('text') or '').strip():
-                if run in required or selected:
+                if verdict or run in required or selected:
                     raise ValueError(f'Required result {run} could not be read.')
                 continue
             partial = (found.get('mode') == 'web_research' and found.get('status') in ('partial', 'incomplete')
@@ -5300,7 +5422,7 @@ class Orchestrator:
                 expected = task.get('proof_outcomes', {}).get(run, 'proved' if writer or saved_proof else 'either')
                 outcome = found.get('reviewed_outcome')
                 success = accepts_outcome(outcome, expected, found.get('reviewed_claim'))
-                if saved_proof and not success:
+                if (verdict or saved_proof) and not success:
                     raise ValueError(f'The selected Proof {run} did not return the required reviewed outcome.')
                 if success and outcome == 'refuted' and found.get('reviewed_claim'):
                     found = {**found, 'text': 'Reviewed refutation of the claim:\n' + found['text']}
@@ -5347,6 +5469,7 @@ class Orchestrator:
         if entry is None:
             raise ValueError(f'Run {rid} is not startable in this step.')
         action = copy.deepcopy(entry.get('action') or {})
+        brief_length = action.pop('brief_length', None)
         if request and request != action.get('request'):
             # Change the brief before attaching results. No other field of the assignment
             # comes from this call. In particular a grant cannot travel to another action.
@@ -5355,7 +5478,10 @@ class Orchestrator:
             replacement = dict(action, request=request)
             replacement.pop('prior_inputs', None)
             self._validate_amendment(replacement)
-            action['request'] = request
+            if brief_length is not None and (type(brief_length) is not int or
+                                             not 0 <= brief_length < len(action['request'])):
+                raise ValueError('The saved assignment no longer identifies its prior inputs.')
+            action['request'] = request + (action['request'][brief_length:] if brief_length is not None else '')
         if action.get('mode') == 'python_lab':
             from .proof_routing import execution_matches
             if entry.get('state') == 'proposed' and self.state.get('starts') != rid:
@@ -5586,15 +5712,17 @@ class Orchestrator:
             # empty-answer recovery may follow. Bad peers remain bounded.
             while self._call_room() or final_rescue:
                 handing_over = self._message_pending()
-                if handing_over and not self.state['children'] and not any(
-                        item.get('declined') or item.get('after_sha') or item.get('artifact_id')
-                        for item in (self.state.get('proof_routing') or {}).get('deliverables', ())) and (
-                        not self.state['actions'] or self.state.get('approval_interrupted')):
+                if handing_over and self._can_handover():
                     self._handover()
                     return self._finish('complete')
                 final_rescue = False
                 # Start due work first (3.4). A successful worker alone cannot account for a blocked sibling.
                 blocked = any(r['state'] == 'blocked' for r in self._reply_groups())
+                route = self.state.get('proof_routing') or {}
+                if (route.get('route') == 'direct' and route.get('answer') and not handing_over and not self._reconsider()
+                        and not self.state['main_calls'] and not self.state.get('due')
+                        and not self.state['children'] and not self.state['actions']):
+                    return self._saved_reply({'kind': 'direct'}, self._offer_reply(route['answer']))
                 qualified = None if (blocked or self.state.get('due') or self._delivery_pending()
                                      or self._worker_observation() or self._parent_delivery()) else (
                     self._qualified_reference_answer() or self._document_answer()

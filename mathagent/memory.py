@@ -839,6 +839,7 @@ class Memory:
         # tool's results and writes; a deletion leaves its `_gone` revision): a saved turn resumed later checks them
         # (stale), so that a note forgotten or changed since is never sent again from what the turn saved.
         self.seen = {}
+        self.empty_context = False  # Unknown until we build the Assistant's own context.
         self._refresh()
         self.writable = bool(self.scopes)
 
@@ -1001,6 +1002,8 @@ class Memory:
         `worker`: the block for a worker, which cannot open a note: the notes whose text fits and nothing else
         ('' when there is none). With notes off, the block only names the other projects' notebooks."""
         self._refresh()
+        if not worker:
+            self.empty_context = False
         if not self.scopes:
             return '' if worker else '\n\n'.join(part for part in (f'({self._unavailable()}.)', self.others_context()) if part)
         rows = [(scope, path, note) for scope in self.scopes for path, note in self._entries(scope)]
@@ -1011,6 +1014,10 @@ class Memory:
         others = [] if worker else [f'{ROOT}/projects/{slug}/{OWN["project"]} — {project["name"]}'
                                     for slug, project in self._others().items()]
         talks = [] if worker else self._talks(here)
+        if not worker:
+            # The standard no-notes and no-project notices still belong in the saved prompt.
+            # Look at the actual records, including those outside the display budget.
+            self.empty_context = not (rows or others or talks or self.project_id)
         side, named, recent = chars // 4, [], []
         for line in others:
             if side < len(line) + 1:

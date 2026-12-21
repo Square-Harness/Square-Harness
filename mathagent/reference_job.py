@@ -132,7 +132,6 @@ def _observe(runner):
                 if (not isinstance(result, str) or not name or name == 'read_research_evidence' or (name, result) in seen
                         or ExploreTasks.pending_receipts([m])):
                     continue
-                seen.add((name, result))
                 args = fn.get('arguments', {}) if fn.get('name') == name else {}
                 if isinstance(args, str):
                     try:
@@ -141,6 +140,18 @@ def _observe(runner):
                         args = {}
                 if not isinstance(args, dict):
                     args = {}
+                if name == 'await_background_check':
+                    # A late wait can replay the exact tool output already seen at its
+                    # original call. Keep waits that are the only visible reading.
+                    try:
+                        data = json.loads(result)
+                    except (ValueError, RecursionError):
+                        data = None
+                    if (isinstance(data, dict) and isinstance(data.get('background_tool'), str)
+                            and isinstance(args.get('check_id'), str) and args['check_id'] == data.get('background_check_id')
+                            and (data['background_tool'], result) in seen):
+                        continue
+                seen.add((name, result))
                 eid = f'E{len(state["evidence"]) + 1}'
                 artifact = runner._artifact('evidence-' + eid, result)
                 state['evidence'].append(dict(id=eid, tool=name, arguments=args, result=result,

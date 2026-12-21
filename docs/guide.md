@@ -234,7 +234,14 @@ the named paper while other searches stay off. Include the arXiv version
 when the edition matters. If you have disabled online access, or if the
 publisher requires further navigation, attach a readable copy.
 
-The Assistant can answer elementary questions itself. A nontrivial proof
+On a fresh conversation with no saved context, the Assistant can answer
+a simple question during its first decision. When you send a follow-up
+before work starts, it can change the method while keeping outstanding
+files, their conditions and any limits you placed on sources. During a
+long series of lookups it can work with the first results while the
+remaining sources are retrieved. Only completed checks provide evidence.
+
+A nontrivial proof
 request goes to Proof. The decision and its usage are saved with the turn.
 If the plan remains invalid after correction, the work pauses before an
 unchecked proof can be given. You can see which jobs wait for which results
@@ -1612,6 +1619,18 @@ workers can run at the same time on an OpenAI-compatible server
 (`--assistant-concurrency`: 1–4 for the original profiles, 1–5 for DS4). All
 background workers have their own run budgets. The conversation reports their
 combined usage. A worker cannot start other workers.
+
+If you ask for a file alongside a proof or manuscript check, say when
+you want it saved. The Assistant records the conditions it identifies
+for each file in its first decision. A completed review can find an error.
+If you require a positive verdict, the writer waits for a reviewed proof
+of the claim. An independent document can proceed during that check.
+You can change the request or withdraw a file while work is pending.
+The Assistant can replace an abandoned approach and keep working on
+independent tasks while it waits for clarification. If you limit access to
+an original, the replacement still has to respect that restriction.
+The model can still misunderstand a condition or miss an output. Check
+the reported files and the verdict before relying on them.
 
 You can limit a request to supplied material or rule out online lookups.
 The Assistant records the restriction with its plan. A direct job without a

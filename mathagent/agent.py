@@ -291,7 +291,13 @@ class Agent:
 
     def _schemas(self):
         schemas = self.workspace.schemas()
-        return [*schemas, self.handoff_schema] if self.handoff_schema else schemas
+        if self.handoff_schema:
+            schemas = [*schemas, self.handoff_schema]
+        if self.mode == 'explore':
+            from .explore_tasks import ExploreTasks
+            schemas = ExploreTasks.schemas(schemas, compact=getattr(self.workspace, 'compact_background', False),
+                                           deferred=getattr(self.workspace, 'parallel_metadata', False))
+        return schemas
 
     def source_fits(self, query, *, tools, minimum=MIN_CALL_OUTPUT, history=()):
         """Fit the actual fresh-turn request, including schemas, images and the current shared input allowance."""
@@ -303,9 +309,6 @@ class Agent:
         prior = [{key: value for key, value in row.items() if key not in ('thinking', 'reasoning', 'reasoning_content')} for row in history]
         turn = with_notebook_evidence([*prior, message], getattr(self, 'notebook_source', ''), len(prior))
         schemas = self._schemas() if tools else []
-        if tools and self.mode == 'explore':
-            from .explore_tasks import ExploreTasks
-            schemas = ExploreTasks.schemas(schemas, compact=getattr(self.workspace, 'compact_background', False))
         payload = self._payload([system, *context, *turn], schemas, self.think, desired, 0)
         try:
             _, fit = self._allocate(payload, desired, context, minimum=minimum)
@@ -413,8 +416,6 @@ class Agent:
             return discovery.observe(role, name, args, result)
 
         schemas = self._schemas()
-        if tasks is not None:
-            schemas = tasks.schemas(schemas, compact=getattr(self.workspace, 'compact_background', False))
         seen_tools, stalled_rounds = set(), 0
         # A background receipt can be replaced in place by evidence. Acknowledgement
         # and a compacted projection belong to the exact content, never just the index.
@@ -423,6 +424,7 @@ class Agent:
 
         projected, seen_messages = {}, tool_contents()
         review_index = getattr(self.workspace, 'review_index', None)
+        author_batches = getattr(self.workspace, 'author_batches', None)
         tool_reasoning = {}
         round_no, answer_now, forced_final = -1, False, False
         continued = 0
@@ -447,18 +449,21 @@ class Agent:
                     system = self._turn_messages(query, instruction)[0]
                     messages.append({'role': 'user', 'content': draft})
                     schemas = self._schemas()
-                    if tasks is not None:
-                        schemas = tasks.schemas(schemas, compact=getattr(self.workspace, 'compact_background', False))
                     tools = schemas
                     # The new assignment is progress. Keep tool history and all hard limits.
                     stalled_rounds = 0
                     handoff = None
-            if review_index is not None:
+            if review_index is not None and tools:
                 # Only project delivered results at the phase boundary. Preserve the full
                 # transcript, active background calls and all subsequent verification reads.
-                review_index.project(messages, seen_messages, projected)
+                review_index.project(messages, seen_messages, projected, author_batches)
                 self.optional_leads = review_index.inventory()
                 review_index = None
+            if not tools and author_batches:
+                # The last tool-free request cannot reopen the author's search results.
+                for i, _ in author_batches.values():
+                    projected.pop(i, None)
+                author_batches.clear()
             # A context refit is still the same round. Keep outstanding findings exactly once.
             if context_cap is None:
                 pending_notice = []
@@ -607,7 +612,9 @@ class Agent:
             from .backends import RepetitionLoop
             from .deepinfra import DeepInfraRefusal
             try:
+                started = time.monotonic()
                 assistant, calls, thinking, stats = self._generate(payload, emit, buffer_text, replay_private, context)
+                response_seconds = time.monotonic() - started
                 done = stats is not None
                 if done:
                     self.last_stats = stats
@@ -692,7 +699,12 @@ class Agent:
                 if not tools:
                     raise AgentError('Tool budget exceeded; this turn was not saved. Previously approved actions remain applied.')
                 progress = False
-                batch = tasks.batch(calls, tools, publish) if tasks else None
+                # Do not spend the last response on a partial batch.
+                left = getattr(self.client, 'remaining_tokens', None) if tasks else None
+                if (round_no + 1 == self.max_rounds or
+                        isinstance(left, (int, float)) and left < self.predict + MIN_CALL_OUTPUT):
+                    response_seconds = None
+                batch = tasks.batch(calls, tools, publish, response_seconds=response_seconds) if tasks else None
                 for call in calls:
                     fn = call.get('function', {})
                     name = fn.get('name', '')
@@ -707,11 +719,13 @@ class Agent:
                                 result = tasks.execute(name, args) if tasks else self.workspace.execute(name, args)
                                 if discovery is not None:
                                     result = publish(name, args, result)
+                    tool_message = {'role': 'tool', 'tool_name': name, 'content': result}
                     if open_ended and not result.startswith('Tool error'):
-                        signature = hashlib.sha256(json.dumps([name, args, result], sort_keys=True).encode()).digest()
+                        # Waiting longer for the same lookup is not new evidence.
+                        observation = None if tasks and tasks.pending_receipts([tool_message]) else result
+                        signature = hashlib.sha256(json.dumps([name, args, observation], sort_keys=True).encode()).digest()
                         progress |= signature not in seen_tools
                         seen_tools.add(signature)
-                    tool_message = {'role': 'tool', 'tool_name': name, 'content': result}
                     if call.get('id'):
                         tool_message['tool_call_id'] = call['id']
                     messages.append(tool_message)

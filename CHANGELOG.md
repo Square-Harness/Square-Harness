@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- A simple first message can receive its answer in one model call.
+  A follow-up can change the approach while keeping file destinations,
+  evidence requirements and reader restrictions. Long batches of source
+  lookups can return results progressively.
+
+- A revised plan can drop optional steps and keep the sources and verdicts
+  required for each file. A follow-up after reading a file preserves pending
+  deliveries. Unrelated work can proceed when a lookup or a question blocks
+  one branch. A file can use both earlier and newly reviewed proofs.
+
+- The Assistant records file destinations and conditions alongside its
+  first work plan. It can change writers and keep a required verdict
+  through a correction or an interruption. A withdrawn file stays
+  withdrawn if another message arrives before work starts.
+  The author of a literature review can reopen earlier search results
+  during revision. Independent index searches can overlap background reads.
+
 - Reference checks distinguish a failed lookup from an empty result.
   Readers can query independent indexes in parallel. Literature reviews
   can reopen earlier passages without sending every reading again during

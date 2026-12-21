@@ -4849,6 +4849,9 @@ class Hub:
             main.standing_context = (memory.standing(personal_context, main.project_context, main.memory.context(
                 memory.context_chars(main.workspace.result_chars)) if main.memory is not None else '')
                 if fresh_context else previous.get('standing_context', ''))
+            # Only a new turn can know that its entire standing context is the empty memory banner.
+            main.empty_standing_context = (previous is None and not personal_context and not main.project_context
+                                           and main.memory is not None and main.memory.empty_context)
             # The same notes for the workers that receive the user's instructions (workers.run_worker), frozen like them.
             main.notes_context = '' if not notes_on else saved_notes if saved_notes is not None and not stale else (
                 main.memory.context(memory.context_chars(main.workspace.result_chars), worker=True))
@@ -5113,8 +5116,8 @@ class Hub:
                                     'unstartable': lambda run, reason: self.close_unstartable(
                                         chat_id, chain_id, run, reason),
                                     'cancel': lambda run, **kw: self.cancel_planned(chat_id, run, chain_id, **kw),
-                                    **({'schedule': lambda spec: self.schedule_runs(
-                                        chat_id, chain_id, spec, settings=scheduled_settings())} if step_kind == 'first' else {})}
+                                    'schedule': lambda spec: self.schedule_runs(
+                                        chat_id, chain_id, spec, settings=scheduled_settings())}
                 parent.planned_runs = self._planned_runs(fresh) if step_kind == 'first' else []
             parent.seen_history = len(fresh.get('history') or [])
             wake_inputs = (self._wake_inputs(fresh, chain_id, previous, task.events)
@@ -5503,15 +5506,22 @@ class Hub:
         for record in self._model_runs(chat).values():
             if record.get('state') in runs.FINAL or (record.get('origin') or {}).get('by') == 'investigation':
                 continue
-            action = store.planned_action(record) if record.get('state') in runs.PLANNED else {}
-            origin = store.chain_state(chat, (record.get('origin') or {}).get('chain')) or {}
+            link = record.get('origin') or {}
+            origin = store.chain_state(chat, link.get('chain')) or {}
+            action = (store.planned_action(record) if record.get('state') in runs.PLANNED else
+                      next((c['action'] for c in origin.get('children', ()) if link.get('child')
+                            and c['id'] == link['child']), {}))
+            destination = action.get('output_name') or action.get('target')
             route = origin.get('proof_routing') or {}
             limits = [row for row in route.get('source_roles', ())
                       if row.get('role') == 'excluded' or row.get('readers')]
             found.append({'run': record.get('id'), 'mode': record.get('skill'), 'limits': (route.get('web_restriction'), limits),
                           'skill': store.ROUTE_NAMES.get(record.get('skill'), record.get('skill') or 'Work'),
                           'state': 'blocked' if record.get('reason') == 'prerequisite_failed' else record.get('state'),
-                          'request': (action or {}).get('request') or record.get('request') or ''})
+                          **({'writer': link['child']} if record.get('skill') == 'document'
+                             and link.get('child') else {}),
+                          **({'destination': destination} if destination else {}),
+                          'request': record.get('request') or action.get('request') or ''})
         return found or None
 
     @staticmethod

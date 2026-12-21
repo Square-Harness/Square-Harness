@@ -6,6 +6,18 @@ saved work, the web app or the guarantees users rely on. Human contributors
 follow the same rules. For what the product does, read [guide.md](guide.md); for
 setting up a machine, [llm-install.md](llm-install.md).
 
+## Progressive source reads
+
+For an eligible serial catalog or document batch, `ExploreTasks` can
+return control after the first result once the queue has taken at least
+the preceding model call's duration. Keep the remaining reads in order.
+Respect explicit scheduling, existing access checks, cancellation and
+the last available model round. Pending checks supply no evidence.
+Join deferred reads before a final answer unless the model explicitly
+marks a deferred lead optional with `await_background_check`. Never
+discard a required verification. Measure total calls as well as time
+to first evidence, since an early conclusion can require regeneration.
+
 ## Hosted model selection
 
 The OpenRouter catalog in `mathagent/openrouter.py` supplies the model menu,
@@ -1307,7 +1319,11 @@ interface and verify the version in the wheel, CLI, status API and start page.
   locally. Enforcing a response format upstream can prevent the model
   from requesting evidence before it decides. Only during this decision,
   expose the researcher's read-only `review_sources` and `inspect_passage`
-  alongside native tools. Keep the two searches isolated and restore the
+  alongside native tools. The author can reopen a compacted search result
+  or a page's link index through a turn-local `review_sources` handle.
+  These handles refer to exact prior tool responses, never evidence IDs.
+  Keep the original transcript and release the handles on exit. Restore
+  search responses for a tool-free final call. Keep the two searches isolated and restore the
   original workspace even on interruption. Show one preview in reading
   order, marking changed lines by finding and edit number. Keep original
   coordinates for revisions. A revision can reword a change, move an
@@ -5795,8 +5811,9 @@ escapes in one field. Never reinterpret already decoded strings as TeX.
 Keep the single-answer and duplicate-key checks at decision boundaries.
 
 For ordinary Assistant turns across profiles, `proof_routing.route_request`
-asks the selected model for a structured decision. The first call sets
-`think=False` when the model supports it and the current message has no images.
+asks the selected model for a structured decision. A call that can supply
+the final answer keeps the selected reasoning setting. A classification-only
+first call uses `think=False` when supported on text.
 An automatic read to identify a proof target repeats the classification from the
 original request and the source excerpt. If the draft starts Proof independently
 while another output requires a different root task, check their source sets.
@@ -5831,14 +5848,21 @@ comparison against the source when the implementation must follow it.
 The route can leave delivery to the Assistant. A file's `proof_source`
 describes the mathematics (`none`, `supplied`, `saved` or `new`).
 A `producer` names the current writer if known. Each delegated task
-gets a distinct local ID. Declare required results on the relevant output
-or its writer. An explicit empty input list denotes an independent file.
+gets a distinct local ID. A file's required `publish_after` lists the
+results the user requires before saving. Task `inputs` describe the
+proposed strategy. An empty array declares an independent file.
+An absent declaration grants no write permission. Legacy `publication`
+records with an explicit `independent` rule remain readable. Preserve
+conditions on a language or presentation update. To lift a condition on
+the same file, quote the change from the current user message.
 The controller checks what is declared. A missing user condition or a
 false independence decision can escape those checks.
 
-Routing policy 48 captures destinations and declared prerequisites before
-scheduling. Reconcile a correction or a follow-up with that record. Discard
-the superseded schedule. Preserve the difference between waiting, reading
+Routing policy 51 captures destinations and declared prerequisites before
+scheduling. Reconcile a correction or a follow-up with that record. Use the same
+destination matching after inspection. Resolve listed aliases before
+matching and keep missing targets on hold. Discard the superseded schedule. Preserve the difference
+between waiting, reading
 partial evidence and requiring success or a particular verdict. Do not copy
 an unresolved writer's inputs to unrelated outputs. Only an explicit change
 or withdrawal in the update releases an outstanding destination.
@@ -5847,6 +5871,57 @@ or drop a required verdict. A sole Proof using earlier runs goes through
 worker admission to bind those inputs. Keep its open-problem confirmation.
 Use per-output conditions for new decisions. Older controllers may still
 read the summary flag on saved routes.
+
+From routing policy 52 a task batch or inspection determines its own
+action. Explicit legacy routes still load. The Assistant owns the chat
+response unless the decision includes separate `replies`. A self-contained
+text answer may finish in that call on a fresh turn without personal,
+project or memory context, prior work, selected workflows, files or a
+Desktop command. Keep the usual answer path whenever a tool, a follow-up
+or a memory update is needed. A memory banner alone carries no notes.
+
+File `deliverables` have turn-local `goal_id` values. Match exact destinations
+first. References can distinguish unnamed files during correction or
+handover. They never authorize a path, reader or verdict. Preserve declared
+publication conditions, including a verdict present only on an otherwise
+unassigned writer. If the draft names a writer as its own prerequisite,
+the correction must restore the check or explicitly withdraw that
+unbound writer ID via `mistaken_writer`. This cannot remove an actual
+task, a saved result or a verdict. A reader alone cannot create a new unnamed output.
+On interruption keep the evidence chain, saved inputs and user restrictions
+needed by outstanding goals. A worker result, intervening user message or
+deferred decision can reopen scheduling for an independent read. Check the
+same prerequisites and reader access at dispatch. A wake cannot schedule
+a fresh writer through this tool.
+
+If a Document worker finishes during a follow-up, a new request for
+the same output may require a revision. Use the original worker ID and
+the exact version it created in this conversation. Check the digest
+again at dispatch. A filename, status message or receipt for a different
+worker cannot designate that revision. Keep normal approval checks.
+
+The first decision separates file `deliverables` and optional chat `replies`.
+Normalize both to the existing saved records. Select the native Proof
+path from a standalone assignment. Use workers to bind saved evidence.
+An unidentified claim holds Proof and its dependents. Check the original
+question, effective source roles, saved inputs and required verdict before
+using a corrected assignment. Local IDs alone cannot identify a claim.
+If that binding is ambiguous, keep the affected file on hold.
+
+A delivery can require both saved and upcoming verdicts. Use `new`
+when any verdict is pending. Validate the individual run IDs, verdicts,
+reviewed claims and bodies on both paths. Never substitute saved evidence
+for a newly requested proof.
+
+On interruption preserve original briefs and run IDs, including after
+read-only actions with no child or delivery. Never replay effects or grants.
+Carry source exclusions, reader limits and web restrictions with the
+unfinished request, including a chat reply. A temporary fallback lock
+does not become a standing instruction. Read results again at admission. Keep pending outputs through a skipped decision and
+respect an admitted empty list after withdrawal. For older handovers,
+retain conditions stored only on writers. The Assistant reports file
+delivery from execution receipts. A conditional file requires no separate
+planning call. Invalid assignments can still trigger the usual correction.
 
 After an invalid assignment and one unsuccessful correction, allow the
 Assistant to choose another method only within established source permissions.
@@ -5881,17 +5956,35 @@ Each `inputs` entry names a task and an `if_partial` policy.
 without passing the result. Proof consumers can require a reviewed
 proof, refutation or either conclusion. Normalize local edges before
 comparing the evidence for a correction. `uses` normally names saved runs.
-Reject a change to an already bound target, source or transitive input.
+An input marked `user_required` records a dependency the user imposed
+on the step itself. Keep these in `user_inputs` through a correction and
+for the outstanding branch on handover. A follow-up can withdraw an export
+via `changed_outputs` and still require the work in chat. Only `changed_tasks`
+releases a task prerequisite when the user changes it or drops that work.
+Other scheduling edges may change. A plan may wait for a complete result
+when partial evidence would suffice. Keep the user's minimum separate from
+that scheduling choice. When restoring a reader's question after inspection,
+keep its coverage, locator and source limits together. A revised question's
+exclusive grant never transfers to the original question.
+Compare the sources that reach the subject through readers and the actual
+saved results, not the IDs of intermediate tasks. Ordering transfers no data.
+A question holds its consumers while independent assignments remain eligible.
 A correction can add missing requirements. Preserve independent outputs
 when another destination cannot be bound. Refuse an in-place amendment
 that would change a prerequisite or reuse an authorization for new work.
 
-`source_roles` can reserve an original to `readers`, a list of task IDs
-and optionally `assistant`. Omission allows shared use within the existing
-selection. `excluded` denies everyone. Check the effective scope again at
+Use `files` for assignments. Only a user restriction on an original calls
+for `exclusive_access` with its exact text. Normalize this and legacy
+`exclusive_readers` to `readers`, a list
+of task IDs and optionally `assistant`. Honor existing reservations during
+corrections. A proof with a reserved source must reach its assigned
+reader without requiring the Assistant to inspect that original.
+Omission allows shared use within the existing selection. `excluded` denies everyone. Check the effective scope again at
 inspection, preparation and tool access. A restricted task may still supply
 its report to an authorized consumer. A request to investigate with sources
 may require a source decision even when external search is disabled.
+An unavailable web lookup holds its consumers. A replacement must respect
+the original scope. Keep page and paper authorizations tied to their sources.
 
 A live worker can use `report_blocker` to record a finding in the
 saved inbox. Wake its owner without waiting for the worker to finish.
@@ -5904,7 +5997,11 @@ If the Assistant leaves a due decision open, keep the individual card
 available. Bind Run now to that run and history position. Recheck it
 after a resume. A newer message or observation requires reconsideration.
 The Assistant may act, wait, or use `cancel_run` to retire
-the obsolete method and its unstarted data consumers. An ordering-only
+the obsolete method and its unstarted data consumers. Release an unstarted
+document assignment only for an outstanding independent file without a
+user-required input. Keep the target and recheck a replacement at admission.
+An intervening message must be addressed once. A deferred decision remains
+attached to its own run. An ordering-only
 successor can proceed when a retired method stops. A user stop still holds
 the successor for review. Preserve completed
 effects, other consumers of shared inputs and independent work. The
@@ -6422,6 +6519,10 @@ copy keeps them. `python -m mathagent.numerics rerun` reloads the text from the
 workspace cache after the same checks, and refuses when it is gone or changed.
 When the planner assigns a single Literature review and has no other obligation,
 deliver its finished or partial review verbatim, with its source qualifications.
+In a frozen workspace using ordinary online access, a background read can
+overlap an independent web or index search. Keep readers and the catalogues
+they consult under the same lock. Preserve ordered budgets, scoped access,
+provider pacing and cancellation.
 
 The raw benchmark path bypasses this conversational routing. Other model
 profiles retain their existing controller path until separately validated.

@@ -143,21 +143,16 @@ def evidence_ready(mode, value, expected='proved'):
 # the Assistant, so that the two never disagree. It states principles: no wording to look for, no example request.
 WRITING_SCOPE = """Four workers specialize in writing. None of them proves, searches, computes or checks.
 Python Lab produces its own computation artifacts, including plots. Assign those directly to python_lab.
-- writeup writes a new document about mathematics, under the conventions of mathematical writing, in LaTeX with
-  its PDF: a paper, a note, an account of a result or of a proof, lecture notes, an exercise sheet, a talk, a
-  poster. It is the writer of every such document, however short, whether it proves its results or only states
-  and explains them.
-- document writes the new files that are not one: a text on another subject (a letter, a report, a plan), a
-  table, data, long code, and any text, about mathematics or not, that the user wants in a format other than
-  LaTeX. Its format is the one the user states, otherwise the one the content calls for, otherwise md. A subject
-  stated broadly is still a subject: the writer chooses how to cover it.
+Honor the requested format. Choose one writer for each requested artifact.
+- writeup produces a mathematical article, note, exercise sheet, talk or poster as LaTeX and PDF
+  when the user requests that format or leaves the mathematical document format open.
+- document handles mathematical text in other requested formats, other subjects (including LaTeX),
+  tables, data and long code. Use the requested format, otherwise choose for the content, default md.
 - tikz draws one figure (a diagram, a geometric picture, a commutative diagram, the graph of a function as a
   paper would show it, a picture or sketch to redraw) as a standalone TikZ file. A drawing for slides or a
   poster belongs to that writeup. Assign a separate tikz task only for a separately requested file.
   An inline data chart is presentation. Use python_lab for computation or simulation.
 - revise changes one existing file (add to it, complete, correct, reorganise or translate it or a part of it).
-Choose among them from what the user wants to obtain, never from the wording of the request: a text in LaTeX
-that is not mathematics is a document, and so is a mathematical text the user wants in a format other than LaTeX.
 
 An existing document is either changed or written anew, and what decides is whether its plan holds: what it
 contains and in which order. revise is for a change the plan survives (a correction, an addition, a part rewritten

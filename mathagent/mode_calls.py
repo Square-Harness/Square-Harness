@@ -14,7 +14,7 @@ from . import memory
 from .orchestrator import (CHECK_MODES, MAIN_PREDICT, POSTER, REVIEWED_PROOF, SLIDES, TALK_DESIGN, TALK_WORDS, TALK_WRITE,
                            TURN_BUTTONS, WORKER_SUCCESS, Orchestrator, UndesignatedFile, check_calculation_inputs,
                            talk_step)
-from .proof_routing import execution_matches, input_digest, route_request, ROUTING_PATIENCE, TASK_OPTIONS, WRITERS
+from .proof_routing import FILE_WORKERS, execution_matches, input_digest, route_request, ROUTING_PATIENCE, TASK_OPTIONS, WRITERS
 from .research import _job_directory, _read_state
 from .review_position import (BRIEF_OUTPUT, BRIEF_POLICY, BRIEF_SCHEMA, position_answer,
                               bounded_json, literature_goal, manuscript_head, missing_position,
@@ -440,8 +440,8 @@ class ModeOrchestrator(Orchestrator):
         # (The reading that designs a talk is no task of the plan, which _plan_talk took the slides out of.)
         deferred = [] if talk_step(args) == TALK_DESIGN else [
             t for t in route.get('later', ()) if t.get('id') and t['mode'] == mode
-            and (not self._worker_observation() or t.get('request') == args.get('request')
-                 or mode in WRITERS or mode in USER_MODES)]
+            and (not self._reconsider() or t.get('user_inputs') or t.get('request') == args.get('request')
+                 or mode in (*FILE_WORKERS, 'revise', *USER_MODES))]
         roots = route.get('tasks', ())
         def matches(task):
             return (task.get('id') and task['mode'] == mode and task['request'] == args.get('request')
@@ -454,7 +454,12 @@ class ModeOrchestrator(Orchestrator):
             from .proof_routing import deferred_file
             if any(deferred_file(d) and not d.get('producer') and d['file'] == args['output_name']
                    for d in route.get('deliverables', ())):
-                deferred = [t for t in deferred if not t.get('output_name') or t['output_name'] == args['output_name']]
+                # The schedule is a historical record. A retired writer cannot
+                # reserve a destination the controller has returned to the Assistant.
+                retired = {t['id'] for t, run in zip(route.get('later') or (), self.state.get('later_runs') or ())
+                           if t.get('id') and run in self.state.get('retired_runs', ())}
+                deferred = [t for t in deferred if t['id'] not in retired and
+                            (not t.get('output_name') or t['output_name'] == args['output_name'])]
         if deferred and not planned and not preflight:
             bound = pending and pending.get('manuscript')
             if self.state.get('later_runs') or not any(
@@ -1691,6 +1696,9 @@ class ModeOrchestrator(Orchestrator):
                         or grant.get('after', []) != task.get('after', [])):
                     raise ValueError('The approved calculation inputs have changed.')
             runs = task.pop('uses', [])
+            if runs:
+                # Handover must reselect these runs, not reuse their text as an instruction.
+                task['input_request'] = task['request']
             inputs = ({'mode': 'python_lab', 'execution_results': [], 'proof_outcomes': task.get('proof_outcomes', {})}
                       if task['mode'] == 'python_lab' else task)
             try:
@@ -1754,6 +1762,10 @@ class ModeOrchestrator(Orchestrator):
                 spec['action']['reason'] = task.get('card_reason') or HELD_RUN
             if task.get('prior_inputs'):
                 spec['action']['prior_inputs'] = task['prior_inputs']
+            elif task.get('used') and 'input_request' in task:
+                # The saved assignment includes its verified prior inputs. A later
+                # amendment can replace only the original brief, not those results.
+                spec['action']['brief_length'] = len(task['input_request'])
             if graph:
                 spec.update(plan_id=task['id'], exact=True, plan_runs=roots, requires=task['requires'],
                             after=[roots[k] for k in task['after'] if k in roots],
@@ -2022,6 +2034,10 @@ class ModeOrchestrator(Orchestrator):
                 with busy_patience(ROUTING_PATIENCE):
                     decision = route_request(self.agent.client, self.agent.model, state['query'], emit=self.emit,
                                              history=state['history'], files=state['files'], ctx=self.agent.ctx,
+                                             allow_answer=not (getattr(self.agent, 'standing_context', '')
+                                                               and not getattr(self.agent, 'empty_standing_context', False)
+                                                               or state.get('notes') or state.get('due')
+                                                               or state['actions'] or state['children']),
                                              current_images=current.get('images'), temperature=self.agent.temperature,
                                              draws_charts=getattr(self.agent, 'draws_charts', False),
                                              question_cards=self._cards(), card_context=current.get('card_context'),
@@ -2064,6 +2080,9 @@ class ModeOrchestrator(Orchestrator):
                 self._routing_fell_back = True
                 self.emit('notice', 'The model provider was busy while choosing a workflow, so this message is answered '
                                     'directly.')
+            self._attach_used(decision)
+            if decision.get('blocked_inputs'):
+                decision.pop('accepts_offer', None)
             if decision.get('accepts_offer') is True:
                 # Accepted, the Proof runs at the effort it was offered with, as Start the proof does.
                 decision['effort'] = offer.get('effort') if offer.get('effort') in ('low', 'medium', 'high') else 'high'
@@ -2076,13 +2095,12 @@ class ModeOrchestrator(Orchestrator):
                                    'files': list(offer.get('files') or []), 'effort': decision['effort']}})
             if state.get('review_reference') and 'review_followup' in decision:
                 state['review_reference']['followup'] = decision['review_followup']
-            self._attach_used(decision)
             state['proof_routing'] = decision = {'status': 'complete', **decision}
             self._save()
         # The restriction on outside sources that the decision states, on this turn's library: the Assistant's own
         # tools and every worker it starts follow it (source_tasks.restrict). Written at each pass, for a resumed turn.
         self._restore_scope()
-        if decision.get('missing_statement') and decision['route'] != 'workers':
+        if decision.get('missing_statement') and not (decision.get('tasks') or decision.get('question')):
             state['statement_missing'] = True
             self._save()
             return
@@ -2123,6 +2141,11 @@ class ModeOrchestrator(Orchestrator):
                 actions = [state['suggested_specialist']]
             else:
                 actions = [self._task_action(task, decision) for task in decision['tasks']]
+                if len(actions) == 1 and (offer := self._accepted_offer()):
+                    # Preserve the offered sources under the restored scope.
+                    # The request already contains the freshly read evidence.
+                    actions[0]['files'] = self._offer_action(actions[0], offer)['files']
+                    decision['tasks'][0]['files'] = actions[0]['files']
             if decision['route'] == 'workers':
                 # A planned change to a file the user did not designate starts nothing, and neither does a proof of
                 # a statement taken from such a file, or a check or review of one: the work would be spent on a guess.
