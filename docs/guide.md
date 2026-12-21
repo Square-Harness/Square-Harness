@@ -210,6 +210,13 @@ A note that needs both proofs waits for both. You can also supply the argument
 yourself or refer to a saved result. Selecting `@revise` or `@document` fixes
 the writing skill while leaving room for the jobs that must run first.
 
+The Assistant can change its approach as findings arrive. If you ask it
+to wait for a result before saving a file, that condition stays with the
+file when the plan changes. You can change or withdraw it in a follow-up.
+When revising a saved Write-up, Square works on a copy. If you requested
+a PDF and Square cannot verify it against the revised source, it reports
+what is missing.
+
 You can limit research to the supplied sources, rule out online lookup for
 one answer, or keep that restriction for the conversation. A worker can have
 a narrower scope. Asking to use more files or to lift a standing restriction
@@ -1089,10 +1096,10 @@ refused with a short message and the buttons redraw to the current state.
   of spaces or tabs can also stay plain. You can still copy the full text.
 - **The text box always works** in a conversation with the Assistant: jobs run in
   the background and never block it. A message sent while the Assistant is writing
-  a reply is saved at once: it waits at the bottom of the conversation, marked
-  **Queued**, and is read as soon as that reply ends; it then takes its place after
-  that reply, with its own answer below it. If you ask about a paper and then queue
-  a different paper, the earlier question still refers to the first paper. While
+  a reply is saved at once. It may appear as **Queued**. The Assistant can
+  take it into account before starting the next operation. You can ask for
+  progress or change direction while jobs run. A completed change stays
+  on disk. Check the job cards to see what actually ran. While
   work runs, the empty box says you can still chat. When you refer to an
   earlier or running job, the Assistant can use the whole request to tell
   apart jobs that start with the same words.
@@ -1764,11 +1771,27 @@ it, and what you change in it.
    A revision that finishes with no changes can pass that outcome to a later
    job. A missing or unreadable result cannot stand in for a successful revision.
 
-   A writer waiting for a proof receives the reviewed text when the review
-   found no issue and Proof established the claim. Otherwise the file stays
-   unchanged. If the job allows unreviewed findings, you can choose **Run now**
-   to include them, labelled as unreviewed. If it requires an accepted proof,
-   that option is unavailable.
+   A file can depend on a reviewed proof, a refutation, or either outcome.
+   A refutation does not establish the original claim. When unreviewed
+   findings are allowed, **Run now** can include them with a warning.
+   A required reviewed result cannot be waived that way. The Assistant
+   can also prepare a file directly. Check the exact proposed change
+   before approving it and look for the actual saved file or download.
+
+   A worker can report an obstacle while it runs. The Assistant can
+   change course and drop jobs that depend on the old method. If a
+   job still needs a decision, its card offers **Run now** or **Cancel**.
+   A formatted summary or write-up creates downloads. Ask for a reply
+   in chat when that is all you need.
+
+   With a model that can read images, the Assistant can inspect the layout
+   of a page in a PDF attached to your request. If the file changes,
+   attach the current version again. Text extraction can lose fractions
+   and other layout information. Check which pages were actually read.
+
+   Name any restrictions on who may read an original. Square must interpret
+   those instructions and can make mistakes. Keep sensitive material outside the workspace
+   when a mistake would disclose it.
 
    Pausing a job keeps dependent work waiting. **Stop** also stops scheduled
    work and leaves proposals open. A job you start keeps its original card,
@@ -1776,7 +1799,8 @@ it, and what you change in it.
    questions in the queue. The queue and Up-arrow history show only your messages.
 7. **Files.** Two jobs that write the same file take turns.
 
-When several jobs contribute to one answer, the Assistant waits for those
+Independent jobs can continue while the Assistant changes course. When
+several jobs contribute to one answer, the Assistant waits for their
 results before giving its conclusion. You can still follow the jobs on their
 cards. Independent answers can arrive separately. When a reply could still
 delegate work, its text may appear all at once after the model finishes.

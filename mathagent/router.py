@@ -93,12 +93,20 @@ A suggested specialist is a possible owner, never an additional objective. Befor
 tasks whose work is already assigned to another. Preserve the user's terminology in the assignment,
 including abbreviations."""
 
-def reviewed_proof(result):
-    """The text of a Proof result that a writing worker may be given, or '': the Proof completed without error, its
-    review found no issue, and what it established is the claim (not its refutation). Anything else (an uncertain
-    review, issues found, attempts exhausted, a counterexample) is not a proof to write into a file."""
+OPPOSITE = {'proved': 'refuted', 'refuted': 'proved'}
+
+
+def accepts_outcome(actual, expected, claim):
+    """A review without an anchored question can support only an unconditional handoff."""
+    return actual in ('proved', 'refuted') and (
+        expected == 'either' or expected == actual and isinstance(claim, str) and bool(claim.strip()))
+
+
+def reviewed_proof(result, expected='proved'):
+    """Only hand off a reviewed argument with the outcome required by this consumer."""
     if (isinstance(result, dict) and not result.get('error') and result.get('status') == 'candidate_complete'
-            and result.get('review_status') == 'no_issue_found' and result.get('outcome') == 'proved'
+            and result.get('review_status') == 'no_issue_found'
+            and accepts_outcome(result.get('outcome'), expected, result.get('reviewed_claim'))
             and isinstance(result.get('answer'), str)):
         return result['answer'].strip()
     return ''
@@ -108,13 +116,19 @@ def reviewed_proof(result):
 WORKER_SUCCESS = ('complete', 'candidate_complete', 'reviewed', 'answered', 'listed')
 
 
-def evidence_ready(mode, value):
+def input_ids(task):
+    """Wait for every predecessor in after, but pass only these results in plan order."""
+    order = set(task.get('order_only') or ())
+    return [key for key in task.get('after') or () if key not in order]
+
+
+def evidence_ready(mode, value, expected='proved'):
     """Whether a task produced a successful result for a strict dependency. A write-up that ends as a draft
     (`partial`) has still delivered its document when it compiled: what waits for it (a typo check, a review) reads
     that document, and the draft itself says what is left to settle. It has not while it asks its author whether to
     review the mathematics: the user answers that question before anything else starts on the document."""
     if mode == 'prove':
-        return bool(reviewed_proof(value))
+        return bool(reviewed_proof(value, expected))
     if not isinstance(value, dict) or value.get('error'):
         return False
     if (mode in ('writeup', 'summarize') and value.get('status') == 'partial' and value.get('compiled') is True
@@ -192,7 +206,8 @@ is in that language unless the user asks for another: say the language in the re
 # to the revise and document workers when the file is code (workers.run_worker).
 CODE_CHECKS = """Check an implementation against the actual requirements and supplied sources. Trace how the
 relevant terms, assumptions and operations map to the code, including signs, indices and boundary conditions
-where applicable. For each suspected defect, establish which requirement it violates and verify the discrepancy.
+where applicable. Check worked examples against the actual code. Recompute the expected results independently
+of prior replies. For each suspected defect, establish which requirement it violates and verify the discrepancy.
 Do not invent a missing requirement or flag a different valid problem as a bug. If the code is correct for
 the question asked, say so. Keep this reasoning out of generated files unless the user requests it."""
 
@@ -215,8 +230,8 @@ CODE_SCOPE = """Choose the worker by the user's objective and the role of each i
 - If it is unclear whether the user wants a review or a correction: review.
 - Identify the intended write targets explicitly. A supporting file is read-only, even if it is code.
   Every revision target must be primary. If a target is ambiguous, ask before writing.
-- A new code file to keep: a document task (route=workers), in its extension's format. Code to copy:
-  route=direct.
+- Save a requested code file in its actual format. Use a document worker or write_file with
+  approval when available. Put code in chat when the user wants it to copy.
 """ + _CODE_RUNS + "\n" + CODE_CHECKS
 
 

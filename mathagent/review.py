@@ -437,13 +437,17 @@ class ReviewBase(ResearchRunner):
             return []  # The reading workflow opens the selected link in its budgeted plan phase.
         if not supporting and not getattr(self, '_pasted', False):
             return []
-        content = self._reference['query'] if supporting else self._goal_text
-        # A short delegated request such as "check the previous proof" is not the proof.
-        # Keep each native message separate so repeated theorem numbers in a chat do not
-        # get merged by the manuscript parser. The selected message stays byte-for-byte.
-        mapping = manuscript.build(content, 'pasted-text.md')
-        has_proof = bool(manuscript.checkable(mapping)) or bool(manuscript.INLINE_PROOF.search(content))
-        has_source = has_proof
+        def checkable(text):
+            mapping = manuscript.build(text, 'pasted-text.md')
+            return bool(manuscript.checkable(mapping) or manuscript.INLINE_PROOF.search(text))
+
+        # The authorized user message can contain the actual submission. A delegation
+        # can paraphrase it, even when the file selection intentionally hides tool history.
+        content = (self._reference or {}).get('query')
+        has_source = bool(content and checkable(content))
+        if not supporting and not has_source:
+            content = self._goal_text
+            has_source = checkable(content)
         if getattr(self.agent, 'image_refs', None) and not has_source:
             return []  # The charged image-reading step supplies a derived manuscript before mapping.
         if self._reference is not None and not has_source:

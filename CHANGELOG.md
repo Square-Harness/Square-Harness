@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- The Assistant can adjust the next step while a worker is still running,
+  retire obsolete assignments and check required results before saving.
+  Correcting a plan can change who does the work while keeping the
+  conditions for each requested file. The Assistant can reuse a reviewed
+  proof or refutation and act on a worker's report before it finishes.
+  Square checks the source and requested PDF separately at delivery.
+  It can inspect individual pages of a selected PDF with a visual model.
+  A progress question or a change of direction can reach
+  the Assistant before the next operation starts. Pending conversations
+  require a compatible reader until their work is settled.
+
 - A write-up that does not compile is repaired with its whole document in
   view, preamble included, so an error that LaTeX reports far from its cause,
   such as an unusual character in the running head, can now be fixed. Such a

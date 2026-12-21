@@ -38,7 +38,7 @@ LITERATURE_REQUIREMENTS = ('none', 'required', 'cache_only', 'forbidden')
 MODES = ('explore', 'check', 'literature', 'prove', 'quick_review')
 EFFORTS = ('low', 'medium', 'high')
 FRAME_FAILURES, CONTROL_OUTPUT, CONTROL_INPUT = 4, 1024, 32768
-READ_TOOLS = {'read_file', 'search_text', 'list_index', 'read_index', 'read_conversation'}
+READ_TOOLS = {'read_file', 'search_text', 'list_index', 'read_index', 'read_conversation', 'inspect_office'}
 TASK_STATES = ('complete', 'failed', 'skipped')
 TERMINAL = ('done', 'stopped', 'declined', 'refused', 'failed', 'clarification')
 FRAME_POLICY = """Frame a bounded mathematical investigation. Ask for any missing hypotheses together.
@@ -963,7 +963,9 @@ class Investigation(Orchestrator):
         if task['mode'] == 'prove':
             slot['claim_id'] = claim.get('id', 'target')
         request = claim['statement'] if task['mode'] == 'prove' else task['objective']
-        files = list(self.state['files'])
+        from .source_tasks import reader_roles
+        roles = reader_roles(self.state.get('proof_routing') or {}, None)
+        files = [f for f in self.state['files'] if roles.get(f) != 'excluded']
         evidence_jobs = []
         for dep in self._predecessors(task):
             predecessor = self.inv['tasks'][dep]
@@ -972,7 +974,8 @@ class Investigation(Orchestrator):
                 evidence_jobs.extend(predecessor.get('linked_job_ids', []))
         indices = self.inv['plan'].get('context_messages', [])
         context = {'query': self.inv['query'], 'messages': [], 'messages_scope': 'current_turn',
-                   'files': files, 'images': copy.deepcopy(self.state.get('images', []))}
+                   'files': files, 'images': [copy.deepcopy(ref) for ref in self.state.get('images', ())
+                                              if roles.get(ref['name']) != 'excluded']}
         card = self._current_card()
         if card:
             context['messages'].append({'role': 'user', 'content': card})
@@ -1467,6 +1470,9 @@ class Investigation(Orchestrator):
         self._save()
         try:
             self._direct_source_scope()
+            office = getattr(self.agent, 'office', None)
+            if office is not None:
+                office.apply_operation('read', files=self.state.get('files', ()))
             if self.inv['phase'] == 'frame':
                 self._frame()
             if self.inv['phase'] in ('planned', 'approval', 'running'):

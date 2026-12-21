@@ -397,7 +397,10 @@ class ResearchRunner:
             if rel.suffix.lower() == '.pdf':
                 if not self.literature:
                     raise ValueError('Local PDF reading requires the literature backend')
-                metadata = self.literature.import_local(str(rel))
+                workspace = self.agent.workspace
+                path = workspace.path(str(rel), pdf=True)
+                workspace._readable(path)
+                metadata = workspace.pdf_document(path, library=self.literature)
                 _, lines = self.literature._document(metadata['document_id'])
                 content = '\n'.join(lines)
                 pages = self.literature.page_starts(metadata['document_id'])

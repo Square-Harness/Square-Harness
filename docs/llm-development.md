@@ -492,8 +492,8 @@ interface and verify the version in the wheel, CLI, status API and start page.
   and continuation instructions. Its SHA-256 is saved in every proof job.
   Resume refuses an unrecognized changed hash (`proof.py`, `_provenance`/`resume`).
   Change the file only deliberately, together with `proof.POLICY_VERSION` and a
-  migration rule. Policy 16 (no literature review from a Proof) accepts saved policies
-  7 through 15 only with their exact recognized
+  migration rule. Policy 17 (question-relative judgments) accepts saved policies
+  7 through 16 only with their exact recognized
   hashes (`RECOGNIZED_POLICY_HASHES`), records old/new versions and hashes
   in `policy_migrations` and the report, and updates the active policy version
   and hash. Keep all numeric allowances, sources, candidates and completed calls;
@@ -2323,11 +2323,11 @@ ignored.
 conversation holds **chains**: one per message, from the message to its final reply. The chain id is the
 state id (`assistant_<hex>`), carried by the message's user item (`chain`) and by every transcript and history
 item the chain writes; `assistant_state` is the newest chain, `chains` the older open ones (`store.chain_state`,
-`open_chains`, `all_chains`). The chat file also holds an **inbox** of events: `message` (W1), `run_end` and
-`run_paused` (W7), `resume` (Resume all). `Hub.post_message` saves the message and its event in one write
+`open_chains`, `all_chains`). The chat file also holds an **inbox** of events: `message` (W1), `blocker`,
+`run_end` and `run_paused` (W7), `due` (W9), `resume` (Resume all). `Hub.post_message` saves the message and its event in one write
 (W1) and pokes the `ConversationLoop`, which runs at most one **step** per conversation: `startable` takes the
 oldest event that can start (a run event of a held chain, or of a batch with runs still open, waits) and every
-startable event of that chain. A step is `first` (a message), `wake` (a run's end reached a waiting chain) or
+startable event of that chain. A step is `first` (a message), `wake` (an update reached a waiting chain) or
 `resume` (a chain paused during a step). It is an ordinary `_assistant_turn` on the chain's state: its first
 checkpoint removes the events it took (W3); its end (`store.commit_step`, W5) appends its messages and items,
 saves the chain `waiting` while it has open runs and closes it otherwise. The step never waits for work:
@@ -2553,11 +2553,19 @@ switches to version 2. A missing reference fails the read. The file version
 used by the list cache also identifies the restored byte count for admission.
 Feedback counts the restored size against its own export limit.
 
-For rollback, work offline in a private copy. With this release read each chat
-using `store._read_chat(path)`. Write the returned version 1 object to a
-separate file with `json.dump(chat, stream, ensure_ascii=False, indent=1)`
-and UTF-8. Check the size against the target release's file limit and verify
-each file with that release before switching. Keep the original backup.
+A free conversation with unfinished work uses version 3 for plain records
+and 4 for packed records. This prevents an older scheduler from acting on
+new conditions, pending messages or proposals it does not understand.
+Decoding restores the in-memory shape. Decoding alone is unsafe for
+downgrade. Use this version to resolve or cancel outstanding work, drain
+events and save again. Verify on disk that only versions 1 and 2 remain.
+
+For rollback, stop writes and keep both pre-update and current backups.
+Test on a private copy. If the target only understands version 1, expand
+settled records there using `store._read_chat(path)` and write them to
+separate files with `json.dump(chat, stream, ensure_ascii=False, indent=1)`
+and UTF-8. Check the target file size limit and reopen every file with the
+target release before switching. Never strip a pending version marker.
 
 A user item keeps the text of its project notebook (`project_snapshot.notes`) only while its message waits for
 its first step: every save reduces the others to `store.without_notes` (`store._release_notebooks`), and
@@ -3353,6 +3361,12 @@ The prepared task is the normal `child.action.request` and Proof `goal`.
 `ProofRunner._result` returns `claim_outcome`: `proved` or `refuted` when the
 selected candidate passed its own hash-matched review (`proof._direction`,
 the rule `export_evidence` uses for the index), otherwise `unclassified`.
+Policy 17 pins the question at verifier dispatch. For a question whether P,
+a verified proof of its negation has `review_status=no_issue_found` and
+`claim_outcome=refuted`. The original question travels as `reviewed_claim`
+with the verdict to the next routing step and is bound into the saved digest.
+Earlier reviews retain their original status. An unanchored review can supply
+a result for `require_either`, but cannot decide a directional condition.
 `workers.run_worker` passes it to the Assistant as `outcome` and words the Proof
 card from it (`orchestrator.PROOF_OUTCOMES`). For a requested Proof answer,
 including a delegation from a direct turn, deliver the reviewed candidate
@@ -5796,28 +5810,82 @@ supporting files available when checking a pasted proof. Older plans without
 roles retain the existing selection rules. `CODE_CHECKS` asks for a term-by-term
 comparison against the source when the implementation must follow it.
 
-A `workers` decision gives each task a unique `id`. Each entry in `inputs`
-names one preceding `task` and chooses an `if_partial` policy.
-`assess_available_evidence` lets the worker use a supported subset and
-report gaps. `require_full_success` blocks it unless the input succeeds.
-The controller saves both kinds in `after` and strict inputs in `requires`.
-A report can describe a failed check, while a proof
-that relies on a verified source needs the check to succeed. The separate
-`uses` list refers to saved runs of earlier turns. A task may need both.
-The model chooses these relationships. The controller checks the graph the
-model supplied and cannot infer a dependency the model omitted.
+The route can leave delivery to the Assistant. A file's `proof_source`
+describes the mathematics (`none`, `supplied`, `saved` or `new`).
+A `producer` names the current writer if known. Each delegated task
+gets a distinct local ID. Declare required results on the relevant output
+or its writer. An explicit empty input list denotes an independent file.
+The controller checks what is declared. A missing user condition or a
+false independence decision can escape those checks.
 
-`proof_routing._dependencies` adds any implied waits from legacy `requires`,
-then rejects duplicate task IDs, unknown IDs and cycles before permission checks.
-A saved run named as a strict input retains its success condition across inspection.
-The router can correct a decision once. Each file has a
-`producer` and a `proof_source` of `none`, `supplied`, `saved` or `new`. At admission
-`_bind_proofs` associates each output with its writer by ID. A mandatory path through
-another task also delivers the proof itself to that writer. Optional paths stay optional.
-Automatic file inspection may refine the claim. It cannot drop a success condition
-on Proof or its mandatory predecessors. Rebind the endpoints by unique task kind
-or exact input identity and validate the resulting graph again. If task identity
-is ambiguous, request correction or clarification before starting work.
+Routing policy 47 captures destinations and declared prerequisites before
+scheduling. Reconcile a correction or a follow-up with that record. Discard
+the superseded schedule. Preserve the difference between waiting, reading
+partial evidence and requiring success or a particular verdict. Do not copy
+an unresolved writer's inputs to unrelated outputs. Only an explicit change
+or withdrawal in the update releases an outstanding destination.
+Changing writers cannot authorize another file, transfer exclusive access
+or drop a required verdict. A sole Proof using earlier runs goes through
+worker admission to bind those inputs. Keep its open-problem confirmation.
+Use per-output conditions for new decisions. Older controllers may still
+read the summary flag on saved routes.
+
+For a source and its compiled PDF, request one document with `rendered`
+set to true. A saved Write-up has a stable edit target. Opening it for
+revision creates a working copy. Keep the GUI-relative path for reopening
+and the chat-relative path for checking the receipt. A revision PDF must
+belong to the published source, including after a concurrent merge.
+Older receipts with insufficient evidence cannot certify a new rendering.
+Compilation alone says nothing about the correctness of the content.
+
+Treat downloadable bundles as file effects, including Summary. A reply
+alone cannot authorize a new publication. A numbered path protects an
+automatically generated name. An exact requested name that collides
+requires resolution. A failed prerequisite blocks its consumers. A
+reviewed opposite conclusion skips a conditional task.
+
+A visual Assistant can request a page of a selected PDF. Pin the source,
+respect caller scope and the existing image budget, and recheck saved
+references before projecting the page. A successful text read says
+nothing about the reliability of extracted layout.
+
+Each `inputs` entry names a task and an `if_partial` policy.
+`assess_available_evidence` allows a supported subset.
+`require_full_success` needs a successful result. `order_only` waits
+without passing the result. Proof consumers can require a reviewed
+proof, refutation or either conclusion. Normalize local edges before
+comparing the evidence for a correction. `uses` normally names saved runs.
+Reject a change to an already bound target, source or transitive input.
+A correction can add missing requirements. Preserve independent outputs
+when another destination cannot be bound. Refuse an in-place amendment
+that would change a prerequisite or reuse an authorization for new work.
+
+`source_roles` can reserve an original to `readers`, a list of task IDs
+and optionally `assistant`. Omission allows shared use within the existing
+selection. `excluded` denies everyone. Check the effective scope again at
+inspection, preparation and tool access. A restricted task may still supply
+its report to an authorized consumer. A request to investigate with sources
+may require a source decision even when external search is disabled.
+
+A live worker can use `report_blocker` to record a finding in the
+saved inbox. Wake its owner without waiting for the worker to finish.
+Give a pending message priority. Recheck the batch at admission so a
+concurrent result joins its report. Return the final result of a reporting
+worker to the Assistant for a decision even if the report arrived earlier.
+Completion alone says nothing about resolution. Pause retains pending
+observations. Stop withdraws them. The uncommitted receipt survives an interruption.
+If the Assistant leaves a due decision open, keep the individual card
+available. Bind Run now to that run and history position. Recheck it
+after a resume. A newer message or observation requires reconsideration.
+The Assistant may act, wait, or use `cancel_run` to retire
+the obsolete method and its unstarted data consumers. An ordering-only
+successor can proceed when a retired method stops. A user stop still holds
+the successor for review. Preserve completed
+effects, other consumers of shared inputs and independent work. The
+observation supplies neither evidence of success nor a grant. Recheck
+pending messages under the same lock as dispatch. Stop a worker to end
+its assignment. Pause an investigation to retain its resumable state.
+
 Only existing IDs are accepted and a question has no run ID. If an assignment needs
 the answer to a clarification, ask first.
 A graph that remains structurally invalid stops before dispatch. The saved
@@ -5888,17 +5956,13 @@ turned into a Document.
 
 The following checks also apply before writing.
 
-- A file that needs original mathematics must name a writer linked to a Proof.
-  Each such writer waits for its own proofs. Earlier results travel by saved run ID.
-  The derived `file_needs_proof` summary remains for older consumers. It cannot
-  assign a proof from an unrelated branch. A cached result requires the same
-  action, including format, target, source selection, scope and output name.
-- `gui.runs.bound_proof` reads the proofs named in a Document, Revise or
-  Write-up run's direct predecessors. `router.reviewed_proof` accepts a
-  nonempty, error-free `candidate_complete` answer with outcome `proved` and
-  review status `no_issue_found`. The controller supplies the saved text.
-  `Hub._saved_proof` can reopen the job after the conversation consumed its
-  result. A refutation cannot supply a proof of the requested claim.
+- Bind original mathematics to the identified result and accepted direction.
+  A reviewed refutation can satisfy `require_refuted` or `require_either`.
+  It cannot satisfy `require_proved`. For direct delivery, a successful
+  `read_result` for that output binds the reviewed inputs before a later
+  call can save. The ordinary grant, path and approval checks still apply.
+  Report a file separately from the answer. A tool request alone supplies
+  no receipt. Check the actual destination and saved digest or artifact.
 - A failed required Proof blocks the writer. When the writer only waits for
   Proof to finish, an unaccepted proof instead puts the writer on hold with
   `proof_not_accepted`. An explicit start after that hold lets the writer

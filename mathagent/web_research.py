@@ -113,11 +113,11 @@ def turn_date():
     return datetime.now(timezone.utc).date().isoformat()
 
 
-def allowed(workspace, query):
+def allowed(workspace, query, *, planned=False):
     library = getattr(workspace, 'literature', None)
     if getattr(library, 'restriction', None) == 'given_sources_only':
         return bool(getattr(workspace, 'web', None) and getattr(library, 'network_available', False)
-                    and getattr(library, 'retrieve_urls', ()))
+                    and getattr(library, 'delegated_urls' if planned else 'retrieve_urls', ()))
     available = bool(getattr(workspace, 'web', None) and library and library.online
                      and getattr(library, 'assigned_sources', None) is None)
     return available and not excludes_outside(library, query)

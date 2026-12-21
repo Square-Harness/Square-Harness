@@ -359,12 +359,6 @@ def _candidate_text(store, candidate):
     return text if hashlib.sha256(text.encode()).hexdigest() == candidate.get('sha256') else None
 
 
-def _claim_outcome(state, selected):
-    """proved or refuted when the selected candidate passed its own whole-task review, as the runner reports it."""
-    from ..proof import _direction, _own_review
-    return (_direction(selected, _own_review(state, selected)) if selected else None) or 'unclassified'
-
-
 def _can_add_allowance(state):
     """Whether "Resume with more budget" applies: an unfinished proof, or one that stopped on its allowance."""
     from ..proof import TERMINAL, budget_stop
@@ -448,6 +442,7 @@ def _evidence_usage(root, state, running):
 
 
 def proof_detail(root, proof_id, active=None):
+    from ..proof import claim_assessment
     directory = _proof_directory(root, proof_id)
     store = ProofStore.load(root, proof_id)
     s = store.state
@@ -487,7 +482,7 @@ def proof_detail(root, proof_id, active=None):
     detail.update(candidates=s['candidates'], reviews=s['reviews'], pending=s['pending'],
                   selected_candidate=s['selected_candidate'], initial_candidate=s['initial_candidate'],
                   selected_review_status=selected.get('review_status', 'unreviewed') if selected else 'unreviewed',
-                  claim_outcome=_claim_outcome(s, selected),
+                  **claim_assessment(s, selected),
                   allowance_additions=s.get('allowance_additions', []),
                   charge_resettlements=s.get('charge_resettlements', []),
                   can_add_allowance=_can_add_allowance(s),
@@ -1209,6 +1204,11 @@ def _save_chat(root, chat, touch=True):
 def _write_chat(path, chat):
     """Atomically save a chat in pieces. Bound both the file and its restored JSON."""
     packed, saved = chat_format.pack(chat)
+    # Older schedulers cannot interpret pending conditions or observation events.
+    # Refuse the whole snapshot before they can select a step or start a run.
+    if chat.get('mode') == 'free' and (inbox(chat) or open_chains(chat) or any(
+            r.get('state') not in runs.FINAL for r in (chat.get('runs') or {}).values())):
+        packed = dict(packed, version=packed['version'] + 2)
     full = ChatFull(f'This chat reached the storage limit of a document ({MAX_FILE_BYTES // (1024 * 1024)} MB) '
                     'and cannot be saved any more')
 
@@ -2279,6 +2279,16 @@ def commit_step(root, chat_id, state, calls, notices, *, commit=True, items=(), 
     state.pop('desktop_calls', None)
     state.pop('desktop_notices', None)
     take_events(chat, taking)
+    if state.get('due') and message_pending(chat, chain):
+        # A new message can preempt this wake *after* W3 took its due event.
+        # Give the same record back to its owner after the message, never a new job.
+        queued = {e.get('run') for e in inbox(chat) if e['kind'] == 'due'}
+        for entry in state['due']:
+            rid = entry['run']
+            record = (chat.get('runs') or {}).get(rid) or {}
+            if (rid not in queued and record.get('state') == 'scheduled' and record.get('reason') == 'due'
+                    and record.get('for') == chain):
+                push_event(chat, 'due', chain, run=rid)
     _step_status(chat, state)
     _set_chain(chat, state)
     _bump(chat)
@@ -2870,6 +2880,8 @@ def _apply(chat, run_id, event, kwargs, expect=None):
         print(f'Run {run_id}: refused {event} from {record.get("state")}', file=sys.stderr, flush=True)
         return record, ()
     chat['runs'][run_id] = new
+    if event == 'stop' and record.get('reported_blockers'):
+        take_events(chat, [e['id'] for e in inbox(chat) if e['kind'] == 'blocker' and e.get('run') == run_id])
     if record.get('state') == 'scheduled' and new.get('state') in runs.FINAL:
         # A button or due event may already have queued a synthetic start. Retire only that
         # run's work in this write. A real user message can share the scheduled run's chain.
@@ -3001,6 +3013,67 @@ def apply_runs(root, chat_id, changes, *, live=None, touch=False, chains=None, e
     _bump(chat)
     _save_chat(root, chat, touch=touch or bool(items))
     return chat, applied, refused
+
+
+@_locked_chat
+def retire_method(root, chat_id, chain_id, run_id, *, live):
+    """Withdraw the selected method and only its unstarted data consumers, in one write.
+
+    A blocker may race with its result. Preserve a result that already arrived,
+    but remove the obsolete starts even in that case. No upstream traversal.
+    """
+    from ..router import input_ids
+    chat = load_chat(root, chat_id)
+    records = _ensure_runs(chat, live)
+    chosen = records.get(run_id) or {}
+    if (message_pending(chat, chain_id) or chosen.get('for') != chain_id
+            or (chosen.get('origin') or {}).get('by') == 'investigation'
+            or (chosen.get('state') != 'scheduled' and not chosen.get('reported_blockers'))):
+        raise ValueError('Choose this request’s reporting worker or a scheduled method.')
+    affected = {run_id}
+    while more := {rid for rid, record in records.items()
+                   if rid not in affected and record.get('for') == chain_id and record.get('state') == 'scheduled'
+                   and (record.get('origin') or {}).get('by') != 'investigation'
+                   and affected.intersection(input_ids(record))}:
+        affected.update(more)
+    applied = []
+    for rid in sorted(affected):
+        record = records[rid]
+        if record.get('state') in runs.FINAL:
+            continue
+        if record['state'] == 'scheduled':
+            saved, actions = _skip_planned(chat, rid)
+        elif record['state'] in ('waiting', 'running'):
+            saved, actions = _apply(chat, rid, 'stop', {'reason': 'retired'})
+        else:
+            raise ValueError('The reporting worker is no longer active.')
+        applied.append((rid, saved, actions))
+    _settle_chains(chat)
+    _bump(chat)
+    _save_chat(root, chat)
+    return applied, {'run': run_id, 'state': records[run_id]['state'],
+                     'cancelled_dependents': sorted(affected - {run_id})}
+
+
+@_locked_chat
+def report_blocker(root, chat_id, run_id, report):
+    """Notify the owning step once per distinct observation. No result or readiness transition."""
+    chat = load_chat(root, chat_id)
+    record = (chat.get('runs') or {}).get(run_id) or {}
+    origin = record.get('origin') or {}
+    if (record.get('state') != 'running' or record.get('stop_requested') or record.get('kind') != 'delegated'
+            or record.get('id') != run_id or record.get('for') != origin.get('chain')
+            or origin.get('by') != 'step' or not origin.get('chain') or not origin.get('child')):
+        return False
+    digest = hashlib.sha256(json.dumps(report, sort_keys=True).encode()).hexdigest()
+    seen = record.setdefault('reported_blockers', [])
+    if digest in seen:
+        return False
+    seen.append(digest)
+    push_event(chat, 'blocker', origin['chain'], run=run_id, report=report)
+    _bump(chat)
+    _save_chat(root, chat)
+    return True
 
 
 def _wake_event(chat, before, record, event=None):
@@ -3150,6 +3223,15 @@ def _accept_web_retry(chat, chain, child, replacement):
             _apply(chat, rid, 'recheck_inputs', {})
 
 
+def _skip_planned(chat, rid):
+    saved = _apply(chat, rid, 'cancel', {'reason': 'skipped'})
+    _, card = _run_card(chat, rid)
+    if card is not None:
+        _update_card(card, {'status': 'cancelled'})
+    chat['inbox'] = [e for e in inbox(chat) if not (e.get('kind') == 'due' and e.get('run') == rid)]
+    return saved
+
+
 def _settle_scheduled(chat):
     """W9, in the caller's write: every scheduled record (not an investigation's) whose predecessors (`after`) have all
     ended becomes due, with a `due` event for its chain (None when it has no open chain: the start-message path); one
@@ -3164,8 +3246,13 @@ def _settle_scheduled(chat):
         changed = False
         for rid in sorted(records, key=_rid_number):
             record = records[rid]
-            if (record.get('state') != 'scheduled' or record.get('reason') != 'after'
-                    or (record.get('origin') or {}).get('by') == 'investigation'):
+            if record.get('state') != 'scheduled' or (record.get('origin') or {}).get('by') == 'investigation':
+                continue
+            if runs.condition_false(record, records):
+                _skip_planned(chat, rid)
+                changed = True
+                continue
+            if record.get('reason') != 'after':
                 continue
             before = [records.get(other) for other in record.get('after') or []]
             states = [(other or {}).get('state', 'finished') for other in before]
@@ -3176,10 +3263,12 @@ def _settle_scheduled(chat):
             elif any(state not in runs.FINAL for state in states) or any(
                     runs.current_work(records.get(other, {})) for other in record.get('wait_only', ())):
                 continue
-            elif any(state in ('stopped', 'cancelled') for state in states):
+            elif any(other and other['state'] in ('stopped', 'cancelled') and other.get('reason') != 'skipped'
+                     and not (other.get('reason') == 'retired' and other['id'] in record.get('order_only', ()))
+                     for other in before):
                 _apply(chat, rid, 'hold_after', {})
-            elif record.get('skill') in runs.WRITERS and any(
-                    other and other.get('skill') == 'prove' and not runs.evidence_ready(other) for other in before):
+            elif any(not runs.evidence_ready(other, expected)
+                     for _, other, expected in runs.proof_inputs(record, records)):
                 # The dispatch step separately reopens the job to bind its actual reviewed text.
                 _apply(chat, rid, 'hold_after', {'reason': 'proof_not_accepted'})
             else:
@@ -3257,6 +3346,8 @@ def _make_planned(chat, records, specs):
         if spec.get('settings'):
             base.update(model=spec['settings']['model'], frozen=copy.deepcopy(spec['settings']['frozen']))
         record, _ = runs.transition(base, spec.get('event') or 'propose', after=spec.get('after'), now=stamp, boot=BOOT)
+        if spec.get('files_explicit'):
+            record['files_explicit'] = True
         if plan_id:
             planned[plan_id] = rid
             record['plan_id'] = plan_id
@@ -3277,11 +3368,23 @@ def _make_planned(chat, records, specs):
         try:
             after = list(spec.get('after') or ()) + [planned[task] for task in spec.get('after_tasks') or ()]
             required = [lookup[task] for task in spec.get('requires') or ()]
+            order = [lookup[task] for task in spec.get('order_only', ())]
+            outcomes = {lookup[key]: value for key, value in spec.get('proof_outcomes', {}).items()}
         except KeyError as exc:
             raise ValueError('Unknown task in the routing plan.') from exc
         if ((not after and record['state'] != 'proposed') or not set(after) <= records.keys()
                 or not set(required) <= set(after)):
             raise ValueError('Invalid prerequisite in the routing plan.')
+        if (not set(order) <= set(after) - set(required) or any(
+                rid not in required or records[rid]['skill'] != 'prove' or expected not in ('proved', 'refuted', 'either')
+                for rid, expected in outcomes.items())):
+            raise ValueError('Invalid input conditions in the routing plan.')
+        if spec.get('isolate_sources'):
+            record['isolate_sources'] = True
+        if order:
+            record['order_only'] = order
+        if outcomes:
+            record['proof_outcomes'] = outcomes
         record['after'] = list(dict.fromkeys(after))
         record['requires'] = list(dict.fromkeys(required))
         if spec.get('manuscript'):
@@ -3293,7 +3396,7 @@ def _make_planned(chat, records, specs):
         if grant and 'after' in grant:
             if set(record['after']) != {lookup.get(key) for key in grant['after']}:
                 raise ValueError('The scheduled calculation prerequisites disagree with its plan.')
-            grant['input_runs'] = list(record['after'])
+            grant['input_runs'] = [key for key in record['after'] if key not in order]
     if graph:
         TopologicalSorter({record['id']: record['after'] for _, record in graph}).prepare()
     # A proposal may be saved after a newer message was admitted. Compare turn identities inside the
@@ -3360,6 +3463,28 @@ def start_planned(root, chat_id, run_id, fields, card_fields, *, version=None, l
         raise runs.Refused('stale')
     if runs.start_blocked(record, chat['runs']):
         raise runs.Refused('dependency', 'This job is waiting for its prerequisites.')
+    if fields.get('request') and fields['request'] != planned_action(record).get('request'):
+        # An amendment of a leaf is local. Changing a producer in place would substitute
+        # evidence for every consumer, including direct outputs without a scheduled run.
+        task_id = record.get('plan_id')
+        state = chain_state(chat, (record.get('origin') or {}).get('chain')) or {}
+        route = state.get('proof_routing') or {}
+        from ..proof_routing import file_prerequisites
+        inputs = {edge.get('task') for edge in file_prerequisites(route)}
+        if (any(run_id in r.get('after', ()) for r in chat['runs'].values() if r.get('state') in runs.PLANNED)
+                or task_id and (not route or task_id in inputs or
+                                any(task_id in r.get('readers', ()) for r in route.get('source_roles', ())))):
+            raise runs.Refused('amendment', 'A saved condition or permission depends on this assignment. '
+                               'Use the original request or replace the dependent plan.')
+    # A message can arrive after this wake took its events but before this dispatch.
+    # Order the same due run behind the message in the same locked write.
+    if message_pending(chat, fields.get('for')):
+        if (record.get('reason') == 'due'
+                and not any(e.get('kind') == 'due' and e.get('run') == run_id for e in inbox(chat))):
+            push_event(chat, 'due', _due_chain(chat, record), run=run_id)
+            _bump(chat)
+            _save_chat(root, chat)
+        raise runs.Refused('message_pending')
     if on_id is not None:
         on_id(run_id)
     before = record.get('origin')
@@ -3385,7 +3510,7 @@ def start_planned(root, chat_id, run_id, fields, card_fields, *, version=None, l
 
 @_locked_chat
 def run_change(root, chat_id, run_id, event, *, version=None, kwargs=None, card=None, events=(), expire=None,
-               live=None, fields=None, push_due=False):
+               live=None, fields=None, push_due=False, decided_by=None):
     """W13: a run button's write. The version check (`version`), the transition, record `fields` set after it, the
     card, the events (kind, chain, fields), a `due` event for the record's chain (`push_due`), the expiry of the
     other proposals (`expire`: the run ids to keep), the scheduled runs settled, in one write. Raises runs.Refused
@@ -3397,6 +3522,8 @@ def run_change(root, chat_id, run_id, event, *, version=None, kwargs=None, card=
         raise NotFound('Unknown run')
     if version is not None and int(before.get('version') or 0) != version:
         raise runs.Refused('stale')
+    if decided_by and message_pending(chat, decided_by):
+        raise runs.Refused('message_pending')
     if event is not None:
         record, actions = _apply(chat, run_id, event, kwargs or {})
         if record is before:
@@ -3417,7 +3544,8 @@ def run_change(root, chat_id, run_id, event, *, version=None, kwargs=None, card=
     if push_due:
         if record.get('reason') != 'due' or runs.start_blocked(record, chat['runs']):
             raise runs.Refused('dependency', 'This job is waiting for its prerequisites.')
-        push_event(chat, 'due', _due_chain(chat, record), run=run_id)
+        # Run now is an explicit decision about this card at this point in the chat.
+        push_event(chat, 'due', _due_chain(chat, record), run=run_id, run_now_at=len(chat['history']))
     if expire is not None:
         expire_proposals(chat, _now(), keep=expire)
     _settle_chains(chat)
@@ -3722,6 +3850,12 @@ def inbox(chat):
     return [event for event in chat.get('inbox') or [] if isinstance(event, dict)]
 
 
+def message_pending(chat, chain, *, waiting=()):
+    """Only a dispatchable message takes precedence over current work."""
+    return any(e.get('kind') == 'message' and not e.get('held')
+               and e.get('chain') != chain and e.get('chain') not in waiting for e in inbox(chat))
+
+
 def push_event(chat, kind, chain, **fields):
     """Add an event to the inbox in the caller's write; returns it."""
     chat['inbox_seq'] = int(chat.get('inbox_seq') or 0) + 1
@@ -3916,7 +4050,11 @@ def _set_chain(chat, state):
                     if isinstance(record['value'], dict):
                         result = record['result'] = record.get('result') or {}
                         result.setdefault('status', record['value'].get('status'))
-                        result['evidence_ready'] = runs.evidence_ready(record)
+                        result['evidence_ready'] = runs.evidence_ready(record, 'either')
+                        if record.get('skill') == 'prove' and result['evidence_ready']:
+                            result['reviewed_outcome'] = record['value']['outcome']
+                            result['reviewed_claim'] = record['value'].get('reviewed_claim')
+                            result['reviewed_digest'] = runs.proof_digest(record['value'])
                     record['value'] = None
                 if record.get('checkpoint') is not None:
                     record['checkpoint'] = None

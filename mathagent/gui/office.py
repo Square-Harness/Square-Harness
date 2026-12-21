@@ -42,6 +42,12 @@ def _load(directory):
     if (record.get('id') != directory.name or not isinstance(name, str) or Path(name).name != name
             or record.get('format') not in MIME or Path(name).suffix != '.' + record['format']):
         raise ValueError('Invalid saved Office artifact')
+    if 'requested_name' in record:
+        requested = record['requested_name']
+        if (not isinstance(requested, str) or Path(requested).name != requested
+                or Path(requested).stem + Path(requested).suffix.lower() != name):
+            raise ValueError('Invalid requested Office filename')
+        record['name'] = requested
     return record
 
 
@@ -366,7 +372,6 @@ class OfficeTurn:
         kind = Path(name).suffix.lower().removeprefix('.')
         if kind not in MIME:
             raise ValueError('Choose an .xlsx, .docx or .pdf output')
-        name = Path(name).stem + '.' + kind
         root = self.workspace.root
         key = json.dumps([turn_id, args], sort_keys=True, ensure_ascii=False, allow_nan=False)
         artifact_id = hashlib.sha256(key.encode()).hexdigest()[:32]
@@ -463,7 +468,10 @@ class OfficeTurn:
                 _atomic_write(pending / 'workbook.json', json.dumps(data, ensure_ascii=False, allow_nan=False).encode())
             else:
                 record['fields'] = data['fields']
-            payload = json.dumps(record, ensure_ascii=False, allow_nan=False).encode()
+            # Older readers require a lower-case suffix. Keep their download usable after rollback.
+            canonical = Path(name).stem + '.' + kind
+            stored = record if name == canonical else dict(record, name=canonical, requested_name=name)
+            payload = json.dumps(stored, ensure_ascii=False, allow_nan=False).encode()
             if len(payload) > RECORD_BYTES:
                 raise ValueError('The Office preview exceeds the saved metadata limit')
             _atomic_write(pending / 'record.json', payload)

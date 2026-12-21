@@ -5,7 +5,9 @@
 
 Version 2 keeps the first occurrence in place. Only the designated fields below
 can refer to it. Nothing inside a user's text, a tool result or a model's JSON
-is interpreted as a reference. The in-memory format is always version 1.
+is interpreted as a reference. Versions 3 and 4 use the same encodings as
+1 and 2 while a conversation has work requiring the current scheduler.
+The in-memory format is always version 1.
 """
 import codecs
 import hashlib
@@ -134,6 +136,8 @@ def pack(chat):
 
 def unpack(chat, size, limit):
     """Validate references and bound the restored JSON before any consumer can expand it."""
+    if isinstance(chat, dict) and chat.get('version') in (3, 4):
+        chat = dict(chat, version=chat['version'] - 2)
     if not isinstance(chat, dict) or chat.get('version') != 2:
         return chat, size
     texts = {}

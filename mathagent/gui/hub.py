@@ -55,7 +55,7 @@ from ..source_tasks import (RESTRICTIONS, apply_source_plan, exclude_file, explo
 from ..explore_samples import MAX_EXPLORE_SAMPLES, combined_reading
 from ..proof_routing import resolve_source_scope
 from ..mode_calls import ModeOrchestrator
-from ..router import JOB_MODES, reviewed_proof
+from ..router import JOB_MODES, input_ids, reviewed_proof
 from ..orchestrator import (DEFAULT_ACTIONS, MAIN_PREDICT, TALK_DESIGN, WRITEUP_NEEDS, WorkerInterrupted, assistant_transport,
                             check_assistant_transport, talk_kind, talk_step, web_report_fields)
 from ..numerics import PythonSandbox
@@ -94,6 +94,14 @@ class _ChatWorkerHost:
         # With a run (runs.RunHandle) the worker stops on the run's own cancel; the turn stays its owner.
         self.run = run
         self.args, self.base, self.cancel = hub.model_args(task.model), hub.base, (run.cancel if run else task.cancel)
+
+    def report_blocker(self, report):
+        if self.cancel.is_set():
+            raise KeyboardInterrupt
+        if not self.run or not store.report_blocker(self.root, self.chat_id, self.run.run_id, report):
+            return 'No new report recorded.'
+        self.hub.loop.poke(self.chat_id)
+        return 'Your report was saved. Continue independent work within your assignment.'
 
     def check_files(self, files, image_refs=()):
         return self.hub.check_files(files, image_refs=image_refs, model=self.task.model)
@@ -1702,6 +1710,7 @@ class Hub:
         except (OSError, ValueError, KeyError, TypeError, store.NotFound):
             return None
         return {'status': detail.get('status'), 'review_status': detail.get('selected_review_status'),
+                'reviewed_claim': detail.get('reviewed_claim'),
                 'outcome': detail.get('claim_outcome'), 'answer': detail.get('answer') or ''}
 
     def _planned_runs(self, chat):
@@ -1755,7 +1764,8 @@ class Hub:
                     after.append(other)
             after = [other for other in dict.fromkeys(after) if other != rid]
             if not after:
-                raise ValueError('Nothing is running: start it now with delegate or start_run.')
+                raise ValueError('Scheduling needs an active predecessor. Timed starts are unavailable. '
+                                 'Nothing was scheduled or started. Respect the requested delay.')
             if rid is not None:
                 try:
                     _, record, _ = store.run_change(self.root, chat_id, rid, 'schedule', kwargs={'after': after},
@@ -1768,6 +1778,7 @@ class Hub:
             else:
                 _, made = store.create_planned(self.root, chat_id, [{
                     'event': 'schedule', 'action': spec['action'], 'after': after, 'for': chain_id, 'settings': settings,
+                    'files_explicit': spec.get('files_explicit'),
                     'origin': {'by': 'schedule', 'chain': chain_id, 'call': spec.get('call')},
                     'card': {'chain': chain_id}}], live=self.runs.live_check)
                 record = made[0]
@@ -1794,17 +1805,24 @@ class Hub:
             'event': spec.get('event', 'schedule'), 'action': spec['action'],
             'after': list(spec.get('after') or []), 'for': chain_id,
             'settings': settings, 'exact': bool(spec.get('exact')),
-            **{key: spec[key] for key in ('plan_id', 'plan_runs', 'after_tasks', 'requires', 'manuscript') if key in spec},
+            **{key: spec[key] for key in ('plan_id', 'plan_runs', 'after_tasks', 'requires', 'manuscript',
+                                              'order_only', 'isolate_sources', 'files_explicit', 'proof_outcomes') if key in spec},
             'origin': {'by': 'routing', 'chain': chain_id, 'task': spec.get('task')},
             'card': {'chain': chain_id}} for spec in specs], live=self.runs.live_check)
         self.bus.publish('chat_saved', chat=chat_id)
         self._publish_runs(chat_id)
         return [record['id'] for record in made]
 
-    def cancel_planned(self, chat_id, rid):
-        """The Assistant's cancel_run: a proposed or scheduled record is cancelled (W13, no version). Started work is
-        stopped with stop_run. Raises ValueError (a tool error) on a refusal."""
+    def cancel_planned(self, chat_id, rid, chain_id, *, replacing=False):
+        """Cancel a planned record on user request. A blocker wake may also retire
+        its own reporting method and obsolete scheduled consumers."""
         with self._control_lock(chat_id):
+            if replacing:
+                applied, result = store.retire_method(self.root, chat_id, chain_id, rid, live=self.runs.live_check)
+                self._run_actions(chat_id, applied)
+                self.bus.publish('chat_saved', chat=chat_id)
+                self._publish_runs(chat_id)
+                return result
             chat, seen = self._seen_runs(chat_id)
             record = seen.get(rid)
             if record is None:
@@ -1816,6 +1834,7 @@ class Hub:
                 raise ValueError(f'Run {rid} belongs to the investigation plan.')
             try:
                 _, saved, actions = store.run_change(self.root, chat_id, rid, 'cancel', kwargs={'reason': 'user'},
+                                                     decided_by=chain_id,
                                                      card={'status': 'cancelled'}, live=self.runs.live_check)
                 self._run_actions(chat_id, [(rid, saved, actions)])
             except runs.Refused as exc:
@@ -1882,7 +1901,7 @@ class Hub:
             planned = store.planned_action(record)
             task = record.get('plan_id') or rid
             after = list(record.get('after') or ())
-            planned['execution_grant'] = card_grant(task, planned, after)
+            planned['execution_grant'] = card_grant(task, planned, input_ids(record))
             fields = {'action': planned, 'plan_id': task}
             if not record.get('frozen'):
                 fields.update(self._scheduled_settings(model, reasoning_effort))
@@ -2750,6 +2769,9 @@ class Hub:
         workspace = Workspace(self.root, lambda preview: self._approve(task, preview),
                               args.allow_python, literature=library, read_types=store.read_types(self.root),
                               numerics=numerics)
+        # Reuse the automatic session's availability probe. Manual-only setups may still run Lab.
+        if mode in ('explore', 'prove'):
+            workspace.lab_unavailable = not self.sandbox.enabled or (self.sandbox.automatic and numerics is None)
         workspace.cancelled = library.cancelled = task.cancel.is_set
         client_class = INTERRUPTIBLE[args.backend]
         if args.backend == 'openai':
@@ -3749,8 +3771,8 @@ class Hub:
             agent.source_history = fresh['transcript']
             standing = agent.standing_restriction = source_context(agent).get('standing_restriction')
             decision = state.get('proof_routing') or {}
-            roles = {row['source']: row['role'] for row in decision.get('source_roles', ())}
-            from ..source_tasks import exclude_urls
+            from ..source_tasks import exclude_urls, reader_roles
+            roles = reader_roles(decision, None)
             exclude_urls(library, roles)
             names = state.get('files', item.get('files', ()))
             files = [name for name in names if roles.get(name) != 'excluded' and not images.is_image(name)
@@ -4553,6 +4575,13 @@ class Hub:
 
         def run_turn(task):
             fresh = store.load_chat(root, chat_id)
+            if wake and events:
+                # The worker may have finished, stopped or been preempted since selection.
+                # A changed batch stays in the inbox for the next decision, before any model call.
+                ready = conversation.startable(fresh, waiting=self.loop.commands(chat_id))
+                if not ready or ready[0] != chain_id or [e['id'] for e in ready[1]] != list(events):
+                    task.events = []  # No claim. Step completion must leave this batch eligible.
+                    return {'status': 'cancelled'}
             start_info = self._starts_info(fresh, starts, self._saved_proof) if starts else None
             if starts and not start_info:
                 # Cancel won during admission. Never turn a withdrawn start into an ordinary skill request.
@@ -4687,7 +4716,19 @@ class Hub:
                         **({'error': item['error']} if item.get('error') else {}),
                         **{name: text[:room] for name, text in saved.items()},
                         **({'cut': cut, 'note': 'The saved text is longer than one result.'} if cut else {})}
-            main.earlier_result = earlier_result
+            def read_result(job_id, *, run=None):
+                # An external predecessor that only sets timing grants no read by
+                # either run ID or job ID. An independent input edge still grants it.
+                route = parent.state.get('proof_routing') or {}
+                tasks = [*route.get('tasks', ()), *route.get('later', ())]
+                waiting = {r for t in tasks for r in t.get('order_only', ()) if r in t.get('active_runs', ())}
+                if waiting:
+                    records = self._model_runs(fresh)
+                    for rid in waiting.difference(r for t in tasks for r in input_ids(t)):
+                        if rid == run or job_id and job_id == ((records.get(rid) or {}).get('job') or {}).get('id'):
+                            raise ValueError('The request waits for this run without reading its result.')
+                return earlier_result(job_id, run=run)
+            main.earlier_result = read_result
 
             def used_result(run):
                 """What a task planned on an earlier run of this conversation receives (routing's `uses`): its skill,
@@ -4737,7 +4778,7 @@ class Hub:
                 if saved.get('cut'):
                     text += '\n[Only part of this saved result is shown.]'
                 found = {'run': run, 'skill': store.ROUTE_NAMES.get(record.get('skill'), record.get('skill') or 'Work'),
-                         'mode': record.get('skill'), 'text': text, 'evidence_ready': runs.evidence_ready(record),
+                         'mode': record.get('skill'), 'text': text, 'evidence_ready': runs.evidence_ready(record, 'either'),
                          'outcome': (record.get('result') or {}).get('outcome') or saved.get('status') or 'finished'}
                 if record.get('skill') == 'writeup':
                     found['status'] = saved.get('status') or (record.get('result') or {}).get('status')
@@ -4749,9 +4790,14 @@ class Hub:
                             found.update(web_sources_only=True,
                                          text='The web worker returned source records without a written summary.')
                 if record.get('skill') == 'prove':
-                    proof = record.get('value') or self._saved_proof(record) or {}
-                    accepted = reviewed_proof(proof)
-                    found.update(accepted=bool(accepted), text=accepted or proof.get('answer') or text,
+                    proof = runs.proof_value(record, self._saved_proof)
+                    if not proof and (record.get('result') or {}).get('reviewed_digest'):
+                        return None
+                    accepted = reviewed_proof(proof, 'either') if record.get('state') == 'finished' else ''
+                    if accepted:
+                        found['reviewed_outcome'] = proof['outcome']
+                        found['reviewed_claim'] = proof.get('reviewed_claim')
+                    found.update(text=accepted or proof.get('answer') or text,
                                  status=', '.join(f'{label} {proof[key]}' for key, label in (
                                      ('status', 'status'), ('outcome', 'outcome'), ('review_status', 'review'))
                                      if isinstance(proof.get(key), str) and proof[key]) or found['outcome'])
@@ -4825,9 +4871,10 @@ class Hub:
             restrict(library, scope.get('web_restriction'), selection.get('files') or ())
             # This interface draws ```chart blocks, chart files of sandbox runs and ```email blocks.
             main.draws_charts = True
-            if selected_mode is None:
+            if selected_mode in (None, 'investigate'):
                 main.office = office.OfficeTurn(main.workspace, chat_id, store.chain_user_index(fresh, chain_id),
                                                source_request, text_files, task.cancel.is_set)
+                main.office.chain = chain_id
                 if previous is not None:
                     main.office.apply_operation((previous.get('proof_routing') or {}).get('office_operation'))
             self._show_experiments(main.workspace, root, chat_id, task)
@@ -5010,7 +5057,7 @@ class Hub:
                 parent.ask_questions = True  # this interface draws the card of ask_user (questions.py)
                 parent.card_context = card_context
                 step_kind = getattr(task, 'step_kind', None)
-                if (self.desktop_command is not None and step_kind in ('first', 'resume')
+                if (self.desktop_command is not None and step_kind in ('first', 'resume', 'wake')
                         and not (selected_mode or starts or main.notes)):
                     parent.desktop_command = self.desktop_command.bind(
                         chat_id, f'{self.args.api_profile} · {task.model or self.args.model}', task.cancel,
@@ -5038,8 +5085,7 @@ class Hub:
                             refresh()
                         return fact
                     parent.run_controls = run_controls
-                # The run-state tools (6.2 of the stage-3 specification): schedule_run and cancel_run only in a step
-                # that answers the user's message; start_run may then start any planned record listed here. Routing's
+                # schedule_run only in a step that answers the user. Wakes can reconsider their own methods. Routing's
                 # later tasks (not a model tool) also in a resume step, which may finish the routing of a first step.
                 def scheduled_settings():
                     # Routing may still be pending when these tools are installed.
@@ -5048,21 +5094,27 @@ class Hub:
                     if stated in RESTRICTIONS:
                         settings['frozen']['web_restriction'] = stated
                     plan = parent.state.get('proof_routing') or {}
-                    excluded = [row['source'] for row in plan.get('source_roles', ())
+                    restrictions = [row for row in plan.get('source_roles', ())
+                                    if row.get('readers') or row['role'] == 'excluded']
+                    if restrictions:
+                        settings['frozen']['source_roles'] = restrictions
+                    excluded = [row['source'] for row in restrictions
                                 if row['role'] == 'excluded' and '://' in row['source']]
                     if excluded:
                         settings['frozen']['excluded_urls'] = excluded
                     return settings
 
                 parent.run_tools = {'step_kind': step_kind,
+                                    'message_pending': lambda: store.message_pending(
+                                        store.load_chat(self.root, chat_id), chain_id, waiting=self.loop.commands(chat_id)),
                                     'schedule_later': lambda specs, **kw: self.schedule_later(
                                         chat_id, chain_id, specs, settings=scheduled_settings(), **kw),
                                     # in every step: a due record its step cannot start is closed (bug 45)
                                     'unstartable': lambda run, reason: self.close_unstartable(
                                         chat_id, chain_id, run, reason),
+                                    'cancel': lambda run, **kw: self.cancel_planned(chat_id, run, chain_id, **kw),
                                     **({'schedule': lambda spec: self.schedule_runs(
-                                        chat_id, chain_id, spec, settings=scheduled_settings()),
-                                        'cancel': lambda run: self.cancel_planned(chat_id, run)} if step_kind == 'first' else {})}
+                                        chat_id, chain_id, spec, settings=scheduled_settings())} if step_kind == 'first' else {})}
                 parent.planned_runs = self._planned_runs(fresh) if step_kind == 'first' else []
             parent.seen_history = len(fresh.get('history') or [])
             wake_inputs = (self._wake_inputs(fresh, chain_id, previous, task.events)
@@ -5408,6 +5460,7 @@ class Hub:
         run that already ended returns its value (nothing runs twice)."""
         explicit = child.get('start')
         with parent._state_lock:
+            parent._pdf_versions()  # A dependent reader inherits editions observed by completed siblings.
             chain = _copy(parent.state)
             child.setdefault('turn_id', chain.get('id'))
             child.setdefault('batch_id', child['turn_id'])
@@ -5451,7 +5504,11 @@ class Hub:
             if record.get('state') in runs.FINAL or (record.get('origin') or {}).get('by') == 'investigation':
                 continue
             action = store.planned_action(record) if record.get('state') in runs.PLANNED else {}
-            found.append({'run': record.get('id'), 'mode': record.get('skill'),
+            origin = store.chain_state(chat, (record.get('origin') or {}).get('chain')) or {}
+            route = origin.get('proof_routing') or {}
+            limits = [row for row in route.get('source_roles', ())
+                      if row.get('role') == 'excluded' or row.get('readers')]
+            found.append({'run': record.get('id'), 'mode': record.get('skill'), 'limits': (route.get('web_restriction'), limits),
                           'skill': store.ROUTE_NAMES.get(record.get('skill'), record.get('skill') or 'Work'),
                           'state': 'blocked' if record.get('reason') == 'prerequisite_failed' else record.get('state'),
                           'request': (action or {}).get('request') or record.get('request') or ''})
@@ -5477,7 +5534,9 @@ class Hub:
         it is (_writeup_document), which `writeup_documents` also gets by edit target, for the Assistant."""
         found = {}
         copies = None
-        for record in self._model_runs(chat).values():
+        records = self._model_runs(chat)
+        timing = {rid for task in records.values() for rid in task.get('order_only', ())}
+        for record in records.values():
             if ((record.get('state') != 'finished' and not runs.partial_answer(record))
                     or (record.get('origin') or {}).get('by') == 'investigation'):
                 continue
@@ -5493,6 +5552,14 @@ class Hub:
                 'request': record.get('request') or '',
                 'outcome': result.get('outcome') or result.get('status') or (continued or {}).get('outcome') or 'finished',
                 'job': job}
+            if record.get('id') in timing:
+                # The short outcome can quote private result text. A later selection can
+                # retrieve that result through the ordinary scoped reader.
+                row['outcome'] = record['state']
+            elif record.get('skill') == 'prove' and (proof := record.get('value') or result).get('reviewed_claim'):
+                if proof['reviewed_claim'] != row['request']:
+                    row['reviewed_claim'] = proof['reviewed_claim']
+                row['reviewed_outcome'] = proof.get('reviewed_outcome') or proof.get('outcome')
             if writeup_targets is not None and (job := self._delivered_writeup(chat, record)):
                 if copies is None:
                     copies = self._writeup_copies()
@@ -5580,13 +5647,25 @@ class Hub:
             if event.get('kind') == 'due':
                 due = self._due_update(records, event.get('run'), self._saved_proof)
                 if due is not None:
+                    if 'run_now_at' in event:
+                        due['run_now_at'] = event['run_now_at']
                     updates.append(due)
                 continue
             if event.get('kind') not in conversation.RUN_EVENTS:
                 continue
             record = records.get(event.get('run')) or {}
             origin = record.get('origin') or {}
+            if event['kind'] == 'blocker':
+                if (event.get('chain') == record.get('for') == origin.get('chain') == chain_id
+                        and record.get('kind') == 'delegated' and origin.get('by') == 'step' and origin.get('child')
+                        and record.get('id') == event.get('run') and not record.get('stop_requested')
+                        and record.get('state') in ('waiting', 'running', 'finished', 'failed')):
+                    updates.append({'kind': 'blocker', 'run': record['id'], 'child_id': origin['child'],
+                                    'state': record['state'], 'report': event['report']})
+                continue
             updates.append({'kind': event['kind'], 'run': record.get('id'), 'child_id': origin.get('child'),
+                            'reported_blocker': bool(record.get('reported_blockers') and
+                                                     record.get('for') == origin.get('chain') == chain_id),
                             'call': origin.get('call'), 'value': copy.deepcopy(record.get('value')),
                             'checkpoint': copy.deepcopy(record.get('checkpoint')),
                             'error': copy.deepcopy(record.get('error'))})
@@ -5599,6 +5678,12 @@ class Hub:
         plan_id = record.get('plan_id')
         scope = (record.get('frozen') or {}).get('web_restriction')
         entry = {'exact': bool(record.get('exact') or proof or plan_id), 'reason': record.get('reason')}
+        from ..source_tasks import reader_roles
+        roles = reader_roles(record.get('frozen') or {}, plan_id if plan_id != 'assistant' else None)
+        if denied := [name for name, role in roles.items() if role == 'excluded']:
+            entry['excluded_sources'] = denied
+        if record.get('files_explicit'):
+            entry['files_explicit'] = True
         if proof:
             entry['proof'] = proof
             if record.get('proof_override'):
@@ -5611,9 +5696,13 @@ class Hub:
                 result = writer.get('value') or writer.get('result') or {}
                 entry['manuscript'] = {'job_id': (writer.get('job') or {}).get('id'),
                                        'sha256': result.get('document_sha256')}
-            entry['inputs'] = [rid for rid in record.get('after') or ()
+            entry['inputs'] = [rid for rid in input_ids(record)
                                if rid != manuscript and rid not in (proof or {}).get('runs', ())]
             entry['requires'] = list(record.get('requires') or ())
+            if record.get('proof_outcomes'):
+                entry['proof_outcomes'] = dict(record['proof_outcomes'])
+            if record.get('isolate_sources') or record.get('order_only'):
+                entry['isolate_sources'] = True
             if record.get('skill') == 'web_research':
                 # A start from the card can belong to a new turn without the original plan.
                 entry['require_coverage'] = any(record['id'] in (r.get('requires') or ()) for r in records.values())
@@ -5642,6 +5731,10 @@ class Hub:
         waited = []
         for other in record.get('after') or []:
             before = records.get(other) or {}
+            if other in record.get('order_only', ()):
+                # The parent receives the same timing-only boundary as the scheduled consumer.
+                waited.append({'run': other, 'skill': before.get('skill'), 'state': before.get('state')})
+                continue
             result = before.get('result') if isinstance(before.get('result'), dict) else {}
             error = before.get('error') if isinstance(before.get('error'), dict) else None
             waited.append({'run': other, 'skill': before.get('skill'), 'state': before.get('state') or 'finished',
@@ -5734,7 +5827,7 @@ class Hub:
                 found = records.get(other) or {}
                 return f'{other} {name_of(found)} ({found.get("state") or "finished"})'
             if record.get('reason') == 'due':
-                where = 'due now: start it with start_run'
+                where = 'due now if still requested'
             elif record.get('reason') == 'predecessor_stopped':
                 stopped = [other for other in waited if (records.get(other) or {}).get('state') in ('stopped', 'cancelled')]
                 where = ('waiting for the user: ' + ', '.join(stopped or waited)
@@ -5762,8 +5855,8 @@ class Hub:
         def text():
             lines = []
             if woke and item:
-                lines.append(f'You are replying about the request sent at {clock(item.get("time"))}: '
-                             f'"{(item.get("content") or "")[:300]}".'
+                lines.append(f'You are replying about the request sent at {clock(item.get("time"))}. '
+                             'Use the full original request above.'
                              + (' Later messages in the conversation were answered separately.' if later else ''))
             open_runs = [describe(r) for r in records.values()
                          if r.get('state') not in runs.FINAL and r.get('state') not in runs.PLANNED]
@@ -5774,7 +5867,7 @@ class Hub:
             planned_later = [scheduled(r) for r in records.values() if r.get('state') == 'scheduled'
                              and (r.get('origin') or {}).get('by') != 'investigation']
             if planned_later:
-                lines.append('Scheduled work (only ready tasks start automatically, cancel_run only when the user asks):')
+                lines.append('Scheduled work:')
                 lines.extend(planned_later)
             proposals = [proposal(r) for r in records.values() if r.get('state') == 'proposed']
             if proposals:

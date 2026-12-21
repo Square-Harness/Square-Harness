@@ -6887,7 +6887,7 @@ class WriteupRunner(ResearchRunner):
         """Return true for a changed poster. Keep the look phase at every intermediate model checkpoint."""
         from . import images, pdf_figures
         look = self.state.setdefault('look', {'rounds': 0, 'seen': None, 'fixed': [], 'left': []})
-        body, data = self.state['body'], self._slide_pdf()
+        body, data = self.state['body'], self.verified_pdf()
         if not data or self.state['compile'].get('page_count') != 1:
             look.update(checked=0, seen=None, left=[])
             return
@@ -9925,7 +9925,7 @@ class WriteupRunner(ResearchRunner):
         finally:
             images.bind(self.agent, own)
 
-    def _slide_pdf(self):
+    def verified_pdf(self):
         compiled = self.state['compile']
         pdf = delivery_folder(self.directory, self.state) / 'compiled.pdf'
         try:
@@ -9973,7 +9973,7 @@ class WriteupRunner(ResearchRunner):
         if self._poster():
             return self._look_poster()
         from . import images, pdf_figures
-        s, data = self.state, self._slide_pdf()
+        s, data = self.state, self.verified_pdf()
         if not data:
             s.pop('look', None)
             s['phase'] = 'check'
@@ -10042,7 +10042,7 @@ class WriteupRunner(ResearchRunner):
         issues.extend((w['line'] - first, 'too small to read', w['message'])
                       for w in beamer_shrink_warnings(self._compile_log()) if w['line'])
         found = look.get('left') if self._look_current() else []
-        if not (issues or found) or not (data := self._slide_pdf()):
+        if not (issues or found) or not (data := self.verified_pdf()):
             return False
         body = s['body']
         rows = body.split('\n')
