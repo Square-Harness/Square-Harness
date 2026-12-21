@@ -288,6 +288,10 @@ are kept with the workspace: saved chats, follow-up questions and paused jobs
 retain the original bytes even if the uploaded file changes or is deleted. An
 image from the folder is copied when you send the message, so a message waiting
 for the reply in progress gets the image as it was then.
+Naming an image of the folder in your message does not attach it: the
+Assistant gives it to the work that needs to see it, and it is copied then, as
+an attachment is. With a model that does not read images, the reply says so
+instead of the message being refused.
 Images stay with the message where you attached them. Sending a text-only
 follow-up does not attach them again; the model can still refer to them in the
 earlier conversation context. Attach an image again only when you want it on a
@@ -1893,8 +1897,9 @@ project. Unfinished preparation is not adopted as a proof or task
 brief. Proof's solve and review allowances are unchanged. For new delegated jobs, both solver and reviewer receive the original user
 request, your earlier messages, the Assistant's earlier answers and the same
 pinned source text, so "prove the lemma you stated above" reaches both with its
-statement. Pinned sources are the files attached to or named in your message (a
-PDF as extracted text, which can damage formulas) and the passages that a
+statement. Pinned sources are the files attached to your message, and the
+files of the open folder that the Assistant gives the job, such as one you name
+in your message (a PDF as extracted text, which can damage formulas), and the passages that a
 reference check or a literature review of the same message read; both can
 inspect the cited theorem and check its hypotheses. The Assistant can add
 another file of the open folder on its own. If such a file cannot be read, for

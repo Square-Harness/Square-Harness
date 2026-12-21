@@ -354,9 +354,9 @@ The attachment_references are AVAILABLE local sources. You see their
 names to assign work; the workers can read the actual documents. For each task, put only
 the attachments it needs in files, using the exact supplied paths. For unrelated tasks files=[].
 workspace_files lists the user's open folder, files uploaded in earlier conversations included
-(path · kind · size · date · title when known). A document the user mentions without attaching
-it (by title, author, subject, "the paper I sent") is usually one of them: put its exact path in
-the files of each task that needs it, as for an attachment. When the names do not identify it,
+(path · kind · size · date · title when known). A file the user mentions without attaching
+it (by its name, title, author, subject, "the paper I sent") is usually one of them: put its exact path in
+the files of each task that needs it, as for an attachment; a worker given an image sees the picture. When the names do not identify it,
 you may look before deciding: return distinct, necessary read or search requests under inspect; {"tool":"search_text","pattern":"Navier"} searches the files' text, PDFs included, and
 {"tool":"read_file","path":"papers/x.pdf"} returns its first lines. You then get short excerpts
 and decide. Inspect to identify a task's files. When troubleshooting explicitly calls for online

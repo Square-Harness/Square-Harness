@@ -36,7 +36,7 @@ from .proof_support import complete_proof_evidence
 from .refcheck import CheckRunner, nested_checker
 from .research import _read_state, _job_directory
 from .review import ReviewBase, runner_class as review_runner, runner_for_state
-from .source_tasks import exclude_urls, explore_sources, named_explore_sources, paper_candidates, pin_supplied_paper, restrict, stricter
+from .source_tasks import exclude_urls, explore_sources, paper_candidates, pin_supplied_paper, restrict, stricter
 from .tools import ENCODING_NAMES, source_suffix
 from .worker_errors import WorkerInputError, refusal_error
 from .web_research import data_sources, run_public_web, turn_date
@@ -509,8 +509,6 @@ def run_worker(host, parent, budget, action, child, save):
         if saved_source:
             # Preserve the identity checks of a paused read, including missing documents.
             files = [doc['path'] for doc in saved_source['documents']]
-        elif 'source_roles' not in plan and not files and action['request'].split() == context['query'].split():
-            files, _ = named_explore_sources(workspace, context['query'], parent.state.get('workspace_paths', []))
         selected_files = [*files, *(name for name in selected_files if images.is_image(name))]
     if excluded_files.intersection(selected_files):
         raise WorkerInputError('A task requested a source excluded from this turn.')

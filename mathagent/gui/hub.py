@@ -28,7 +28,7 @@ import uuid
 from ..agent import Agent, AgentError, ModelNotDispatched, Ollama
 from ..assistant_budget import AssistantBudget, BudgetClient
 from ..call_policy import CallContextError, wire_output_cap
-from ..conversation_sources import check_upload_mentions, conversation_sources, review_paper_urls
+from ..conversation_sources import review_paper_urls
 from ..deepinfra import DeepInfraGenerationError, DeepInfraRefusal, TesterAllowanceInsufficient, generation_deadline
 from ..format_request import (can_recover_previous_markdown, compile_followup_request, markdown_conversion_request,
                               package_removal_target, previous_markdown_request)
@@ -50,8 +50,8 @@ from ..workers import REVIEW_MODES, run_worker
 from ..refcheck import CheckRunner, nested_checker
 from ..review import ReviewBase, runner_class as review_runner, runner_for_state
 from ..style import StyleRunner, load_choice, style_path
-from ..source_tasks import (RESTRICTIONS, apply_source_plan, exclude_file, explore_sources,
-                            named_explore_sources, restrict, source_context, stricter)
+from ..source_tasks import (RESTRICTIONS, apply_source_plan, explore_sources, named_attachments, restrict,
+                            source_context, stricter)
 from ..explore_samples import MAX_EXPLORE_SAMPLES, combined_reading
 from ..proof_routing import resolve_source_scope
 from ..mode_calls import ModeOrchestrator
@@ -168,15 +168,10 @@ class _ChatWorkerHost:
         saved = store.load_chat(root, chat)
         transcript = saved['transcript']
         start = store.chain_user_index(saved, state.get('id'))  # the request this chain answers
-        # A selected workspace file can come from a filename in the request or a delegate.
+        # A selected workspace file can also be one the planners found in the folder (a file the user named).
         # Only user attachments (including one selected again on a later turn) have this provenance.
         attached = {Path(name) for item in transcript[:start + 1] if item.get('role') == 'user' and not item.get('discarded')
                     for name in item.get('attached_files', [])}
-        if (not material_files and not previous and state.get('images') and start < len(transcript)
-                and (state.get('proof_routing') or {}).get('route') != 'workers'):
-            # A follow-up uses the frozen picture already in history. It is not re-attached on this turn.
-            chosen = conversation_sources(state['query'], [], transcript[:start], mode='writeup')
-            material_files = [name for name in chosen if images.is_image(name)]
         material = store.turn_material(saved, start)
         return dict(attached_files=[name for name in material_files if Path(name) in attached],
                     reference_records=[] if previous else store.conversation_references(root, material),
@@ -747,15 +742,9 @@ class Hub:
         choice = self._catalog[model]
         return for_model(self.args, choice.context_tokens, choice.output_tokens)
 
-    def _publish_uploads(self, chat, content, files, upload_ids, model):
+    def _publish_uploads(self, chat, files, upload_ids, model):
         def validate(selected, pending):
             staged = {item.path: item for item in pending}
-            renamed = []
-            for item in pending:
-                original = Path(item.path).with_name(item.original_name)
-                if original.as_posix() != item.path and (self.root / original).is_file():
-                    renamed.append((original.as_posix(), item.path))
-            check_upload_mentions(content, selected, renamed)
             self.check_files([name for name in selected if name not in staged and not images.is_image(name)])
             self._capture_images(selected, chat, explicit=selected, draft=staged, model=model)
         return self.uploads.publish(self.root, files, upload_ids, validate)
@@ -2608,44 +2597,12 @@ class Hub:
             return refs, attached
         return [images.validate(self.root, ref) for ref in refs], attached
 
-    def _turn_sources(self, content, supplied, chat, *, mode=None):
-        selected = [name for name in conversation_sources(content, list(supplied), chat['transcript'], mode=mode)
-                    if not is_project_notebook(name)]
-        workspace = Workspace(self.root, read_types=store.read_types(self.root))
-        allowed = workspace.allowed_types
-        if not supplied:
-            if not selected:
-                return selected
-            attached = {name for row in chat['transcript'] if row.get('role') == 'user'
-                        for name in row.get('attached_files', row.get('files', []))}
-            # A bare PROJECT.md can refer to the active notebook. Keep it as an ordinary
-            # source only when the user actually has such a file at the workspace root.
-            return [name for name in selected if (name in attached or images.is_image(name) or source_suffix(name) in allowed)
-                    and (name != 'PROJECT.md' or (self.root / name).is_file())]
-        # Naming a second document alongside an attachment selects that document
-        # among the readable kinds. Never discover sibling files.
-        suffixes = tuple(allowed) + (('.tgz', '.tar', '.gz') if '.tex' in allowed else ())
-        # Include the displayed basenames as well as their stored relative paths:
-        # the last word of "draft notes.tex" does not also select "notes.tex".
-        attached_names = set(supplied) | {Path(name).name for name in supplied}
-        named = conversation_sources(content, [], chat['transcript'], inherit=False, suffixes=suffixes,
-                                     known_names=attached_names)
-        if not named:
-            return selected
-        for name in named:
-            if name in attached_names or is_project_notebook(name) or source_suffix(name) not in allowed:
-                continue
-            paths = [name]
-            if chat.get('project_id') and not name.startswith('projects/'):
-                paths.insert(0, f"projects/{chat['project_id']}/{name}")
-            for candidate in paths:
-                if is_project_notebook(candidate):
-                    continue
-                path = workspace.path(candidate, pdf=True)
-                if path.is_file() and source_suffix(path) in allowed:
-                    selected.append(path.relative_to(self.root).as_posix())
-                    break
-        return list(dict.fromkeys(selected))
+    @staticmethod
+    def _turn_sources(supplied):
+        """The files of a message: the ones the user attached. A file the user only names in the text is not
+        selected here; the routing step and the Assistant find it in the folder listing and give it to the work
+        that needs it. A project notebook comes with the conversation's project, never as an attachment."""
+        return [name for name in supplied if not is_project_notebook(name)]
 
     def revert_revision(self, chat_id, revision_id, force=False, block=None, expected=None):
         """Put back a file as it was before a Revise worker changed it, right after the turn that changed it: the
@@ -3537,7 +3494,7 @@ class Hub:
         turn_mode = 'free' if legacy else mode
 
         def prepare():
-            with self._publish_uploads(session, content, files, upload_ids, model) as supplied:
+            with self._publish_uploads(session, files, upload_ids, model) as supplied:
                 return self._chat_work(chat_id, session, content, supplied, legacy, turn_mode, echo_user, model)
 
         live = {'chat': chat_id, 'kind': 'message', 'user': content if echo_user else '', 'steps': [], 'mode': turn_mode}
@@ -3550,10 +3507,8 @@ class Hub:
 
     def _chat_work(self, chat_id, session, content, files, legacy, turn_mode, echo_user, model):
         attached_files = list(files)
-        selected = self._turn_sources(content, files, session)
+        selected = self._turn_sources(files)
         selected_documents = any(not images.is_image(name) for name in selected)
-        if not files:
-            selected = [name for name in selected if (self.root / name).is_file()]
         image_refs, attached_images = self._capture_images(selected, session, explicit=files, model=model)
         files = self.check_files(selected, image_refs=image_refs, model=model)
         files = [name for name in files if not images.is_image(name) or any(ref['name'] == name for ref in attached_images)]
@@ -3561,9 +3516,7 @@ class Hub:
         source_scope = Workspace(self.root, read_types=store.read_types(self.root))
         attached = set(attached_files) | {name for row in session['transcript'] if row.get('role') == 'user'
                                           for name in row.get('attached_files', row.get('files', []))}
-        authorized = [name for name in text_files if name in attached or source_suffix(name) in source_scope.allowed_types]
-        named, excluded = named_explore_sources(source_scope, content, text_files, authorized)
-        text_files = authorized if legacy else named
+        text_files = [name for name in text_files if name in attached or source_suffix(name) in source_scope.allowed_types]
         if not legacy:
             files = [*text_files, *(name for name in files if images.is_image(name))]
         project_snapshot = projects.snapshot(self.root, session.get('project_id'))
@@ -3588,8 +3541,6 @@ class Hub:
                 agent.project_context = '\n\n'.join(part for part in (
                     projects.context(project_snapshot), agent.workspace.notes.others_context()) if part)
                 images.bind(agent, image_refs)
-                for name in excluded:
-                    exclude_file(agent.workspace, name)
                 agent.workspace.pin_files(text_files, selected_only=selected_documents or scope == 'given_sources_only')
                 restrict(agent.workspace.literature, scope, text_files)
                 self._show_experiments(agent.workspace, self.root, chat_id, task, persist=False)
@@ -3876,7 +3827,7 @@ class Hub:
                 with ExitStack() as admission:
                     if upload_ids:
                         admission.enter_context(self._lock)
-                    accepted = admission.enter_context(self._publish_uploads(chat, content, files, upload_ids, model))
+                    accepted = admission.enter_context(self._publish_uploads(chat, files, upload_ids, model))
                     image_paths = [name for name in accepted if images.is_image(name)]
                     if image_paths and not upload_ids:
                         # Uploaded images already have this transaction. Freeze existing images outside the hub lock.
@@ -4218,9 +4169,10 @@ class Hub:
         return state
 
     def _review_reference(self, chat, content, files):
-        # Only a conversation's own review cards can select a saved manuscript.
-        # An explicit source starts from that source instead of an older snapshot.
-        if files or review_paper_urls(content) or conversation_sources(content, [], chat['transcript'], inherit=False):
+        # Only a conversation's own review cards can select a saved manuscript. A message that attaches, links or
+        # names a file of the folder starts from that file as it is now instead of an older snapshot. Naming it
+        # selects nothing here: the routing step gives the named file to the review.
+        if files or review_paper_urls(content) or named_attachments(content, self.workspace_files()):
             return None
         reviews = []
         for item in reversed(chat['transcript']):
@@ -4441,15 +4393,13 @@ class Hub:
             if upload_ids:
                 admission.enter_context(self._lock)
                 current = admission_chat()
-                files = admission.enter_context(self._publish_uploads(current, content, files, upload_ids, model))
+                files = admission.enter_context(self._publish_uploads(current, files, upload_ids, model))
             attached_files = list(files) if not resume else []
             selected = ([name for name in files if not is_project_notebook(name)] if resume else
                         [] if review_reference or previous_markdown or previous_experiments or compile_job else
-                        self._turn_sources(content, files, material, mode=required_mode))
+                        self._turn_sources(files))
+            # Files named in a request saved before attachments alone made up its files, missing when it was sent.
             unavailable_sources = saved.get('unavailable_source_files', []) if resume else []
-            if not files and not resume:
-                unavailable_sources = [name for name in selected if not (self.root / name).is_file()]
-                selected = [name for name in selected if name not in unavailable_sources]
             local_conversion = bool(previous_markdown) or (commands
                                and markdown_conversion_request(content, selected, style_mode=initial_style))
             if not resume and commands:

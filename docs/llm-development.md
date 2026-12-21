@@ -2696,6 +2696,9 @@ the bounded title or routing request. A failed title is printed to stderr.
 workspace's content-addressed `.mathagent/images` cache. JSON histories and job
 state carry only validated image references, never base64. Freeze before queue
 admission; subsequent turns, child workers and resume use those same snapshots.
+An image of the folder that a planner gives a task (one the user named without attaching it) is frozen when the
+task is delegated (`Orchestrator._folder_image`), with an attachment's checks, and joins the turn's images; a
+refusal (no image support, the eight-image or 24 MiB limit) is a tool error for the planner to report.
 The DeepInfra and OpenRouter adapters insert user-role native image blocks only
 into transport copies for models that accept images. OpenRouter sends the same provider
 allow-list, privacy filters and price caps for image and text requests.
@@ -3094,6 +3097,11 @@ workspace keeps its usual scope. Independent workers receive their assigned sour
 When the user asks whether an earlier document is readable, record a real
 `read_file` result before making an access claim. A filename, or a child job
 that merely received the path, does not establish that any text was read.
+The files of a message are the ones the user attached (`Hub._turn_sources`). A file name typed in the request
+selects nothing before a model has read it: the routing step and the Assistant find a named file in the listing,
+as any file the request mentions, and the message is never refused for it. Typed names still designate a file
+for the permission checks (`Orchestrator._designated`, `_revision_target`) and keep a `@referee` follow-up from
+reusing the older snapshot (`Hub._review_reference`).
 Attached files say what a request is about; they do not hide the folder. The
 routing step gives each task the files its work needs, attached or named by
 the request (`source_tasks.SOURCE_POLICY`), and asks when it is unclear which
@@ -3105,7 +3113,7 @@ field; measured that day, a request that attached one file and named another
 got no plan in 39 runs of 40. Local reads are limited only by the user's own
 limit to the given sources (`web_restriction: given_sources_only`), whose
 supplied material is the attached files and the files the plan reads
-(`apply_source_plan`), by an attachment that cannot be opened, or by a
+(`apply_source_plan`), by a source that a resumed older turn found missing, or by a
 standing limit. A listed file that the request neither attaches, names nor refers to stays out of the plan
 (`SOURCE_POLICY`): with requests that say little, the routing step added files on a close subject (a draft, a
 survey) in 20 to 40% of plans; after the sentence, in none of 20 on the same request.

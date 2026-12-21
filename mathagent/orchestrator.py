@@ -227,10 +227,11 @@ For two independent objectives, return both delegate calls in the same response:
 the controller runs them concurrently within a shared budget. Do not delegate
 dependent objectives together; inspect the first result before choosing the next.
 You plan the work; workers do it. WORKSPACE FILES lists the open folder, files
-uploaded in earlier conversations included: a document the user mentions without
-attaching it (by title, author, subject, "the paper I sent") is usually there.
+uploaded in earlier conversations included: a file the user mentions without
+attaching it (by its name, title, author, subject, "the paper I sent") is usually there.
 Find it from the list, or with search_text, and read a few lines only when the
-name does not identify it; then give its path in the delegated task's files.
+name does not identify it; then give its path in the delegated task's files. A
+worker given an image of the list in its files sees the picture.
 Read a file to identify it or to choose the right task, never to do the reading
 a worker will do. A review, an explanation or a write-up of a file the user did
 not name needs that file confirmed this turn with search_text or read_file. Use only files the user mentioned or attached, or needed
@@ -2604,6 +2605,23 @@ class Orchestrator:
         from .router import reviewed_proof
         return reviewed_proof(child.get('result')) if child and child.get('status') == 'complete' else ''
 
+    def _folder_image(self, filename):
+        """An image of the folder that the planner gives to a task: one the user named without attaching it, found in
+        the folder listing. It is frozen now, with the checks of an attachment, and joins this turn's images, so that
+        its worker sees it and a later task of the turn gets the same picture. A refusal is the planner's to report."""
+        from . import images
+        if filename not in (self.state.get('workspace_paths') or []):
+            raise ValueError("Use only images attached to this conversation or listed among the folder's files: "
+                             + filename)
+        if not images.supported(self.agent.client, self.agent.model):
+            raise ValueError(images.UNSUPPORTED)
+        ref = images.snapshot(self.agent.workspace.root, [filename])[0]
+        known = self.state.get('images', [])
+        if len(known) + 1 > images.MAX_IMAGES or sum(r['bytes'] for r in known) + ref['bytes'] > images.MAX_TOTAL_BYTES:
+            raise ValueError(f'{filename} does not fit: the images of a conversation are at most eight, 24 MiB in all.')
+        self.state['images'] = [*known, ref]
+        return ref
+
     def _validate_delegate(self, args, *, planned=False):
         from .proof_routing import TASK_OPTIONS
         if self._desktop_prerequisite() or self._desktop_account_reply():
@@ -2709,9 +2727,9 @@ class Orchestrator:
             from . import images
             if images.is_image(filename):
                 frozen = next((ref for ref in self.state.get('images', []) if ref['name'] == filename), None)
-                if frozen is None or workspace is None:
+                if workspace is None:
                     raise ValueError('Use only image snapshots attached to this conversation: ' + filename)
-                images.validate(workspace.root, frozen)
+                images.validate(workspace.root, frozen or self._folder_image(filename))
                 continue
             from .briefs import DOC_ID
             if args['mode'] == 'prove' and DOC_ID.fullmatch(filename):
