@@ -9,6 +9,21 @@
   bibliography, the end of the document and your own notation stay as they
   are, the title can be corrected but not removed, and a change it makes to
   the title is reported. An answer that is not the whole document is refused.
+- The AMS classes now put a write-up's title and running heads in capitals by
+  whole characters. A title with a typographic apostrophe or a dash typed as
+  such ("Le théorème d’Arzelà–Ascoli") compiles; it stopped the compile with an
+  error about a character the document does not have. A title with a symbol
+  LaTeX cannot print as text, such as a raw ∞, is now repaired: the error names
+  the symbol, and the repair is shown the line where it is written instead of
+  the first paragraph, where LaTeX prints the title (bug-reports#53).
+- When the repair of the whole write-up clears the error it was given and LaTeX
+  then stops on another (a title with two problems), the whole document is
+  repaired a second time instead of ending with no PDF.
+- A standard command such as `\Z`, or one of your personal or style macros,
+  used in a write-up's title and nowhere else is now defined: it no longer stops
+  the compile with an undefined command. An undefined command inside a
+  heading, a macro argument or the title is now named correctly, so its usual
+  definition is supplied and the repair is told which command it is.
 - The write-up's writer now writes the title itself in LaTeX, with a short
   form for the running heads or the slide footline when the document class
   prints one. The plan's plain-text short title is no longer pasted into the
