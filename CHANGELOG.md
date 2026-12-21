@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Reference checks distinguish a failed lookup from an empty result.
+  Readers can query independent indexes in parallel. Literature reviews
+  can reopen earlier passages without sending every reading again during
+  verification. The Assistant receives the hosted model identifier.
+
 - The Assistant uses the conversation's reasoning setting when it answers
   and when it reassesses a result. It can recover from a rejected assignment
   without asking the user to debug the plan. Required inputs and source

@@ -2310,6 +2310,11 @@ in mind, include it in the question. An explicit arXiv PDF link requests
 that PDF. If an arXiv HTML page has no usable article text, the reader can
 try the corresponding PDF.
 
+The reader can check several independent indexes at once. A failed
+lookup leaves the question open. A record can confirm a title or a DOI
+without establishing what a theorem covers. For an exact statement, it
+helps to include a copy of the original paper.
+
 A citation search can read papers linked to the work. A topic search
 returns a list for the reader to choose from. The reader can search a
 particular attachment and follow another lead if a link fails. When a
@@ -2386,6 +2391,8 @@ and checks the draft against the sources. The author can inspect the
 passages behind each suggested change and accept, revise or decline it.
 Both readers share the job's allowances. You see one **Literature review**
 in the conversation. Open **Steps** to see the two readers' calls.
+During verification the readers can reopen indexed passages from their
+earlier searches. The saved readings remain available in **Sources**.
 
 The chat displays the saved review. **Matched sources** lists the records
 that could be linked to the answer. The numbers in this list are separate

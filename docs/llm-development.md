@@ -1103,6 +1103,14 @@ interface and verify the version in the wheel, CLI, status API and start page.
   receives the caller's requested evidence and writes the answer. Tool outputs
   from completed calls supply the search log. Drop pending background receipts
   on resume. Reopen readings that no longer fit the model context.
+  Distinguish an unavailable lookup from a repeated record or an empty
+  page. Neither settles a disputed claim. The reader decides whether a
+  lead could still change the answer. Preserve fresh hits in mixed batches.
+  For a standard manuscript executor with no ordered source budget,
+  independent metadata calls can share the turn pool. Serialize each
+  catalog queue and the web queue. Apply outbound checks, transport gates
+  and accounting per call. Keep restricted sources and custom executors
+  on their existing paths. Publish guarded results in request order.
   `reference_rows` contains cited records and verified observations.
   The Check workspace alone installs an answer callback. For
   `[[quote SOURCE:Lx-Ly]]verbatim text[[/quote]]` use the pinned attachment
@@ -1284,6 +1292,13 @@ interface and verify the version in the wheel, CLI, status API and start page.
   from the research notes. Never run both comparisons. Save the final
   attachment cursor with the proposals when comparison occurs during
   research. Resume saved proposals directly, even without separate notes.
+  At each v3 verification handoff project already delivered, indexed tool
+  results into the model request only. Keep the original transcript and
+  tool receipts. Preserve searches without recoverable identifiers, new
+  reads, errors and pending operations. Match a reading against its exact
+  delivered payload. Use the private comparison index for passage IDs.
+  Import the author's readings only after the independent comparison,
+  without renumbering researcher evidence or changing the citation index.
   Group related edits by result. Each edit references its supporting
   excerpts by one-based `evidence_ids`. Check the indices, passage contents
   and draft locations before asking the author for a decision. Show old

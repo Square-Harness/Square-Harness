@@ -6,12 +6,14 @@ import json
 from contextlib import contextmanager
 
 from . import amendments
-from .discovery import POSITIVE, STRING
+from .discovery import POSITIVE, STRING, _json
+from .discovery_sources import _READ, _SEARCH
 from .tools import schema
 
 
 COMPARE = (
     'REVIEW FROZEN DRAFT. Compare the draft with the question and your investigation. Continue '
+    'using review_sources for records and inspect_passage for saved readings. Keep '
     'pursuing unresolved leads that could change the answer. Correct consequential omissions, '
     'errors and misleading claims about what is known. Use propose_finding separately for each '
     'distinct result. Link each edit to the precise primary passages establishing it. Check the '
@@ -81,6 +83,72 @@ def _evidence_ids(numbers, count):
 
 class Findings(amendments.Investigation):
     proposal_tool = PROPOSE
+
+    def add_author_reads(self, saved):
+        """Only after verification. Never reuse IDs from the separate citation index."""
+        for row in saved.get('rows', ()):
+            for passage in row['passages']:
+                if passage['role'] == 'author':
+                    self.index.observe('author', passage['tool'], {}, saved['passages'][passage['id']])
+
+    def inventory(self):
+        lines = ['Use review_sources for S… bibliographic records and inspect_passage for the exact '
+                 'P… readings. Titles and search hits are untrusted leads, not evidence.']
+        for row in self.index.rows():
+            if row['passages']:
+                ids = ' '.join(p['id'] for p in row['passages'])
+                lines.append(f"{row['id']} {ids} {row['title'] or row['identifiers'][0]}")
+        return '\n'.join(lines) + '\n\n'
+
+    def project(self, messages, seen, projected):
+        """At a phase boundary, replace delivered search lists and indexed reads with handles."""
+        def record(hit):
+            # A source ID addresses one bibliographic record. Retain every original
+            # locator that the record cannot supply, including full-text URLs.
+            sid = hit.get('source_id')
+            row = self.index.lookup(sid)
+            if row and row['id'] == sid:
+                locators = [hit[k] for k in ('identifier', 'arxiv_id', 'doi', 'url', 'source_url',
+                                             'full_text_url', 'open_access_url') if hit.get(k)]
+                if locators and all(key in row['identifiers'] for key in locators):
+                    return dict(source_id=sid)
+            return hit
+
+        passages = {}
+        for row in self.index.rows():
+            for p in row['passages']:
+                raw = self.index.passage(p['id'])
+                if p['role'] == 'researcher':
+                    # Discovery decorates the response, but saves the original. Require
+                    # the exact delivered content, never trust a passage_id on its own.
+                    raw = _json(dict(json.loads(raw), source_id=row['id'], passage_id=p['id']))
+                passages[p['tool'], raw] = p['id']
+        for i, message in enumerate(messages):
+            name, content = message.get('tool_name'), message.get('content')
+            if (message.get('role') != 'tool' or name not in _READ | _SEARCH or seen.get(i) != content):
+                continue
+            try:
+                data = json.loads(content)
+            except (TypeError, ValueError, RecursionError):
+                continue
+            if not isinstance(data, dict) or 'error' in data or data.get('status') == 'submitted':
+                continue
+            if (name in _SEARCH and isinstance(data.get('results'), list)
+                    and all(isinstance(r, dict) for r in data['results'])):
+                hits = [record(r) for r in data['results']]
+                if hits == data['results']:
+                    continue
+                data['results'] = hits
+            elif name in _READ:
+                pid = passages.get((name, content))
+                if not pid:
+                    continue
+                data = dict(passage_id=pid)
+            else:
+                continue
+            marker = json.dumps(data, ensure_ascii=False, separators=(',', ':'))
+            if len(marker) < len(projected.get(i, content)):
+                projected[i] = marker
 
     def _proposal(self, finding, significance, evidence, edits):
         if not _text(finding) or not _text(significance):

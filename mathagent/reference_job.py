@@ -59,7 +59,7 @@ def _search_feedback():
 
     def observation(message):
         name = message['tool_name']
-        if name not in _SEARCH and name not in ('find_quotes', 'open_paper', 'open_url'):
+        if name not in _SEARCH and name not in ('find_quotes', 'open_paper', 'open_url', 'lookup_identifier'):
             return
         try:
             data = json.loads(message['content'])
@@ -67,11 +67,17 @@ def _search_feedback():
             return
         if not isinstance(data, dict):
             return
-        if name in ('open_paper', 'open_url'):
-            return 'unavailable' if data.get('error') else None
-        if name == 'find_quotes' and (data.get('quotes') or data.get('papers_opened')):
+        if data.get('error'):
+            return 'unavailable'
+        if name in ('open_paper', 'open_url', 'lookup_identifier'):
             return
-        rows = data.get('results', [] if data.get('error') or name == 'find_quotes' else None)
+        if name == 'find_quotes':
+            if data.get('quotes') or data.get('papers_opened'):
+                return
+            chain = data.get('citation_chain')
+            if data.get('unreadable_papers') or isinstance(chain, dict) and chain.get('error'):
+                return 'unavailable'
+        rows = data.get('results', [] if name == 'find_quotes' else None)
         if not isinstance(rows, list):
             return
         repeated = True
@@ -93,12 +99,12 @@ def _search_feedback():
     def feedback(messages):
         # Observe every search in a mixed batch. A failed open alone says nothing about other leads.
         results = {observation(message) for message in messages}
-        if results == {'unavailable'}:
-            return ('These sources could not be opened. Check any relevant source supplied by the user that you '
-                    'have not tried. Otherwise follow a concrete lead or state what remains unverified.')
+        if 'unavailable' in results and None not in results:
+            return ('Some lookups failed. A failed request gives no evidence about the claim. '
+                    'Correct the request or try an independent source if it could settle an open point.')
         if results == {'no_new_records'}:
-            return ('These searches returned no new records. Give the supported answer now, '
-                    'including the correction and any uncertainty, unless a concrete lead could resolve it.')
+            return ('These searches returned no new records. Which part of the question is still open? '
+                    'Pursue a lead that could settle it or leave it explicitly open in the conclusion.')
 
     return feedback
 

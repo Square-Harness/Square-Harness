@@ -8,7 +8,7 @@ import json
 import socket
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed, wait
 from contextlib import nullcontext
 from contextvars import ContextVar, copy_context
 from functools import partial
@@ -16,7 +16,7 @@ from http.client import HTTPConnection, HTTPSConnection
 from itertools import groupby
 from urllib.request import HTTPHandler, HTTPSHandler, OpenerDirector
 
-from .literature import LiteratureTools, UNLIMITED_SOURCE
+from .literature import LiteratureTools, PROVIDERS, UNLIMITED_SOURCE
 from .tools import schema
 
 
@@ -246,15 +246,20 @@ class ExploreTasks:
         role = getattr(self.workspace, 'review_role', None)
         library = getattr(self.workspace, 'literature', None)
         if (not isinstance(library, LiteratureTools) or not library.online or self.ordered_sources
-                or library.assigned_sources is not None or library.allowed_local_sources is not None
-                or getattr(library, 'outbound_guard', None) is not None
+                or library.assigned_sources is not None or getattr(library, 'permitted_pages', None) is not None
                 or (shelf is not None and role not in ('author', 'researcher'))):
+            yield from (None for _ in calls)
+            return
+        guarded = library.allowed_local_sources is not None or getattr(library, 'outbound_guard', None) is not None
+        if guarded and (type(library) is not LiteratureTools or not getattr(self.workspace, 'parallel_metadata', False)):
             yield from (None for _ in calls)
             return
         # These operations use the existing transport gates, atomic cache and locked
         # counters. They never open a new document or change a shared PDF deadline.
-        allowed = {t['function']['name'] for t in tools} & {
-            'lookup_identifier', 'search_papers', 'search_web', 'read_paper', 'search_paper'}
+        allowed = {'lookup_identifier', 'search_papers', 'search_web'}
+        if not guarded:
+            allowed.update(('read_paper', 'search_paper'))
+        allowed.intersection_update(t['function']['name'] for t in tools)
 
         def independent(call):
             fn = call.get('function', {})
@@ -272,25 +277,32 @@ class ExploreTasks:
             args = dict(args)
             if args.pop('background', False) is not False or args.pop('required_for_report', True) is not True:
                 return None
+            if guarded and name == 'search_papers' and args.get('provider', 'arxiv') not in PROVIDERS:
+                return None
             return name, args
 
-        def run(indices):
-            with shelf.retrieving(role) if shelf is not None else nullcontext():
+        def run(indices, results):
+            stream = shelf is not None and not guarded
+            with shelf.retrieving(role) if stream else nullcontext():
                 if self.cancel.is_set():
                     raise KeyboardInterrupt
-                if len(indices) > 1 and any(t['function']['name'] == 'lookup_identifier' for t in self.workspace.schemas()):
+                if not guarded and len(indices) > 1 and any(
+                        t['function']['name'] == 'lookup_identifier' for t in self.workspace.schemas()):
                     library.prefetch_arxiv(lookups.values())
-                results = {}
                 for i in indices:
                     if self.cancel.is_set():
                         raise KeyboardInterrupt
+                    if guarded and role == 'researcher' and shelf is not None and shelf.closing:
+                        # The author waits for admitted requests. Do not start the
+                        # rest of a queue while the final snapshot is pending.
+                        break
                     name, args = items[i]
                     result = self.workspace.execute(name, args)
-                    results[i] = publish(name, args, result) if shelf is not None else result
+                    results[i] = publish(name, args, result) if stream else result
                 return results
 
-        def submit(indices):
-            return self.pool.submit(copy_context().run, run, indices)
+        def submit(indices, results=None):
+            return self.pool.submit(copy_context().run, run, indices, {} if results is None else results)
 
         for safe, group in groupby(map(independent, calls), key=bool):
             items = list(group)
@@ -301,6 +313,45 @@ class ExploreTasks:
             if len(keys) != len(items) or not keys.isdisjoint(self.records):
                 # Respect repeated calls and reuse any prior background receipt.
                 yield from (None for _ in items)
+                continue
+            if guarded:
+                # One serial queue per catalog and one for web. Keep individual guards,
+                # rate gates and retries, and assign source IDs in the requested order.
+                queues = {}
+                for i, (name, args) in enumerate(items):
+                    provider = name
+                    if name == 'search_papers':
+                        provider = args.get('provider', 'arxiv')
+                    elif name == 'lookup_identifier':
+                        raw = args.get('identifier')
+                        key = library.arxiv_lookup_key(raw.rstrip('.,;')) if isinstance(raw, str) else None
+                        provider = 'arxiv' if key else 'crossref'
+                    queues.setdefault(provider, []).append(i)
+                if len(queues) == 1:
+                    yield from (None for _ in items)
+                    continue
+                with shelf.retrieving(role) if shelf is not None else nullcontext():
+                    # Each queue owns disjoint slots. Drain before releasing the author's
+                    # snapshot, including successes preceding an error in the same queue.
+                    results = [None] * len(items)
+                    pending = []
+                    try:
+                        for indices in queues.values():
+                            pending.append(submit(indices, results))
+                        for future in as_completed(pending):
+                            future.result()
+                    except BaseException:
+                        self.cancel.stopped.set()
+                        wait(pending)
+                        raise
+                    finally:
+                        if shelf is not None:
+                            for i, result in enumerate(results):
+                                if result is not None:
+                                    results[i] = publish(*items[i], result)
+                    if None in results:
+                        raise KeyboardInterrupt
+                yield from results
                 continue
             # Publish at completion, retain native tool reply order. An exception
             # unwinds through __exit__, cancelling and joining this same turn pool.

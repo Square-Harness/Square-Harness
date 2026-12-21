@@ -2404,6 +2404,10 @@ class Orchestrator:
         parts = [POLICY, f'\nThe server-side latexmk compiler for Write-Up is {compiler}. '
                  'A saved document can be recompiled with its original assets. '
                  'Use the reported preview restriction or compiler error to explain a missing PDF.\n']
+        # Use the same public model ID as the hosted request. Local aliases may be file paths.
+        model = getattr(self.agent.client, 'model_ids', {}).get(self.agent.model)
+        if model:
+            parts.append(f'This Square Harness Assistant turn uses model {model}.\n')
         if 'web_lookup' in names:
             parts.append(PUBLIC_WEB_SCOPE + '\nUse web_lookup only for a focused, identifiable target. '
                          'For discovering options, a briefing, or the public branch of a multi-part task, delegate web_research '

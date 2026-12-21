@@ -422,6 +422,7 @@ class Agent:
             return {i: m['content'] for i, m in enumerate(messages) if m.get('role') == 'tool'}
 
         projected, seen_messages = {}, tool_contents()
+        review_index = getattr(self.workspace, 'review_index', None)
         tool_reasoning = {}
         round_no, answer_now, forced_final = -1, False, False
         continued = 0
@@ -442,7 +443,7 @@ class Agent:
             if handoff and round_no and tools and not repetition_retry and context_cap is None:
                 update = handoff()
                 if update:
-                    instruction, draft = update
+                    instruction, draft, review_index = update
                     system = self._turn_messages(query, instruction)[0]
                     messages.append({'role': 'user', 'content': draft})
                     schemas = self._schemas()
@@ -452,6 +453,12 @@ class Agent:
                     # The new assignment is progress. Keep tool history and all hard limits.
                     stalled_rounds = 0
                     handoff = None
+            if review_index is not None:
+                # Only project delivered results at the phase boundary. Preserve the full
+                # transcript, active background calls and all subsequent verification reads.
+                review_index.project(messages, seen_messages, projected)
+                self.optional_leads = review_index.inventory()
+                review_index = None
             # A context refit is still the same round. Keep outstanding findings exactly once.
             if context_cap is None:
                 pending_notice = []
