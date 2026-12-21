@@ -65,7 +65,7 @@ from ..writeup import WriteupRunner, requested_package_removal
 from ..worker_errors import WorkerInputError
 from .. import briefs, images, memory, notes, questions, quotes as reply_quotes, revisions, runtime, texcheck
 from . import effort, memory_review, office, personalization, projects, store, thinking
-from .uploads import PendingUploads
+from .uploads import PendingUploads, with_renamed
 from .inference import MAX_CAPACITY, InferencePool
 from . import conversation, runs
 from .runs import Busy, RunExecutor
@@ -3505,8 +3505,9 @@ class Hub:
         turn_mode = 'free' if legacy else mode
 
         def prepare():
+            renamed = self.uploads.renamed(upload_ids, self.root)
             with self._publish_uploads(session, files, upload_ids, model) as supplied:
-                return self._chat_work(chat_id, session, content, supplied, legacy, turn_mode, echo_user, model)
+                return self._chat_work(chat_id, session, content, supplied, legacy, turn_mode, echo_user, model, renamed)
 
         live = {'chat': chat_id, 'kind': 'message', 'user': content if echo_user else '', 'steps': [], 'mode': turn_mode}
         label = 'Conversation' if legacy else 'Exploration'
@@ -3516,7 +3517,7 @@ class Hub:
             self.bus.publish('files')
         return task
 
-    def _chat_work(self, chat_id, session, content, files, legacy, turn_mode, echo_user, model):
+    def _chat_work(self, chat_id, session, content, files, legacy, turn_mode, echo_user, model, renamed):
         attached_files = list(files)
         selected = self._turn_sources(files)
         selected_documents = any(not images.is_image(name) for name in selected)
@@ -3532,7 +3533,8 @@ class Hub:
             files = [*text_files, *(name for name in files if images.is_image(name))]
         project_snapshot = projects.snapshot(self.root, session.get('project_id'))
         personal_context = personalization.context(personalization.load(self.base))
-        prompt = content + (('\n\nFiles provided by the user (read them with read_file): ' + ', '.join(text_files)) if text_files else '')
+        asked = with_renamed(content, renamed, attached_files, self.root)
+        prompt = asked + (('\n\nFiles provided by the user (read them with read_file): ' + ', '.join(text_files)) if text_files else '')
 
         def work(task):
             # The previous turn may have just been saved before this slot opened.
@@ -3601,14 +3603,14 @@ class Hub:
                             if other.seed is not None:
                                 other.seed += index  # Identical seeds would give identical readings.
                             return other
-                        answer, coverage, readings = combined_reading(agent, reader, paths, content, capture.emit,
+                        answer, coverage, readings = combined_reading(agent, reader, paths, asked, capture.emit,
                                                                       samples, history=history)
                     else:
-                        answer, coverage = explore_sources(agent, paths, content, capture.emit, reading, remember,
+                        answer, coverage = explore_sources(agent, paths, asked, capture.emit, reading, remember,
                                                            requested=content, history=history)
                     # Save the actual exchange. Private paging prompts and temporary
                     # cumulative findings do not become the next user's conversation.
-                    user = {'role': 'user', 'content': content, 'images': attached_images}
+                    user = {'role': 'user', 'content': asked, 'images': attached_images}
                     agent.history = [*history, user, {'role': 'assistant', 'content': answer}]
                 else:
                     answer = agent.run(prompt, capture.emit, instruction='' if legacy else None)
@@ -3838,6 +3840,7 @@ class Hub:
                 with ExitStack() as admission:
                     if upload_ids:
                         admission.enter_context(self._lock)
+                    renamed = self.uploads.renamed(upload_ids, self.root)
                     accepted = admission.enter_context(self._publish_uploads(chat, files, upload_ids, model))
                     image_paths = [name for name in accepted if images.is_image(name)]
                     if image_paths and not upload_ids:
@@ -3847,7 +3850,8 @@ class Hub:
                     during_step = self.loop.step_task(chat_id) is not None
                     # A card or schedule supplies job inputs, never a new user attachment.
                     item.update(files=accepted, attached_files=[] if starts else accepted,
-                                queued_images=frozen, during_step=during_step)
+                                queued_images=frozen, during_step=during_step,
+                                **({'renamed_files': renamed} if renamed else {}))
                     if getattr(task, 'desktop_turn', None) == chain_id:
                         task.desktop_message = copy.deepcopy(item)
                     settings = self._scheduled_settings(model, reasoning_effort) if starts else None
@@ -4053,7 +4057,7 @@ class Hub:
                     queued_images=item.get('queued_images') or (),
                     button=None if item.get('starts') else item.get('button'),
                     chain_id=chain_id, events=ids, during_step=bool(item.get('during_step')), starts=item.get('starts'),
-                    quotes=None if item.get('starts') else item.get('quotes'),
+                    quotes=None if item.get('starts') else item.get('quotes'), renamed_files=item.get('renamed_files'),
                     notes_anchor=None if item.get('starts') else item.get('notes_anchor'))
             except (Busy, ValueError, OSError, AgentError, store.NotFound) as exc:
                 store.drop_message(self.root, chat_id, chain_id, ids, str(exc))
@@ -4280,7 +4284,7 @@ class Hub:
     def _assistant_turn(self, chat_id, content, files=(), resume=False, required_mode=None, required_effort=None, task=None,
                         reasoning_effort=None, upload_ids=(), queued_images=(), model=None, button=None, *,
                         chain_id=None, events=(), during_step=False, wake=False, carrier=None, starts=None, quotes=None,
-                        notes_anchor=None):
+                        renamed_files=None, notes_anchor=None):
         """One step of a chain, started by the conversation loop (`chain_id`, the inbox `events` it takes): the first
         step of a saved message, a resume step of a paused chain (`resume`), or a wake-up of a waiting chain (`resume`
         and `wake`). `during_step`: the message was sent while another reply was being written.
@@ -4328,6 +4332,9 @@ class Hub:
             if not resume:
                 card_context = questions.context(query, chat['transcript'], user_at)
             answering = user_at < len(chat['transcript']) and bool(chat['transcript'][user_at].get('answers'))
+        if renamed_files:
+            # Also context for the model: the folder's file it names is not designated by the user.
+            card_context = with_renamed(card_context or query, renamed_files, files, self.root)
         model = self.selected_model(task.model if task is not None else model)
         reasoning_effort = task.reasoning_effort if task is not None else self._reasoning_effort(reasoning_effort)
         if not isinstance(content, str) or not content.strip():
@@ -4961,6 +4968,7 @@ class Hub:
                 parent = ModeOrchestrator(main, delegate, required_mode=required_mode,
                                           required_effort=required_effort or (previous or {}).get('required_effort'),
                                           local_markdown_conversion=local_conversion, button=button, **options)
+            parent.card_context = card_context
             if not resume:
                 parent.chain_id = chain_id  # the state takes the id its user item already carries
                 if starts:
@@ -4969,7 +4977,6 @@ class Hub:
             if selected_mode != 'investigate':
                 parent.background_runs = True  # delegate returns at once (5.1)
                 parent.ask_questions = True  # this interface draws the card of ask_user (questions.py)
-                parent.card_context = card_context
                 step_kind = getattr(task, 'step_kind', None)
                 if (self.desktop_command is not None and step_kind in ('first', 'resume')
                         and not (selected_mode or starts or main.notes)):

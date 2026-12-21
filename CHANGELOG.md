@@ -19,10 +19,12 @@
   `one.png` ("not needed here") is no longer refused by a model that does not
   read images, and the image is no longer sent with it or counted in the
   conversation's eight images. Asking to rename or create a file no longer
-  limits the reply to the files the message names, and attaching a file whose
-  name is already taken in the folder no longer asks you to rewrite the old
-  name in your message. An image of the folder that the Assistant gives to a
-  job is copied then, as an attachment is.
+  limits the reply to the files the message names. Attaching a file whose
+  name is already taken in the folder no longer asks you to rewrite your
+  message: the Assistant is told that `notes-2.tex` is the `notes.tex` you
+  attached, so it works on your copy and not on the older file. An image of
+  the folder that the Assistant gives to a job is copied then, as an
+  attachment is.
 - A phone photo that keeps more data after the picture, such as the short
   video of a Motion Photo or a maker's trailer, can now be attached: it was
   refused as an incomplete JPEG. What follows the end of an image is ignored,

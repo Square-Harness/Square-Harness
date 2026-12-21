@@ -1160,6 +1160,9 @@ refused with a short message and the buttons redraw to the current state.
   name is taken, the new file gets a number. For example, another `Makefile`
   is saved as `Makefile-2`. A further copy can become `Makefile-3`. A name such
   as `Makefile (1)` is not recognised as a build file.
+  In the message you attach it to, you can keep calling the file by its own
+  name: the Assistant knows which copy is yours. To speak of the older file,
+  say so ("the `notes.tex` already in my folder").
   You can also attach UTF-8 source files with other extensions or with no
   extension. Square opens them as text. It keeps the original filename
   when available and lets you edit, download or ask **Revise** to change

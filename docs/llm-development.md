@@ -3105,6 +3105,11 @@ selects nothing before a model has read it: the routing step and the Assistant f
 as any file the request mentions, and the message is never refused for it. Typed names still designate a file
 for the permission checks (`Orchestrator._designated`, `_revision_target`) and keep a `@referee` follow-up from
 reusing the older snapshot (`Hub._review_reference`).
+An attachment whose name was taken is saved under another one, while the message uses the user's own name, which is now
+an older file's. `post_message` keeps the pairs on the user item (`renamed_files`, from `PendingUploads.renamed`), and
+`uploads.with_renamed` states them after the request in the text the models read. In an Assistant conversation that
+text is the message's `card_context`, never its `content` or the turn's query: it names the older file, which must not
+count as named by the user. Without it, the older file was used, alone or with the attached one, in 11 of 15 live runs.
 Attached files say what a request is about; they do not hide the folder. The
 routing step gives each task the files its work needs, attached or named by
 the request (`source_tasks.SOURCE_POLICY`), and asks when it is unclear which
@@ -4983,8 +4988,9 @@ questions to the user on a card under its reply. Read the module's docstring fir
   still-open card appeared. The last case records the order so the model knows the
   message does not answer the card. A message addressed to a skill with @ goes as written.
   Keep this rendered context on the native user message as `card_context`, including
-  across Resume. The router and the Assistant use it in model-facing copies
-  (`questions.for_model`). The workers have it in the conversation.
+  across Resume (the names of renamed attachments are given there too). The router
+  and the Assistant use it in model-facing copies (`questions.for_model`). The
+  workers have it in the conversation.
   The query and the user's own message keep the original input. Use those for
   file selection, URLs, source permissions and worker admission, including on later
   turns. A suggested option alone designates no file and grants no permission.

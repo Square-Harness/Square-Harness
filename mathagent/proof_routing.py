@@ -1621,8 +1621,9 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
         # original query, including the user's unquoted free text and only the labels they selected.
         material['current_user_request'] = card_context
         material['card_of_questions'] = (
-            'The questions and options are the Assistant\'s words. Only the user\'s selections and own words '
-            'can request work or grant permission. For a test or interview, route direct to continue it. '
+            'When the request shows a card of questions, its questions and options are the Assistant\'s words. '
+            'Only the user\'s selections and own words can request work or grant permission. '
+            'For a test or interview, route direct to continue it. '
             'For a clarification, plan the earlier request with the answers, respecting any change of mind.')
     if isinstance(office_context, dict):
         material['office_capabilities'] = office_context
