@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A phone photo that keeps more data after the picture, such as the short
+  video of a Motion Photo or a maker's trailer, can now be attached: it was
+  refused as an incomplete JPEG. What follows the end of an image is ignored,
+  as image viewers do, for PNG and WebP too. An image that is cut short is
+  still refused.
 - A write-up that does not compile is repaired with its whole document in
   view, preamble included, so an error that LaTeX reports far from its cause,
   such as an unusual character in the running head, can now be fixed. Such a

@@ -122,8 +122,36 @@ def _read(root, name, private=False):
     return data
 
 
+def _jpeg_ends(data, offset):
+    """Whether a JPEG reaches its end-of-image marker, read from `offset` (just after its first scan header) through
+    its compressed scans and the segments between them, without decoding: in scan data a 0xFF byte is followed by
+    0x00 or a restart marker, so any other marker ends the scan."""
+    while True:
+        offset = data.find(b'\xff', offset)
+        if offset < 0:
+            return False
+        while offset < len(data) and data[offset] == 0xff:
+            offset += 1
+        if offset >= len(data):
+            return False
+        marker = data[offset]
+        offset += 1
+        if marker == 0xd9:
+            return True
+        if marker in (0x00, 0x01, *range(0xd0, 0xd8)):
+            continue
+        if offset + 2 > len(data):
+            return False
+        length = int.from_bytes(data[offset:offset + 2], 'big')
+        if length < 2:
+            _fail('Invalid JPEG segment length')
+        offset += length
+
+
 def _format(data):
-    """Read dimensions from bounded headers; never execute a decoder or inflate pixel data."""
+    """Read dimensions from bounded headers; never execute a decoder or inflate pixel data. Bytes after the image's
+    own end (a phone's Motion Photo video or maker trailer) are not part of it and are ignored, as decoders do; an
+    image cut before its end is refused."""
     if data.startswith(b'\x89PNG\r\n\x1a\n'):
         offset, width, height, pixels, ended = 8, None, None, False, False
         while offset + 12 <= len(data):
@@ -146,7 +174,7 @@ def _format(data):
                 _fail('Animated or malformed PNG images are not supported')
             pixels |= kind == b'IDAT' and bool(length)
             if kind == b'IEND':
-                if length or end != len(data):
+                if length:
                     _fail('Invalid PNG end marker')
                 ended = True
                 break
@@ -155,10 +183,8 @@ def _format(data):
             _fail('Incomplete PNG image')
         mime = 'image/png'
     elif data.startswith(b'\xff\xd8'):
-        offset, width, height = 2, None, None
-        if not data.endswith(b'\xff\xd9'):
-            _fail('Incomplete JPEG image')
-        while offset < len(data) - 2:
+        offset, width, height, scan = 2, None, None, None
+        while scan is None and offset < len(data) - 2:
             if data[offset] != 0xff:
                 _fail('Invalid JPEG marker')
             while offset < len(data) and data[offset] == 0xff:
@@ -167,26 +193,34 @@ def _format(data):
                 break
             marker = data[offset]
             offset += 1
-            if marker in (0xda, 0xd9):
+            if marker == 0xd9:
                 break
             if marker in (0x01, *range(0xd0, 0xd8)):
                 continue
             if offset + 2 > len(data):
                 _fail('Truncated JPEG image')
             length = int.from_bytes(data[offset:offset + 2], 'big')
-            if length < 2 or offset + length > len(data):
+            if length < 2:
                 _fail('Invalid JPEG segment length')
+            if offset + length > len(data):
+                _fail('Truncated JPEG image')
             if 0xc0 <= marker <= 0xcf and marker not in (0xc4, 0xc8, 0xcc):
                 if length < 8 or width is not None:
                     _fail('Invalid JPEG dimensions')
                 height, width = struct.unpack('>HH', data[offset + 3:offset + 7])
             offset += length
+            if marker == 0xda:
+                scan = offset
         if not width or not height:
             _fail('JPEG has no supported dimension header')
+        if scan is None or not _jpeg_ends(data, scan):
+            _fail('Incomplete JPEG image')
         mime = 'image/jpeg'
     elif len(data) >= 20 and data[:4] == b'RIFF' and data[8:12] == b'WEBP':
-        if int.from_bytes(data[4:8], 'little') + 8 != len(data):
-            _fail('Invalid WebP container length')
+        end = int.from_bytes(data[4:8], 'little') + 8
+        if end > len(data):
+            _fail('Truncated WebP image')
+        data = data[:end]  # what follows the RIFF container is not part of the image
         offset, width, height, pixels, canvas = 12, None, None, False, None
         while offset + 8 <= len(data):
             kind, length = data[offset:offset + 4], int.from_bytes(data[offset + 4:offset + 8], 'little')
