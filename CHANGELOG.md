@@ -30,6 +30,15 @@
   refused as an incomplete JPEG. What follows the end of an image is ignored,
   as image viewers do, for PNG and WebP too. An image that is cut short is
   still refused.
+- In a conversation, LaTeX's tie reads as a space, as in the PDF
+  (`Lemma~\ref{lem:a}` shows "Lemma lem:a"). Two ties in one paragraph no
+  longer strike out the text between them, which made a cross-reference look
+  crossed out (bug-reports#8): only `~~text~~` strikes text through now, and a
+  `~` on its own, as in `~10 ms`, is shown as typed. A theorem, lemma or
+  proposition written out in LaTeX keeps its name when the name holds
+  mathematics or brackets (`[Energy bound for $\|u\|$]`,
+  `[{\cite[Theorem~2.1]{Evans}}]`), and a starred one such as
+  `\begin{proposition*}` gets its heading like the others.
 - A write-up that does not compile is repaired with its whole document in
   view, preamble included, so an error that LaTeX reports far from its cause,
   such as an unusual character in the running head, can now be fixed. Such a
