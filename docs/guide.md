@@ -1323,7 +1323,11 @@ refused with a short message and the buttons redraw to the current state.
   stop the whole conversation, and **Resume all** resumes the whole conversation
   (the button says **Resume** when only this job can go on: it had ended while its
   work could continue, for example after a stop or on its allowance, and it
-  continues in its conversation). **Resume with more budget…** is offered for such
+  continues in its conversation). A write-up that does not compile can be resumed
+  when its last repair made progress (LaTeX then stops on another error) or ran
+  out of time: Resume repairs it again, with more time if it needs some. When
+  the repair made no progress (the same error before and after), Resume is not
+  offered: the error is on the write-up's page, for you or the Assistant to fix. **Resume with more budget…** is offered for such
   a job once it has ended. A job never runs twice at once (from its page and from
   its conversation). Jobs started from the New forms keep their own controls. A
   paused conversation still answers a new message; the paused work waits for

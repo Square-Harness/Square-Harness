@@ -613,10 +613,23 @@ class ResearchRunner:
             self.literature.reset_budget(max_requests=self.state['settings']['max_requests'], max_chars=self.state['settings']['max_chars'])
             self.literature.restore(self.state['literature_snapshot'])
 
+    @classmethod
+    def ends_at_once(cls, state):
+        """Whether a run of this saved job returns its saved result without doing anything: a TERMINAL status, or
+        an error that cannot be retried."""
+        return state['status'] in cls.TERMINAL or (state['status'] == 'error'
+                                                    and (state.get('worker_error') or {}).get('retryable') is False)
+
+    @classmethod
+    def can_resume(cls, state):
+        """Whether Resume does work on this saved job: not one that ends at once, except a job stopped on its
+        allowance, which goes on once it is given more (resume)."""
+        return state.get('status') == 'budget_exhausted' or not cls.ends_at_once(state)
+
     def _run(self):
         with self._lock():
             self.state = _read_state(self.directory, self.state['id'])
-            if self.state['status'] in self.TERMINAL or (self.state['status'] == 'error' and self.state.get('worker_error', {}).get('retryable') is False):
+            if self.ends_at_once(self.state):
                 return self._result()
             # Only checkpointed active time is known after a crash; wall-clock
             # time since the crash includes downtime and cannot be charged.

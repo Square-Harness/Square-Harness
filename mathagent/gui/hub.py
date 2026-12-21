@@ -2205,6 +2205,11 @@ class Hub:
         ended while the job can go on, continue it as a new page run (the only use of budget additions). A standalone
         job resumes as before. Returns {'task', 'state'}."""
         additions = {k: v for k, v in (additions or {}).items() if v}
+        if kind == 'research' and not additions:
+            saved = store.research_state(self.root, job_id)
+            if WriteupRunner.continuation(saved) is not None:
+                # Resume goes on with an ended write-up: a second stretch of work the author asked for.
+                additions = {k: v for k, v in self._second_stretch(saved).items() if v}
         found = self.job_run(kind, job_id, chat_hint, scan=True)
         # Reject ineffective resumes before waking other runs or repointing the existing card.
         if found is not None and found[1].get('state') in runs.FINAL:
@@ -3141,6 +3146,27 @@ class Hub:
             return runner.start(goal, name=name, source_files=list(source_files), template_files=list(template_files), **budgets)
         return self._started(self._begin('research', None, LABELS['style'], goal or name, work, queue=queue, on_update=on_update, model=model))
 
+    @staticmethod
+    def _research_runner(state):
+        """The runner class of a saved research job. Old reading lists go to ReviewRunner too: it keeps them readable
+        and refuses to resume them."""
+        return (WriteupRunner if state['kind'] == 'writeup' else StyleRunner if state['kind'] == 'style' else
+                ReviewRunner if state.get('pipeline') in (ReviewRunner.PIPELINE, ReviewRunner.LEGACY_PIPELINE)
+                else runner_for_state(state))
+
+    @staticmethod
+    def _second_stretch(state):
+        """Room for a second stretch of work the author asks for on an ended write-up (its review, or Resume going
+        on with it): at most what the writing was given (and at most 15 minutes) on top of what it left."""
+        settings, additions = state['settings'], {}
+        if settings.get('max_seconds') is not None:
+            left = settings['max_seconds'] - (state.get('seconds_used') or 0)
+            additions['seconds'] = max(0, min(settings['max_seconds'], 900) - max(0, left))
+        if settings.get('max_tokens') is not None:
+            used = state.get('tokens_charged') or 0
+            additions['tokens'] = int(max(0, used - max(0, settings['max_tokens'] - used)))
+        return additions
+
     def resume_research(self, job_id, queue=False, additional_seconds=0, additional_tokens=0, *,
                         additional_input_tokens=0, remove_input_limit=False, on_update=None):
         self._job_owner_refusal(job_id, on_update, 'job')  # one run per job: never beside the conversation's
@@ -3148,10 +3174,7 @@ class Hub:
         additions = {k: v for k, v in (('tokens', additional_tokens), ('seconds', additional_seconds),
                                       ('input_tokens', additional_input_tokens), ('remove_input_limit', remove_input_limit)) if v}
         self._check_extension('research', state, additions, on_update is not None)
-        # Old reading lists go to ReviewRunner too: it keeps them readable and refuses to resume them.
-        runner_class = (WriteupRunner if state['kind'] == 'writeup' else StyleRunner if state['kind'] == 'style' else
-                        ReviewRunner if state.get('pipeline') in (ReviewRunner.PIPELINE, ReviewRunner.LEGACY_PIPELINE)
-                        else runner_for_state(state))
+        runner_class = self._research_runner(state)
         original = (state.get('reference_context') or {}).get('query') or state['goal']
 
         def work(task):
@@ -3488,18 +3511,10 @@ class Hub:
                              updated_at=state['updated_at'])
             return None
         WriteupRunner.decide_review(self.root, job_id, action)
-        # The review is a second stretch of work the author asked for: it gets room of its own, at most what the
-        # writing was given (and at most 15 minutes), on top of what the writing left.
-        state = store.research_state(self.root, job_id)
-        settings = state['settings']
-        seconds = tokens = 0
-        if settings.get('max_seconds') is not None:
-            left = settings['max_seconds'] - (state.get('seconds_used') or 0)
-            seconds = max(0, min(settings['max_seconds'], 900) - max(0, left))
-        if settings.get('max_tokens') is not None:
-            used = state.get('tokens_charged') or 0
-            tokens = int(max(0, used - max(0, settings['max_tokens'] - used)))
-        return self._resume_research_job(job_id, additional_seconds=seconds, additional_tokens=tokens)
+        # The review is a second stretch of work the author asked for: it gets room of its own (_second_stretch).
+        room = self._second_stretch(store.research_state(self.root, job_id))
+        return self._resume_research_job(job_id, additional_seconds=room.get('seconds', 0),
+                                         additional_tokens=room.get('tokens', 0))
 
     def _resume_research_job(self, job_id, additional_seconds=0, additional_tokens=0):
         """Resume a research job from its page's own buttons: through its conversation's run when one owns it (a new
@@ -6103,7 +6118,7 @@ class Hub:
 
     def job_can_continue(self, record):
         """Whether the job of an ended run can go on: a proof stopped on its allowance or with work left, a research
-        job not finished (its runner says the rest when it resumes)."""
+        job its runner would go on with (can_resume)."""
         job = (record.get('job') or {}).get('id')
         skill = record.get('skill')
         if not job or record.get('state') not in runs.FINAL:
@@ -6116,7 +6131,8 @@ class Hub:
                 state = store.research_state(self.root, job)
                 if state.get('review_offer') == 'declined' and state.get('phase') == 'done':
                     return False  # A draft kept after skipping the review is a finished delivery.
-                return state.get('status') not in ('complete', 'reviewed')
+                # Offered only where a resumed run does work: not on a status its runner ends on at once.
+                return state.get('status') not in ('complete', 'reviewed') and self._research_runner(state).can_resume(state)
         except (ValueError, OSError, LedgerError, store.NotFound):
             return False
         return False

@@ -19,6 +19,13 @@
 - When the repair of the whole write-up clears the error it was given and LaTeX
   then stops on another (a title with two problems), the whole document is
   repaired a second time instead of ending with no PDF.
+- Resume on a write-up that does not compile now repairs it again, with more
+  time if it needs some, when its last repair made progress or ran out of time;
+  it did nothing before (bug-reports#52). When the repair made no progress (the
+  same error before and after), Resume is not offered.
+- Resume is offered on an ended job only when it would do work: no longer on a
+  job its worker ends on at once (a write-up whose checks failed, one waiting for
+  material, an answered reference check, a saved style), where it did nothing.
 - A standard command such as `\Z`, or one of your personal or style macros,
   used in a write-up's title and nowhere else is now defined: it no longer stops
   the compile with an undefined command. An undefined command inside a

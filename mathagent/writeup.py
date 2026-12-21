@@ -4011,8 +4011,9 @@ class WriteupRunner(ResearchRunner):
                 # Try the saved document with just that edit before regenerating any part of it.
                 phase = 'compile'
                 runner.state['compile_package_edit'] = True
+            runner.state['repair_given'] = runner._error_given(runner._repair_errors())
             for key in ('repair_done', 'repair_whole', 'repair_whole_given', 'repair_rounds', 'repair_signature',
-                        'accents_asked'):
+                        'accents_asked', 'repair_cut'):
                 runner.state.pop(key, None)
             runner.state.update(repaired=False, repair_hint=hint[:600], repair_request_id=request_id,
                                 status='paused', phase=phase, readiness=None,
@@ -9600,20 +9601,18 @@ class WriteupRunner(ResearchRunner):
         located = any(e.get('file') == 'document.tex' and (e.get('line') or 0) >= first for e in errors)
         signature = '; '.join(f"{e.get('line')}: {e['message']}" for e in errors[:1])
         whole = int(self.state.get('repair_whole') or 0)  # the whole-document repairs so far (True in older jobs)
-        top = errors[0] if errors else {}
-        # The error a whole-document repair is given, by its message, the text of its line and the commands LaTeX
-        # did not know (not by line number, which a repair above it shifts).
-        given = [top.get('message', ''), *(lines[top['line'] - 1:top['line']] if top.get('file') == 'document.tex'
-                                           and (top.get('line') or 0) > 0 else []), *(self.state.get('undefined') or [])]
+        given = self._error_given(errors)
         again = not long and (not whole or whole < self.REPAIR_WHOLE
                               and self.state.get('repair_whole_given') not in (None, given))
         accents = [n for n in self.state.get('math_accents') or [] if n not in (self.state.get('renewed_macros') or [])]
         if accents and not self.state.get('accents_asked'):
             self.state['accents_asked'] = True
+            self._repair_attempt(given)
             if self._define_accents(accents):
                 return
         if located and rounds < self.REPAIR_ROUNDS and signature != self.state.get('repair_signature'):
             self.state['repair_signature'], self.state['repair_rounds'] = signature, rounds + 1
+            self._repair_attempt(given)
             if self._repair_passages(last=not again):
                 return
         if not again:
@@ -9641,8 +9640,9 @@ class WriteupRunner(ResearchRunner):
         seconds_left = self.state['settings']['max_seconds'] - self._elapsed()
         if seconds_left <= 0:
             self.state['warnings'].append('No time was left for a repair call; the LaTeX errors are on its page.')
-            self.state['phase'] = 'check'
+            self.state.update(phase='check', repair_cut=True)
             return
+        self._repair_attempt(given)
         remaining = remaining_limit(self.state['settings'], 'max_tokens', self.state['tokens_charged'])
         cap = int(min(output_limit(self.agent, 'writeup', self.WRITE_TOKENS), remaining))
         instruction = ('This LaTeX document does not compile. Fix these errors and change nothing else: the same text, '
@@ -9662,7 +9662,7 @@ class WriteupRunner(ResearchRunner):
         except ResearchBudget:
             # Out of time during the repair: the written document is still offered, with its errors.
             self.state['warnings'].append('Time ran out during the repair call; the LaTeX errors are on its page.')
-            self.state['phase'] = 'check'
+            self.state.update(phase='check', repair_cut=True)
             return
         finally:
             self._repairing = False
@@ -9798,6 +9798,60 @@ class WriteupRunner(ResearchRunner):
                 self.state['warnings'].append(note)
         return '\n'.join(new[top:bottom]), fixes, retitled
 
+    def _error_given(self, errors):
+        """The first error as a repair is given it: its message, the text of its line and the commands LaTeX did not
+        know (not its line number, which a repair above it shifts)."""
+        lines, top = self.state['document'].splitlines(), (errors[0] if errors else {})
+        return [top.get('message', ''), *(lines[top['line'] - 1:top['line']] if top.get('file') == 'document.tex'
+                                          and (top.get('line') or 0) > 0 else []), *(self.state.get('undefined') or [])]
+
+    def _repair_attempt(self, given):
+        """A repair call is about to be made on this error: what `continuation` compares the next compile with."""
+        self.state['repair_given'] = given
+        self.state.pop('repair_cut', None)
+
+    @classmethod
+    def continuation(cls, state):
+        """The phase a partial write-up goes on from when its author resumes it, or None when Resume would do
+        nothing. A document that does not compile goes on when its last repair was cut short by time, or made
+        progress: the compiler then stops on another error than the one that repair was given. One whose repair
+        made no progress (the same error before and after) does not, nor does one no repair can change (that no
+        repair call was made on)."""
+        compiled = state.get('compile') or {}
+        if (state.get('kind') != 'writeup' or state.get('status') != 'partial' or state.get('conversion_source')
+                or not state.get('body') or not state.get('document') or not compiled.get('available') or compiled.get('ok')):
+            return None
+        if state.get('repair_cut'):
+            return 'assemble'
+        runner = cls.__new__(cls)
+        runner.state = state
+        given = state.get('repair_given')
+        return 'assemble' if given is not None and given != runner._error_given(runner._repair_errors()) else None
+
+    @classmethod
+    def can_resume(cls, state):
+        return cls.continuation(state) is not None or super().can_resume(state)
+
+    def resume(self, job_id, **kwargs):
+        """Continue a saved job; a partial write-up that can go on (continuation) is first reopened at that phase,
+        its repair rounds counted again from none. The error it stops on now is what a resumed run that makes no
+        repair call is compared with, so that Resume is not offered again for nothing."""
+        self.directory = _job_directory(self.agent.workspace.root, job_id, self.FOLDER)
+        with self._lock():
+            self.state = _read_state(self.directory, job_id)
+            phase = self.continuation(self.state)
+            if phase is not None:
+                self.state['repair_given'] = self._error_given(self._repair_errors())
+                for key in ('repair_done', 'repair_whole', 'repair_whole_given', 'repair_rounds', 'repair_signature',
+                            'accents_asked', 'repair_cut'):
+                    self.state.pop(key, None)
+                self.state.update(repaired=False, status='paused', phase=phase, readiness=None,
+                                  stop_reason='Going on with the repair of the LaTeX errors.')
+                self.state['updated_at'] = _now()
+                self.state['progress'] = self._progress()
+                _atomic_write(self.directory / 'state.json', _bytes(json.dumps(self.state, ensure_ascii=False, indent=2)))
+        return super().resume(job_id, **kwargs)
+
     def _repair_errors(self):
         """The compile errors as the repairs read them. LaTeX reports a character it cannot print where it typesets
         it, which is not where it is written when the text is printed elsewhere (a title, printed with the first
@@ -9909,7 +9963,10 @@ class WriteupRunner(ResearchRunner):
                 spans[-1] = (spans[-1][0], max(b, spans[-1][1]), spans[-1][2] + [error['message']])
             else:
                 spans.append((a, b, [error['message']]))
-        if not spans or self.state['settings']['max_seconds'] - self._elapsed() <= 0:
+        timed_out = self.state['settings']['max_seconds'] - self._elapsed() <= 0
+        if not spans or timed_out:
+            if timed_out:
+                self.state['repair_cut'] = True
             if last:
                 self.state['warnings'].append('The LaTeX errors could not be located in the text; fix them on its page by hand.')
                 self.state['phase'] = 'check'
@@ -9920,6 +9977,7 @@ class WriteupRunner(ResearchRunner):
             try:
                 fixed = self._passage_repair('\n'.join(lines[a:b + 1]), messages)
             except ResearchBudget:
+                self.state['repair_cut'] = not replaced
                 break
             if fixed is not None:
                 lines[a:b + 1] = fixed.split('\n')
@@ -10665,7 +10723,7 @@ class WriteupRunner(ResearchRunner):
         return {'phase': self.state['phase'], 'completed': sum(bool(p.get('complete')) for p in parts),
                 'total': len(parts), 'unit': 'parts', 'scope': self.state['goal'],
                 'partial': self.state['status'] in ('partial', 'error', 'budget_exhausted'),
-                'resumable': self.state['status'] in ('running', 'paused')}
+                'resumable': self.state['status'] in ('running', 'paused') or self.continuation(self.state) is not None}
 
     def _report(self):
         s = self.state
