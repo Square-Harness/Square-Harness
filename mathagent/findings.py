@@ -95,7 +95,7 @@ class Findings(amendments.Investigation):
         return dict(finding=finding, significance=significance, evidence=sources, edits=changes)
 
     @contextmanager
-    def consult(self, workspace):
+    def consult(self, workspace, check_answer):
         """Expose saved readings only during the decision, without publishing the author's calls."""
         schemas, execute = workspace.schemas, workspace.execute
         tools = self.tools('author')
@@ -112,12 +112,22 @@ class Findings(amendments.Investigation):
             except (TypeError, ValueError) as exc:
                 return f'Tool error: {exc}'
 
+        def check_once(answer):
+            # Keep the correction within this turn, with its evidence and remaining tool rounds.
+            workspace.check_answer = None
+            return check_answer(answer)
+
+        install_check = not hasattr(workspace, 'check_answer')
+        if install_check:
+            workspace.check_answer = check_once
         workspace.schemas = lambda: schemas() + tools
         workspace.execute = read
         try:
             yield
         finally:
             workspace.schemas, workspace.execute = schemas, execute
+            if install_check:
+                del workspace.check_answer
 
     def verify(self, proposals, *, legacy=False):
         # Recheck persisted proposals, including resumed jobs, against the saved reads and draft.
@@ -195,7 +205,10 @@ def _unique(pairs):
 
 def resolve(draft, proposals, reply):
     """Validate the entire decision before applying any text. IDs refer to findings, not lines."""
-    data = json.loads(reply, object_pairs_hook=_unique)
+    try:
+        data = json.loads(reply, object_pairs_hook=_unique)
+    except RecursionError as exc:
+        raise ValueError('The decisions JSON is nested too deeply.') from exc
     if not isinstance(data, dict) or set(data) != {'decisions'}:
         raise ValueError('Missing finding decisions.')
     decisions = _items(data['decisions'])
@@ -216,7 +229,7 @@ def resolve(draft, proposals, reply):
             for item in _items(decision['edits']):
                 n = item.get('number')
                 if type(n) is not int or n in revisions or not 1 <= n <= len(edits):
-                    raise ValueError('Invalid edit number.')
+                    raise ValueError(f'Finding {key} requires distinct edit numbers from 1 to {len(edits)}.')
                 if set(item) == {'number', 'omit'} and item['omit'] is True:
                     revisions[n] = item
                     continue

@@ -133,6 +133,8 @@ def _reader(author, cancel):
     else:
         workspace = Workspace(base.root, literature=library, read_types=())
     workspace.cancelled = cancel.is_set
+    # Only the author communicates with the parent. The independent reader stays isolated.
+    workspace.report_blocker = None
     workspace.pinned = set(base.pinned)
     workspace.excluded_files = set(base.excluded_files)
     workspace.selected_files_only = True
@@ -284,6 +286,15 @@ def _isolated(author, reader, exchange, read, state, goal, question, checkpoint,
         if ready.is_set() and shelf.draft is None:
             return CHECK_DRAFT, compare_prompt()
 
+    def check_decision(answer):
+        if _complete(author, answer):
+            try:
+                grouped.resolve(state['draft'], state['proposals'], answer)
+            except ValueError as exc:
+                return answer, (f'No edits were applied. {exc} Return the complete corrected decisions JSON '
+                                'for every finding, preserving your evidence-based judgments.')
+        return answer, ''
+
     def investigate():
         if by_finding:
             reader.workspace.review_draft = handoff
@@ -388,7 +399,7 @@ def _isolated(author, reader, exchange, read, state, goal, question, checkpoint,
                     packet = grouped.packet(state['draft'], proposals)
                     # Keep normal tool use available. A provider-enforced JSON response
                     # can suppress reads even when tool definitions are present.
-                    with shelf.consult(author.workspace):
+                    with shelf.consult(author.workspace, check_decision):
                         response = _continue(author, goal, state['draft'], packet, emit)
                     if not _complete(author, response):
                         return finish('incomplete', warning='The decision on findings did not finish.')

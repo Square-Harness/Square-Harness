@@ -43,10 +43,9 @@ from .model_limits import output_limit, input_limit, is_ds4, HOSTED_DS4, Provide
 # call that offers its tool or worker mode, or when this turn already used it (Orchestrator._policy).
 POLICY = """You are the main Assistant. Choose the next action from the user’s goal and the available evidence.
 Answer ordinary questions and elementary proofs directly, briefly and correctly.
-When the explanation depends on published theorem statements, hypotheses, or
-current research status that the conversation has not established, delegate the
-question and its source verification to Explore unless the user requests a
-direct answer without workers.
+Use Check to identify or verify a scholarly reference, Literature to survey a field,
+and Explore to develop an argument. Treat proposed leads as unverified. Only the
+user's own words establish what they claimed or requested.
 Handle routine calculations and explanations directly when the evidence is available.
 For a nontrivial lemma, theorem or requested proof search, delegate to prove before
 attempting the argument. The main agent coordinates that work and reports its
@@ -1036,7 +1035,7 @@ class Orchestrator:
         return {key: copy.deepcopy(self.state[key]) for key in
                 ('status', 'answer', 'warnings', 'children', 'actions', 'main_calls')}
 
-    def _finish(self, status, answer='', warning=''):
+    def _finish(self, status, answer='', warning='', *, asking=False):
         if status in ('complete', 'waiting') and self.state.get('due'):
             # Due work the step did not start starts now with its saved request (3.4, decision 9): a reply without
             # start_run, a final call without tools, a narrowed payload. Nothing is stopped or shortened.
@@ -1044,10 +1043,11 @@ class Orchestrator:
             if self.state.get('due') and self._reconsider():
                 status = 'waiting'
         self.state['status'], self.state['answer'] = status, answer
-        if (status == 'complete' and answer and (self.state.get('proof_routing') or {}).get('policy_version', 0) >= 43
+        if (status == 'complete' and answer
+                and (self.state.get('proof_routing') or {}).get('policy_version', 0) >= 43
                 and not any(c['status'] == 'running' for c in self.state['children'])):
             # Show the receipt independently of what the answer says. A condition may correctly prevent delivery.
-            report = self._delivery_shortfall(final=True)
+            report = self._delivery_shortfall(final=True, asking=asking)
             if report:
                 self._warning(report)
         if warning:
@@ -1795,7 +1795,7 @@ class Orchestrator:
         self.agent.history = self.conversation_history()
         for item in self.agent.history:
             item.pop('thinking', None)
-        return self._finish('complete', answer)
+        return self._finish('complete', answer, asking=True)
 
     def _design_talk(self, args, pending):
         """design_talk (TALK_CHECK): the Assistant has what the design of the talk depends on, or the user left it
@@ -2045,9 +2045,14 @@ class Orchestrator:
     def _model_messages(self):
         # `notebook_source`: a turn saved before notebooks were read with the memory tool, which resumes with it, or
         # a skill the user selected whose request names another project (mode_calls).
-        messages = with_notebook_evidence([{key: value for key, value in questions.for_model(message).items() if key not in LOOP_KEYS}
-                                           for message in copy.deepcopy(self.state['messages'])],
-                                          self.state.get('notebook_source'), self.state.get('history_prefix_count', 0))
+        messages = [{key: value for key, value in questions.for_model(message).items() if key not in LOOP_KEYS}
+                    for message in copy.deepcopy(self.state['messages'])]
+        start = self.state.get('history_prefix_count', 0)
+        if (getattr(self.agent, 'standing_context', '') and 'history_prefix_count' in self.state
+                and start < len(messages) and messages[start]['role'] == 'user'):
+            # Distinguish the human turn from other user-role context without altering saved history.
+            messages[start]['content'] = 'USER REQUEST FOR THIS TURN\n' + messages[start]['content']
+        messages = with_notebook_evidence(messages, self.state.get('notebook_source'), start)
         if self.state.get('dropped_notes'):
             # Notes forgotten or changed while this chain waited (the hub's resume step): what it read or wrote of
             # them is not sent again.
@@ -2106,7 +2111,7 @@ class Orchestrator:
             notes.writable = False
         return set(self.state['notes_hidden'])
 
-    def _payload(self, tools, instruction='', output_cap=None, lead_input_limit=None):
+    def _payload(self, tools, instruction='', output_cap=None, lead_input_limit=None, *, think=False):
         self._notes_dropped()  # before the standing context is read below
         last = self.state.get('last_call') or {}
         partial = last.get('partial') or {}
@@ -2155,7 +2160,7 @@ class Orchestrator:
                 system += ('\nThe last round failed or repeated earlier work. Use the tool feedback to change '
                            'approach or try another source. If nothing useful remains, report the limitation.')
         payload = {
-            'model': self.agent.model, 'stream': True, 'think': False,
+            'model': self.agent.model, 'stream': True, 'think': think,
             'messages': [{'role': 'system', 'content': system + '\n' + self.project_scope + '\n' + self._numerics_policy(tools) + (
                 '\nThe preceding response was unfinished. Give a complete replacement answer from the '
                 'unchanged conversation and saved worker results. Do not repeat completed proof work. '
@@ -4424,7 +4429,7 @@ class Orchestrator:
                 continue
             self.state.setdefault('delivered_replies', {})[group['key']] = len(self.state['messages'])
 
-    def _delivery_shortfall(self, *, final=False):
+    def _delivery_shortfall(self, *, final=False, asking=False):
         """Account for each known file separately from free-form answers."""
         decision = self.state.get('proof_routing') or {}
         files = [d for d in decision.get('deliverables') or ()
@@ -4457,6 +4462,10 @@ class Orchestrator:
                 child = next((c for c in reversed(self.state['children'])
                               if c.get('action', {}).get('output_name') == name
                               and (c.get('document_result') or {}).get('after_sha')), {})
+            # A clarification can precede work or accompany a real (possibly partial) delivery.
+            if (asking and not child and producer not in blocked
+                    and not any(item.get(k) for k in ('blocked', 'declined', 'artifact_id', 'after_sha'))):
+                continue
             receipt = child.get('document_result') or {}
             actual = (receipt.get('outputs') or {}).get('document')
             result = child.get('result') or {}

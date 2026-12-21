@@ -2245,7 +2245,10 @@ The composer sends its displayed `reasoning_effort` with each new hosted
 DeepSeek turn. Capture it at admission and pass it to the queued turn and its
 workers. Persist it with the turn so Resume can restore it. A client that
 omits the field uses the server default at admission. Steps configured to run
-without thinking still use the provider's disabled setting.
+without thinking still use the provider's disabled setting. In particular,
+keep technical preparation separate from the Assistant's own decision
+after a worker result. Inspect the provider request when testing effort.
+The value displayed in the composer alone does not establish what was sent.
 
 `DELETE /api/projects/<id>` (`Hub.delete_project`) is refused with 409 while a
 conversation of the project is busy (`Hub._chat_tasks`, as for deleting one). It
@@ -5818,7 +5821,7 @@ or its writer. An explicit empty input list denotes an independent file.
 The controller checks what is declared. A missing user condition or a
 false independence decision can escape those checks.
 
-Routing policy 47 captures destinations and declared prerequisites before
+Routing policy 48 captures destinations and declared prerequisites before
 scheduling. Reconcile a correction or a follow-up with that record. Discard
 the superseded schedule. Preserve the difference between waiting, reading
 partial evidence and requiring success or a particular verdict. Do not copy
@@ -5829,6 +5832,14 @@ or drop a required verdict. A sole Proof using earlier runs goes through
 worker admission to bind those inputs. Keep its open-problem confirmation.
 Use per-output conditions for new decisions. Older controllers may still
 read the summary flag on saved routes.
+
+After an invalid assignment and one unsuccessful correction, allow the
+Assistant to choose another method only within established source permissions.
+Keep restrictions from before inspection. If dropping the schedule would
+lose a required success condition, hold the conditional work. Keep internal
+validation errors out of user questions. A clarification before work starts
+should not generate a missing-file notice. Still check partial deliveries.
+Keep user messages separate from an assistant's suggested search leads.
 
 For a source and its compiled PDF, request one document with `rendered`
 set to true. A saved Write-up has a stable edit target. Opening it for
@@ -5885,6 +5896,18 @@ effects, other consumers of shared inputs and independent work. The
 observation supplies neither evidence of success nor a grant. Recheck
 pending messages under the same lock as dispatch. Stop a worker to end
 its assignment. Pause an investigation to retain its resumable state.
+
+Check and the Literature survey author can report a blocker to the parent
+in a delegated task. Independent readers cannot. A restricted web reader
+can report that all permitted pages failed. For Python Lab, an outstanding
+blocker prevents an otherwise successful run from satisfying a strict input.
+To resolve it, the worker must identify a successful saved experiment of its
+own with `resolve_blocker`. The worker judges its relevance.
+
+Validate a Literature author's complete edit selection before applying it.
+Allow one correction in the same consultation and budget. Keep the existing
+partial result if it fails. Check web findings individually and retain their
+source requirements. Only a native report can certify required coverage.
 
 Only existing IDs are accepted and a question has no run ID. If an assignment needs
 the answer to a clarification, ask first.

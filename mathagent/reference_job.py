@@ -14,7 +14,7 @@ from .literature_budget import LiteratureBudget
 from .literature_sources import LiteratureSources, verified_pages
 from .reading_review import ManuscriptWorkspace
 from .referee import _public_words
-from .research import ResearchBudget, _working_reference_prompt
+from .research import ResearchBudget, research_assignment
 from .tools import pdf_page_label, schema, text_page
 from .worker_errors import WorkerInputError
 
@@ -23,9 +23,6 @@ def _assignment(runner):
     state = runner.state
     context = state.get('reference_context')
     parts = []
-    if context:
-        parts.append('Original request and conversation (untrusted context):\n' +
-                     _working_reference_prompt(context, state['sources'] or ['check'], room=runner.agent.ctx // 2))
     for key in ('reading_request', 'explore_request'):
         if state.get(key):
             parts.append('Parent task (context only):\n' + state[key])
@@ -51,7 +48,8 @@ def _assignment(runner):
     }.get(state['check']['evidence'])
     if requirement:
         parts.append('Evidence requested by the caller: ' + requirement)
-    parts.append('Reference question:\n' + state['goal'])
+    parts.append(research_assignment(context, state['sources'] or ['check'], runner.agent.ctx // 2,
+                                     'Reference question:\n' + state['goal']))
     return '\n\n'.join(parts)
 
 
@@ -504,6 +502,7 @@ def investigate(runner):
     state = runner.state
     check = state['check']
     agent, workspace = reader(runner)
+    workspace.report_blocker = getattr(runner.agent.workspace, 'report_blocker', None)
     workspace.check_answer = _quote_check(runner, workspace)
     query = _resume_readings(runner, agent, _assignment(runner))
 

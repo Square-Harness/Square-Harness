@@ -1198,7 +1198,9 @@ class ModeOrchestrator(Orchestrator):
                     recap += ' Answer the update and start any due work still requested. Never restart completed work.'
                 return super()._payload([t for t in tools if t['function']['name'] in record_tools], instruction=recap)
             if decision.get('route') == 'workers':
-                instruction = ('Answer each independent objective from its own worker result. Distinguish actual '
+                instruction = ('Check what remains of the original request after each result. A completed assignment '
+                               'may leave the objective open. Continue useful work within scope before concluding. '
+                               'Answer each independent objective from its own evidence. Distinguish actual '
                                'sandbox measurements from proposed code. Never invent a measurement or a link. '
                                'Use empirical sample mean or median for simulated values. A finite sample does '
                                'not establish a finite population expectation, a growth law or an almost-sure '
@@ -1226,7 +1228,10 @@ class ModeOrchestrator(Orchestrator):
                                     'following question directly.' + (ON_A_CARD if asks else '') + ' Do not guess '
                                     'titles or make claims about '
                                     'network or file access on the basis of a deferred lookup. ' + decision['question'])
-                if decision.get('assignment_recovery'):
+                if decision.get('unresolved_prerequisite'):
+                    instruction += (' A required prerequisite could not be established. Explain what remains '
+                                    'unverified. Do not attempt the conditional work or claim it was done.')
+                elif decision.get('assignment_recovery'):
                     instruction += (' A proposed method failed validation. Continue feasible work from the original '
                                     'request. Keep its conditions. Ask only for information the user must supply.')
                     if decision.get('blocked_inputs'):
@@ -1350,7 +1355,7 @@ class ModeOrchestrator(Orchestrator):
                                 'Only this retry can satisfy its strict dependents. Omit for a separate lookup.'}
                         modes = fields['mode']
                         modes['enum'] = list(dict.fromkeys([*([] if narrowed else modes['enum']), *modes_to_start]))
-                return super()._payload(tools, instruction=instruction)
+                return super()._payload(tools, instruction=instruction, think=self.agent.think)
             if self.state.get('access_check_source'):
                 return super()._payload(tools, instruction=(
                     'Answer the access question from the current read_file result. If text was extracted, identify '
@@ -1360,8 +1365,8 @@ class ModeOrchestrator(Orchestrator):
                     'another workspace file. A filename by itself is not evidence of its contents.'
                     + (' For the selected PDF, use inspect_office to try local OCR before reporting it unreadable.'
                        if self.state.get('unreadable_pdfs') else '')))
-            return super()._payload(tools, instruction=(NAMING if self.state.get('children') else '') + _handed_back(decision, self.state)
-                                    + self._talk_note())
+            instruction = (NAMING if self.state.get('children') else '') + _handed_back(decision, self.state)
+            return super()._payload(tools, think=self.agent.think, instruction=instruction + self._talk_note())
         if not tools:
             raise AgentError('Proof needs a prepared delegation, but further actions are unavailable; saved work is unchanged')
         prep = self._preparation()
@@ -2236,7 +2241,11 @@ class ModeOrchestrator(Orchestrator):
                 asks = (decision.get('question') and not decision.get('later') and self._cards()
                         and not decision.get('assignment_recovery') and not self._delivery_pending())
                 # Waiting for a scheduled run is temporary. Its wake may need a new decision.
-                if not (state.get('later_runs') or decision.get('execution_withheld') or asks or self._parent_delivery()):
+                recover = decision.get('assignment_recovery')
+                selected = state.get('selected_plan') or state.get('required_mode')
+                can_adapt = (not selected and not decision.get('unresolved_prerequisite') if recover
+                             else decision.get('execution_withheld') or self._parent_delivery())
+                if not (state.get('later_runs') or asks or can_adapt):
                     state['force_final'] = True
                 self._save()
                 return

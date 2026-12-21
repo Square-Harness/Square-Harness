@@ -202,7 +202,9 @@ of a proof target skip the separate reasoning step. Kimi uses low reasoning
 for these two decisions. When the model checks
 whether independent jobs share a prerequisite, asks to inspect a file,
 receives images or corrects a plan, it uses the
-selected reasoning level. You can still select a skill explicitly or ask for a direct reply.
+selected reasoning level. The Assistant also uses that setting when answering
+and deciding how to continue after a result. Higher levels can take longer.
+You can still select a skill explicitly or ask for a direct reply.
 
 Each file can use different results. For example, when you request two notes with
 separate proofs, each note can start as soon as its own proof passes review.
@@ -1778,7 +1780,10 @@ it, and what you change in it.
    can also prepare a file directly. Check the exact proposed change
    before approving it and look for the actual saved file or download.
 
-   A worker can report an obstacle while it runs. The Assistant can
+   A worker can report an obstacle while it runs. For example, Python Lab
+   can report missing data even if it successfully listed the available
+   files. A calculation with an unresolved obstacle remains incomplete.
+   The Assistant can
    change course and drop jobs that depend on the old method. If a
    job still needs a decision, its card offers **Run now** or **Cancel**.
    A formatted summary or write-up creates downloads. Ask for a reply

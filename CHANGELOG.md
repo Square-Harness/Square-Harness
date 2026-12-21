@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The Assistant uses the conversation's reasoning setting when it answers
+  and when it reassesses a result. It can recover from a rejected assignment
+  without asking the user to debug the plan. Required inputs and source
+  restrictions still apply. Researchers can flag obstacles during a search.
+  Literature review can correct an invalid set of edits before applying it.
+
 - The Assistant can adjust the next step while a worker is still running,
   retire obsolete assignments and check required results before saving.
   Correcting a plan can change who does the work while keeping the

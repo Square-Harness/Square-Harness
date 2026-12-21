@@ -235,30 +235,18 @@ CODE_SCOPE = """Choose the worker by the user's objective and the role of each i
 """ + _CODE_RUNS + "\n" + CODE_CHECKS
 
 
-PUBLIC_WEB_SCOPE ="""Choose the workflow from the information needed to answer. Finding a known
-person's homepage, a specific recording, a named event's programme or date, or a solution to one
-identified public diagnostic is a focused public lookup even when its subject is mathematics.
-Discovering an unknown set of suitable events, resources or recommendations, comparing options,
-or briefing the user across developments requires one web_research worker. A single list or
-recommendation can require searching several independent sources. Establishing what happened
-or changed AND assessing its reception or comparing accounts likewise needs a web_research
-worker even for one selected item. Preserve the user's field,
-time range and selection criteria throughout discovery. Use primary public sources for what happened.
-Distinguish personal preferences or a starting location from explicit eligibility restrictions.
-Literature is a survey of mathematical results and their hypotheses, Check verifies
-a scholarly reference, and Explore explains mathematics. A word like "recent" does
-not decide the route. A limit to supplied text or files rules out public retrieval.
-If asked to read public pages, plan a Web task even when other sources are excluded.
-Give a web task only a short self-contained public objective in the
-user's language: resolve earlier references to people or events and include supplied public
-URLs and dates it needs. Preserve requested number, superlatives, selection criteria and scope.
-A request for the single latest success and reactions to it concerns one selected item: do not
-expand it into a checklist of categories, organizations or benchmarks. Exclude workspace
-filenames, private text, personal details and
-unrelated conversation. For technical troubleshooting that asks to consult the web, identify the
-public error and relevant versions from the user's description or a narrow read of the supplied
-file/log. Request a missing diagnostic when necessary. Never put the text of an attachment in
-a search request."""
+PUBLIC_WEB_SCOPE = """Choose by evidence needed. Scholarly identification, attribution and passage
+verification belong to Check, even if the answer is a single citation. Literature surveys results
+and their hypotheses. A focused web_lookup retrieves a public fact or page for an identified target.
+For discovery, comparison, recommendations, a briefing or assessing reactions, use web_research.
+Preserve the subject, dates, selection criteria, requested count and superlatives. Distinguish
+preferences from requirements. Prefer primary sources. Treat speculative leads as unverified.
+Respect source limits. Read explicitly requested public pages within those limits. Send only
+a short self-contained public objective in the user's language. Resolve earlier references and
+include necessary public URLs and dates. Exclude personal details, private text, filenames,
+secrets and unrelated context. For troubleshooting, identify the public diagnostic and relevant
+versions from the description or a narrow local read. Ask if missing. Never send attachment text
+in a search request."""
 
 
 def previous_web_context(history, current_question=None):

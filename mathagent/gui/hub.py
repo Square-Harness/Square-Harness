@@ -4594,7 +4594,7 @@ class Hub:
             source_request = previous['query'] if previous else query
             # The controller resolves unplanned requests inside the turn budget and saves their scope.
             scope = (previous or {}).get('proof_routing') or start_info or {}
-            main, library = self._engine(task, mode='explore', think=False,
+            main, library = self._engine(task, mode='explore', think=fresh['settings'].get('think'),
                                          source_request=None,
                                          restriction=scope.get('web_restriction') or (previous or {}).get('source_scope'))
             earlier = store.turn_material(fresh, store.chain_user_index(fresh, chain_id))

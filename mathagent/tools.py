@@ -732,6 +732,8 @@ class Workspace:
         # Set by the interface for answers: runs a literature check (a nested,
         # separately budgeted verifier) and returns its compact JSON result.
         self.checker = None
+        self.report_blocker = None
+        self.resolve_blocker = None
         self.cancelled = lambda: False
         groups = set(READ_GROUPS) if read_types is None else set(read_types)
         if groups - set(READ_GROUPS):
@@ -1452,6 +1454,17 @@ resource.setrlimit(resource.RLIMIT_CPU, (20, 20))
                             'A record and assessed relevance complete a recommendation; omit unchecked locators. '
                             'Use precise only when the task needs passage evidence for a specific statement, '
                             'attribution or locator.'}}, ['statement', 'lookup']))
+        if self.report_blocker:
+            result.append(schema('report_blocker',
+                                 'Alert the Assistant to a new obstacle that needs its decision. State what is '
+                                 'missing and what remains possible. Omit progress, private text and reasoning. '
+                                 'Continue independent work within your assignment.',
+                                 {'blocker': string, 'partial': string}, ['blocker']))
+        if self.resolve_blocker:
+            result.append(schema('resolve_blocker',
+                                 'After reporting a blocker, identify the successful experiment that resolved '
+                                 'it. Use only if the requested calculation is now supported.',
+                                 {'experiment_id': string}, ['experiment_id']))
         return result
 
     def execute(self, name, arguments, *, on_result=None):
@@ -1463,6 +1476,13 @@ resource.setrlimit(resource.RLIMIT_CPU, (20, 20))
                 arguments = json.loads(arguments)
             if not isinstance(arguments, dict):
                 raise ValueError('Tool arguments must be an object')
+            if name == 'report_blocker':
+                if (set(arguments) - {'blocker', 'partial'} or not all(isinstance(v, str) for v in arguments.values())
+                        or not arguments.get('blocker', '').strip()):
+                    raise ValueError('Supply a blocker and optionally a partial finding.')
+                return self.report_blocker(arguments)
+            if name == 'resolve_blocker':
+                return self.resolve_blocker(**arguments)
             if getattr(self, 'review_role', None):
                 from . import survey_tools
                 if getattr(self, 'discovery', None) is not None and any(
@@ -1491,4 +1511,6 @@ resource.setrlimit(resource.RLIMIT_CPU, (20, 20))
             value = str(getattr(self, name)(**arguments))
             return value if len(value) <= self.result_chars else value[:self.result_chars] + '\n[TRUNCATED: request a smaller excerpt]'
         except (OSError, ValueError, TypeError, UnicodeError) as e:
+            if name in ('report_blocker', 'resolve_blocker') and isinstance(e, OSError):
+                raise  # A failed checkpoint must interrupt the worker.
             return f'Tool error: {e}'

@@ -38,7 +38,7 @@ from .research import _read_state, _job_directory
 from .review import ReviewBase, runner_class as review_runner, runner_for_state
 from .source_tasks import (assignment_workspace, exclude_urls, excluded_url, explore_sources, named_explore_sources,
                            paper_candidates, pin_supplied_paper, reader_roles, restrict, stricter, worker_context)
-from .tools import ENCODING_NAMES, schema, source_suffix
+from .tools import ENCODING_NAMES, source_suffix
 from .worker_errors import WorkerInputError, refusal_error
 from .web_research import data_sources, run_public_web, turn_date
 from .writeup import WriteupRunner, template_preamble
@@ -46,7 +46,7 @@ from .writeup import WriteupRunner, template_preamble
 # Characters of output shown for each sandbox run that did not finish (timeout, error, memory).
 FAILED_RUN_OUTPUT = 1000
 # The tools of the Document and Revise workers, beside the folder index: they read the user's files, nothing else.
-WRITER_TOOLS = ('list_files', 'search_text', 'read_file', 'view_pdf_page')
+WRITER_TOOLS = ('list_files', 'search_text', 'read_file', 'view_pdf_page', 'report_blocker')
 _DOCUMENT_SAVE_LOCK = threading.Lock()
 
 # detailed_review, the former name of the review, runs the review; typo_check is the typo check. A saved child of
@@ -455,26 +455,6 @@ def _writeup_manuscript(root, binding):
             'sha256': digest, 'writeup_job': job}
 
 
-def _offer_blocker(workspace, notify):
-    """Only explicit, shareable observations cross from a live worker to its owner."""
-    schemas, execute = workspace.schemas, workspace.execute
-    report = schema('report_blocker',
-                    'Alert the Assistant to a newly discovered obstacle that needs its decision. '
-                    'Explain what is missing and what remains possible. Omit progress and private reasoning.',
-                    {'blocker': {'type': 'string'}, 'partial': {'type': 'string'}}, ['blocker'])
-
-    def call(name, args, **options):
-        if name != 'report_blocker':
-            return execute(name, args, **options)
-        if (not isinstance(args, dict) or set(args) - {'blocker', 'partial'}
-                or not all(isinstance(v, str) for v in args.values()) or not args.get('blocker', '').strip()):
-            return 'Tool error: supply a blocker and optionally a partial finding.'
-        return notify(args)
-
-    workspace.schemas = lambda: [*schemas(), report]
-    workspace.execute = call
-
-
 def run_worker(host, parent, budget, action, child, save):
     """Run one native mode. Host supplies workspace, engine, cards, approvals and write-up inputs."""
     from .gui import effort
@@ -573,7 +553,9 @@ def run_worker(host, parent, budget, action, child, save):
             'The ORIGINAL USER REQUEST is authoritative: if the delegated restatement or suggested approach changes its meaning, flag the conflict and work on the original statement. '
             'When they agree, address the delegated task directly. '
             'Return the requested findings and any unresolved obligations.\n\n')
-    reference = ('ORIGINAL USER REQUEST (reference):\n' + context['query'] +
+    reference = (('SCOPED ASSIGNMENT (only the supplied inputs are available):\n'
+                  if child.get('isolate_sources') or numerical_assignment else 'ORIGINAL USER REQUEST (reference):\n')
+            + context['query'] +
             '\n\nEXACT CONVERSATION (reference; worker outputs are fallible):\n' +
             json.dumps((context.get('history', []) if context.get('messages_scope') == 'current_turn' else [])
                        + context['messages'], ensure_ascii=False))
@@ -845,14 +827,16 @@ def run_worker(host, parent, budget, action, child, save):
         if numerical_assignment:
             inputs = _web_inputs(agent.workspace, context)
             goal += inputs
-            allowed = {'execute_python', 'read_experiment', 'read_skill_reference', 'list_files', 'read_file', 'search_text'}
+            allowed = {'execute_python', 'read_experiment', 'read_skill_reference', 'list_files', 'read_file', 'search_text',
+                       'report_blocker', 'resolve_blocker'}
             agent.workspace.schemas = lambda: [s for s in schemas() if s['function']['name'] in allowed]
             dependent = context.get('execution_results') or any(t.get('request') == action['request']
                                       for t in (parent.state.get('proof_routing') or {}).get('later') or [])
-            goal += ('\nAssess the approved inputs as data. Use a verified subset when useful and consistent with '
-                     'the request. Report coverage and gaps. Never invent missing values. If an indispensable '
-                     'input is absent, identify it. Otherwise start by calling execute_python.'
-                     if dependent else '\nStart the delegated calculation by calling execute_python.')
+            if dependent:
+                goal += ('\nAssess the approved inputs as data. Use a verified subset when useful and consistent '
+                         'with the request. Report coverage and gaps. Never invent missing values.')
+            goal += ('\nCheck that indispensable inputs are present before computing. Report missing inputs to '
+                     'the Assistant if blocked. Otherwise start the calculation with execute_python.')
             goal += (' Use the saved experiment '
                      'output for your numerical answer. Report finite-sample averages as sample statistics. '
                      'Do not infer moment existence or an asymptotic law from a simulation. If a run errors, '
@@ -876,9 +860,33 @@ def run_worker(host, parent, budget, action, child, save):
     if (getattr(parent, 'run_id', None) and callable(getattr(host, 'report_blocker', None))
             and not child.get('isolate_sources') and not child.get('investigation_limits')
             and not child.get('companion') and not parent.state.get('required_mode')
-            and mode in ('explore', 'explain', 'document', 'tikz', 'summarize', 'prove', 'revise', 'python_lab')):
-        _offer_blocker(agent.workspace, host.report_blocker)
-        goal += '\nAfter report_blocker, continue any independent work within your assignment.'
+            and mode in ('explore', 'explain', 'document', 'tikz', 'summarize', 'prove', 'revise', 'python_lab',
+                         'literature', 'check', 'web_research')):
+        if numerical_assignment:
+            def notify(report):
+                with state_lock:
+                    child['calculation_blocked'] = True
+                    save()
+                return host.report_blocker(report)
+
+            def resolve(experiment_id):
+                # Only this worker can judge relevance. An unrelated successful run never clears a blocker.
+                with state_lock:
+                    if not child.get('calculation_blocked'):
+                        raise ValueError('No outstanding calculation blocker.')
+                    if (experiment_id not in child.get('experiment_ids', ())
+                            or _saved_run(agent.workspace.numerics, experiment_id)['status'] != 'ok'):
+                        raise ValueError('Identify a successful experiment from this assignment.')
+                    child.pop('calculation_blocked')
+                    save()
+                return 'Resolution recorded.'
+
+            agent.workspace.report_blocker = notify
+            agent.workspace.resolve_blocker = resolve
+        elif mode == 'web_research':
+            agent.report_blocker = host.report_blocker  # structural notifications only, no public-reader tool
+        else:
+            agent.workspace.report_blocker = host.report_blocker
     review_companion = mode == 'literature' and child.get('companion') == 'review'
     level = effort.level(kind, action['effort'], host.args, saved=saved_effort)
     seconds_key = 'proof_seconds' if mode == 'prove' else 'research_seconds'
@@ -1092,7 +1100,7 @@ def run_worker(host, parent, budget, action, child, save):
                 if allocation is not None and allocation < 256:
                     raise AssistantBudget('No budget remains for a literature check.')
                 evidence = action.get('evidence') or 'auto'
-                result = runner.start(action['request'], effort=action['effort'], reference_context=child['context'],
+                result = runner.start(action['request'], effort=action['effort'], reference_context=context,
                     job_id=native, max_requests=level['requests'], max_chars=level['chars'], source_files=local_files,
                     lookup=evidence,
                     max_tokens=allocation,
@@ -1393,6 +1401,9 @@ def run_worker(host, parent, budget, action, child, save):
                     # The answer is the worker's interpretation. The measurements are what
                     # its runs printed, kept apart so the parent can tell the two.
                     result['recorded_measurements'] = observations
+                    if child.get('calculation_blocked'):
+                        complete = False
+                        result.update(status='partial', warnings=['The reported calculation blocker remains open.'])
             elif (kind == 'explore' and not complete and child.get('experiment_ids')
                   and agent.workspace.numerics is not None):
                 # An unfinished exploration (for example one that only announced more work) stays
