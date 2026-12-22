@@ -5,11 +5,15 @@
 
 The engine saves state atomically and fsyncs every streamed event before it is
 used, so these files are a dependable progress source for jobs started in the
-browser or in a terminal alike.
+browser or in a terminal alike. It also watches the workspace images whose thumbnails a page shows, so that a
+picture rewritten outside the app shows its new version before it is sent.
 """
+from collections import OrderedDict
 import json
 from pathlib import Path
 import threading
+
+FOLLOWED = 64  # the most recently shown workspace images whose file is watched
 
 from ..ledger import _ARTIFACT, _ID, _read
 from .store import _RESEARCH_ARTIFACT, stream_chunk
@@ -25,6 +29,38 @@ class Watcher(threading.Thread):
         self._seen = {}
         self._live = {}
         self._offsets = {}
+        self._followed = OrderedDict()
+        self._follow_lock = threading.Lock()
+
+    def follow(self, paths):
+        """Watch these workspace files (relative paths), whose thumbnails were just shown: a change made outside the
+        app (a script that rewrites a figure) publishes a files event, and the pages show the new picture."""
+        with self._follow_lock:
+            for path in paths:
+                self._followed.pop(path, None)
+                self._followed[path] = self._signature(path)
+            while len(self._followed) > FOLLOWED:
+                self._followed.popitem(last=False)
+
+    def _signature(self, path):
+        try:
+            info = (self.root / path).lstat()
+        except OSError:
+            return None
+        return info.st_ino, info.st_size, info.st_mtime_ns
+
+    def _check_followed(self, publish):
+        with self._follow_lock:
+            followed = list(self._followed.items())
+        for path, signature in followed:
+            current = self._signature(path)
+            if current == signature:
+                continue
+            with self._follow_lock:
+                if path in self._followed:
+                    self._followed[path] = current
+            if publish:
+                self.bus.publish('files', path=path)
 
     def stop(self):
         self._halt.set()
@@ -35,6 +71,7 @@ class Watcher(threading.Thread):
             self.scan()
 
     def scan(self, publish=True):
+        self._check_followed(publish)
         for kind, folder in (('proof', 'proofs'), ('research', 'research')):
             base = self.root / '.mathagent' / folder
             if not base.is_dir() or base.is_symlink():

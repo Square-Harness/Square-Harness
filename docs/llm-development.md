@@ -2696,6 +2696,13 @@ the bounded title or routing request. A failed title is printed to stderr.
 workspace's content-addressed `.mathagent/images` cache. JSON histories and job
 state carry only validated image references, never base64. Freeze before queue
 admission; subsequent turns, child workers and resume use those same snapshots.
+A snapshot stops at the image's own end (`images.describe`): what a phone adds after it, such as a Motion Photo's
+video, stays in the user's file and never reaches a provider or a shared conversation.
+An image of the folder that a planner gives a task (one the user named without attaching it) is frozen when the
+task is delegated (`Orchestrator._folder_image`), with an attachment's checks, and joins the turn's images; a
+refusal (no image support, the eight-image or 24 MiB limit) is a tool error for the planner to report.
+A skill that starts without a planner freezes it too, when the source classification names it
+(`Orchestrator._take_named_files`); there a refusal is a notice, and the worker starts without the image.
 The DeepInfra and OpenRouter adapters insert user-role native image blocks only
 into transport copies for models that accept images. OpenRouter sends the same provider
 allow-list, privacy filters and price caps for image and text requests.
@@ -2721,7 +2728,10 @@ reading a changed original. Image input must fit the existing effort budget.
 The frontend previews selected sources through authenticated same-origin image
 routes and renders saved transcript refs directly. Preview state is keyed by
 workspace, selected paths and file-change events; late responses cannot replace
-the next selection. Image-only chat requests retain an explicit visible text
+the next selection. The watcher follows the workspace images it last previewed (`Watcher.follow`) and publishes a
+files event when one changes outside the app. The preview checks each file apart: a refused file is named and leaves
+the others' thumbnails. Every send runs the upload validation, uploads or not (`PendingUploads.publish`), and counts
+the conversation's images as the model call does, every occurrence (`Hub._sent_images`, `images.message_images`). Image-only chat requests retain an explicit visible text
 instruction, including when a user selected an `@` skill.
 
 `gui/feedback.py` exports the selected conversation and its linked durable
@@ -3094,6 +3104,16 @@ workspace keeps its usual scope. Independent workers receive their assigned sour
 When the user asks whether an earlier document is readable, record a real
 `read_file` result before making an access claim. A filename, or a child job
 that merely received the path, does not establish that any text was read.
+The files of a message are the ones the user attached (`Hub._turn_sources`). A file name typed in the request
+selects nothing before a model has read it: the routing step and the Assistant find a named file in the listing,
+as any file the request mentions, and the message is never refused for it. Typed names still designate a file
+for the permission checks (`Orchestrator._designated`, `_revision_target`) and keep a `@referee` follow-up from
+reusing the older snapshot (`Hub._review_reference`).
+An attachment whose name was taken is saved under another one, while the message uses the user's own name, which is now
+an older file's. `post_message` keeps the pairs on the user item (`renamed_files`, from `PendingUploads.renamed`), and
+`uploads.with_renamed` states them after the request in the text the models read. In an Assistant conversation that
+text is the message's `card_context`, never its `content` or the turn's query: it names the older file, which must not
+count as named by the user. Without it, the older file was used, alone or with the attached one, in 11 of 15 live runs.
 Attached files say what a request is about; they do not hide the folder. The
 routing step gives each task the files its work needs, attached or named by
 the request (`source_tasks.SOURCE_POLICY`), and asks when it is unclear which
@@ -3105,7 +3125,7 @@ field; measured that day, a request that attached one file and named another
 got no plan in 39 runs of 40. Local reads are limited only by the user's own
 limit to the given sources (`web_restriction: given_sources_only`), whose
 supplied material is the attached files and the files the plan reads
-(`apply_source_plan`), by an attachment that cannot be opened, or by a
+(`apply_source_plan`), by a source that a resumed older turn found missing, or by a
 standing limit. A listed file that the request neither attaches, names nor refers to stays out of the plan
 (`SOURCE_POLICY`): with requests that say little, the routing step added files on a close subject (a draft, a
 survey) in 20 to 40% of plans; after the sentence, in none of 20 on the same request.
@@ -4974,8 +4994,9 @@ questions to the user on a card under its reply. Read the module's docstring fir
   still-open card appeared. The last case records the order so the model knows the
   message does not answer the card. A message addressed to a skill with @ goes as written.
   Keep this rendered context on the native user message as `card_context`, including
-  across Resume. The router and the Assistant use it in model-facing copies
-  (`questions.for_model`). The workers have it in the conversation.
+  across Resume (the names of renamed attachments are given there too). The router
+  and the Assistant use it in model-facing copies (`questions.for_model`). The
+  workers have it in the conversation.
   The query and the user's own message keep the original input. Use those for
   file selection, URLs, source permissions and worker admission, including on later
   turns. A suggested option alone designates no file and grants no permission.
@@ -5974,6 +5995,15 @@ decision by inherited restrictions, the configured network policy and
 selected files. Check the saved transport before any resumed inference.
 Direct jobs can spend an additional classification call before the worker
 budget begins. Local conversion and recompilation need no such call.
+For a skill the user selected that has no planner (Explain, TikZ, Literature,
+Python Lab, Proof preparation, Investigate), that call also reads which files
+the request speaks of (`resolve_source_scope`, `folder` and `take`). It sees
+what the routing step sees: the folder listing and the earlier attachments.
+`Orchestrator._take_named_files` adds the listed ones to the turn's files, so
+that the worker gets them and `given_sources_only` counts them as supplied.
+Without this, a request limited to a file it only names leaves its worker with
+no file at all. The call is made for the files even when the network is off. A
+Proof takes only a file `_designated` accepts; the user confirms any other.
 The web setting remains a hard limit. A plan that calls for public web
 retrieval when it is unavailable returns to the Assistant with route `other`.
 

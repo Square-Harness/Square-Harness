@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+- Images are checked when you send, every time: a message with an image from
+  your folder that goes past the conversation's eight images, an image attached
+  again, or a text-only follow-up in an image conversation with a model that
+  does not read images is now refused at once, and your text stays in the
+  message box. Such a message was accepted, then thrown away when its reply
+  started, and an image attached again could leave a reply that failed at every
+  Resume. A thumbnail of an image from your folder now follows the file when a
+  program rewrites it, so the picture you see is the one that is sent. When one
+  of the images you attach cannot be used, the others keep their thumbnails and
+  the message names the file.
+- A file name written in a message no longer attaches that file. The files of
+  a message are the ones you attach; a file you only name is found by the
+  Assistant in your folder and given to the work that needs it, as a file you
+  describe by its title already was. A message that names an image such as
+  `one.png` ("not needed here") is no longer refused by a model that does not
+  read images, and the image is no longer sent with it or counted in the
+  conversation's eight images. Asking to rename or create a file no longer
+  limits the reply to the files the message names. Attaching a file whose
+  name is already taken in the folder no longer asks you to rewrite your
+  message: the Assistant is told that `notes-2.tex` is the `notes.tex` you
+  attached, so it works on your copy and not on the older file. An image of
+  the folder that the Assistant gives to a job is copied then, as an
+  attachment is. A skill you select yourself (`@explain`, `@tikz`,
+  `@investigate`, `@prove`, `@literature`, `@python_lab`) is given the
+  documents and images your message speaks of too, also when you ask it to use
+  only them, and not the ones you tell it to leave out.
+- A phone photo that keeps more data after the picture, such as the short
+  video of a Motion Photo or a maker's trailer, can now be attached: it was
+  refused as an incomplete JPEG. What follows the end of an image is ignored,
+  as image viewers do, for PNG and WebP too: it is neither sent to the model
+  nor included in a shared conversation. An image that is cut short is still
+  refused.
 - In a conversation, LaTeX's tie reads as a space, as in the PDF
   (`Lemma~\ref{lem:a}` shows "Lemma lem:a"). Two ties in one paragraph no
   longer strike out the text between them, which made a cross-reference look
