@@ -906,9 +906,12 @@ your voice; the field scrolls with them. Press Space, Enter, ⌘D or the
 microphone again to stop: the last words come in, the text turns plain and
 is not sent, so you can correct it first. Space also types a space after
 it, so you can go on typing.
-Escape removes the grey words and leaves your draft as it was. If you type
-while it records, the grey words become plain text and the next words start
-at the cursor.
+Escape removes the grey words and leaves your draft as it was.
+
+You can correct the message without stopping. Click anywhere in it and type:
+the next words still arrive where the dictation was, shown by an ink bar.
+Space then types a space; Enter, ⌘D or the microphone still stops. What you
+correct in the dictated text stays grey with the rest until you stop.
 
 - **The first click** records nothing. It asks which speech model to use. If
   Square Harness finds the Nemotron model on your computer, it offers to use

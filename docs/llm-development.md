@@ -5576,7 +5576,8 @@ engine keeps its own settings file. The web interface has no dictation yet.
   Linux) starts and stops; while recording, Space or Enter stops instead of
   typing or sending (Space's space is typed after the final text; repeats
   of a held key are swallowed), and Escape
-  cancels. Only trusted clicks and keys act, and the IPC token stays in its
+  cancels. With the caret elsewhere in the message field (`data-dictating`
+  holds where the next words go), Space is typed; Enter still stops. Only trusted clicks and keys act, and the IPC token stays in its
   closure. It polls the worker's `level` once per frame for the volume and
   the text so far, and gives the page text only: `dictationstart`,
   `dictationpartial` with `{chat, text}` whenever the text grows, then
@@ -5589,13 +5590,19 @@ engine keeps its own settings file. The web interface has no dictation yet.
   names the model once the worker has answered; right-click opens the same
   settings as a dialog.
 - `ChatView.tsx` places the element in the composer field and writes the
-  text at the caret as it grows, in light grey italics (`DictationGhost`:
+  text as it grows, in light grey italics (`DictationGhost`:
   the field's text drawn again over it with a caret of its own, the
   textarea's text and caret transparent while `data-dictating` is set; the
-  field scrolls to keep the last words in view). When the user edits the draft, the grey
-  words become plain and the next ones start a new piece at the caret
-  (`dictating` keeps, per conversation, how much of the text is already
-  plain). The stop makes the text plain; Escape removes the piece. If the
+  field scrolls to keep the last words in view, unless the user edits
+  elsewhere). The words go where the caret was at the start, not where it is
+  now: `followEdit` moves that place with the user's edits, and after an
+  edit of the dictated words the next ones are appended without rewriting
+  them (`dictating` keeps, per conversation, how much of what was said is
+  already in the draft). The whole dictation stays grey, corrections
+  included. Words wait while a character is being
+  composed (a dead key, an input method) or
+  the mouse selects. A word the user corrects before the model has finished
+  it does not get its remaining characters (`skipCorrected`). The stop makes the text plain; Escape removes all that is grey. If the
   conversation was closed meanwhile, the final event goes to the document
   and replaces the grey words in that conversation's saved draft. The
   element ends a recording when its conversation changes.

@@ -14,6 +14,8 @@
 @font-face { font-family: 'Square Concrete'; src: url('./fonts/square-concrete-italic.woff2') format('woff2'); font-weight: 400; font-style: italic; font-display: swap; }
 @font-face { font-family: 'Square Concrete'; src: url('./fonts/square-concrete-bold.woff2') format('woff2'); font-weight: 700; font-style: normal; font-display: swap; }
 @font-face { font-family: 'Square Concrete'; src: url('./fonts/square-concrete-bolditalic.woff2') format('woff2'); font-weight: 700; font-style: italic; font-display: swap; }
+/* The regular face alone: italics are then slanted from it and keep its widths (.dictation-ghost in content.css). */
+@font-face { font-family: 'Square Concrete Upright'; src: url('./fonts/square-concrete-regular.woff2') format('woff2'); font-weight: 400; font-style: normal; font-display: swap; }
 @font-face { font-family: 'Square Typewriter'; src: url('./fonts/square-typewriter-regular.woff2') format('woff2'); font-weight: 400; font-style: normal; font-display: swap; }
 @font-face { font-family: 'Square Typewriter'; src: url('./fonts/square-typewriter-bold.woff2') format('woff2'); font-weight: 700; font-style: normal; font-display: swap; }
 

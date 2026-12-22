@@ -6,7 +6,8 @@
   On macOS, the app accesses the system Keychain directly, once per launch.
 - The desktop app can dictate a message: click the microphone in the message field (or press ⌘D, Ctrl+D on Linux),
   and speak: the words appear at the cursor in light grey italics as you say them (bars beside the microphone show the
-  volume it hears), and Space or Enter ends the dictation, leaving the text plain and unsent. Speech is
+  volume it hears), and Space or Enter ends the dictation, leaving the text plain and unsent. You can
+  click elsewhere in the message and correct it while you speak. Speech is
   transcribed on the computer, offline, by NVIDIA's Nemotron 3.5 ASR Streaming model (680 MB, downloaded once when you agree)
   or by a copy you already have. Personalization shows the model in use and its folder, and lets you
   change, install or delete it (Square only deletes a copy it installed). Not available on Intel Macs.

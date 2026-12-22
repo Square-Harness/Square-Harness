@@ -6,7 +6,7 @@
 // model writes, then a `dictation` event with the final {chat, text, space} at the stop (`space`
 // when Space stopped it: the page types the space after the text), or
 // `dictationcancel` on Escape. `text` is everything said since the start: the model only appends.
-// The page writes it at the caret. If the element left the page meanwhile (another conversation
+// The page writes it where the caret was at the start, and the user can edit the rest meanwhile. If the element left the page meanwhile (another conversation
 // was opened), the final event goes to the document. Only trusted clicks and keys act, and the token stays
 // in this closure, so a script of the page cannot open the microphone.
 // <square-dictation-settings>: the same settings as a section of Personalization (model in use,
@@ -188,9 +188,9 @@
       const { text } = await call('stop')
       if (id !== generation) return
       set('idle')
-      if (text || said) {
-        deliver(element, { chat, text, space })
-      } else if (element.isConnected) {
+      const spoken = !!(text || said)
+      deliver(element, { chat, text, space: space && spoken }) // without words too: the page ends its display
+      if (!spoken && element.isConnected) {
         element.alert('No speech detected', ['Your draft is unchanged.',
           'If you spoke, check that Square Harness may use the microphone in the system settings.'],
         [settingsAction(element)])
@@ -449,12 +449,17 @@
       const group = node('fieldset', '', 'appearance-group')
       group.append(node('legend', 'Dictation', 'field-label'), ...parts, row, node('p',
         `Click the microphone in the message field or press ${shortcut}, then speak: your words appear in light grey ` +
-        'as you say them, and Space or Enter ends the dictation. Your voice is transcribed on this computer and is not saved.' +
+        'as you say them, and Space or Enter ends the dictation. You can click elsewhere in the message and correct it while you speak. Your voice is transcribed on this computer and is not saved.' +
         (info?.credit ? ` ${info.credit}` : ''), 'field-hint'))
       this.replaceChildren(group)
     }
   }
   customElements.define('square-dictation-settings', DictationSettings)
+
+  // The page keeps in `data-dictating` where the next words go in its message field. A caret elsewhere in that field
+  // means the user is editing the text while dictating: Space is then typed. Enter always stops.
+  const editing = ({ target }) => target instanceof HTMLTextAreaElement && target.dataset.dictating !== undefined &&
+    (target.selectionStart !== target.selectionEnd || target.selectionEnd !== Number(target.dataset.dictating))
 
   // A Space that stopped the dictation must not also reach the page on its keyup: a focused button would
   // click and start recording again.
@@ -469,8 +474,9 @@
     if (!event.isTrusted || event.isComposing) return
     const bare = !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey
     // While recording, Space or Enter stops instead of typing or sending (the page then types Space's space
-    // after the text); while transcribing they wait. A held key repeats: the repeats are swallowed too.
-    if ((event.key === 'Enter' || event.code === 'Space') && bare && (phase === 'recording' || phase === 'decoding')) {
+    // after the text; it stays a space where the user is editing); while transcribing they wait. A held
+    // key repeats: the repeats are swallowed too.
+    if ((event.key === 'Enter' || event.code === 'Space' && !editing(event)) && bare && (phase === 'recording' || phase === 'decoding')) {
       event.preventDefault()
       event.stopPropagation()
       if (event.code === 'Space') spaceTaken = true
