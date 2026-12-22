@@ -10,6 +10,7 @@ import { ScrollThumb } from '../components/ScrollThumb'
 import { CloseIcon, EnterIcon, FileIcon, MenuIcon, PauseIcon, PlayIcon, StopIcon } from '../components/Icons'
 import { EFFORTS, effortLimits, isLevel, type EffortKind } from '../effort'
 import { Glyph, type Cover } from '../components/Glyph'
+import { flushSync } from 'react-dom'
 import { ModeMessage } from '../components/ModeMessage'
 import { BlockFileChat } from '../components/BlockFile'
 import { QUOTE_SEND, openFileQuote, QuoteChips, QuotedPassages, ReplySelection, type QuoteSend } from '../components/ReplyQuote'
@@ -68,20 +69,74 @@ let carriedDraft: { destination: string | null; draft: string; attachments: stri
  * meanwhile hears how it ended, so that it neither offers the sent text again nor loses a failed message. */
 type Settled = { chat: string | null; sent: string; error?: string; attachments?: string[]; staged?: Map<string, string> }
 const SETTLED = 'square-message-settled'
-/** Dictated text (desktop <square-dictation>, desktop/src-tauri/src/dictation.js) that could not go in at the caret,
- * kept for its conversation until inserted or dismissed. The element sends it to the document when its conversation
- * was closed before the transcript was ready. */
-const dictations = new Map<string, string>()
+/** Desktop dictation (<square-dictation>, desktop/src-tauri/src/dictation.js) being written into a draft: the draft
+ * around it, split at the caret where its first words went, and the draft as the dictation last left it. */
+type Piece = { before: string; after: string; shown: string }
+/** A recording, per conversation. The element sends everything said since the start; `taken` of it is already plain
+ * text in the draft (the user edited the draft meanwhile), `piece` holds the rest, in grey. Kept outside the view: when
+ * the conversation is closed while recording, the final text goes into its saved draft. */
+type Dictating = { said: string; taken: number; piece: Piece | null }
+const dictating = new Map<string, Dictating>()
+const unseen = (session: Dictating, said: string) => said.slice(session.taken).trim()
+/** The draft with `text` between `before` and `after`, a space apart from the words around it: where the text is and
+ * where the caret goes, after it, or after the space that follows it when `space` (the key that stopped dictation). */
+function withPiece({ before, after }: Piece, text: string, space = false) {
+  if (!text) return { draft: before + after, range: null, caret: before.length }
+  const left = before && before.trimEnd() === before ? ' ' : ''
+  const right = (space || after) && after.trimStart() === after ? ' ' : ''
+  const start = before.length + left.length, end = start + text.length
+  return { draft: before + left + text + right + after, range: [start, end] as [number, number], caret: space ? end + 1 : end }
+}
 globalThis.document?.addEventListener('dictation', (event) => {
   const { chat, text } = (event as CustomEvent<{ chat: string; text: string }>).detail
-  if (event.target === document) dictations.set(chat, text)
+  if (event.target !== document) return
+  const session = dictating.get(chat) || { said: '', taken: 0, piece: null }, saved = loadDraft(chat)
+  dictating.delete(chat)
+  const open = session.piece && session.piece.shown === saved ? session.piece : null
+  const rest = unseen(session, text)
+  if (rest || open) saveDraft(chat, withPiece(open || { before: saved, after: '', shown: saved }, rest).draft)
 })
-/** `text` put into `draft` at `at`, a space apart from the words around it. */
-function withDictation(draft: string, at: number, text: string) {
-  const left = draft.slice(0, at), right = draft.slice(at)
-  const before = left && left.trimEnd() === left ? ' ' : ''
-  const after = right && right.trimStart() === right ? ' ' : ''
-  return { draft: left + before + text + after + right, caret: left.length + before.length + text.length }
+const scrollGhost = (div: HTMLElement, box: HTMLElement) => {
+  // Italics wrap a little differently, so the two texts can differ by a line: the end of one is the end of the other.
+  const room = box.scrollHeight - box.clientHeight
+  div.scrollTop = box.scrollTop >= room - 1 ? div.scrollHeight : box.scrollTop
+}
+/** The message field's text drawn again over it, the words being dictated in light grey italics, and a caret after them.
+ * A textarea cannot style part of its text: its own text and caret are transparent meanwhile (`data-dictating`), its
+ * selection stays. Placed in the field's box and kept on the textarea at each frame, so it follows resizing and
+ * scrolling; when the words grow, the field scrolls to keep the last ones in view, as typing does. */
+function DictationGhost({ draft, grey }: { draft: string; grey: [number, number] }) {
+  const ghost = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const div = ghost.current, words = div?.querySelector('span'), box = div?.parentElement?.querySelector('textarea')
+    if (!div || !words || !box) return
+    const bottom = words.offsetTop + words.offsetHeight + parseFloat(getComputedStyle(box).paddingBottom)
+    if (bottom > box.scrollTop + box.clientHeight) box.scrollTop = bottom - box.clientHeight
+    scrollGhost(div, box)
+  }, [draft, grey])
+  useLayoutEffect(() => {
+    const div = ghost.current, holder = div?.parentElement, box = holder?.querySelector('textarea')
+    if (!div || !holder || !box) return
+    box.setAttribute('data-dictating', '')
+    let frame = 0
+    const follow = () => {
+      const style = getComputedStyle(box), at = box.getBoundingClientRect(), origin = holder.getBoundingClientRect()
+      for (const name of ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'fontStretch', 'letterSpacing', 'wordSpacing',
+        'lineHeight', 'tabSize', 'textIndent', 'whiteSpace', 'overflowWrap', 'wordBreak', 'paddingTop', 'paddingRight',
+        'paddingBottom', 'paddingLeft'] as const) div.style[name] = style[name]
+      div.style.left = at.left - origin.left - holder.clientLeft + box.clientLeft + 'px'
+      div.style.top = at.top - origin.top - holder.clientTop + box.clientTop + 'px'
+      div.style.width = box.clientWidth + 'px'
+      div.style.height = box.clientHeight + 'px'
+      scrollGhost(div, box)
+      frame = requestAnimationFrame(follow)
+    }
+    follow()
+    return () => { cancelAnimationFrame(frame); box.removeAttribute('data-dictating') }
+  }, [])
+  return <div ref={ghost} className="dictation-ghost" aria-hidden="true">
+    {draft.slice(0, grey[0])}<span>{draft.slice(grey[0], grey[1])}</span><i className="dictation-caret" />{draft.slice(grey[1])}{'\n'}
+  </div>
 }
 /** What remains of a draft once `sent` has gone: the text typed while it was being sent. */
 const unsent = (now: string, sent: string) => (now.startsWith(sent) ? now.slice(sent.length).trimStart() : now)
@@ -218,21 +273,69 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   const [draft, setDraft] = useState(() => kept?.draft || loadDraft(id))
   useEffect(() => { saveDraft(id, draft) }, [id, draft])
   const [selectedCall, setSelectedCall] = useState<ModeCall | null>(() => mode === 'free' ? typedCall(draft, true) : null)
-  // Desktop dictation: the draft and caret when recording started, and a transcript left for manual insertion.
+  // Desktop dictation: the words being said go into the draft at the caret as they come, in light grey until the
+  // recording stops; `grey` is where they are.
   const dictation = globalThis.customElements?.get('square-dictation')
-  const dictationStart = useRef<{ draft: string; at: number } | null>(null)
-  const [dictated, setDictated] = useState(() => dictations.get(id || '') || '')
-  const keepDictated = (text: string) => { if (text) dictations.set(id || '', text); else dictations.delete(id || ''); setDictated(text) }
-  const insertDictation = (text: string, from = draft, at = from.length) => {
-    const next = withDictation(from, at, text)
-    setDraft(next.draft)
-    setSelectedCall((call) => updateCall(from, next.draft, call))
+  const [grey, setGrey] = useState<[number, number] | null>(null)
+  // The draft now, including a change made since the last render: words can arrive faster than renders.
+  const draftNow = useRef(draft)
+  draftNow.current = draft
+  /** The words of the piece in grey become the user's plain text: what is said next starts a new piece at the caret. */
+  const takePiece = (session: Dictating) => {
+    if (!session.piece) return
+    session.taken = session.said.length
+    session.piece = null
+    setGrey(null)
+  }
+  /** What was said into the draft: in place if the draft is as the dictation left it, else as a new piece at the caret.
+   * `last` when the recording has stopped: the text is final and plain. */
+  const writePiece = (said: string, last: boolean, space = false) => {
+    const chat = id || '', box = composer.current?.querySelector('textarea'), now = draftNow.current
+    const session = dictating.get(chat) || { said: '', taken: 0, piece: null }
+    dictating.set(chat, session)
+    if (session.piece && session.piece.shown !== now) takePiece(session)
+    session.said = said
+    const text = unseen(session, said)
+    let current = session.piece
+    if (!current) {
+      if (last) { dictating.delete(chat); setGrey(null) }
+      if (!text) return
+      const at = box ? box.selectionStart : now.length
+      current = { before: now.slice(0, at), after: now.slice(at), shown: now }
+    }
+    const next = withPiece(current, text, last && space)
+    current.shown = draftNow.current = next.draft
+    session.piece = last ? null : current
+    if (last) dictating.delete(chat)
+    // Drawn at once: words come faster than React may choose to render, and a render of an earlier draft would look
+    // like an edit by the user, after which the same words could be written again elsewhere.
+    flushSync(() => {
+      setDraft(next.draft)
+      setSelectedCall((call) => updateCall(now, next.draft, call))
+      setGrey(last ? null : next.range)
+    })
     requestAnimationFrame(() => {
-      const box = composer.current?.querySelector('textarea')
-      box?.focus()
-      box?.setSelectionRange(next.caret, next.caret)
+      if (last) box?.focus()
+      if (box && document.activeElement === box) box.setSelectionRange(next.caret, next.caret)
     })
   }
+  /** Escape: the words of the piece being written go; the draft is as it was before them. */
+  const dropPiece = () => {
+    const current = dictating.get(id || '')?.piece
+    dictating.delete(id || '')
+    setGrey(null)
+    if (!current || current.shown !== draftNow.current) return
+    const next = withPiece(current, '')
+    setSelectedCall((call) => updateCall(draftNow.current, next.draft, call))
+    draftNow.current = next.draft
+    setDraft(next.draft)
+  }
+  // The user changed the draft while words were being written: they are theirs now, plain text; the microphone stays
+  // open and the next words start a new piece at the caret.
+  useEffect(() => {
+    const session = dictating.get(id || '')
+    if (session?.piece && session.piece.shown !== draft) takePiece(session)
+  }, [draft, id])
   const [attachments, setAttachments] = useState<string[]>(kept?.attachments || [])
   // Passages of replies, and of files in the viewer beside the conversation, quoted in the next message (Reply,
   // components/ReplyQuote.tsx, FileQuote.tsx), shared with the viewer (quoteDrafts.ts); the quote whose chip was
@@ -907,11 +1010,6 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       {commands && createElement('square-commands', { key: 'commands', chat: id || '' })}
       <form key="composer" className="composer" ref={composer} onSubmit={submit}>
         {missingProject && <p className="warning-note composer-notice" role="status">The project this address names is not in this workspace.</p>}
-        {dictated && <p className="warning-note composer-notice" role="status">
-          <span>Dictated while your draft changed: “{dictated}”</span>
-          <button type="button" className="btn btn-quiet btn-small" onClick={() => { insertDictation(dictated); keepDictated('') }}>Insert</button>
-          <button type="button" className="icon-btn" aria-label="Dismiss" onClick={() => keepDictated('')}><CloseIcon size={13} /></button>
-        </p>}
         {deletedNotice && !id && <p className="warning-note composer-notice" role="status">
           The conversation you had open was deleted{draft.trim() || attachments.length ? '. Your unsent message is kept here, in a new conversation.' : '.'}
           <button type="button" className="icon-btn" aria-label="Dismiss" onClick={() => setDeletedNotice(false)}><CloseIcon size={13} /></button>
@@ -969,19 +1067,14 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
             </button>
           )}
           </div>}
-          {/* Only the desktop shell defines this element; it records and transcribes, the text is inserted here. */}
+          {grey && <DictationGhost key="ghost" draft={draft} grey={grey} />}
+          {/* Only the desktop shell defines this element; it records and transcribes, the text is written here. */}
           {dictation && createElement('square-dictation', {
             key: 'dictation', chat: id || '',
-            ondictationstart: () => {
-              const box = composer.current?.querySelector('textarea')
-              dictationStart.current = { draft, at: box ? box.selectionStart : draft.length }
-            },
-            ondictation: (event: CustomEvent<{ text: string }>) => {
-              const began = dictationStart.current
-              dictationStart.current = null
-              if (began && began.draft === draft) insertDictation(event.detail.text, began.draft, began.at)
-              else keepDictated(event.detail.text)
-            },
+            ondictationstart: () => { dictating.set(id || '', { said: '', taken: 0, piece: null }) },
+            ondictationpartial: (event: CustomEvent<{ text: string }>) => writePiece(event.detail.text, false),
+            ondictation: (event: CustomEvent<{ text: string; space?: boolean }>) => writePiece(event.detail.text, true, !!event.detail.space),
+            ondictationcancel: () => dropPiece(),
           })}
         </div>
         {start && chips}

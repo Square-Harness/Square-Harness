@@ -6,7 +6,7 @@
 //! Creates a disposable profile and workspace, starts the actual bundled harness with a fake
 //! OpenRouter key, captures its readiness URL privately, checks unauthenticated rejection (401)
 //! plus authenticated `/api/status` and `/api/settings`, verifies log redaction, stops the child
-//! cleanly, and confirms the PID file, runtime key file and scratch directory are removed.
+//! cleanly, and checks that no runtime credential file was created.
 use crate::contract::LaunchContract;
 use crate::harness::{Event, Harness, Launch};
 use crate::settings::{private_dir, Paths, Provider};
@@ -206,6 +206,9 @@ fn verify_live_endpoints(
     workspace: &Path,
     paths: &Paths,
 ) -> Result<(), String> {
+    if paths.runtime_dir().exists() {
+        return Err("Unexpected runtime files during the OpenRouter session.".into());
+    }
     let port = url
         .port_or_known_default()
         .ok_or_else(|| "Ready URL has no port".to_string())?;

@@ -93,6 +93,8 @@ struct Launcher {
     last_offline: AtomicBool,
     connection_cancel: Mutex<Option<Arc<AtomicBool>>>,
     session_accounts: Mutex<HashMap<&'static str, (String, AccountInfo)>>,
+    /// Saved keys read once per launch: each Keychain read can ask for the user's password.
+    saved_keys: Mutex<HashMap<&'static str, String>>,
     tex: Arc<tex::Progress>,
     lab: Arc<Mutex<lab::Status>>,
     update: Mutex<Option<updates::Pending>>,
@@ -102,7 +104,13 @@ struct Launcher {
 impl Launcher {
     fn key(&self, settings: &Settings, provider: Provider) -> Option<String> {
         if settings.account(provider).is_some() {
-            return secret::load_key(&self.paths, settings, provider);
+            let mut keys = self.saved_keys.lock().unwrap();
+            if let Some(key) = keys.get(provider.id()) {
+                return Some(key.clone());
+            }
+            let key = secret::load_key(&self.paths, settings, provider)?;
+            keys.insert(provider.id(), key.clone());
+            return Some(key);
         }
         self.session_accounts
             .lock()
@@ -137,6 +145,12 @@ impl Launcher {
         settings
             .save(&self.paths)
             .map_err(|e| format!("Cannot save the settings: {e}"))?;
+        let mut keys = self.saved_keys.lock().unwrap();
+        if session {
+            keys.remove(provider.id());
+        } else {
+            keys.insert(provider.id(), key.to_owned());
+        }
         let mut accounts = self.session_accounts.lock().unwrap();
         if session {
             accounts.insert(provider.id(), (key.to_owned(), info));
@@ -778,6 +792,7 @@ fn forget_provider(launcher: &Launcher, provider: Provider) -> Result<(), String
         .lock()
         .unwrap()
         .remove(provider.id());
+    launcher.saved_keys.lock().unwrap().remove(provider.id());
     Ok(())
 }
 
@@ -1024,6 +1039,7 @@ fn main() {
                 last_offline: AtomicBool::new(false),
                 connection_cancel: Mutex::new(None),
                 session_accounts: Mutex::new(HashMap::new()),
+                saved_keys: Mutex::new(HashMap::new()),
                 tex: Arc::new(tex::Progress::new(tex::status(&paths, tex_choice))),
                 lab: Arc::new(Mutex::new(lab::Status::Checking)),
                 update: Mutex::new(None),
@@ -1038,7 +1054,10 @@ fn main() {
             app.on_menu_event(|app, event| on_menu(app, event.id().as_ref()));
 
             let settings = Settings::load(&paths);
-            let has_key = secret::load_key(&paths, &settings, settings.provider).is_some();
+            let has_key = app
+                .state::<Launcher>()
+                .key(&settings, settings.provider)
+                .is_some();
             let has_model = settings.provider != Provider::Mistral
                 || settings
                     .mistral

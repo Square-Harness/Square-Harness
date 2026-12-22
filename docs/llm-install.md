@@ -635,8 +635,10 @@ When asked to help with an installed app:
   must print `arm64` on Apple silicon.
 - **API key storage** defaults to the system keychain. If unavailable,
   let the user choose whether to unlock it, keep a key until quit or
-  explicitly save an unencrypted private file. All modes use a temporary
-  private key file for the running backend.
+  explicitly save an unencrypted private file. The launcher passes the session key directly to the bundled backend over
+  an unnamed socket. Older builds created a temporary key file until quit.
+  On macOS, when rotating an older key, use **Forget key** before saving the
+  replacement so the updated app creates a fresh Keychain item.
 - **Files:** settings, optional private keys (`openrouter/credential` or
   `mistral/credential`, mode 0600), the app's LaTeX (`tinytex/`, with
   `downloads/` holding its archive until it is ready) and `logs/harness.log` are in

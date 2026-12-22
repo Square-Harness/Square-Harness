@@ -77,9 +77,9 @@ fn run(window: &WebviewWindow<Wry>, token: [u8; 32], action: &str) -> Result<Val
     let mut request = json!({ "action": action });
     if action == "folder" || action == "destination" {
         let title = if action == "folder" {
-            "Choose the folder of the Parakeet model"
+            "Choose the folder of the dictation model"
         } else {
-            "Choose where to install the Parakeet model"
+            "Choose where to install the dictation model"
         };
         let Some(picked) = window
             .dialog()

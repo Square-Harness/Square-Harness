@@ -85,7 +85,7 @@ function describeStorage() {
     session: 'Square forgets the key on quit. This does not revoke it at the provider.',
     file: 'Square saves the key in plain text in a file restricted to your user account.',
   };
-  $('storage-note').textContent = notes[choice] + ' While running, the backend uses a temporary private key file.';
+  $('storage-note').textContent = notes[choice];
 }
 $('key-storage').onchange = describeStorage;
 

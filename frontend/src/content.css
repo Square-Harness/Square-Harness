@@ -671,6 +671,18 @@ div.queued-note > span > span { margin-left: 0.3em; }
 .composer-actions ~ square-dictation { right: calc(var(--composer-actions) + 16px); }
 .composer .composer-field-dictation textarea { padding-right: 48px; }
 .composer .composer-field-keyed.composer-field-dictation textarea { padding-right: 80px; }
+/* Recording, it is about 64px wide: the microphone and its level meter. */
+.composer .composer-field-dictation:has(> square-dictation[recording]) textarea { padding-right: 80px; }
+.composer .composer-field-keyed.composer-field-dictation:has(> square-dictation[recording]) textarea { padding-right: 112px; }
+/* Words being dictated, in light grey italics: the field's text drawn again over it (DictationGhost in ChatView.tsx),
+   with its own caret after them; the textarea's text and caret are transparent meanwhile, its selection stays. */
+.composer textarea[data-dictating] { color: transparent; caret-color: transparent; }
+.dictation-ghost { position: absolute; z-index: 1; box-sizing: border-box; margin: 0; overflow: hidden; pointer-events: none;
+  color: var(--text); }
+.dictation-ghost span { color: color-mix(in srgb, var(--text) 42%, transparent); font-style: italic; }
+.dictation-caret { display: none; width: 0; margin-right: -1px; border-right: 1px solid var(--text); animation: dictation-caret 1s step-end infinite; }
+.composer-field:focus-within .dictation-caret { display: inline; }
+@keyframes dictation-caret { 50% { border-color: transparent; } }
 /* Its settings, under Personalization: the model's folder in full, then the actions. */
 square-dictation-settings { display: block; }
 square-dictation-settings code { display: block; margin: 0 0 8px; font: 12px/1.4 var(--font-mono); overflow-wrap: anywhere; }

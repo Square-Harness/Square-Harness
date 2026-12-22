@@ -751,8 +751,7 @@ missing, install `libfuse2` (`libfuse2t64` on Ubuntu 24.04), or run it with
 Choose **API key storage** for each provider. **System keychain** is the
 default. If it is unavailable, unlock it or choose **Until I quit Square**
 or **Private file (unencrypted)**. A private file is readable by your
-account (mode 0600). All three choices use a temporary private file while
-the harness runs. To revoke a key, delete it with its provider.
+account (mode 0600). Square passes the key directly to its running backend in memory. To revoke a key, delete it with its provider.
 A build named **Square Harness Preview** keeps separate settings, keys and
 a separate default work folder. You can try onboarding there while keeping
 the regular app connected.
@@ -897,15 +896,21 @@ have no desktop command tools. Python Lab retains its own sandbox and limits.
 
 **Dictation.** On a Mac with Apple silicon and on Linux, you can dictate a
 message instead of typing it. Click the microphone at the end of the message
-field, or press ⌘D (Ctrl+D on Linux), and speak French or English. Press
-Enter, ⌘D or the microphone again to stop: the text goes in at the cursor and
-is not sent, so you can correct it first. Escape cancels and leaves your draft
-as it was. If you edited the draft while speaking, the text waits above the
-field with **Insert**.
+field, or press ⌘D (Ctrl+D on Linux), and speak French, English or another
+language the model knows. While it records, the microphone turns ink blue
+and bars beside it follow the volume it hears. Your words appear at the
+cursor as you say them, in light grey italics, about half a second behind
+your voice; the field scrolls with them. Press Space, Enter, ⌘D or the
+microphone again to stop: the last words come in, the text turns plain and
+is not sent, so you can correct it first. Space also types a space after
+it, so you can go on typing.
+Escape removes the grey words and leaves your draft as it was. If you type
+while it records, the grey words become plain text and the next words start
+at the cursor.
 
 - **The first click** records nothing. It asks which speech model to use. If
-  Square Harness finds the Parakeet model on your computer, it offers to use
-  it where it is. Otherwise it offers to download it once (660 MB, the same
+  Square Harness finds the Nemotron model on your computer, it offers to use
+  it where it is. Otherwise it offers to download it once (680 MB, the same
   space on disk). **Change folder** picks where it goes; **Use an existing
   model…** picks a copy you already have. Nothing is downloaded until you
   click.

@@ -252,7 +252,7 @@ import square_desktop, github_read, dictation
 assert github_read.schema()['function']['name'] == 'github_read'
 assert files('mathagent').joinpath('desktop_launch.json').is_file()
 from mathagent.desktop_launch import load as load_desktop_launch
-assert load_desktop_launch()['schema_version'] == 1
+assert load_desktop_launch()['schema_version'] == 2
 assert files('mathagent').joinpath('numerics/docker/runner.py').is_file()
 assert files('mathagent').joinpath('numerics/local_runner.py').is_file()
 assert files('mathagent').joinpath('gui/static/THIRD-PARTY-NOTICES.txt').is_file()

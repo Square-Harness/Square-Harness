@@ -2,9 +2,12 @@
 
 // <square-dictation>: the microphone of the desktop chat, placed by the page in its composer.
 // It records and transcribes through the launcher (dictation.rs) and gives the page text only:
-// a `dictationstart` event when recording starts, then a `dictation` event with {chat, text}.
-// The page inserts the text. If the element left the page meanwhile (another conversation was
-// opened), the event goes to the document. Only trusted clicks and keys act, and the token stays
+// `dictationstart` when recording starts, `dictationpartial` events with {chat, text} while the
+// model writes, then a `dictation` event with the final {chat, text, space} at the stop (`space`
+// when Space stopped it: the page types the space after the text), or
+// `dictationcancel` on Escape. `text` is everything said since the start: the model only appends.
+// The page writes it at the caret. If the element left the page meanwhile (another conversation
+// was opened), the final event goes to the document. Only trusted clicks and keys act, and the token stays
 // in this closure, so a script of the page cannot open the microphone.
 // <square-dictation-settings>: the same settings as a section of Personalization (model in use,
 // its folder, change, install, forget).
@@ -25,14 +28,13 @@
   const mac = navigator.platform.startsWith('Mac')
   const shortcut = mac ? '⌘D' : 'Ctrl+D'
   const megabytes = (bytes) => Math.round(bytes / 1e6) + ' MB'
-  const ICONS = {
-    idle: 'M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0ZM5 11v1a7 7 0 0 0 14 0v-1M12 19v3M9 22h6',
-    recording: 'M6 6h12v12H6Z',
-    busy: 'M12 3a9 9 0 1 1-9 9',
-  }
+  const MIC = 'M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0ZM5 11v1a7 7 0 0 0 14 0v-1M12 19v3M9 22h6'
+  const ICONS = { idle: MIC, recording: MIC, busy: 'M12 3a9 9 0 1 1-9 9' }
+  // The level meter beside the microphone while recording: bars, taller in the middle.
+  const BARS = [0.45, 0.75, 1, 0.75, 0.45]
   const LABELS = {
     loading: 'Preparing the model…',
-    recording: `Stop and insert the text (Enter or ${shortcut}) · Escape to cancel`,
+    recording: `Stop (Space, Enter or ${shortcut}) · Escape to cancel`,
     decoding: 'Transcribing… Escape to cancel',
   }
   // Two kinds of folder change: where Square installs the model, or which existing model to use.
@@ -44,10 +46,14 @@
     .mic:hover { background: var(--hover); }
     .mic:focus-visible { outline: 2px solid var(--focus); outline-offset: 0; }
     .mic:disabled { cursor: default; opacity: .4; }
-    .mic.recording { color: var(--red); }
-    .mic.recording path { fill: currentColor; }
-    .mic svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8;
+    .mic.recording { width: auto; gap: 6px; padding: 0 10px 0 7px; display: flex; align-items: center;
+      background: var(--ink-soft-strong); color: var(--ink); }
+    .mic svg { flex: none; width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8;
       stroke-linecap: round; stroke-linejoin: round; }
+    .level { display: none; align-items: center; gap: 2px; height: 18px; }
+    .mic.recording .level { display: flex; }
+    .level i { width: 3px; height: 16px; border-radius: 2px; background: currentColor;
+      transform: scaleY(.15); transition: transform 70ms linear; }
     .mic.loading svg, .mic.decoding svg { animation: turn .9s linear infinite; }
     @keyframes turn { to { transform: rotate(360deg); } }`
   const DIALOG_STYLE = `
@@ -71,6 +77,8 @@
   let owner = null // the element dictating or preparing the model
   let generation = 0 // a reply to an older generation is ignored
   let recorded = '' // the conversation the recording belongs to
+  let said = '' // the model's text so far
+  let listening = Promise.resolve() // the level request in flight, never rejected
   const elements = new Set() // microphones
   const panels = new Set() // settings sections
 
@@ -83,9 +91,32 @@
 
   function abort() {
     if (phase === 'idle') return
+    if (phase === 'recording' && owner?.isConnected) owner.dispatchEvent(new Event('dictationcancel', { bubbles: true }))
     generation++
     set('idle')
-    void call('cancel').catch(() => {})
+    // A cancel that meets a request in flight stops the worker, which then reloads the model on the next
+    // click. A level request is short: let it end first.
+    void listening.then(() => call('cancel')).catch(() => {})
+  }
+
+  // While recording, ask the worker for the microphone's level and the text written so far as often as the page
+  // repaints.
+  async function listen(id, element) {
+    let shown = 0
+    while (id === generation && phase === 'recording') {
+      listening = call('level').catch(() => null)
+      const reply = await listening, level = reply?.level
+      if (typeof level !== 'number' || id !== generation || phase !== 'recording') return
+      if (typeof reply.text === 'string' && reply.text !== said) {
+        said = reply.text
+        element.dispatchEvent(new CustomEvent('dictationpartial', { bubbles: true, detail: { chat: recorded, text: said } }))
+      }
+      // Decibels, from a quiet room (about -55 dB) to loud speech (about -10 dB), onto 0..1; rises at once, falls slowly.
+      const loud = Math.min(1, Math.max(0, (20 * Math.log10(Math.max(level, 1e-6)) + 55) / 45))
+      shown = Math.max(loud, shown * 0.8)
+      element.meter(shown)
+      await new Promise(requestAnimationFrame)
+    }
   }
 
   function fail(id, element, error) {
@@ -127,23 +158,25 @@
       if (id !== generation) return
       if (!document.hasFocus() || !element.isConnected || element.chat !== chat) return abort()
       recorded = chat
+      said = ''
       set('recording', element)
       element.dispatchEvent(new Event('dictationstart', { bubbles: true }))
+      void listen(id, element)
     } catch (error) {
       fail(id, element, error)
     }
   }
 
-  async function stop() {
+  async function stop(space = false) {
     const id = generation, element = owner, chat = recorded
     set('decoding')
     try {
       const { text } = await call('stop')
       if (id !== generation) return
       set('idle')
-      if (text) {
+      if (text || said) {
         const target = element.isConnected ? element : document
-        target.dispatchEvent(new CustomEvent('dictation', { bubbles: true, detail: { chat, text } }))
+        target.dispatchEvent(new CustomEvent('dictation', { bubbles: true, detail: { chat, text, space } }))
       } else if (element.isConnected) {
         element.alert('No speech detected', ['Your draft is unchanged.',
           'If you spoke, check that Square Harness may use the microphone in the system settings.'],
@@ -217,21 +250,23 @@
     return line
   }
 
-  const credit = (info) => node('small', `${info.name} by NVIDIA, converted to ONNX by istupakov, licensed CC BY 4.0. ` +
-    'Your voice is transcribed on this computer and is not saved.')
+  const credit = (info) => node('small', `${info.credit} Your voice is transcribed on this computer and is not saved.`)
 
   class SquareDictation extends HTMLElement {
     #chat = ''
     #root = this.attachShadow({ mode: 'closed' })
     #button
     #path
+    #bars
 
     constructor() {
       super()
       this.#root.innerHTML = `<style>${MIC_STYLE}</style><button type="button" class="mic">` +
-        '<svg viewBox="0 0 24 24" aria-hidden="true"><path/></svg></button>'
+        '<svg viewBox="0 0 24 24" aria-hidden="true"><path/></svg>' +
+        `<span class="level" aria-hidden="true">${'<i></i>'.repeat(BARS.length)}</span></button>`
       this.#button = this.#root.querySelector('.mic')
       this.#path = this.#root.querySelector('path')
+      this.#bars = [...this.#root.querySelectorAll('.level i')]
       this.#button.addEventListener('click', (event) => { if (event.isTrusted) this.toggle() })
       this.#button.addEventListener('contextmenu', (event) => {
         event.preventDefault()
@@ -277,6 +312,13 @@
       this.#button.setAttribute('aria-label', label)
       this.#button.setAttribute('aria-pressed', String(state === 'recording'))
       this.#path.setAttribute('d', ICONS[state === 'loading' || state === 'decoding' ? 'busy' : state])
+      // The page widens the field's margin for the wider button.
+      this.toggleAttribute('recording', state === 'recording')
+      if (state !== 'recording') this.meter(0)
+    }
+
+    meter(level) {
+      this.#bars.forEach((bar, index) => { bar.style.transform = `scaleY(${0.15 + 0.85 * level * BARS[index]})` })
     }
 
     alert(title, lines, actions = []) {
@@ -395,28 +437,40 @@
       }
       const group = node('fieldset', '', 'appearance-group')
       group.append(node('legend', 'Dictation', 'field-label'), ...parts, row, node('p',
-        `Click the microphone in the message field or press ${shortcut}; Enter stops and inserts the text. ` +
-        'Your voice is transcribed on this computer and is not saved.' +
-        (info?.name ? ` ${info.name} by NVIDIA, converted to ONNX by istupakov, licensed CC BY 4.0.` : ''), 'field-hint'))
+        `Click the microphone in the message field or press ${shortcut}, then speak: your words appear in light grey ` +
+        'as you say them, and Space or Enter ends the dictation. Your voice is transcribed on this computer and is not saved.' +
+        (info?.credit ? ` ${info.credit}` : ''), 'field-hint'))
       this.replaceChildren(group)
     }
   }
   customElements.define('square-dictation-settings', DictationSettings)
 
+  // A Space that stopped the dictation must not also reach the page on its keyup: a focused button would
+  // click and start recording again.
+  let spaceTaken = false
+  window.addEventListener('keyup', (event) => {
+    if (event.code !== 'Space' || !spaceTaken) return
+    spaceTaken = false
+    event.preventDefault()
+    event.stopPropagation()
+  }, true)
   window.addEventListener('keydown', (event) => {
-    if (!event.isTrusted || event.repeat || event.isComposing) return
+    if (!event.isTrusted || event.isComposing) return
+    const bare = !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey
+    // While recording, Space or Enter stops instead of typing or sending (the page then types Space's space
+    // after the text); while transcribing they wait. A held key repeats: the repeats are swallowed too.
+    if ((event.key === 'Enter' || event.code === 'Space') && bare && (phase === 'recording' || phase === 'decoding')) {
+      event.preventDefault()
+      event.stopPropagation()
+      if (event.code === 'Space') spaceTaken = true
+      if (phase === 'recording' && !event.repeat) void stop(event.code === 'Space')
+      return
+    }
+    if (event.repeat) return
     if (event.key === 'Escape' && phase !== 'idle' && owner instanceof SquareDictation) {
       event.preventDefault()
       event.stopPropagation()
       return abort()
-    }
-    const bare = !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey
-    // While recording, Enter stops and inserts the text instead of sending; while transcribing it waits.
-    if (event.key === 'Enter' && bare && (phase === 'recording' || phase === 'decoding')) {
-      event.preventDefault()
-      event.stopPropagation()
-      if (phase === 'recording') void stop()
-      return
     }
     // ⌘D on macOS, Ctrl+D elsewhere.
     const command = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
