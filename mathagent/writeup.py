@@ -946,6 +946,28 @@ _TITLE_COMMAND = re.compile(r'\\title(?![A-Za-z@])')
 SHORT_TITLE_CLASSES = ('amsart', 'amsproc', 'amsbook', 'beamer')
 # The AMS classes: the abstract before \maketitle, and the title and running heads printed in capitals.
 AMS_CLASSES = ('amsart', 'amsproc', 'amsbook')
+# Their \uppercase works byte by byte, which turns a character of several UTF-8 bytes into another one or an error. With
+# textcase loaded they change case by whole characters, but it expands the text, which stops LaTeX on a title with a
+# \footnote: the macros a title contains are kept from expanding while it works, except where TeX needs their value, as
+# in \number\vol. A template's own \uppercasenonmath, such as one that turns the capitals off, stays: the class would
+# put its \altucnm in its place.
+WHOLE_CAPITALS = r"""% The class puts the title and running heads in capitals byte by byte: here, by whole characters.
+\usepackage{textcase}
+\ExplSyntaxOn
+\cs_new_protected:Npn \sqh_capitals:N #1 {
+  \group_begin:
+  \exp_args:NnV \regex_extract_all:nnN { \c{.*} } #1 \l_tmpa_seq
+  \seq_map_inline:Nn \l_tmpa_seq
+    { \token_if_macro:NT ##1 {
+      \cs_gset_eq:cN { sqh~ \token_to_str:N ##1 } ##1
+      \cs_set_protected:Npx ##1 { \exp_not:c { sqh~ \token_to_str:N ##1 } } } }
+  \sqh_uppercase:N #1 \cs_gset_eq:NN \sqh_title: #1
+  \group_end: \cs_set_eq:NN #1 \sqh_title: }
+\exp_args:Nx \str_if_in:nnF { \cs_replacement_spec:N \uppercasenonmath } { skipmath }
+  { \cs_set_eq:NN \altucnm \uppercasenonmath }
+\AtBeginDocument {
+  \cs_new_eq:NN \sqh_uppercase:N \uppercasenonmath \cs_set_eq:NN \uppercasenonmath \sqh_capitals:N }
+\ExplSyntaxOff"""
 
 
 def title_command(text):
@@ -1515,7 +1537,9 @@ def _compile_once(tex, files, timeout, assets, cancel, synctex):
         errors = [{'file': None, 'line': None, 'message': line[2:].strip()[:300]}
                   for line in log.splitlines() if line.startswith('! ')]
     if timed_out:
-        errors.insert(0, {'file': None, 'line': None, 'message': f'Compilation stopped after {timeout} seconds'})
+        # The same words every time: the repairs compare an error with the last one to see what they changed.
+        errors.insert(0, {'file': None, 'line': None, 'message':
+                          'Compilation stopped: LaTeX did not finish in the time allowed'})
     if too_large:
         errors.insert(0, {'file': None, 'line': None, 'message':
                           f'The compiled PDF must be smaller than {PDF_LIMIT // 1_000_000} MB. '
@@ -7025,10 +7049,7 @@ class WriteupRunner(ResearchRunner):
         """Packages the text needs and the preamble lacks, and placeholders for figures that are not there."""
         text, lines = _uncommented(body), []
         if class_of(preamble) in AMS_CLASSES and not re.search(_LOADED % 'textcase', preamble):
-            # These classes put the title and running heads in capitals with TeX's \uppercase, which changes a
-            # character of several UTF-8 bytes byte by byte: LaTeX then stops on a character the text does not have,
-            # at the first paragraph. With textcase loaded they change case by whole characters.
-            lines.append('\\usepackage{textcase}')
+            lines.append(WHOLE_CAPITALS)
         if re.search(r'\\begin\{lstlisting\*?\}|\\lst(?:inputlisting|inline|set)\b', text):
             if not re.search(_LOADED % 'listings', preamble):
                 lines.append('\\usepackage{listings}')
@@ -9803,9 +9824,19 @@ class WriteupRunner(ResearchRunner):
         it, which is not where it is written when the text is printed elsewhere (a title, printed with the first
         paragraph; a heading, in a running head): such an error is placed on each line of the document that has the
         character (in either case: a class that prints a title in capitals reports the capital), so that the repair
-        is shown the text to change. A character that no line has was made by LaTeX from the text while typesetting
-        it, and the error says so instead of pointing at a line."""
-        lines = self.state['document'].split('\n')
+        is shown the text to change. Literal code that has it is one of these lines only when LaTeX stopped in it, or
+        when no other line has it: a listing can print it, and changing it changes the author's code. A character that
+        no line has was made by LaTeX from the text while typesetting it, and the error says so instead of pointing at
+        a line. The app's own table of symbols for listings, before \\begin{document}, is never one of these lines."""
+        document = re.sub(re.escape(_LISTING_HEADER) + r'.*?(?=^[ \t]*\\begin\{document\})',
+                          lambda table: '\n' * table[0].count('\n'), self.state['document'], count=1, flags=re.S | re.M)
+
+        def printed(stopped=None):  # its lines without comments, nor (given the line LaTeX stopped at) other code
+            def keep(literal):
+                first, breaks = document.count('\n', 0, literal.start()) + 1, literal[0].count('\n')
+                code = not literal[0].startswith('%') and (stopped is None or first <= stopped <= first + breaks)
+                return literal[0] if code else '\n' * breaks
+            return _mask_tex(document, keep).split('\n')
         errors = []
         for error in self.state['compile']['errors']:
             code = re.search(r'\(U\+([0-9A-F]{4,6})\)', error['message'])
@@ -9814,7 +9845,8 @@ class WriteupRunner(ResearchRunner):
                 continue
             character = chr(int(code[1], 16))
             cased = lambda line: any(c == character or c.upper() == character or c.lower() == character for c in line)
-            found = [n for n, line in enumerate(lines, 1) if cased(without_comments(line))]
+            found = ([n for n, line in enumerate(printed(error.get('line') or 0), 1) if cased(line)]
+                     or [n for n, line in enumerate(printed(), 1) if cased(line)])
             if found:
                 errors += [{**error, 'file': 'document.tex', 'line': n} for n in found[:20]]
             else:
