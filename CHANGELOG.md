@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The Memory page no longer loses what you type (bug-reports#38). Closing the
+  page or a note with an unsaved edit asks first. If the note, or your
+  instructions, change or disappear in another window meanwhile, your text
+  stays and you choose which version to keep; the page can always be closed.
+- A file dropped on **Import memory** is read there. It used to be attached to
+  the message behind the dialog, or saved in the workspace. While any dialog is
+  open, a dropped file no longer goes to the page behind it.
 - In a conversation, LaTeX's tie reads as a space, as in the PDF
   (`Lemma~\ref{lem:a}` shows "Lemma lem:a"). Two ties in one paragraph no
   longer strike out the text between them, which made a cross-reference look

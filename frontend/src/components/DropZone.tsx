@@ -7,6 +7,7 @@ import { beginUpload, dropTarget, useUploadsPending } from '../drop'
 import { useApp } from '../store'
 import { displayPath } from '../format'
 import { isImagePath } from './ImageAttachments'
+import { modalOpen } from './common'
 import { NameDialogHost, uploadAsking } from './NameDialog'
 
 type Toast = { id: number; text: string; error?: boolean }
@@ -25,10 +26,14 @@ export function DropZone() {
 
   useEffect(() => {
     const hasFiles = (event: DragEvent) => Array.from(event.dataTransfer?.types || []).includes('Files')
-    // Screenshots in the feedback dialog must never become workspace uploads.
-    const feedbackOpen = (event: DragEvent) => {
-      if (!document.querySelector('[data-feedback-dialog]')) return false
-      event.preventDefault(); depth.current = 0; setOver(false); return true
+    // A file dropped while a dialog is open is never for the page behind it. A dialog that takes files handles the
+    // drop itself before it gets here (Feedback, Import memory).
+    const dialogOpen = (event: DragEvent) => {
+      if (!modalOpen()) return false
+      depth.current = 0; setOver(false)
+      event.preventDefault()
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'none'
+      return true
     }
     const toast = (text: string, error = false) => {
       const id = ++counter.current
@@ -37,7 +42,7 @@ export function DropZone() {
     }
     const enter = (event: DragEvent) => {
       if (!hasFiles(event)) return
-      if (feedbackOpen(event)) return
+      if (dialogOpen(event)) return
       event.preventDefault()
       depth.current += 1
       setOver(true)
@@ -49,7 +54,7 @@ export function DropZone() {
     }
     const overHandler = (event: DragEvent) => {
       if (!hasFiles(event)) return
-      if (feedbackOpen(event)) return
+      if (dialogOpen(event)) return
       event.preventDefault()
       if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
     }
@@ -80,7 +85,7 @@ export function DropZone() {
     }
     const drop = (event: DragEvent) => {
       if (!hasFiles(event)) return
-      if (feedbackOpen(event)) return
+      if (dialogOpen(event)) return
       event.preventDefault(); depth.current = 0; setOver(false)
       // A dropped folder arrives as an unreadable file entry: say so instead of failing on it.
       const items = Array.from(event.dataTransfer?.items || [])

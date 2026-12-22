@@ -443,6 +443,9 @@ an address) is refused, whoever writes it, with the kind of key and never its te
 a formula or a sentence that merely contains the word "token" or "secret" is not. The list says who wrote each note when it was
 not the Assistant in a conversation: **written by you**, **noted after a reply** or
 **imported**.
+Closing the Memory page, or the note, with an
+edit you have not saved asks first. When a note or your instructions change in another
+window while you type, both versions are shown and you choose which to keep.
 
 **Earlier conversations.** The Assistant can read your earlier conversations: those
 of the current project, those held outside any project and, when you name another
