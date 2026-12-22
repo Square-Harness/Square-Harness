@@ -240,6 +240,51 @@ def macro_definitions(tex):
     return found
 
 
+def stated_definitions(message):
+    """The macro definitions a Markdown message states: those it quotes as code (a fence, a span between backticks) are
+    text to read or to discuss, not notation to apply."""
+    if '`' not in message and '~~~' not in message:
+        return macro_definitions(message)
+    from markdown_it import MarkdownIt
+    # The rest of the message is kept as typed, character for character.
+    lines = re.split('\r\n|\r|\n', message)
+    for token in MarkdownIt('zero').enable(['fence', 'blockquote', 'list']).parse(message):
+        if token.type == 'fence':
+            start, end = token.map
+            lines[start:end] = [''] * (end - start)
+    return macro_definitions('\n\n'.join(_without_code_spans(part) for part in re.split(r'\n[ \t]*\n', '\n'.join(lines))))
+
+
+def _without_code_spans(paragraph):
+    """A paragraph without its Markdown code spans: from backticks to the next run of as many. TeX opens its quotes with
+    backticks too (``so''), and its accents (\\`a): these open no span."""
+    runs, closing, following = [run.span() for run in re.finditer('`+', paragraph)], {}, {}
+    for start, end in reversed(runs):
+        closing[start] = following.get(end - start)
+        following[end - start] = start, end
+    kept, at = [], 0
+    for start, end in runs:
+        if start < at or not closing[start] or paragraph[start - 1:start] == '\\':
+            continue
+        stop, after = closing[start]
+        if "'" * (end - start) in paragraph[end:stop]:
+            continue
+        kept.append(paragraph[at:start])
+        at = after
+    return ' '.join([*kept, paragraph[at:]])
+
+
+def used_macros(definitions, names):
+    """Of `definitions` ({name: definition}), those of the commands `names`, and of the commands they use in turn."""
+    pending, found = set(names), {}
+    while pending:
+        name = pending.pop()
+        if name in definitions and name not in found:
+            found[name] = definitions[name]
+            pending.update(tex_commands(definitions[name]))
+    return found
+
+
 def environment_definitions(tex):
     """Theorem-like environments: \\newtheorem{name}[counter]{Title}[within]."""
     text, found = strip_comments(tex), {}
@@ -286,8 +331,8 @@ def uses(body, name):
     return len(re.findall(r'\\' + re.escape(name) + r'(?![A-Za-z@])', body))
 
 
-def _referenced(definition):
-    """The command names a definition contains, its own included."""
+def tex_commands(definition):
+    """The names of the commands a text contains (for a definition, its own included)."""
     return set(re.findall(r'\\([A-Za-z]+)', definition))
 
 
@@ -297,7 +342,7 @@ def needed_macros(macros, text):
     pending = [name for name in by_name if uses(text, name)]
     needed = set(pending)
     while pending:
-        for name in _referenced(by_name[pending.pop()]['definition']) & by_name.keys() - needed:
+        for name in tex_commands(by_name[pending.pop()]['definition']) & by_name.keys() - needed:
             needed.add(name)
             pending.append(name)
     return [m for m in macros if m['name'] in needed]
@@ -1161,7 +1206,7 @@ class StyleRunner(ResearchRunner):
         # the articles that need it. The list grows while it is read, so dependencies of dependencies come.
         names = {m['name']: m for m in kept}
         for macro in kept:
-            for name in sorted(_referenced(macro['definition']) - {macro['name']}):
+            for name in sorted(tex_commands(macro['definition']) - {macro['name']}):
                 if name in found:
                     if name not in names:
                         names[name] = found[name]

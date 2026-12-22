@@ -19,10 +19,17 @@
 /* The passage, on one line beside a bar, drawn as the reply drew it: its blocks (paragraphs, list items, headings,
    table cells, displayed formulas) side by side, a quad apart. What does not fit fades out at the right
    (reply-quote-clipped, set by Excerpt when the line is longer than the bubble). */
-.reply-quote-excerpt { min-width: 0; overflow: hidden; white-space: nowrap; padding-left: 10px; border-left: 3px solid var(--line-strong);
+.reply-quote-passage { display: flex; align-items: flex-start; gap: 4px; min-width: 0; }
+.reply-quote-more { flex: none; width: 20px; height: 18px; min-width: 0; min-height: 0; padding: 0; color: var(--text-3); }
+.reply-quote-more svg { transform: rotate(90deg); }
+.reply-quote-more[aria-expanded=true] svg { transform: rotate(-90deg); }
+.reply-quote-excerpt { flex: 1; min-width: 0; overflow: auto hidden; scrollbar-width: none; white-space: nowrap; padding-left: 10px; border-left: 3px solid var(--line-strong);
   color: var(--text-2); font: var(--small); }
 .reply-quote-excerpt.reply-quote-clipped { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 4em), transparent);
   mask-image: linear-gradient(to right, #000 calc(100% - 4em), transparent); }
+.reply-quote-excerpt-long { cursor: pointer; }
+/* Opened by a click: two lines, the rest below. */
+.reply-quote-excerpt.reply-quote-excerpt-open { overflow: auto; scrollbar-width: thin; white-space: normal; overflow-wrap: anywhere; max-height: 2lh; }
 .reply-quote-excerpt .prose { display: inline; font: inherit; color: inherit; }
 .reply-quote-excerpt .prose :is(div, p, ul, ol, li, blockquote, pre, h1, h2, h3, h4, h5, h6, table, thead, tbody, tr, th, td) {
   display: inline; margin: 0; padding: 0; border: 0; background: none; font-size: inherit; line-height: inherit; white-space: inherit; }

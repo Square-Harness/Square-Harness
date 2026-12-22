@@ -2,6 +2,42 @@
 
 ## Unreleased
 
+- Email drafts in any language (bug-reports#41). The Assistant names the headers
+  To, Cc, Bcc and Subject in every language, so that a draft in Dutch or Chinese
+  gets its fields too, and a message whose first line looks like
+  "A: Monday works." is no longer read as a recipient. In a draft already written
+  with translated names (À:, Cci:, Objet:), the header lines from the first
+  translated name on show at the top of the message, and are part of its text
+  when it is copied or opened in a mail program.
+- Deeply nested text (bug-reports#41). A message with thousands of nested
+  quotations, lists or emphasis no longer replaces the application by an error
+  or crashes the tab, neither when it is opened nor when it is only prepared
+  in the background: beyond 512 levels, where browsers stop too, the text stays
+  at that level (without its bars, bullets or numbers; task boxes stay), and a
+  text or a Markdown file that cannot be typeset is shown as written, alone.
+  A public copy does the same, and shows the source of a formula nested deeper.
+- LaTeX macros in conversations (bug-reports#41). A macro definition you quote
+  as code (between backticks or in a code block) is no longer applied to the
+  conversation's formulas and its public copy: asking about
+  `\renewcommand{\sum}{\prod}` turned every sum into a product. Write it outside
+  code to use it. A paper with many macros no longer hides your own. A paper
+  that redefines `\left`, `\right` or `\sqrt` through a command KaTeX does not
+  have leaves KaTeX's own in place instead of breaking those formulas. A formula
+  can define its own macros, and symbols such as `\ss` or `\textdollar` show in
+  its text.
+- Conversations display several texts as written (bug-reports#41). Arabic and
+  Hebrew paragraphs, lists and quotations read from the right, and their formulas
+  still from the left. A `www.` address keeps its underscores, so its link
+  works. A title you typed is shown exactly, with its quotes, `*`, `_` or
+  "Title:". Titles and previews stay on one line when they start like a list, a
+  quote or a code block, and a link inside one no longer opens instead of the
+  conversation.
+- Reply quotes a formula with its commands when their argument has no braces
+  (`\sqrt 2`, `\mathbb R`), an email draft with its fields apart and without the
+  card's buttons, and a chart by its title, what its axes hold, its legend and
+  its open data table instead of its tick labels. A quoted passage longer than
+  the bubble scrolls sideways; click it to read it on two lines that scroll
+  down.
 - In a conversation, LaTeX's tie reads as a space, as in the PDF
   (`Lemma~\ref{lem:a}` shows "Lemma lem:a"). Two ties in one paragraph no
   longer strike out the text between them, which made a cross-reference look

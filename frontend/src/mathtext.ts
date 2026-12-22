@@ -19,13 +19,14 @@ export const GFM = { singleTilde: false }
 const parser = unified().use(remarkParse).use(remarkGfm, GFM).use(remarkMath)
 function literalRanges(text: string) {
   const ranges: NonNullable<Nodes['position']>[] = []
-  const visit = (node: Nodes) => {
-    const pos = node.position
+  // By a stack, in the order of the text: a call per level fails on thousands of them.
+  const rest: Nodes[] = [parser.parse(text)]
+  while (rest.length) {
+    const node = rest.pop()!, pos = node.position
     if (pos && (node.type === 'code' || node.type === 'inlineCode' ||
       (node.type === 'link' && text[pos.start.offset!] !== '['))) ranges.push(pos)
-    else if ('children' in node) node.children.forEach(visit)
+    else if ('children' in node) for (let i = node.children.length - 1; i >= 0; i--) rest.push(node.children[i])
   }
-  visit(parser.parse(text))
   return ranges
 }
 
@@ -128,7 +129,9 @@ function theoremHeadings(text: string): string {
 }
 
 // Addresses and link destinations, where text is never changed.
-const ADDRESSES = /(https?:\/\/\S+|\]\([^\n)]*\))/
+// An address starts as GitHub Markdown reads one: with its scheme, or with www.
+const ADDRESS = /https?:\/\/\S+|(?<![\p{L}\p{N}])www\.\S+|\]\([^\n)]*\)/iu.source
+const ADDRESSES = new RegExp(`(${ADDRESS})`, 'iu')
 const TIE_BEFORE = /[\p{L}\p{N}.,;:)\]}]/u, TIE_AFTER = /[\p{L}\p{N}\\$(]/u
 
 /** LaTeX's tie: a ~ that joins a word to the next word, number, command or formula (Lemma~\ref{a}, of~$f$, Fig.~2)
@@ -267,8 +270,9 @@ const literalDollars = (text: string) => text.replace(/(?<!\\)\$/g, '\\$')
  * Emphasis written as _word_ is kept (its underscores touch a space or punctuation outside). Links and the
  * mathematics typesetSymbols has just delimited are left alone. */
 const SUBSCRIPT_UNDERSCORE = /(?<!\\)(?:(?<=[\p{L}\p{N})\]}])_(?=[\p{L}\p{N}{\\(])|_(?=\{))/gu
+const UNTOUCHED = new RegExp(`(${ADDRESS}|\\$[^$\\n]*\\$|\\uE000[^\\uE001]*\\uE001)`, 'iu')
 export function subscriptUnderscores(text: string): string {
-  return text.split(/(https?:\/\/\S+|\]\([^\n)]*\)|\$[^$\n]*\$|\uE000[^\uE001]*\uE001)/g)
+  return text.split(UNTOUCHED)
     .map((part, index) => index % 2 ? part : part.replace(SUBSCRIPT_UNDERSCORE, '\\_')).join('')
 }
 
@@ -334,7 +338,7 @@ export function normalizeMathBlocks(sources: string[], mathProse = false): strin
 // -- citations such as [M1:L3-L6] or [doc-0123abcd:L12-L28] -----------------------
 
 const CITE = /\[((?:doc-[A-Za-z0-9_-]+|S[\w-]+|[MPT]\d+)(?::L\d+(?:-L?\d+)?)?)\]/g
-type MdNode = { type: string; value?: string; children?: MdNode[]; data?: Record<string, unknown> }
+type MdNode = { type: string; value?: string; checked?: boolean | null; children?: MdNode[]; data?: Record<string, unknown> }
 
 function splitCitations(node: MdNode): MdNode[] {
   const value = node.value || ''
@@ -388,6 +392,51 @@ export const remarkDocumentLines = () => (tree: MdNode) => walk(tree, node => {
   return children
 }, true)
 
+/** How deep elements may be nested on the page. Browsers stop there themselves when they read HTML, and put what is
+ * deeper side by side (512 in Chromium and WebKit); React builds the page without that guard, and Chromium's tab crashes
+ * from about 2000. */
+const MAX_DEPTH = 512
+const NESTING = new Set(['blockquote', 'list', 'listItem', 'emphasis', 'strong', 'delete'])
+
+/** Quotations, lists and emphasis nested beyond MAX_DEPTH stay at that level: their bars, bullets, numbers and style go,
+ * all their text stays, and so do task boxes (Notes finds the line to tick by counting them). Goes first, and by a queue:
+ * the plugins after it call themselves once per level. */
+export const remarkShallow = () => (tree: MdNode) => {
+  const queue = [{ node: tree, depth: 0 }]
+  for (const { node, depth } of queue) {
+    if (!node.children) continue
+    // A list keeps its items: they are what is emptied into it.
+    if (depth >= MAX_DEPTH && node.type !== 'list') {
+      const flat: MdNode[] = [], rest = [...node.children].reverse()
+      while (rest.length) {
+        const child = rest.pop()!
+        if (!NESTING.has(child.type) || !child.children) { flat.push(child); continue }
+        let from = 0
+        if (typeof child.checked === 'boolean') {
+          // A task keeps its box and its own text, as a list of one; what is nested in it follows.
+          while (from < child.children.length && !NESTING.has(child.children[from].type)) from++
+          flat.push({ type: 'list', children: [{ ...child, children: child.children.slice(0, from) }] })
+        }
+        for (let i = child.children.length - 1; i >= from; i--) rest.push(child.children[i])
+      }
+      node.children = flat
+    }
+    for (const child of node.children) queue.push({ node: child, depth: depth + 1 })
+  }
+}
+
+type Tree = { children: Iterable<Tree> }
+/** Whether a formula KaTeX has built on the page itself is nested beyond MAX_DEPTH (the app's go through the browser's
+ * reading of HTML, which stops there). */
+export function tooDeep(formula: Tree): boolean {
+  let level = [formula]
+  for (let depth = 0; level.length; depth++) {
+    if (depth > MAX_DEPTH) return true
+    level = level.flatMap((node) => [...node.children])
+  }
+  return false
+}
+
 export type PaperLinks = Map<number, { url: string; title: string }>
 /** Only link numbers that the saved review assigns to an actual paper. */
 export const remarkPaperLinks = (papers: PaperLinks) => (tree: MdNode) => walk(tree, node => {
@@ -410,6 +459,49 @@ export function literalUnderscores(text: string): string {
   const escape = (prose: string) => prose.split(/(\$\$[\s\S]*?\$\$|\$(?:[^$\n]|\n(?!\s*\n))*\$|\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\])/)
     .map((part, index) => index % 2 ? part : part.replace(/(?<!\\)_/g, '\\_')).join('')
   return literalParts(text, true).map((part, index) => index % 2 ? part : escape(part)).join('')
+}
+
+type SideNode = { type: string; value?: string; tagName?: string; properties?: Record<string, unknown>; children?: SideNode[] }
+const RIGHT_TO_LEFT = /[\p{Script=Hebrew}\p{Script=Arabic}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}\p{Script=Samaritan}\p{Script=Mandaic}\p{Script=Adlam}]/u
+
+/** List items and quotations take the side their text starts from, for their marker, bar and indent (paragraphs do so
+ * in content.css). As there, a formula does not decide. Runs before KaTeX, while a formula is still one node. */
+export const rehypeSides = () => (tree: unknown) => {
+  // Returns the node's first letter, so that nested items are each read once.
+  const visit = (node: SideNode): string | undefined => {
+    if (node.type === 'text') return /\p{L}/u.exec(node.value || '')?.[0]
+    const classes = node.properties?.className
+    if (Array.isArray(classes) && classes.includes('language-math')) return
+    let letter: string | undefined
+    for (const child of node.children || []) { const found = visit(child); letter ??= found }
+    if (letter && (node.tagName === 'li' || node.tagName === 'blockquote')) {
+      node.properties = { ...node.properties, dir: RIGHT_TO_LEFT.test(letter) ? 'rtl' : 'ltr' }
+    }
+    return letter
+  }
+  visit(tree as SideNode)
+}
+
+/** A title the person typed, as Markdown that shows it exactly as typed: only its mathematics is typeset. */
+export function typedTitle(text: string, mathProse = false): string {
+  const source = text.replace(/\\\(([\s\S]+?)\\\)/g, (_m, body: string) => `$${body.trim()}$`)
+  const spans = (part: string, plain: (prose: string) => string) => {
+    let out = '', last = 0
+    for (const span of mathSpans(part)) { out += plain(part.slice(last, span.index)) + `$${span.body.trim()}$`; last = span.end }
+    return out + plain(part.slice(last))
+  }
+  const literal = (prose: string) => prose.replace(/[!-/:-@[-`{-~]/g, '\\$&')
+  return spans(source, prose => mathProse ? spans(typesetSymbols(prose), literal) : literal(prose))
+}
+
+/** One line of text (a title, a preview, a label): Markdown's block constructs are read as the characters they are, so
+ * that "- ", "> ", "2. ", a code fence or a displayed formula at its start stays on the line. A heading is still read,
+ * and shown as its text. The names are those of the
+ * parser's own constructs. */
+export function remarkOneLine(this: { data: () => object }) {
+  const data = this.data() as { micromarkExtensions?: object[] }
+  ;(data.micromarkExtensions ??= []).push({ disable: { null: ['list', 'blockQuote', 'codeFenced', 'codeIndented', 'thematicBreak',
+    'setextUnderline', 'definition', 'htmlFlow', 'mathFlow', 'table', 'gfmFootnoteDefinition'] } })
 }
 
 /** Split streaming text into stable blocks so only the growing tail re-renders. */
@@ -448,9 +540,10 @@ const INDENTED = /^(?: {2,}|\t)\s*\S/
  * it whole. Cuts fall only where a top-level block ends: before a heading, at a blank line before a plain line, and
  * between the items of a long tight list (`cont`: that piece continues the list of the piece before; an ordered
  * piece is renumbered so that it starts where the list had got to). Returns null when the text cannot be cut safely
- * (footnotes, link definitions and raw HTML tie distant parts together) or need not be. */
+ * (footnotes, link definitions, raw HTML and macros defined for the formulas after them tie distant parts together) or
+ * need not be. */
 export function splitSections(text: string, size = 1800): Section[] | null {
-  if (/\[\^|^ {0,3}\[[^\]\n]+\]:|^ {0,3}<[A-Za-z!/?]/m.test(text)) return null
+  if (/\[\^|^ {0,3}\[[^\]\n]+\]:|^ {0,3}<[A-Za-z!/?]|\\(?:gdef|xdef|global)(?![A-Za-z])/m.test(text)) return null
   const lines = text.split('\n')
   // Lines inside (or delimiting) a code fence or a displayed formula are never a place to cut.
   const closed = codeLines(text)

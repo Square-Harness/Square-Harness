@@ -192,7 +192,7 @@ function DataTable({ spec, view }: { spec: ChartSpec; view: ChartView }) {
     rows: view.series[0].x.map((value, index) => [value, ...view.series.map(item => item.y[index])]) }]
     : view.series.map(item => ({ columns: [head, item.name || spec.y || 'y'], rows: item.x.map((value, index) => [value, item.y[index]]) }))
   return <details className="work-fold chart-data" onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary>Data</summary>
+    <summary data-unquoted>Data</summary>
     {open && tables.map((table, index) => <div key={index} className="chart-data-scroll" tabIndex={0}>
       <table>
         <thead><tr>{table.columns.map((name, column) => <th key={column} scope="col">{name}</th>)}</tr></thead>
@@ -212,15 +212,17 @@ export function Chart({ spec, caption }: { spec: ChartSpec; caption?: string }) 
   const control = useId()
   const view = spec.views[Math.min(selected, spec.views.length - 1)]
   const title = spec.title || caption
+  // What a quote of the chart says in place of its drawing (ReplyQuote.tsx).
+  const quoted = `[Chart${view.name ? ' · ' + view.name : ''}${spec.x || spec.y ? `: ${spec.y || 'y'} against ${spec.x || 'x'}` : ''}]`
   return <figure className="chart">
     {title && <figcaption>{title}</figcaption>}
-    {spec.views.length > 1 && <div className="chart-control">
+    {spec.views.length > 1 && <div className="chart-control" data-unquoted>
       <label htmlFor={control}>{spec.control || 'View'}</label>
       <select id={control} value={selected} onChange={event => setSelected(Number(event.target.value))}>
         {spec.views.map((item, index) => <option key={index} value={index}>{item.name}</option>)}
       </select>
     </div>}
-    <div ref={frame} className="chart-frame">
+    <div ref={frame} className="chart-frame" data-quoted={quoted}>
       {width > 0 && (spec.type === 'bar' ? <BarPlot spec={spec} view={view} width={width} /> : <LinePlot spec={spec} view={view} width={width} />)}
     </div>
     {view.series.length > 1 && <ul className="chart-legend">{view.series.map((item, index) => <li key={index}>

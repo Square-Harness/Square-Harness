@@ -5,8 +5,8 @@
 // KaTeX keeps no link from what it draws back to the source. The source is cut into its top-level pieces (a symbol
 // with its sub- and superscripts, a command with its arguments, a group, an environment, \left…\right), each piece
 // is drawn alone, and the pieces whose glyphs the selection covers are quoted. When the pieces drawn alone do not
-// give exactly the formula's glyphs (a macro, a command whose argument is not braced), no part is given: the caller
-// quotes the whole formula.
+// give exactly the formula's glyphs (a macro), no part is given: the caller quotes the whole formula. A piece KaTeX
+// refuses alone (\sqrt in \sqrt 2, whose argument has no braces) is taken with the pieces that complete it.
 
 import { renderToString } from 'katex'
 import { KATEX } from './components/MathMacros'
@@ -115,6 +115,19 @@ function drawn(tex: string, macros: Record<string, string | object>): string {
   return glyphs(element.querySelector('.katex-html')?.textContent ?? '')
 }
 
+/** The pieces, each one that KaTeX cannot read alone joined to those after it until it can. */
+function complete(pieces: string[], macros: Record<string, string | object>): string[] {
+  const out: string[] = []
+  let open = ''
+  for (const piece of pieces) {
+    open += piece
+    try { renderToString(open, { ...KATEX, throwOnError: true, macros: { ...macros } }) } catch { continue }
+    out.push(open)
+    open = ''
+  }
+  return open ? [...out, open] : out
+}
+
 /** The number of glyphs of the formula's drawing (`html`) before a place in it, or null when the place is not in it. */
 function glyphsBefore(html: Element, node: Node, offset: number): number | null {
   if (!html.contains(node)) return null
@@ -137,8 +150,9 @@ export function formulaPart(katex: Element, tex: string, from: [Node, number] | 
   const start = from ? glyphsBefore(html, ...from) : 0
   const end = to ? glyphsBefore(html, ...to) : whole.length
   if (start === null || end === null || start >= end) return null
-  const pieces = texPieces(tex)
-  if (!pieces) return null
+  const cut = texPieces(tex)
+  if (!cut) return null
+  const pieces = complete(cut, macros)
   const seen = pieces.map((piece) => drawn(piece, macros))
   if (seen.join('') !== whole) return null
   let at = 0, first = -1, last = -1

@@ -7,8 +7,8 @@
 // authenticated /api/artifacts endpoint serves after validating its id and name.
 import { Fragment, memo, useContext, useEffect, useMemo, useRef, type ReactNode, type RefObject } from 'react'
 import { continuedList, useSectionCount } from './MarkdownSections'
-import { renderToString } from 'katex'
-import { KATEX, MathMacros, macrosKey } from './MathMacros'
+import { AsWritten } from './AsWritten'
+import { KATEX, MathMacros, macrosKey, withMacros } from './MathMacros'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
@@ -16,7 +16,7 @@ import rehypeKatex from 'rehype-katex'
 import 'katex/dist/katex.min.css'
 // Copying a selection that contains typeset mathematics puts its LaTeX source, between $ or $$, in plain text.
 import 'katex/contrib/copy-tex'
-import { GFM, LONG_TEXT, normalizeMath, remarkCitations, remarkDocumentLines, remarkPaperLinks, snippet, splitBlocks, splitSections, type PaperLinks, type Section } from '../mathtext'
+import { GFM, literalUnderscores, LONG_TEXT, normalizeMath, remarkCitations, remarkDocumentLines, remarkOneLine, rehypeSides, remarkPaperLinks, remarkShallow, snippet, splitBlocks, splitSections, typedTitle, type PaperLinks, type Section } from '../mathtext'
 import type { PluggableList } from 'unified'
 import { experimentChart, experimentImage } from '../artifacts'
 import { ChartBlock, RunChart, chartFence, hasChartImage } from './Chart'
@@ -29,7 +29,7 @@ import { FileIcon } from './Icons'
 import { numberTicks, type TickRows } from '../tickTables'
 import { rehypeTickTables, TickAllCell, TickCell, TickProvider } from './TickTables'
 import { highlight, languageOfFence, MAX_COLOURED, type Language } from '../highlight'
-import type { Element } from 'hast'
+import type { Element, Root } from 'hast'
 import './CodeEditor.css'
 
 export { MathMacrosProvider } from './MathMacros'
@@ -93,32 +93,23 @@ function rehypeNumericColumns() {
   return (tree: unknown) => visit(tree as HastElement)
 }
 
-// A command KaTeX does not know (\cE, \Tr: a macro of the writer's own) is shown as its name, upright, instead of the
-// formula's raw source. Which names KaTeX knows is learnt once per name.
-const known = new Map<string, boolean>()
-function unknownCommand(name: string, macros: Record<string, unknown>) {
-  if (('\\' + name) in macros) return false
-  let defined = known.get(name)
-  if (defined === undefined) {
-    try { renderToString('\\' + name, { ...KATEX, throwOnError: true }); defined = true }
-    catch (error) { defined = !/Undefined control sequence/.test(String((error as Error).message)) }
-    known.set(name, defined)
-  }
-  return !defined
-}
-
-function rehypeUnknownMacros(settings: { macros: Record<string, string | object> }) {
-  const visit = (node: HastElement) => {
-    const classes = node.properties?.className
-    if (Array.isArray(classes) && (classes.includes('math-inline') || classes.includes('math-display'))) {
-      for (const match of hastText(node as HastNode).matchAll(/(?<!\\)\\([A-Za-z]+)/g)) {
-        if (unknownCommand(match[1], settings.macros)) settings.macros['\\' + match[1]] = `\\textrm{${match[1]}}`
-      }
-      return
+/** Every formula set by KaTeX in the order of the text, each with its own macros (MathMacros.tsx, withMacros). */
+function rehypeFormulas(settings: { macros: Record<string, string | object> }) {
+  const isMath = (node?: HastElement) => Array.isArray(node?.properties?.className) && node.properties.className.includes('language-math')
+  return (tree: unknown, file: Parameters<ReturnType<typeof rehypeKatex>>[1]) => {
+    const visit = (parent: HastElement) => {
+      parent.children = (parent.children || []).flatMap((node) => {
+        const inner = isMath(node) ? node : node.tagName === 'pre' ? node.children?.find(isMath) : undefined
+        if (!inner) { visit(node); return [node] }
+        // rehype-katex replaces the formula in its parent: here, a root of its own.
+        const root = { type: 'root', children: [node] }
+        withMacros(hastText(inner as HastNode), node !== inner, settings.macros,
+          (macros) => rehypeKatex({ ...settings, macros } as Parameters<typeof rehypeKatex>[0])(root as Root, file))
+        return root.children
+      })
     }
-    for (const child of node.children || []) visit(child)
+    visit(tree as HastElement)
   }
-  return (tree: unknown) => visit(tree as HastElement)
 }
 
 /** A display formula wider than its column scrolls sideways (without a scrollbar); its right edge fades while
@@ -194,12 +185,16 @@ type Props = {
   onCite?: (ref: string) => void
   flagged?: Set<string>
   inline?: boolean
+  /** The text is inside a link or a button of the interface: its own links are shown as their text. */
+  unlinked?: boolean
   mathProse?: boolean
   papers?: PaperLinks
   /** Text the person typed: mathematics KaTeX cannot read keeps the text colour instead of error red. */
   quiet?: boolean
   /** Text still being written: a chart block whose JSON is not complete yet waits instead of reporting an error. */
   live?: boolean
+  /** What the person wrote themselves, shown as typed: an underscore is a letter (mathtext's literalUnderscores). */
+  message?: boolean
   /** `children` already went through normalizeMath (the blocks of Markdown notes, numbered together). */
   prepared?: boolean
   /** Task list boxes can be clicked (Markdown notes: the viewer ticks the box in the file). */
@@ -218,11 +213,16 @@ type Props = {
 
 const FIRST_CHARS = 1200
 
-export const Markdown = memo(function Markdown({ children, className, onCite, flagged, inline, mathProse, papers, quiet, live, only, fromEnd, prepared, tasks, ticks, tickRows, onSendTicked }: Props) {
+/** Text in Markdown and LaTeX, typeset; one that cannot be is shown as written (AsWritten). */
+export const Markdown = memo(function Markdown(props: Props) {
+  return <AsWritten text={props.children || ''} inline={props.inline} hidden={props.only !== undefined}><Typeset {...props} /></AsWritten>
+})
+
+const Typeset = memo(function Typeset({ children, className, onCite, flagged, inline, unlinked, mathProse, papers, quiet, live, only, fromEnd, message, prepared, tasks, ticks, tickRows, onSendTicked }: Props) {
   const macros = useContext(MathMacros)
   const katex = useMemo(() => ({ ...KATEX, macros: { ...macros }, ...(quiet ? { errorColor: 'currentColor' } : {}) }), [macros, quiet])
   const components = useMemo<Components>(() => ({
-    a: ({ href, title, children: label }) => (
+    a: ({ href, title, children: label }) => unlinked ? <>{label}</> : (
       <a href={href} title={title} target="_blank" rel="noopener noreferrer nofollow">{label}</a>
     ),
     // A figure or a chart a sandbox run saved, placed in the text where it supports the argument.
@@ -287,14 +287,15 @@ export const Markdown = memo(function Markdown({ children, className, onCite, fl
         </button>
       )
     },
-  }), [onCite, flagged, inline, live, quiet, tasks])
+  }), [onCite, flagged, inline, unlinked, live, quiet, tasks])
   const source = useMemo(() => {
     const text = tickRows ? numberTicks(children || '', tickRows) : children || ''
-    return prepared ? text : normalizeMath(text, mathProse)
-  }, [children, mathProse, prepared, tickRows])
+    return prepared ? text : normalizeMath(message ? literalUnderscores(text) : text, mathProse)
+  }, [children, mathProse, message, prepared, tickRows])
   const plugins = useMemo<PluggableList>(() => {
-    const list: PluggableList = [[remarkGfm, GFM], remarkMath]
-    if (!inline && !quiet) list.push(remarkDocumentLines)
+    const list: PluggableList = [[remarkGfm, GFM], remarkMath, remarkShallow]
+    if (inline) list.push(remarkOneLine)
+    else if (!quiet) list.push(remarkDocumentLines)
     if (onCite) list.push(remarkCitations)
     if (papers?.size) list.push([remarkPaperLinks, papers])
     return list
@@ -323,11 +324,11 @@ export const Markdown = memo(function Markdown({ children, className, onCite, fl
   const tree = useMemo(() => {
     const make = (text: string) => ReactMarkdown({
       remarkPlugins: plugins, components, urlTransform: safeUrl, children: text,
-      rehypePlugins: [rehypeNumericColumns, ...(ticks ? [[rehypeTickTables, { bound: !!tickRows }] as [typeof rehypeTickTables, { bound: boolean }]] : []),
-        [rehypeUnknownMacros, katex], [rehypeKatex, katex]],
+      rehypePlugins: [rehypeSides, rehypeNumericColumns, ...(ticks ? [[rehypeTickTables, { bound: !!tickRows }] as [typeof rehypeTickTables, { bound: boolean }]] : []),
+        [rehypeFormulas, katex]],
     })
     if (whole) return only === undefined ? make(source) : null
-    const key = (text: string, cont = false) => [inline ? 'i' : 'b', quiet ? 'q' : '', cont ? 'c' : '', ticks ? (tickRows ? 'tb' : 't') : '', macrosKey(macros), text].join('\u0000')
+    const key = (text: string, cont = false) => [inline ? (unlinked ? 'iu' : 'i') : 'b', quiet ? 'q' : '', cont ? 'c' : '', ticks ? (tickRows ? 'tb' : 't') : '', macrosKey(macros), text].join('\u0000')
     if (!sections) return only === undefined || only === 0 ? typesetOnce(key(source), source.length, () => make(source)) : null
     const one = (section: Section) => typesetOnce(key(section.text, section.cont), section.text.length,
       () => (section.cont ? continuedList(make(section.text)) : make(section.text)))
@@ -364,10 +365,10 @@ function typesetOnce(key: string, size: number, make: () => ReactNode) {
   return tree
 }
 
-/** One line of text with its mathematics typeset, shortened safely. */
-export function Inline({ children, limit, className, mathProse }: { children: string; limit?: number; className?: string; mathProse?: boolean }) {
+/** One line of text with its mathematics typeset, shortened safely. `typed`: a title the person typed, shown exactly. */
+export function Inline({ children, limit, className, mathProse, unlinked, typed }: { children: string; limit?: number; className?: string; mathProse?: boolean; unlinked?: boolean; typed?: boolean }) {
   const text = limit ? snippet(children, limit) : children.replace(/\s+/g, ' ').trim()
-  return <Markdown inline mathProse={mathProse} className={className}>{text}</Markdown>
+  return <Markdown inline unlinked={unlinked} prepared={typed} mathProse={mathProse} className={className}>{typed ? typedTitle(text, mathProse) : text}</Markdown>
 }
 
 export function StreamingMarkdown({ text, className }: { text: string; className?: string }) {

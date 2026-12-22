@@ -9,7 +9,7 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, 
 import { createPortal } from 'react-dom'
 import { isFileQuote, type FileQuote, type ReplyQuote } from '../api'
 import { openViewer, parse } from '../router'
-import { CheckIcon, CloseIcon, CommentAddIcon, CommentIcon, FileIcon, ReplyIcon, TrashIcon } from './Icons'
+import { CheckIcon, ChevronIcon, CloseIcon, CommentAddIcon, CommentIcon, FileIcon, ReplyIcon, TrashIcon } from './Icons'
 import { Markdown } from './Markdown'
 import { MathMacros } from './MathMacros'
 import { formulaPart } from '../texParts'
@@ -20,7 +20,7 @@ const REPLY = '[data-reply]'
 const HIGHLIGHT = 'reply-quote'
 const MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 
-const BLOCKS = new Set(['P', 'DIV', 'SECTION', 'PRE', 'BLOCKQUOTE', 'UL', 'OL', 'TABLE', 'THEAD', 'TBODY', 'TR', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'HR', 'FIGURE'])
+const BLOCKS = new Set(['P', 'DIV', 'SECTION', 'PRE', 'BLOCKQUOTE', 'UL', 'OL', 'TABLE', 'THEAD', 'TBODY', 'TR', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'HR', 'FIGURE', 'FIGCAPTION'])
 
 /** A formula's TeX source, which KaTeX keeps beside its drawing (its MathML annotation). */
 const texOf = (element: Element) =>
@@ -37,7 +37,8 @@ function fenced(text: string, block: Element | null): string {
 }
 
 /** The text of selected nodes as the model should read it: formulas as their TeX between $ (displayed: $$), code
- * fenced, lines between blocks, list items marked, buttons left out. */
+ * fenced, lines between blocks, list items marked, a field's name before its value. Buttons and what a widget marks
+ * `data-unquoted` (its own labels) are left out; `data-quoted` holds the words that stand for a drawing (a chart). */
 function textOf(node: Node): string {
   if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? ''
   const inner = () => Array.from(node.childNodes, textOf).join('')
@@ -47,7 +48,9 @@ function textOf(node: Node): string {
   if (node.tagName === 'PRE') return fenced(inner(), node)
   if (node.tagName === 'CODE' && !node.closest('pre')) return fenced(inner(), null)
   if (node.tagName === 'BR') return '\n'
-  if (node.matches('button, .message-actions')) return ''
+  if (node.matches('button, .message-actions, [data-unquoted]')) return ''
+  if (node.hasAttribute('data-quoted')) return '\n' + node.getAttribute('data-quoted') + '\n'
+  if (node.tagName === 'DT') return inner().trim() + ': '
   if (node.tagName === 'LI') return '\n- ' + inner().trim() + '\n'
   if (node.tagName === 'TD' || node.tagName === 'TH') return inner().trim() + ' | '
   return BLOCKS.has(node.tagName) ? '\n' + inner() + '\n' : inner()
@@ -94,23 +97,41 @@ export function quotedText(range: Range, macros: Macros): string {
 }
 
 /** The bubble's reminder of the passage, on one line: drawn as the reply drew it, its lines side by side a quad apart
- * (ReplyQuote.css); a passage of a file (`plain`) as its text. When it is longer than the bubble, its end fades out;
- * all of it is in the hover title. */
-function Excerpt({ text, plain }: { text: string; plain?: boolean }) {
+ * (ReplyQuote.css); a passage of a file (`plain`) as its text. One longer than the bubble scrolls sideways, its end
+ * faded until it is reached; a click on it, or its button, shows it on two lines that scroll down, and another puts
+ * it back on one.
+ * `onToggled` gives the focus back to the comment. */
+function Excerpt({ text, plain, onToggled }: { text: string; plain?: boolean; onToggled: () => void }) {
   const box = useRef<HTMLDivElement>(null)
+  const [long, setLong] = useState(false)
+  const [open, setOpen] = useState(false)
+  const measureRef = useRef(() => {})
   useLayoutEffect(() => {
     const element = box.current
     if (!element) return
     let live = true
-    const measure = () => { if (live) element.classList.toggle('reply-quote-clipped', element.scrollWidth > element.clientWidth + 1) }
+    const measure = () => {
+      if (!live) return
+      const more = element.scrollWidth > element.clientWidth + 1
+      if (!open) setLong(more)
+      element.classList.toggle('reply-quote-clipped', !open && more && element.scrollLeft + element.clientWidth < element.scrollWidth - 2)
+    }
+    measureRef.current = measure
     measure()
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
     observer?.observe(element)
     document.fonts?.ready.then(measure)
     return () => { live = false; observer?.disconnect() }
-  }, [text])
-  return <div ref={box} className={'reply-quote-excerpt' + (plain ? ' reply-quote-excerpt-plain' : '')} title={text}>
+  }, [text, open])
+  const toggle = () => { setOpen(!open); onToggled() }
+  return <div className="reply-quote-passage"><div ref={box} className={'reply-quote-excerpt' + (plain ? ' reply-quote-excerpt-plain' : '') + (long ? ' reply-quote-excerpt-long' : '') + (open ? ' reply-quote-excerpt-open' : '')}
+    title={text} onScroll={() => measureRef.current()}
+    onClick={(event) => { if (long && !(event.target as Element).closest('a, button')) toggle() }}>
     {plain ? text.split('\n').map((line) => line.trim()).filter(Boolean).join(' ') : <Markdown quiet>{text}</Markdown>}</div>
+    {long && <button type="button" className="icon-btn reply-quote-more" aria-expanded={open} title={open ? 'Show on one line' : 'Show more'}
+      aria-label={open ? 'Show the passage on one line' : 'Show more of the passage'} onClick={toggle}
+      onKeyDown={(event) => { if (event.key === 'Enter') event.stopPropagation() }}><ChevronIcon size={14} /></button>}
+  </div>
 }
 
 /** Where a passage is in its reply: the number of characters of the reply's text before its start and its end. It
@@ -461,7 +482,7 @@ export function ReplySelection({ root, enabled, sendable, editing, onQuote, onSe
   return createPortal(open
     ? <div ref={bubble} className="reply-quote-bubble" role="dialog" aria-label={editing ? 'Edit your comment on this passage' : 'Reply to this passage'}
       style={place} onKeyDown={keys}>
-      <Excerpt text={passage.text} plain={plain} />
+      <Excerpt key={passage.text} text={passage.text} plain={plain} onToggled={() => field.current?.focus({ preventScroll: true })} />
       <div className="reply-quote-row">
         <textarea ref={field} className="reply-quote-field" rows={1} value={comment} placeholder={source.placeholder}
           aria-label="Your comment or reply about this passage" onChange={(event) => setComment(event.target.value)} />

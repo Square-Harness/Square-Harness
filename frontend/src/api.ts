@@ -726,6 +726,7 @@ export type ChatListItem = {
   id: string
   kind: 'critic' | 'explore' | 'free'
   title: string
+  title_source?: string | null
   updated_at: string
   created_at: string
   messages: number
@@ -1342,7 +1343,7 @@ export const api = {
       `/api/chats/${id}/runs/${run}`, { action, version, ...options }),
   dismissRoute: (id: string, index: number) => post<{ item: TranscriptItem }>(`/api/chats/${id}/routes/${index}/dismiss`),
   chats: (query = '') => get<{ chats: ChatListItem[]; truncated?: boolean }>('/api/chats' + (query ? '?q=' + encodeURIComponent(query) : ''))
-    .then((value) => ({ ...value, chats: value.chats.map((chat) => ({ ...chat, title: chatTitle(chat.title) })) })),
+    .then((value) => ({ ...value, chats: value.chats.map((chat) => ({ ...chat, title: chatTitle(chat.title, chat.title_source) })) })),
   projects: () => get<{ projects: Project[] }>('/api/projects'),
   project: (id: string) => get<{ project: Project }>(`/api/projects/${id}`),
   createProject: (name: string, notes = '') => post<{ project: Project }>('/api/projects', { name, notes }),
@@ -1351,7 +1352,7 @@ export const api = {
   /** Deletes the project with its conversations (`kept`: those that could not be deleted, moved to no project). */
   deleteProject: (id: string) => request<{ ok: boolean; deleted: number; kept: number }>('DELETE', `/api/projects/${id}`),
   /** A conversation, with the size of the response it was read from (chatAhead.ts bounds its copies by it). */
-  chat: (id: string) => getSized<Chat>(`/api/chats/${id}`).then(({ data, chars }) => ({ chat: { ...data, title: chatTitle(data.title) }, chars })),
+  chat: (id: string) => getSized<Chat>(`/api/chats/${id}`).then(({ data, chars }) => ({ chat: { ...data, title: chatTitle(data.title, data.title_source) }, chars })),
   chatTitle: (id: string, title: string) => post<Chat>(`/api/chats/${id}/title`, { title }),
   chatProject: (id: string, project_id: string | null) => post<Chat>(`/api/chats/${id}/project`, { project_id }),
   deleteChat: (id: string) => request<{ deleted: string }>('DELETE', `/api/chats/${id}`),

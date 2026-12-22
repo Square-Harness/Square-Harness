@@ -720,9 +720,21 @@ interface and verify the version in the wheel, CLI, status API and start page.
   a resume clears the old operational error only after its normal admission
   checks. Progress falls back only to the latest child, never an earlier one.
 
-- **Chat notation.** The server extracts bounded macro definitions from explicit
+- **Text that cannot be typeset.** `AsWritten` surrounds each `Markdown`, each
+  text of a shared copy and the notes of a Markdown file: an error while
+  typesetting shows that text as written and leaves the page. Preparing a text
+  can fail too: do it inside (`Markdown`'s `message`), not in the caller. An error does not catch a tab that crashes on a page
+  nested too deep, so `remarkShallow` keeps nesting within the 512 levels at
+  which browsers stop when they read HTML. It must stay the first plugin: those
+  after it are recursive.
+- **Chat notation.** The server extracts macro definitions from explicit
   sources, requests, personal defaults, a selected style and a sole saved
-  template. The browser loads them into a fresh KaTeX scope per conversation,
+  template (`store.chat_macros`), all of them; a request's definitions quoted as
+  code are not notation (`style.stated_definitions`). A list row carries only the
+  macros its title and preview use (`style.used_macros`). `MathMacros.tsx` drops a
+  redefinition of a KaTeX command that needs a command KaTeX lacks, and
+  `withMacros` sets each formula with its own definitions, in the app and in
+  shared copies; a text with `\gdef` is not cut into sections. The browser loads them into a fresh KaTeX scope per conversation,
   including sidebar previews; `trust` stays false and expansion limits stay in
   force. `gui/personalization.py` stores preferences at the authenticated GUI
   root using a private atomic write and revision check. The Assistant captures
@@ -4741,9 +4753,9 @@ the palette or the marks.
 
 A message the user will send goes in a fenced `email` block: header lines
 (`To`, `Cc`, `Bcc`, `Subject`), a blank line, then the message as plain text.
+These names are the same in every language. Do not add a list of translations.
 `orchestrator.POLICY_EMAIL` tells the Assistant when to write one, under the
-same `draws_charts` flag. `frontend/src/email.ts` parses the block (it also
-reads header names translated into the language of the message) and
+same `draws_charts` flag. `frontend/src/email.ts` parses the block and
 `components/EmailDraft.tsx` draws it in private and shared answers. The
 body is plain text. Copy and compose controls become available when the answer
 finishes. The `mailto:` link includes complete, recognized addresses and
@@ -4862,13 +4874,17 @@ is fenced as a whole), so that the model knows it is code and the bubble does no
 the part selected (`texParts.formulaPart`): the source is cut into its top-level pieces
 (a symbol with its scripts, a command with its braced arguments, a group, an environment,
 `\left…\right`), each piece is drawn alone by KaTeX with the conversation's macros, and
-the pieces whose glyphs the selection covers are quoted. When the pieces drawn alone do
-not give the formula's glyphs exactly, the whole formula is quoted. The
+the pieces whose glyphs the selection covers are quoted. A piece KaTeX refuses alone
+(`\sqrt` in `\sqrt 2`) is joined to those that complete it. When the pieces drawn alone do
+not give the formula's glyphs exactly, the whole formula is quoted. A widget marks its own
+labels `data-unquoted` (the email card's head) and `textOf` leaves them out; `data-quoted` gives the
+words quoted in place of a drawing (a chart). The
 bubble recalls the passage with `Excerpt`: the passage rendered as Markdown, as in the
 reply, and laid on one line by CSS (its blocks `display: inline`, a quad apart), never
 flattened as text and parsed again (a passage that began with a list item became one long
 list item). `Excerpt` sets `reply-quote-clipped`, which fades the line's end, only when
-the line is wider than the bubble. In the bubble, Enter calls `onQuote` (the passage and
+the line is wider than the bubble and not scrolled to its end; a click, or its chevron,
+opens it on two lines that scroll down and leaves the focus in the comment. In the bubble, Enter calls `onQuote` (the passage and
 the comment join `quotes`, shown by `QuoteChips` in the message box) and Ctrl/⌘+Enter
 calls `onSend`, which is
 `send(text, undefined, quote)`: the typed words are the message, sent with that passage

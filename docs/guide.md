@@ -1420,7 +1420,9 @@ dialog, check the diff before approving it. SH refuses the write if the file
 has changed since the displayed diff.
 Chat mathematics and sidebar previews use supported macros from your requests,
 attachments, your LaTeX macros (under **Memory**), selected writing style and an unambiguous saved
-template. Request and attachment notation outrank personal defaults. Use
+template. Request and attachment notation outrank personal defaults. A
+definition you put in code (between backticks or in a code block) is read as
+text to discuss and is not applied. Use
 `\newcommand{\RR}{\mathbb{R}}` or a command with a declared number of arguments
 there. KaTeX's rendering and expansion limits still apply.
 You can reuse a PDF from an earlier turn in a review or write-up by referring to
@@ -1667,7 +1669,8 @@ several cards. Tell it if you want more questions before work starts, or none.
 **Reply to a passage.** Select part of a reply with the mouse (or the keyboard,
 or a touch screen's handles) and a **Reply** button appears under it. Click it:
 a bubble recalls the passage on one line (its lines a space apart, its end
-fading out when it is longer than the bubble; hover it to read all of it) and
+fading out when it is longer than the bubble: scroll it sideways, or click it to
+read it on two lines that scroll down) and
 takes your words about it. Enter (**Add to
 message**) puts the passage and your comment, if any, in the message box, to
 send later with other passages, files and your message. Ctrl+Enter (⌘+Enter on

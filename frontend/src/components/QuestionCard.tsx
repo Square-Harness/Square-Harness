@@ -12,7 +12,6 @@
 import { useEffect, useId, useState } from 'react'
 import type { AskedQuestion, CardAnswers, QuestionAnswer } from '../api'
 import { loadDraftAnswers, saveDraftAnswers } from '../drafts'
-import { literalUnderscores } from '../mathtext'
 import { Collapse, ErrorNote } from './common'
 import { CheckIcon } from './Icons'
 import { Inline, Markdown } from './Markdown'
@@ -32,11 +31,11 @@ function restored(draft: string, questions: AskedQuestion[], returned?: Question
 }
 
 /** A description can be what distinguishes two options with the same label. Keep it after the card closes. */
-function Option({ option, chosen }: { option: AskedQuestion['options'][number]; chosen?: boolean }) {
+function Option({ option, chosen, unlinked }: { option: AskedQuestion['options'][number]; chosen?: boolean; unlinked?: boolean }) {
   return <span className="question-option-body">
-    <span className="question-option-label"><Inline>{option.label}</Inline>
+    <span className="question-option-label"><Inline unlinked={unlinked}>{option.label}</Inline>
       {!chosen && option.recommended && <span className="question-recommended">Recommended</span>}</span>
-    {option.description && <span className="question-option-description"><Inline>{option.description}</Inline></span>}
+    {option.description && <span className="question-option-description"><Inline unlinked={unlinked}>{option.description}</Inline></span>}
   </span>
 }
 
@@ -87,7 +86,7 @@ export function QuestionCard({ draft, reply, questions, returned, onSend }: {
               className={'question-option' + (on ? ' question-option-on' : '')} onClick={() => pick(index)}>
               <span className={'question-tick' + (single ? '' : ' question-tick-multi') + (on ? ' question-tick-on' : '')} aria-hidden="true">
                 {on && <CheckIcon size={12} />}</span>
-              <Option option={option} />
+              <Option option={option} unlinked />
             </button>
           })}
         </div>}
@@ -132,7 +131,7 @@ export function GivenAnswers({ questions, answers }: { questions: AskedQuestion[
         <dt><Markdown quiet>{question.question}</Markdown></dt>
         <dd>
           {item.choices.map((choice) => question.options[choice] && <Option key={choice} option={question.options[choice]} chosen />)}
-          {item.text && <Markdown quiet>{literalUnderscores(item.text)}</Markdown>}
+          {item.text && <Markdown quiet message>{item.text}</Markdown>}
         </dd>
       </div>
     })}</dl>

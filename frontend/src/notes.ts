@@ -22,8 +22,13 @@ type MdNode = { type: string; checked?: boolean | null; identifier?: string; chi
 const parser = unified().use(remarkParse).use(remarkGfm, GFM).use(remarkMath)
 
 function walk(node: MdNode, visit: (node: MdNode) => void) {
-  visit(node)
-  for (const child of node.children || []) walk(child, visit)
+  // In the order of the text, by a stack: a call per level fails on thousands of them.
+  const rest = [node]
+  while (rest.length) {
+    const next = rest.pop()!
+    visit(next)
+    for (let i = (next.children || []).length - 1; i >= 0; i--) rest.push(next.children![i])
+  }
 }
 
 /**

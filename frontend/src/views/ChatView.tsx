@@ -33,7 +33,6 @@ import { recentMessages, rememberMessage, useRecall } from '../recall'
 import { loadDraft, saveDraft } from '../drafts'
 import { artifactsOf, displayOf, placedArtifacts, type Artifact } from '../artifacts'
 import { RunChart } from '../components/Chart'
-import { literalUnderscores } from '../mathtext'
 import { ago, displayPath, elapsed } from '../format'
 import { MODES } from '../modes'
 import { FIXED_EFFORT } from '../review'
@@ -767,7 +766,8 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     return () => window.removeEventListener(QUOTE_SEND, heard)
   }, [])
 
-  const title = (data?.id === id && data?.title) || app.chats?.find((chat) => chat.id === id)?.title || ''
+  const titled = data?.id === id && data?.title ? data : app.chats?.find((chat) => chat.id === id)
+  const title = titled?.title || ''
   const commands = free && (start || (data?.id === id && !data?.notes)) && globalThis.customElements?.get('square-commands')
   // The chips: above the field in a conversation; below it on the start page, with Send at the end of the line.
   const chips = <div key="chips" className="composer-top" ref={chipsRow}>
@@ -804,7 +804,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
         onSend={(quote, text) => { void send(text, undefined, quote) }} />
       <header key="title" className="chat-titlebar">
         {onMenu && <button type="button" className="icon-btn chat-menu" aria-label="Open navigation" onClick={onMenu}><MenuIcon /></button>}
-        {!start && <h1 className={'chat-title' + (firstMessage ? ' chat-title-arrive' : '')} title={title}>{title && <Inline mathProse limit={200}>{title}</Inline>}</h1>}
+        {!start && <h1 className={'chat-title' + (firstMessage ? ' chat-title-arrive' : '')} title={title}>{title && <Inline typed={titled?.title_source === 'manual'} mathProse limit={200}>{title}</Inline>}</h1>}
         {!start && (free ? <StatusPill {...assistantPill(conversation, routing ? own?.task.started ?? null : undefined,
           paused, commandActivity(own?.live)?.text)} />
           : <StatusPill started={ours || routing ? task?.started ?? null : undefined} paused={paused && !ours}
@@ -1240,7 +1240,7 @@ function UserMessage({ item, call, card }: { item: TranscriptItem; call?: Transc
         </p>}
         {!!item.quotes?.length && <QuotedPassages quotes={item.quotes} />}
         {item.answers && card ? <GivenAnswers questions={card} answers={item.answers} />
-          : <Markdown quiet>{literalUnderscores(item.content)}</Markdown>}
+          : <Markdown quiet message>{item.content}</Markdown>}
         {item.notes && <NotesPlace notes={item.notes} />}
         {attached.length > 0 && (
           <div className="attachments" role="group" aria-label="Attached to this message">{attached.map(path =>
