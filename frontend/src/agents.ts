@@ -144,6 +144,7 @@ export function deriveAgents(chat: Chat, proofs: ProofListItem[] = [], research:
       : status === 'scheduled' ? look.label
       : status === 'waiting' ? 'Waiting to start'
       : pausedHere && look.variant === 'paused' ? pausedStep
+      : run?.state === 'stopped' && run.reason === 'user' ? 'Stopped by the user.'
       : report ? report.label
       : operational ? (agent.error?.code === 'worker_budget_exhausted' ? '' : taskNotice(agent.error?.message || agent.outcome || '', chat.investigation?.tasks || []))
       : status === 'running' ? (nested ? [nested, latest].filter(Boolean).join(' · ') : phase || latest || 'Starting work')

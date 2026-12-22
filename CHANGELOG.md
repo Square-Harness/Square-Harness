@@ -4,13 +4,47 @@
 
 - Square Desktop passes OpenRouter and Mistral credentials to its backend in memory.
   On macOS, the app accesses the system Keychain directly, once per launch.
-
 - The desktop app can dictate a message: click the microphone in the message field (or press ⌘D, Ctrl+D on Linux),
   and speak: the words appear at the cursor in light grey italics as you say them (bars beside the microphone show the
   volume it hears), and Space or Enter ends the dictation, leaving the text plain and unsent. Speech is
   transcribed on the computer, offline, by NVIDIA's Nemotron 3.5 ASR Streaming model (680 MB, downloaded once when you agree)
   or by a copy you already have. Personalization shows the model in use and its folder, and lets you
   change, install or delete it (Square only deletes a copy it installed). Not available on Intel Macs.
+- In a conversation, LaTeX's tie reads as a space, as in the PDF
+  (`Lemma~\ref{lem:a}` shows "Lemma lem:a"). Two ties in one paragraph no
+  longer strike out the text between them, which made a cross-reference look
+  crossed out (bug-reports#8): only `~~text~~` strikes text through now, and a
+  `~` on its own, as in `~10 ms`, is shown as typed. A theorem, lemma or
+  proposition written out in LaTeX keeps its name when the name holds
+  mathematics or brackets (`[Energy bound for $\|u\|$]`,
+  `[{\cite[Theorem~2.1]{Evans}}]`), and a starred one such as
+  `\begin{proposition*}` gets its heading like the others.
+- A write-up that does not compile is repaired with its whole document in
+  view, preamble included, so an error that LaTeX reports far from its cause,
+  such as an unusual character in the running head, can now be fixed. Such a
+  repair changes only the LaTeX setup around the text: the abstract, the
+  bibliography, the end of the document and your own notation stay as they
+  are, the title can be corrected but not removed, and a change it makes to
+  the title is reported. An answer that is not the whole document is refused.
+- The write-up's writer now writes the title itself in LaTeX, with a short
+  form for the running heads or the slide footline when the document class
+  prints one. The plan's plain-text short title is no longer pasted into the
+  document, which could stop it from compiling. A write-up whose writer gave
+  no title takes the plan's title, as before.
+- A write-up repair answered with a sentence and a fenced block keeps only
+  the corrected LaTeX, and a repair that returns the document unchanged is
+  not compiled again.
+- The same holds for LaTeX documents and figures made by Document: a repair
+  that answers with the whole document replaces the document instead of being
+  pasted into it (when it was asked for one passage, only if it changes nothing
+  else), keeps your text after `\end{document}`, an unchanged answer is not
+  compiled again, and a fenced answer or an empty preamble note no longer ends
+  up in the file.
+- The memory tools now say that a note's description holds at most 200 characters, and a refused description is told
+  its length. The model learned the limit only from the refusal and overshot it again when correcting, so the
+  background memory review could run out of rounds, keep the stretch and send the same too-long note after the next
+  turn (bug-reports#48). The tools also say which characters a note's name may hold: the model learned that from a
+  refusal too, and wrote a name the notes refuse in about one French conversation in three.
 - The typo check's rule step no longer proposes the slips its readings correct anyway: a wrong article, a doubled
   word, a sentence starting in lowercase, "(See" in mid-sentence, a paragraph without its period and fourteen English
   expressions ("depends of", "an other"…). On a test paper the readings corrected each of them 5 times out of 5, and
@@ -69,6 +103,39 @@
   you can review it or skip the file before saving. New folders still accept
   punctuation. Attaching the same file from another folder again reuses an
   identical copy even when the name was adjusted.
+- Web and paper readers preserve more mathematical notation, table columns,
+  indented examples and definitions. The Web reader can follow a bibliography
+  under a heading in any language. New extractions keep earlier citations
+  readable at their saved line numbers.
+- The readers handle accented addresses, more text formats and older encodings.
+  They can read an arXiv abstract separately from the paper and report incomplete
+  downloads. Web and Literature share checks for private queries and site access.
+- Web pages keep tables and sections shown only when opened (a pop-up, a tab, a
+  collapsed section); the reader is told which lines these are. Wikipedia
+  formulas are read from their TeX source.
+- The robots.txt reader now applies wildcard rules. Some downloads, such as
+  GitHub release files, are refused: attach the file instead.
+- Pause also holds a message sent while a reply was being written, and a card
+  started a moment before: they wait for Resume, after the paused reply.
+  Stop keeps such a message and answers it, as it does any waiting message.
+- After you stop a reply, the Assistant knows your request went unanswered. A
+  follow-up that refers to what the stopped reply would have said ("shorten
+  it", "is that proof right?") gets a question about what you mean, instead of
+  an answer about an earlier reply or the stopped work done anyway.
+- A Literature check reads your own message to decide what kind of check
+  runs (a reference, evidence or an exact place, an exact statement, or an
+  audit of each entry). A request for a textbook reference no longer turns
+  into a long search for theorem numbers and pages.
+- A standing "no internet" instruction is recorded reliably and stays in
+  force until you lift it. When a request needs the internet, the Assistant
+  asks whether to lift the instruction for that request or for the rest of
+  the conversation. Lifting it "from now on" is recorded as such.
+- Investigations show the full exploration or literature review in a scrollable
+  panel. Short answers and qualifications stay together. The research answer
+  keeps the writer's wording, with Proof reviews beside the statements examined.
+- Stopping one investigation worker lets the remaining steps finish and the
+  report appear automatically. Pausing or stopping the investigation no longer
+  produces a provider error notice.
 
 ## 1.4.0 — 2026-12-19
 

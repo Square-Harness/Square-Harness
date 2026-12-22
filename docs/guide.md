@@ -213,8 +213,10 @@ the writing skill while leaving room for the jobs that must run first.
 You can limit research to the supplied sources, rule out online lookup for
 one answer, or keep that restriction for the conversation. A worker can have
 a narrower scope. Asking to use more files or to lift a standing restriction
-needs a current instruction from you. When the source is ambiguous, identify
-the file or the result you want the Assistant to use.
+needs a current instruction from you. A request that needs what a standing
+restriction rules out does not lift it: the Assistant asks whether to lift it
+for that request or for the rest of the conversation. When the source is
+ambiguous, identify the file or the result you want the Assistant to use.
 
 In a conversation, you can ask Explore or Literature to use only a
 particular public paper. Give its arXiv identifier or DOI and ask the
@@ -1163,7 +1165,10 @@ refused with a short message and the buttons redraw to the current state.
   which turns into **Resume** when nothing works and something is paused, and
   under it **Stop**, which ends that work for good (scheduled jobs included;
   proposals stay; a reply that had started nothing gives your message back to the
-  empty box). Enter still sends a message while they show; when nothing works, a
+  empty box). A stopped reply is not added to the conversation, and the Assistant
+  knows it: if your next message refers to what that reply would have said
+  ("shorten it", "is that proof right?"), it asks what you mean rather than
+  pick an earlier reply. Enter still sends a message while they show; when nothing works, a
   message you type puts the Enter symbol in their place. With nothing to pause,
   resume or stop, only the Enter symbol is there. An
   Explore conversation keeps its own **Stop**. The start page and a project's page
@@ -1737,7 +1742,10 @@ it, and what you change in it.
 3. **Pause, Resume and Stop**, on the right of the text box, act on everything
    in the conversation, the reply being written included; Pause turns into
    Resume when only paused work is left. A reply paused before it wrote anything
-   keeps your message, and **Resume** answers it. When the model provider
+   keeps your message, and **Resume** answers it. A message waiting for its
+   turn when you press **Pause**, or a card you started a moment before, waits
+   for **Resume** too, after the paused reply; **Stop** keeps that message and
+   answers it. When the model provider
    pauses a job (busy, rate limit), a line or the Assistant says so, and
    **Resume** continues it. A job whose progress cannot be saved (a full
    disk) pauses the same way before its next model call. Once a conversation
@@ -1817,6 +1825,20 @@ answers directly with the source. When it needs several sources, a **Web researc
 card shows the work and its answer appears in the conversation. You can follow up
 about a source or ask a mathematical question about the result. Use Literature
 for a scholarly survey of published results and Check for a particular reference.
+
+When you need a particular formula or table, ask for the passage and its
+source. The Web and paper readers keep common fractions, powers and indices,
+table columns and indented examples. An unfamiliar formula may be marked
+`[unreadable MathML]`. Check important expressions against the original.
+The readers use the static page and can miss content that depends on a
+browser. If a bibliography is missing from the index, the Assistant can
+select its heading in the page, in any language.
+
+You can also ask to read the abstract and version history on an arXiv
+page, including when a paper has been withdrawn. The Assistant can cite
+that page as metadata. Claims about the body of the paper still require
+a readable copy. Public TeX, BibTeX, Markdown, Sage and Atom files can be
+read as text. The reader runs no code from them.
 
 A **Partial report** in amber means you can read some findings. Open the card
 to see which questions remain unanswered or which checks failed. For example,
@@ -2025,7 +2047,12 @@ experiments are available through Explore when the numerical sandbox is enabled.
 An investigation that explicitly asks for prior literature includes a
 reference check or literature review in its plan.
 
-Pause saves the investigation. If Explore has already run a numerical check,
+To stop just one worker, ask the Assistant to stop that step. Independent
+steps can finish and the investigation writes its report automatically.
+The **Stop** button ends all work in the conversation. The investigation
+reports what it found using the evidence saved so far.
+
+**Pause** saves the investigation. If Explore has already run a numerical check,
 its result remains available on Resume, including checks without figures. **Resume** continues the saved plan. **Stop and
 report** finishes a paused run using its existing evidence, even when the model
 is offline. If the model does not answer while the plan is being prepared, the
@@ -2045,11 +2072,14 @@ direction for later work. As findings arrive, the investigation drafts an answer
 in the conversation and revises it using the newer evidence. A draft that is
 finished when another step completes is shown at once and revised next. A
 report requested while a revision was pending says which finished steps its
-answer was written without. Finished findings
-are readable immediately, including while a revision is being written. The
-right-hand notebook lets you read a literature review or an exploration alongside
-the answer. If the writing allowance runs out, the completed findings and the
-latest saved answer remain available. Select **@writeup** with nothing after it for a separate LaTeX summary.
+answer was written without. You can read each finding as soon as it is ready.
+Scroll within an exploration or literature review to read the whole result.
+If the original is unavailable, the panel identifies any partial excerpt
+kept in an older report. The right-hand notebook also lets you read the
+result alongside the answer. Proof reviews appear beside the statements
+examined, separately from the research answer. If the writing allowance runs
+out, the completed findings and the latest saved answer remain available.
+Select **@writeup** with nothing after it for a separate LaTeX summary.
 
 When a Proof solver or verifier asks for literature, it can use papers already
 read in the same investigation. It checks the relevant passages against the new
@@ -2270,6 +2300,11 @@ read and continued as ordinary mathematical chats.
 
 Use it for "a reference for the tubular neighbourhood theorem", or "is Theorem
 9.26 of Brezis about this?".
+
+Your own message decides what kind of check runs: a suitable reference, the
+evidence or exact place of a result, its exact statement and hypotheses, or a
+verdict on each entry of a list you give. The check reads your message for
+this, even when the request passed to it asks for more.
 
 One reader follows your question, searches bibliographic indexes and can
 open public papers or read the files you select. It chooses the searches and
@@ -2827,8 +2862,12 @@ How it works:
 4. The document is compiled with `latexmk` when it is installed, in a temporary
    folder, without shell escape and with restricted file access; your own
    `latexmkrc` is not read. If it does not
-   compile, one repair call fixes the reported errors (passage by passage for a
-   long document). A repair that changes more than LaTeX (a label, a citation,
+   compile, repair calls fix the reported errors: passage by passage, then, if
+   that does not help, one call that reads and corrects the whole document,
+   preamble included (a fix to the LaTeX setup is kept; your template, your own
+   notation, the abstract, the bibliography and the end of the document are left
+   as they are, the title is corrected but never removed, and when the title has
+   to change, the reply says so). A repair that changes more than LaTeX (a label, a citation,
    a figure, a listing, a theorem or a display) is refused, and the errors are
    left on the document's page.
    Missing supported commands are supplied within one bounded compile allowance;

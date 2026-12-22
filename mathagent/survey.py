@@ -221,7 +221,7 @@ class SurveyRunner(ResearchRunner):
             opened = lib.open_paper(pin) if pin else _open_review_paper(lib, target)
             doc_id = opened['document_id']
             meta, lines = lib._document(doc_id)
-            if meta.get('original_file', '').endswith('.html') and not lib._has_article_body(meta):
+            if lib._web_only(meta):
                 if not meta.get('citation_pdf_url'):
                     raise SourceMismatch('This is a landing page. Provide a public full-text URL for this work.')
                 opened = _open_review_paper(lib, urljoin(meta['source_url'], meta['citation_pdf_url']))

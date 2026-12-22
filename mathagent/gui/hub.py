@@ -1039,7 +1039,7 @@ class Hub:
             # start (Hub.loop_idle).
             self._schedule_review(finished.origin_chat)
 
-    def _hold_slot(self, task, budget, waiting=None, resumed=False):
+    def _hold_slot(self, task, budget, worker, waiting=None, resumed=False):
         """Give an Assistant turn a task slot before its first worker starts.
 
         Until then the turn only makes model calls, which the inference pool
@@ -1084,6 +1084,9 @@ class Hub:
                     if withdrawn:
                         self._publish_queue()
                     raise KeyboardInterrupt
+                if worker.cancel.is_set():
+                    # Other workers may share this wait. The turn withdraws any unused request when it ends.
+                    return
 
     def _hold_run_slot(self, handle):
         """A run's task slot (4.5): held from its admission to its end, FIFO with other work, a resumed run ahead of
@@ -1977,14 +1980,17 @@ class Hub:
         return {'run': run, 'state': applied[0][1].get('state')}
 
     def _pause_all(self, chat_id, state, step=True):
-        """Pause every waiting or running run, hold every open chain (one write), pause the live step (7.1). `step`
-        false: the live step goes on (the Assistant's pause_run all, 7.3)."""
+        """Pause every waiting or running run, hold every open chain and every message waiting for its turn (one
+        write), pause the live step (7.1). A message waiting for its turn includes the start message of a card started
+        a moment before: its record is scheduled, and only its message can wait. `step` false: the live step goes on
+        and messages are not held (the Assistant's pause_run all, 7.3: the user who asked for it may be writing)."""
         chat, seen = self._seen_runs(chat_id)
         changes = [(rid, 'pause', {'reason': 'user'}, {'status': 'stopped'} if r.get('kind') != 'delegated'
                     and r.get('state') == 'waiting' else None)
                    for rid, r in seen.items() if r.get('state') in ('waiting', 'running')]
         held = {chain['id']: {'held': True} for chain in store.open_chains(chat)}
-        _, applied, _ = store.apply_runs(self.root, chat_id, changes, live=self.runs.live_check, chains=held)
+        _, applied, _ = store.apply_runs(self.root, chat_id, changes, live=self.runs.live_check, chains=held,
+                                         hold=step)
         self._stop_command_waits(chat_id)
         live = self.loop.step_task(chat_id) if step else None
         if live is not None and live.state in ('starting', 'running'):
@@ -2136,16 +2142,19 @@ class Hub:
                           and (store.investigation_run(chat, c['id']) or {}).get('id') not in carried]
         closing = [c for c in closing if not c.get('investigation') and not store.investigation_run(chat, c['id'])]
         ids = {c['id'] for c in closing}
-        # A message held by a pause before its first step saved anything is stopped like a reply paused later.
+        # A message held by a pause before its first step saved anything is stopped like a reply paused later. One held
+        # by Pause all while it waited for its turn stays, as any waiting message does: it is released.
+        queued = [e['id'] for e in store.held_messages(chat) if e.get('queued')]
         held = list(dict.fromkeys(e.get('chain') for e in store.held_messages(chat) if e.get('chain')
-                                  and store.chain_state(chat, e.get('chain')) is None))
+                                  and not e.get('queued') and store.chain_state(chat, e.get('chain')) is None))
         _, applied, _ = store.apply_runs(
             self.root, chat_id, changes, live=self.runs.live_check,
             expected_version=expected_version,
             chains={c['id']: {'status': 'stopped', 'held': None, 'pending_commit': None} for c in closing},
             take=[e['id'] for e in store.inbox(chat) if e.get('chain') in ids or e.get('chain') in held],
             items=[{'role': 'notice', 'discarded': True, 'time': store._now(), 'content': self.STOP_NOTICE,
-                    'chain': ident} for ident in [*(c['id'] for c in closing), *held]], discard=held)
+                    'chain': ident} for ident in [*(c['id'] for c in closing), *held]], discard=held,
+            release=queued)
         self._stop_command_waits(chat_id)
         for chain in investigations:
             self._stop_investigation(chat_id, chain)
@@ -4973,7 +4982,7 @@ class Hub:
                         'reasoning_effort': task.reasoning_effort, 'concurrency': concurrency})
                 return self.runs.delegate_blocking(
                     task, chat_id, action, child,
-                    hold=lambda: self._hold_slot(task, budget, lambda: capture.emit(
+                    hold=lambda worker: self._hold_slot(task, budget, worker, lambda: capture.emit(
                         'progress', 'Waiting for a free task slot to start a worker…'), resumed=resume),
                     work=lambda handle: self._assistant_worker(task, root, chat_id, parent, budget, action, child, save,
                                                                source_request, checkpoint_lock, run=handle))
@@ -5070,6 +5079,15 @@ class Hub:
                 history = [{'role': i['role'], 'content': i.get('content', ''),
                             **({'images': copy.deepcopy(i.get('images', []))} if i['role'] == 'user' else {})}
                            for i in context['transcript'] if i.get('role') in ('user', 'assistant') and not i.get('discarded')]
+
+            def paused():
+                checkpoint()
+                if not task.killed:  # Hub._run closes a stopped investigation with its report.
+                    notice = 'Investigation paused.' if parent.state.get('investigation') else self.PAUSE_NOTICE
+                    store.append_items(root, chat_id, [{'role': 'notice', 'content': notice,
+                                                        'time': store._now(), 'chain': chain_id}])
+                self.bus.publish('chat_saved', chat=chat_id)
+
             try:
                 result = parent.run(query, files=files, history=history, state=previous, wake=wake)
                 if result.get('status') == 'handoff' and result['mode'] == 'investigate':
@@ -5106,11 +5124,7 @@ class Hub:
                         raise
                 return {'status': 'waiting', 'answer': ''}
             except KeyboardInterrupt:
-                checkpoint()
-                if not task.killed:  # a stopped turn gets its own notice when it is closed (Hub._run)
-                    store.append_items(root, chat_id, [{'role': 'notice', 'content': self.PAUSE_NOTICE,
-                                                        'time': store._now(), 'chain': chain_id}])
-                self.bus.publish('chat_saved', chat=chat_id)
+                paused()
                 raise
             except AgentError as exc:
                 exhausted = isinstance(exc, AssistantBudget) or budget.remaining_tokens <= 0 or budget.remaining_seconds <= 0
@@ -5122,6 +5136,12 @@ class Hub:
                     checkpoint()
                     self.bus.publish('chat_saved', chat=chat_id)
                     return {'status': 'complete', 'answer': parent.state['answer']}
+                # WorkerInterrupted can also mean a retryable failure. Check the parent
+                # cancellation flag before attributing the pause to the provider.
+                if parent.state.get('investigation') and task.cancel.is_set():
+                    parent.state['status'] = 'interrupted'
+                    paused()
+                    raise KeyboardInterrupt from exc
                 parent.state['status'] = 'budget_exhausted' if exhausted else 'failed' if permanent else 'interrupted'
                 parent.state.setdefault('warnings', []).append(str(exc))
                 checkpoint(ending=exhausted or permanent)

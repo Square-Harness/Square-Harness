@@ -1052,9 +1052,22 @@ interface and verify the version in the wheel, CLI, status API and start page.
   unreadable one is left out of the child's files, with a warning in the
   conversation and `files_left_out` on the child and in the tool result.
 - **Web retrieval.** HTML parsing and extraction check the workflow deadline.
-  Ordinary webpages consult cached per-origin robots.txt through the standard
-  library's prefix-rule parser, within the same HTTPS, request and time bounds.
-  This does not implement full wildcard/longest-match robots semantics.
+  Ordinary webpages consult per-origin robots.txt under the normal HTTPS,
+  request, size and time limits. `robots.Robots` combines matching product
+  groups, falls back to wildcard groups and handles path wildcards, a final
+  `$`, percent escapes and the longest match. An equal match favors Allow.
+  See [RFC 9309](https://www.rfc-editor.org/rfc/rfc9309.html). A missing
+  policy permits access. Explicit access refusals (401, 403, 407, 451),
+  rate limits, server failures and incomplete transfers block the request.
+  Size limits for persisting a policy do not limit how much of a valid
+  response is checked. Keep the shared arXiv gate and its metering in place.
+  Check model-supplied public searches, request bodies and the addresses the
+  application requests with `secret_in`: a key the server holds or a
+  credential by its precise shape. A word such as token or password beside a
+  value is ordinary text. A redirect target is the server's address, with its
+  own signed tokens, and is not checked. Web search keeps its earlier pattern
+  for private paths and credential assignments. Local searches within
+  documents and pages stay local.
 - **TeX source archives.** `arxiv_source.extract_source` reads tar/gzip payloads
   into memory only: never use `extract`, `extractall`, a shell unpacker, TeX or
   Python from the source. Validate physical headers before semantic tar parsing,
@@ -1178,8 +1191,12 @@ interface and verify the version in the wheel, CLI, status API and start page.
   Jobs in a backend share host pacing and respect robots crawl delays.
   An interactive check (`LiteratureTools.urgent`) takes precedence over
   waiting reviews within its local queue. See [shared arXiv access](#shared-arxiv-access)
-  for cross-process pacing and rate-limit recovery. Plain-HTTP arXiv, doi.org
-  and zbMATH links are upgraded to HTTPS (`upgrade_url`); no other host is.
+  for cross-process pacing and rate-limit recovery. The paper reader
+  upgrades direct HTTP links to arXiv, doi.org and zbMATH (`upgrade_url`).
+  Web links and HTTP redirect targets can try their HTTPS counterparts
+  (`https_url`). All requests still require validated public HTTPS, including
+  at every redirect. Encode Unicode paths and queries once and keep existing
+  escapes. A pending, partial or short response cannot supply a complete page.
   `lookup_identifier` reads one DOI (Crossref, else the doi.org handle API, whose
   404 means the DOI does not exist) or arXiv ID (the export API, with comment,
   journal reference and latest version). The legacy verifier opens identifiers
@@ -2331,6 +2348,14 @@ workers are records with `origin.by investigation` (no events; Resume all never 
 terminal (`terminal_investigation.py`) waits on that carrier Task, pauses it on Ctrl-C and resumes it with
 Resume all (`/investigate-resume`); it reads the investigation's chain, not the newest one.
 
+Register each blocking worker before its waiting record becomes visible.
+If just that worker stops, return the same terminal `STOPPED_VALUE` as on
+reattachment. Check the saved worker and carrier states because Stop all
+can update both before signalling the threads. A worker waiting for the
+turn's slot can leave the queue without withdrawing the other workers' request.
+Use the carrier's cancellation flag to distinguish an investigation pause or
+stop from a retryable provider failure. Both can raise `WorkerInterrupted`.
+
 Before an automatic handoff, `route_request` checks the subject in a separate
 model call using the request, conversation and attachments. Leave out the
 workspace listing and the proposed plan. A planner once selected Investigation
@@ -2395,8 +2420,8 @@ instruction.
 The open-problem offer is a proposed record named by its reply item
 (`run`). Routing's `accepts_offer` adds it to `state['due']`. Stop all stops
 scheduled records and leaves proposals. Pause all holds chains and their
-`due` events. Resume all is also enabled by a startable event older than
-this process. `state['later_runs']` maps each deferred task to its run ID.
+`due` events, and every message waiting for its turn (below). Resume all is
+also enabled by a startable event older than this process. `state['later_runs']` maps each deferred task to its run ID.
 
 `store._mirror_plan` mirrors an investigation's plan in the write that saves
 its state. Each pending task gets a scheduled record (origin `investigation`, `after` its tasks' records, no card, no buttons, never
@@ -2409,6 +2434,22 @@ above the box: the controls sit beside it, below).
 reply: the chain has no state yet) keeps its message: `store.hold_message` marks the message's inbox events `held`
 and adds `Hub.PAUSE_NOTICE`, in one write; `conversation.can_start` skips held events; Resume all releases them
 (`apply_runs(release=True)`) and Stop all discards them (`discard`, the Stop notice); a shutdown leaves them unheld.
+Pause all also holds, in its write, every `message` event still waiting for its turn (`apply_runs(hold=True)`):
+a message sent while a reply was written, and the start message a card's Start posts (its record is `scheduled`,
+which cannot be paused). They are marked `queued`, since no step of theirs started. The live step's own message is
+still in the inbox before its first checkpoint: when that step then pauses, `hold_message` removes `queued`, so Stop
+all discards it as above instead of answering it. Resume all puts them back behind
+the `resume` events of its write, so a paused reply finishes first; Stop all releases them (`release=` their ids), as
+it leaves any waiting message. The Assistant's `pause_run` all holds no message: the user may be writing.
+A chain the user stops after its first checkpoint but before any of its steps was committed keeps its message in the
+transcript but had none in the history: the model never saw the request, and a follow-up such as "shorten it" bound
+to an earlier reply. When `apply_runs` makes such a chain `stopped`, `store._record_stopped_request` adds, in the same
+write, the message as its step sent it, with the `STOPPED_REPLY` note and `reply_stopped` (one of
+`orchestrator.LOOP_KEYS`, never sent to a model). While no reply follows it, routing gets it as `stopped_reply` with
+`STOPPED_REPLY_RULE`: a request that relies on what the stopped reply was to give is clarified, even when an earlier
+result could fit; one that names what it means, refers to the stopped request or its files, or stands on its own is
+routed as before. A message marked not added, or one whose card answers go back to the card (`_return_answers`),
+gets nothing.
 A chain whose step raises `ProviderChanged` (a restart on another endpoint, images on a model without images) is
 held the same way, with one line giving the reason, and Resume all tries again; a saved chain is still never sent to
 another endpoint unasked. `Hub._routing_work` supplies the run ID, skill,
@@ -2960,6 +3001,14 @@ and review separate from the proposed target even if the variant corrects it.
 The report gives such a correction (`corrected_statements`) its own sections,
 "Corrected statement vN" and "Status of corrected statement vN", and the
 interface leads with it when no Proof examined the proposal.
+Give each related statement its own corresponding sections and check its
+review against the exact claim and digest. Requests and answers can quote
+earlier reports. Read variant verdicts only from the current report and
+match them to the Proof step, claim, job and indexed outcome. Keep reading older grouped
+`Related statements` sections and their saved review footers. Save new
+syntheses as writer prose alone so later drafts and conversions receive that
+same text. The scrollable reader shows the original Explore or Literature
+result in full, in source order. A saved lead is only a partial fallback.
 Reserve each decision's share on the provider request, including reasoning.
 On Resume, account for outstanding worker and writer shares together before
 reusing unspent tokens. A local context failure cannot be retried unchanged.
@@ -4003,14 +4052,54 @@ them (`skeleton_from_texts`) and the model only annotates it
 `replace_symbol`; duplicates by `_frozen_edits` that may remove their one
 token; and
 bridges under `frozen_guard`; fidelity then reads `state['splice']['hunks']`) → `draft` (one writing call, or consecutive parts for long material; the
+writer begins with its `\title`, with a short form `\title[...]{...}` when the
+class prints one (`SHORT_TITLE_CLASSES`, told by `_document_class`), kept by
+`split_titled` in `state['title']` and `state['short_title']` (a comment inside them
+is dropped, so that the joined line keeps the whole command); the plan's title is
+plain text for the prompts, printed as text (`latex_text`) only when the writer wrote no
+title, as 1.4.0 did; the
 controller then takes the model's BibTeX out and keeps equation numbers only
-where they are referred to) → `assemble` (the preamble with `hyperref`, the made bibliography,
+where they are referred to) → `assemble` (the preamble with the writer's title as written (`title_line`;
+a template's own `\title` is replaced, `_retitled`) and `hyperref`, the made bibliography,
 `state['abstract']` as front matter and the "Points to check" block) → `compile` (latexmk in a temporary folder with the template
 files and the figures the text includes; commands and environments the text
-uses without defining are supplied) → `repair` (one call on the whole body, or
-one per error passage when the body is too long, each refused by `_repair_guard`
-when it changes labels, citations, figures, listings, theorem-like environments
-or displays) →
+uses without defining are supplied) → `repair` (one call per error passage of
+the body; then, when that does not help and the document fits one call, one call
+on the whole document as compiled, preamble included: `_repaired_document` takes
+the body back from its answer (lines inserted at either end of the body, or between its
+end and the next line of the document, belong to it, so the guard reads them), a change to the `\title` command goes back to
+`state['title']` and `state['short_title']` (both sides are compared with the command
+written as `title_line` writes it, so no fix holds the title; the title the document
+printed before is kept in `state['written_title']`, and `_title_note` tells the
+Assistant what the repair changed), and its changes to the preamble go to
+`state['document_fixes']`, which `_assemble` makes again on every assembly. Only the LaTeX
+setup is changed there: the preamble from the class line to `\begin{document}`. A change
+before the class line (the made bibliography), after `\begin{document}` (the title block,
+the abstract, the points to check) or after the body (the bibliography, the end of the
+document), a `\title` command removed, added or moved, a change to the user's own lines
+(templates, `state['user_preamble']`) or a new definition of one of their commands
+(`template_vocabulary`), and any change to a manuscript the text is added to, its title
+included (its assembly, `_assemble_append`, replays no fix), is not kept and is said; an
+answer that changes nothing ends the repair without another compile. The call is asked for
+the whole document: an answer not recognised as one, or whose body cannot be told apart, is
+refused, never read as a body. `line_changes` gives each change the context that makes it
+unique, with a new `SequenceMatcher` per width (`get_grouped_opcodes` trims the matcher's own
+opcodes). Candidates keep `short_title` and `document_fixes`, and `_select` restores them.
+A whole document is cut from an answer by `document_reply`, by where it begins and ends,
+not by fences (a verbatim block may hold some): from the document's first line, else its
+first line of LaTeX, to its n-th `\end{document}` line when the document has n, so that a
+sentence before it never becomes a fix of the preamble and a second version after it is not
+read. A passage answer is read
+through `fenced_reply` (the inside of its one backtick-fenced block, since a LaTeX line may
+begin with `~~~`; none when it has several), as are the frame and poster-block
+answers and the Document worker's repair (`documents._parse_repair`, whose markers are
+read in any case and whose preamble part counts only with a LaTeX command, and
+`documents._whole_document`, which takes a whole document through `document_reply`, keeps
+what follows `\end{document}` in the file, and stops on an unchanged one; a whole document
+given for a passage replaces the file only when it changes nothing but that passage and the
+preamble). Every body repair is refused by
+`_repair_guard` when it changes labels, citations, figures, listings, theorem-like
+environments or displays) →
 `tidy` (after a successful compile: `texcheck.log_warnings` classifies every
 log warning as fix, hold or list; fixes by code, at most one `resolve_refs` call
 and one passage repair per step, three passes per text, recorded in
@@ -5982,9 +6071,20 @@ conservative when a decision is missing. A provider failure gives no new access.
 
 `web_scope` distinguishes a single turn, a standing rule, a release and a
 one-turn exception. Standing changes persist on the originating user item.
+Under an inherited standing restriction, only an explicit lift in the current
+message is a release or an exception; work that needs what the restriction
+excludes makes the routing step ask whether to lift it, and an answer is
+followed without asking again. `standing` with `web_restriction` `none` under
+an inherited restriction is recorded as the release it means
+(`source_tasks.source_flags`), held to the same quoted clause.
 The effective scope intersects the installation, parent and worker limits.
 A scoped comparison beside a review goes through the existing public brief.
-The plan supplies evidence depth to Check and coverage and a locator to readers.
+The plan supplies coverage and a locator to readers. It does not choose a
+Check's evidence level: `refcheck.CheckRunner._plan_evidence` asks its scope
+question for every check the user asked for (no `asker`), a single question
+included, and quotes the user's message beside the request written for the
+check, whose wording can ask for more than the user did. Investigations still
+give their own checks a level.
 A citation alone cannot satisfy a request for direct statement verification.
 
 Office and Write-up receive the operation chosen for the available resources.
@@ -6173,6 +6273,49 @@ Only native tool calls run. The stream withholds possible control text
 until the answer is available. If a standalone invocation occupies the
 entire answer, apply the existing empty-answer recovery. Preserve literal
 examples, fenced code and quotations.
+
+Web, paper and article-only reads share the bounded HTML tree and line
+renderer. Paper identification and article selection stay separate from
+rendering. Exclude hidden subtrees before selecting content and indexing
+links. Only explicit attributes and inline styles are available. An
+`aria-hidden` subtree may still be visible on screen. A block the page hides
+with `display: none` or `hidden` (a pop-up table, a tab, a collapsed section)
+is often shown when the reader opens it: render it, and report its lines as
+`hidden_lines` in the page metadata, `read_page`, `search_page` and the
+`open_url` preview. It never selects the readable region, establishes an
+article body or adds to the menu and media links; its own links keep their
+lines. A hidden inline element or cell stays out. Preserve whitespace in
+`pre` blocks and separate terms from definitions. For HTML and LaTeXML tables,
+a cell hidden by visibility or accessibility markup still reserves its
+columns. An inline grid with spans needs placement even when small.
+
+`html_math` reads one representation of a formula. Use supplied alternatives
+(`alttext`, then the TeX in Wikipedia's `data-mw`) and TeX annotations, then
+supported MathML structure. Keep superscripts and
+subscripts explicit. Mark unsupported layouts as unreadable. A missing
+formula cannot by itself establish an article body. Read inline `math/tex`
+scripts as text only. Never run or retrieve scripts.
+
+Use bibliography markup where present. When a section is missed, the model
+can pass a heading's start line as `heading_line` to `read_references`.
+Without a detected bibliography it lists the headings, continued with
+`heading_offset`. The returned blocks are a partial reading of that section. Keep source
+ranges and coverage visible. Avoid guessing the section from translated words.
+
+`open_url(arxiv_abstract=true)` reads an arXiv abstract directly. A missing
+paper can also fall back to its requested abstract. The separate cache key
+cannot replace an edition. Only unambiguous markers in the visible downloads
+panel establish withdrawal status. Keep abstracts, feeds, bibliography data
+and programs out of manuscript evidence, including in Survey and Review.
+
+Decode public text from the byte-order mark first, then the HTTP label and
+applicable XML declaration or HTML meta element. Keep declared text inert,
+including TeX, BibTeX, Markdown, Sage and Atom. New public document
+editions bind the extractor, requested and final URLs and media type to the content hashes.
+The Web index includes the document ID and its own reader version.
+On a legacy cache hit, select a permitted, usable representation before
+re-extracting from verified bytes. Never spend an HTTP request to migrate it.
+Preserve retrieval time, original documents and old page IDs for citations.
 
 The reader keeps JSON, CSV and TSV as untrusted text with their original
 bytes and decoded text hashed separately. Split lines for display only.

@@ -818,7 +818,7 @@ class RunExecutor:
 
     def delegate_blocking(self, turn, chat_id, action, child, *, hold, work):
         """Create or re-attach to the run of a turn's child, admit it, execute it in its own thread and block until it
-        ends. Returns the worker's value, or raises KeyboardInterrupt (paused or stopped) or the worker's exception.
+        ends. Stopping only this worker returns STOPPED_VALUE. Pausing or stopping the turn interrupts the caller.
         Kept for an investigation's workers (their owner is the investigation's carrier, their child stays in its
         state); a step's delegation starts its run with ``start_delegated``."""
         from . import store
@@ -837,6 +837,11 @@ class RunExecutor:
                 registered = True
         if not registered:
             return self._wait(turn, handle)
+
+        def carry(rid):
+            # A waiting run must be cancellable as soon as the store makes it visible.
+            self._carry(handle, rid)
+
         try:
             record = store.run_for_child(self.hub.root, chat_id, child['id'])
             mode = action.get('mode') or (child.get('action') or {}).get('mode') or 'explore'
@@ -857,7 +862,7 @@ class RunExecutor:
                         'skill': mode, 'request': action.get('request') or '', 'effort': action.get('effort'),
                         'files': list(action.get('files') or []), 'model': turn.model, 'action': copy.deepcopy(action),
                         'job': {'kind': job_kind(mode), 'id': child.get('job_id') or child.get('native_id')}}, {},
-                        live=self.live_check)
+                        live=self.live_check, on_id=carry)
                 except Refused:
                     raise KeyboardInterrupt from None  # stopped or cancelled meanwhile (Stop all)
             elif record is None:
@@ -872,20 +877,19 @@ class RunExecutor:
                     'kind': 'delegated', 'skill': mode, 'request': action.get('request') or '',
                     'effort': action.get('effort'), 'files': list(action.get('files') or []), 'model': turn.model,
                     'origin': origin, 'for': turn_id,
-                    'job': {'kind': job_kind(mode), 'id': job_id}}, live=self.live_check)
+                    'job': {'kind': job_kind(mode), 'id': job_id}}, live=self.live_check, on_id=carry)
             else:
                 with self._lock:
                     expected = self._expected.pop((chat_id, record['id']), None)
+                carry(record['id'])
                 if not (record.get('state') == 'waiting' and record.get('boot') == BOOT and expected is not None):
                     # Paused (by the user, a retryable error, a restart) or carried by nothing any more: resume it.
                     record = self._apply(chat_id, record['id'], 'resume', live=self._live_except(record['id'])) or record
             handle.name(record['id'])
-            with self._lock:
-                self._live[(chat_id, record['id'])] = handle
             self.hub._publish_runs(chat_id)
             # Admission: the turn's task slot, as before runs existed.
             try:
-                hold()
+                hold(handle)
             except KeyboardInterrupt:
                 self._stopped_before_start(turn, handle)
                 raise
@@ -908,12 +912,17 @@ class RunExecutor:
             admitted = self._apply(chat_id, record['id'], 'admit')
             if admitted is None or admitted.get('state') != 'running':
                 # Paused or stopped between its creation and its admission.
-                self._forget(handle)
                 raise KeyboardInterrupt
             self._running(handle)
             handle.thread = threading.Thread(target=self._execute, args=(handle, work), name='square-run-' + record['id'],
                                              daemon=True)
             handle.thread.start()
+        except KeyboardInterrupt:
+            if handle.thread is not None:
+                raise
+            # An interruption during admission has no worker thread to notify the waiters.
+            self._forget(handle)
+            handle.done.set()
         except BaseException:
             if handle.thread is None:
                 self._forget(handle)
@@ -1194,11 +1203,26 @@ class RunExecutor:
             if turn.cancel.is_set() and not handle.cancel.is_set():
                 self.cancel_from_turn(turn, handle)
         kind, value = handle.outcome or ('interrupt', None)
+        if kind == 'error':
+            raise value
+        error = value.get('error') if kind == 'value' else None
+        if kind == 'value' and not (isinstance(error, dict) and error.get('retryable') is True):
+            return value
+        # A stopped worker is terminal just as on reattachment. A waiting worker is withdrawn
+        # without a kill, and Stop all can reach the records before it reaches the turn.
+        if handle.run_id and not turn.cancel.is_set() and not self.hub._closing:
+            from . import store
+            try:
+                records = run_records(store.load_chat(self.hub.root, handle.chat_id))
+            except (OSError, ValueError, store.NotFound):
+                records = {}
+            carrier = getattr(turn, 'run', None)
+            if (records.get(handle.run_id, {}).get('state') == 'stopped'
+                    and (not carrier or records.get(carrier[1], {}).get('state') == 'running')):
+                return {**copy.deepcopy(STOPPED_VALUE), 'job_id': handle.job_id}
         if kind == 'value':
             return value
-        if kind == 'interrupt':
-            raise KeyboardInterrupt
-        raise value
+        raise KeyboardInterrupt
 
     def cancel_from_turn(self, turn, handle):
         """The turn was paused or stopped (an old endpoint, the Plan tab, shutdown): its run follows."""

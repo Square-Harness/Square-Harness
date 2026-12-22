@@ -120,8 +120,8 @@ def _fetch_records(library, provider, query, count, window, page, brave_key):
 
 
 def search(library, query, limit, offset, freshness):
-    query = library._query(query, limit)
-    if len(query.splitlines()) > 1 or _PRIVATE_QUERY.search(query):
+    query = library._public_query(query, limit)
+    if _PRIVATE_QUERY.search(query):
         raise LiteratureError('Use short public search terms. Omit local paths, logs and credentials.',
                               code='invalid_arguments')
     if limit > 20 or type(offset) is not int or offset < 0:
