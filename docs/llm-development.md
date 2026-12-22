@@ -1674,7 +1674,15 @@ interface and verify the version in the wheel, CLI, status API and start page.
   - `workers._write_document` writes a new workspace text file in the open
     folder or the conversation's project folder. The planner can propose
     a basename from the conversation. `documents.output_basename` checks
-    the name without granting a directory or an overwrite. Otherwise the
+    the name without granting a directory or an overwrite. The name need not
+    be written in the message: a series is described by its ends, and a name
+    can come from an earlier message. `documents.new_file_name` applies the
+    same rule to TikZ, Write-up and Summarize, whose name is that of the LaTeX
+    source. The plan can give it in `output_name` or in the deliverable alone.
+    One writing task makes one file, so the routing policy asks for one task
+    per file, and a selected `@tikz` is planned like `@document` for this
+    reason. Only the desktop destination check still compares a name with the
+    message, because there it authorizes an exact path. Otherwise the
     document title supplies the name. Format fields and legacy writer headers
     recognize LaTeX, Markdown and Python as tex, md and py. A conflicting
     suffix and format must be resolved before writing. An invalid legacy
@@ -6024,7 +6032,7 @@ decision by inherited restrictions, the configured network policy and
 selected files. Check the saved transport before any resumed inference.
 Direct jobs can spend an additional classification call before the worker
 budget begins. Local conversion and recompilation need no such call.
-For a skill the user selected that has no planner (Explain, TikZ, Literature,
+For a skill the user selected that has no planner (Explain, Literature,
 Python Lab, Proof preparation, Investigate), that call also reads which files
 the request speaks of (`resolve_source_scope`, `folder` and `take`). It sees
 what the routing step sees: the folder listing and the earlier attachments.

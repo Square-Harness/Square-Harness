@@ -19,7 +19,7 @@ from .agent import AgentError
 from .call_policy import allocate_call, CallContextError, fit_replay
 from .model_limits import DEFAULT_TEMPERATURE, MODEL_OUTPUT_TOKENS
 from .jsonutil import loads_single, loads_strict
-from .documents import output_basename, planned_format, requested_name
+from .documents import new_file_name, planned_format
 from . import notes, questions
 from .router import CODE_SCOPE, DELIVERABLE_SCOPE, JOB_MODES, PUBLIC_WEB_SCOPE, WRITING_SCOPE, previous_web_objective
 from .tools import source_suffix
@@ -267,6 +267,7 @@ A proof that needs another task's result must itself be a task, even for an elem
 Keep each task's own files. Name the exact target and its source, distinct from any theorem used to prove it.
 Preserve unknown details as unknown. If an earlier result supplies them, give its run ID in "uses".
 Start the decision with "deliverables": what the user asks for in the whole current request, each listed once.
+Every requested file is an entry of its own: several files or figures are never one entry, however many or alike.
 For slides or a poster to be made after approval, list the new_file and its writeup task. The controller shows
 the plan first and waits. A request for only a proposal is a reply. An entry has "kind" and "what" (a few words).
 The kinds: "reply", something read in the conversation (an answer, an explanation, a proof, a review, a list of
@@ -417,6 +418,11 @@ A request for the scholarly source of a mathematical result is a check even if a
 is a single citation or page number. For reading and review give coverage full or targeted and
 the exact locator for a particular unit. Always state format for a document (including tex for nonmathematical LaTeX). Use output_name
 for the new file's basename, including a name established in the conversation. Omit directories.
+Each document, tikz, writeup or summarize task writes exactly one file, with its PDF when it is LaTeX, and a tikz
+file holds one figure, its panels included. Give each requested file its own task and name, including every file of a
+series described by its first and last names.
+A request to write a new file whose name the folder already has is still a new file: the controller keeps the
+existing one and numbers the new one. Use revise only when the user wants the existing file itself changed or replaced.
 Ask if the intended file is unclear.
 When an edit requires discovering errors, first assign the relevant
 check, then have revise apply its results. For a numerical dataset requested as a separate document,
@@ -722,6 +728,7 @@ def _web_scope(task):
 
 
 FILE_WORKERS = ('writeup', 'document', 'tikz', 'summarize')
+SAVED_BUILD_OPERATIONS = ('compile', 'repair', 'remove_package')  # they build a saved write-up, under its own name
 
 
 def _revision_name(task, known=()):
@@ -1000,7 +1007,8 @@ def _bind_proofs(ordered, decision):
         if not items and len(writers) == len(outputs) == 1 and not outputs[0].get('producer'):
             items = outputs
         if len(items) > 1:
-            raise InvalidPlan('Use one distinct producer for each writing task.')
+            raise InvalidPlan('A writing task produces one file. Give each file of deliverables its own task, named as '
+                              'its producer.')
         source = items[0].get('proof_source') if items else None
         if source is None:
             source = writer.get('proof_source')
@@ -1206,11 +1214,11 @@ def _validated_tasks(decision, query, files=(), reading=(), known=(), results=()
             if not isinstance(value, str) or not value.strip() or ('enum' in spec and value not in spec['enum']):
                 raise InvalidPlan(f'Invalid task option {field}.')
             if field == 'output_name':
-                if task['mode'] == 'document':
-                    if not output_basename(value):
-                        raise AmbiguousAssignment('Use a single supported basename for output_name, without a folder.')
-                elif task['mode'] != 'tikz' or not requested_name(query, value):
+                if task['mode'] not in FILE_WORKERS or task.get('operation') in SAVED_BUILD_OPERATIONS:
                     continue
+                value = new_file_name(task['mode'], value)
+                if not value:
+                    raise AmbiguousAssignment('Use a single supported basename for output_name, without a folder.')
             if field in ('operation', 'package') and task['mode'] != 'writeup':
                 if task['mode'] == 'document' and any(
                         isinstance(d, dict) and d.get('kind') == 'new_file' and d.get('producer') == task.get('id')
@@ -1239,16 +1247,15 @@ def _validated_tasks(decision, query, files=(), reading=(), known=(), results=()
                 raise InvalidPlan('Identify the package to remove.')
             if op != 'remove_package':
                 assignment.pop('package', None)
-        if assignment['mode'] in ('document', 'tikz'):
+        if assignment['mode'] in FILE_WORKERS and assignment.get('operation') not in SAVED_BUILD_OPERATIONS:
             item = next((d for d in decision.get('deliverables', ()) if isinstance(d, dict)
                          and d.get('producer') == task.get('id') and d.get('kind') == 'new_file'), {})
-            name = requested_name(query, item.get('file'))
-            # A deliverable may describe a file rather than name it. An extensionless
-            # word alone requires an explicit output_name on the task.
-            if name and source_suffix(name):
-                if assignment.get('output_name') and assignment['output_name'] != name:
-                    raise AmbiguousAssignment('Use the same requested filename for the document and its deliverable.')
-                assignment['output_name'] = name
+            # A plan can name the file in its deliverable alone; the task's own name comes first. A deliverable may
+            # also describe a file rather than name it: an extensionless word requires an output_name on the task.
+            listed = item.get('file')
+            name = new_file_name(assignment['mode'], listed) if isinstance(listed, str) and source_suffix(listed) else None
+            if name:
+                assignment.setdefault('output_name', name)
         if assignment['mode'] == 'web_research' and task.get('continues_web_topic') is True:
             assignment['continues_web_topic'] = True
         if (assignment['mode'] == 'writeup' and not assignment.get('operation')
@@ -1577,8 +1584,12 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
     if selected_mode:
         material['explicit_selection'] = (
             f'The user explicitly selected {selected_mode}. Use route workers with that exact mode. '
-            'For one answer, give that worker the full request verbatim, including supporting research. '
-            'Separate only independent deliverables or necessary prerequisites. '
+            + ('That worker makes one new file' + (', which holds one figure' if selected_mode == 'tikz' else '')
+               + '. When the user wants one, give it the full request verbatim, including '
+               'supporting research. When the user wants several, each is a new_file with a task of its own. '
+               'Separate nothing else but necessary prerequisites. ' if selected_mode in FILE_WORKERS else
+               'For one answer, give that worker the full request verbatim, including supporting research. '
+               'Separate only independent deliverables or necessary prerequisites. ') +
             'If the subject is missing, use a clarify task instead.')
     if prior_review:
         material['previous_review'] = ('There is a saved review for the selected paper. Set review_followup=true '

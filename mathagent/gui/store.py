@@ -711,12 +711,11 @@ def research_tex(root, job_id):
 
 
 def _writeup_download(state, key, suffix):
-    """Folder outputs are workspace paths. Only a safe basename goes in Content-Disposition."""
+    """Folder outputs are workspace paths: the download takes their basename."""
     saved = (state.get('outputs') or {}).get(key)
     if state['kind'] != 'writeup' or not isinstance(saved, str) or not saved.endswith(Path(suffix).suffix):
         raise NotFound('This write-up has no ' + ('source bundle' if key == 'source' else 'body file'))
-    name = Path(saved).name
-    return name if re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', name) else download_name(state)[:-4] + suffix
+    return Path(saved).name
 
 
 def research_source(root, job_id):

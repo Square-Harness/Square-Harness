@@ -201,9 +201,12 @@ def document_name(action):
     return name
 
 
-def requested_name(query, candidate=None):
-    """A literal name for an explicit target, distinct from a writer's suggested basename."""
-    return candidate if output_basename(candidate) and _literal_path(query, candidate) else None
+def new_file_name(mode, candidate):
+    """The basename a plan gives the new file of this worker, or None when it cannot be one. A figure, a write-up or
+    a summary is a LaTeX source with its PDF: the name of either, or their common stem, names the source."""
+    if mode != 'document' and isinstance(candidate, str) and candidate.strip():
+        candidate = re.sub(r'\.(?:tex|pdf)$', '', candidate.strip(), flags=re.I) + '.tex'
+    return output_basename(candidate)
 
 
 def _literal_path(query, path, *, leaf=False):

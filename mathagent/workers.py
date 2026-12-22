@@ -1197,7 +1197,8 @@ def run_worker(host, parent, budget, action, child, save):
                     # request itself left out), in place of the raw history (which would fill the context twice).
                     kwargs.update(host.writeup_inputs(parent.state, previous_markdown, kwargs['source_files']),
                                   previous_markdown=previous_markdown, variant='summary' if mode == 'summarize' else None,
-                                  scoped=True, deliver='download', ask_review=mode == 'writeup')
+                                  scoped=True, deliver='download', ask_review=mode == 'writeup',
+                                  file_name=documents.new_file_name(mode, action.get('output_name')))
                 if mode not in ('writeup', 'summarize'):
                     kwargs['reference_context'] = {key: value for key, value in context.items()
                                                    if key != 'review_reference'}
@@ -1485,10 +1486,7 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
         return _publish_document(root, host, child, record, state_lock, save)
     figure = action['mode'] == 'tikz'
     _check_destination(root, host, child)
-    requested = (documents.requested_name(child['context']['query'], action.get('output_name'))
-                 if figure else documents.document_name(action))
-    if figure and requested and Path(requested).suffix.lower() != '.tex':
-        requested = None
+    requested = documents.new_file_name('tikz', action.get('output_name')) if figure else documents.document_name(action)
     fmt = 'tex' if figure else documents.output_format(requested, action.get('format'))
     output_cap = output_limit(agent, 'assistant_final', 16384)
     agent.predict = min(output_cap, agent.document_output_cap or output_cap)

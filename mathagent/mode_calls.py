@@ -1484,7 +1484,7 @@ class ModeOrchestrator(Orchestrator):
             action = {'mode': self.required_mode, 'request': query, 'files': list(files),
                       'effort': effort_for(self.required_mode, self.required_effort or 'high'),
                       'reason': 'User explicitly selected @' + call_handle(self.required_mode) + '.'}
-            if self.required_mode in (*WRITERS, *REVIEW_MODES, 'check', 'explore') and not (
+            if self.required_mode in (*WRITERS, *REVIEW_MODES, 'tikz', 'check', 'explore') and not (
                     compile_job or experiments or self.local_markdown_conversion or query == SUMMARY_REQUEST):
                 # Prepare the selected skill with the same bounded plan used by free turns. Selection is binding.
                 self.state.update(required_mode=self.required_mode, required_effort=action['effort'],
