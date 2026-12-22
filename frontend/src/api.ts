@@ -1201,7 +1201,8 @@ export const api = {
     post<InverseSync>('/api/files/sync/inverse', { path, page, x, y, fraction }),
   /** Save a text file edited in the viewer; refused (409) if it changed since `sha256` was read. */
   saveFile,
-  previewImages: (files: string[]) => post<{ images: ImageRef[] }>('/api/images/preview', { files }),
+  /** One entry per file, in order: its snapshot, or null when it was refused (`errors` then says why, naming it). */
+  previewImages: (files: string[]) => post<{ images: (ImageRef | null)[]; errors?: string[] }>('/api/images/preview', { files }),
   imageUrl: (sha256: string) => `/api/images/${encodeURIComponent(sha256)}`,
 
   proofs: () => get<{ jobs: ProofListItem[] }>('/api/proofs'),

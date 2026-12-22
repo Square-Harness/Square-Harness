@@ -451,9 +451,22 @@ def image_preview(h, body):
     paths = _files(body, 'files')
     if any(not images.is_image(path) for path in paths):
         raise ValueError('Image previews accept only PNG, JPEG or WebP files')
+    if len(paths) > images.MAX_IMAGES:
+        raise ValueError('Attach at most eight images to one task')
     hub = h.server.hub
+    # One file at a time: a refused file (its message names it) leaves the others' thumbnails, in the order asked.
+    shown, errors = [], []
     with hub.uploads.publication:
-        return {'images': images.snapshot(hub.root, paths)}
+        for path in paths:
+            try:
+                shown.append(images.snapshot(hub.root, [path])[0])
+            except (AgentError, ValueError, OSError) as exc:
+                shown.append(None)
+                errors.append(str(exc) if isinstance(exc, (AgentError, ValueError)) else _os_message(exc))
+    watcher = getattr(h.server, 'watcher', None)
+    if watcher is not None:
+        watcher.follow([ref['name'] for ref in shown if ref])
+    return {'images': shown, 'errors': errors}
 
 
 @route('GET', r'/api/images/(?P<sha>[a-f0-9]{64})')
