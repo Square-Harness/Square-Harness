@@ -405,7 +405,8 @@ A file the application cannot read (not text, too large, damaged) stops
 nothing: a line above every page names it and says what it means, shown when you
 come back to the page and gone once the file is fixed. Conversations go on
 without unreadable instructions, notes stay paused while the switches cannot be
-read (switching them on or off writes the file again), and a note that cannot be
+read (switching them on or off writes the file again, without the projects you
+had switched notes off for: switch them off again), and a note that cannot be
 read is listed on the Memory page so that you can delete it. Instructions typed
 on the Memory page replace an instructions file that cannot be read; saving
 anything else there leaves it as it is.
@@ -1222,7 +1223,8 @@ refused with a short message and the buttons redraw to the current state.
   in a Markdown file or in a Jupyter notebook opens it the same way, and a link
   to a place in the same text (a footnote) scrolls to it. The file keeps the
   notebook's width: resize it by its left edge, up to 75% of the window, and
-  keep writing your message while you read. Going to another tab and back keeps the file as it was: a PDF
+  keep writing your message while you read. Going to another tab and back keeps
+  the file as it was: a PDF
   is not loaded or drawn again and keeps its page and zoom, and the editor keeps
   your unsaved text, caret and scroll, without asking anything. Closing the
   file's tab returns to the tab that was in front before, and asks first if the

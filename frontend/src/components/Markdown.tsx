@@ -248,6 +248,8 @@ type Props = {
   /** The folder, relative to the open folder, that the text's relative links start from: a Markdown file's or a
    * notebook's own folder. By default the open folder, from which answers name files. */
   linkBase?: string
+  /** The text is itself inside a link (a conversation's row): its own links are shown as their text. */
+  unlinked?: boolean
   /** A long text appears from its end (a conversation, read from its end) instead of from its start. */
   fromEnd?: boolean
   /** Typeset and keep one section of the text (or the whole of a short one, 0) without drawing anything: Warmup. */
@@ -262,11 +264,11 @@ type Props = {
 
 const FIRST_CHARS = 1200
 
-export const Markdown = memo(function Markdown({ children, className, onCite, flagged, inline, mathProse, papers, quiet, live, only, fromEnd, prepared, tasks, linkBase = '', ticks, tickRows, onSendTicked }: Props) {
+export const Markdown = memo(function Markdown({ children, className, onCite, flagged, inline, mathProse, papers, quiet, live, only, fromEnd, prepared, tasks, linkBase = '', unlinked, ticks, tickRows, onSendTicked }: Props) {
   const macros = useContext(MathMacros)
   const katex = useMemo(() => ({ ...KATEX, macros: { ...macros }, ...(quiet ? { errorColor: 'currentColor' } : {}) }), [macros, quiet])
   const components = useMemo<Components>(() => ({
-    a: ({ node: _node, href, children: label, ...props }) => <MarkdownLink {...props} href={href} base={linkBase}>{label}</MarkdownLink>,
+    a: unlinked ? inlineText : ({ node: _node, href, children: label, ...props }) => <MarkdownLink {...props} href={href} base={linkBase}>{label}</MarkdownLink>,
     // A figure or a chart a sandbox run saved, placed in the text where it supports the argument.
     img: ({ src, alt }) => {
       // An image with no source is a slip of the writer, not something the reader should be told about.
@@ -277,7 +279,8 @@ export const Markdown = memo(function Markdown({ children, className, onCite, fl
       // A file of this folder or of a run that the text does not draw (a PDF, an image of the folder): a link opens it.
       const kind = linkTarget(src, linkBase).kind
       if (kind === 'file' || kind === 'run') {
-        return <MarkdownLink href={src} base={linkBase}>{alt || fileName(src)}</MarkdownLink>
+        const label = alt || fileName(src)
+        return unlinked ? <>{label}</> : <MarkdownLink href={src} base={linkBase}>{label}</MarkdownLink>
       }
       return <span className="img-alt">(image{alt ? `: ${alt}` : ''} not loaded)</span>
     },
@@ -336,7 +339,7 @@ export const Markdown = memo(function Markdown({ children, className, onCite, fl
         </button>
       )
     },
-  }), [onCite, flagged, inline, live, quiet, tasks, linkBase])
+  }), [onCite, flagged, inline, live, quiet, tasks, linkBase, unlinked])
   const source = useMemo(() => {
     const text = tickRows ? numberTicks(children || '', tickRows) : children || ''
     return prepared ? text : normalizeMath(text, mathProse)
@@ -376,7 +379,7 @@ export const Markdown = memo(function Markdown({ children, className, onCite, fl
         [rehypeUnknownMacros, katex], [rehypeKatex, katex]],
     })
     if (whole) return only === undefined ? make(source) : null
-    const key = (text: string, cont = false) => [inline ? 'i' : 'b', quiet ? 'q' : '', cont ? 'c' : '', ticks ? (tickRows ? 'tb' : 't') : '', linkBase, macrosKey(macros), text].join('\u0000')
+    const key = (text: string, cont = false) => [inline ? 'i' : 'b', quiet ? 'q' : '', cont ? 'c' : '', ticks ? (tickRows ? 'tb' : 't') : '', linkBase, unlinked ? 'u' : '', macrosKey(macros), text].join('\u0000')
     if (!sections) return only === undefined || only === 0 ? typesetOnce(key(source), source.length, () => make(source)) : null
     const one = (section: Section) => typesetOnce(key(section.text, section.cont), section.text.length,
       () => (section.cont ? continuedList(make(section.text)) : make(section.text)))
@@ -385,7 +388,7 @@ export const Markdown = memo(function Markdown({ children, className, onCite, fl
     const hidden = sections.length - Math.min(count, sections.length)
     return sections.map((section, index) => (fromEnd ? index >= hidden : index < sections.length - hidden)
       ? <Fragment key={index}>{one(section)}</Fragment> : null)
-  }, [plugins, components, source, sections, only, count, fromEnd, katex, whole, inline, quiet, macros, ticks, linkBase])
+  }, [plugins, components, source, sections, only, count, fromEnd, katex, whole, inline, quiet, macros, ticks, linkBase, unlinked])
   if (only !== undefined) return null
   return (
     <Wrapper ref={box as RefObject<HTMLDivElement & HTMLSpanElement>} className={(inline ? 'prose-inline' : 'prose') + (className ? ' ' + className : '')}>
@@ -413,10 +416,10 @@ function typesetOnce(key: string, size: number, make: () => ReactNode) {
   return tree
 }
 
-/** One line of text with its mathematics typeset, shortened safely. */
-export function Inline({ children, limit, className, mathProse }: { children: string; limit?: number; className?: string; mathProse?: boolean }) {
+/** One line of text with its mathematics typeset, shortened safely. `unlinked`: the line is itself inside a link. */
+export function Inline({ children, limit, className, mathProse, unlinked }: { children: string; limit?: number; className?: string; mathProse?: boolean; unlinked?: boolean }) {
   const text = limit ? snippet(children, limit) : children.replace(/\s+/g, ' ').trim()
-  return <Markdown inline mathProse={mathProse} className={className}>{text}</Markdown>
+  return <Markdown inline mathProse={mathProse} unlinked={unlinked} className={className}>{text}</Markdown>
 }
 
 export function StreamingMarkdown({ text, className }: { text: string; className?: string }) {

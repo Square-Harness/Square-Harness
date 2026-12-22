@@ -816,7 +816,7 @@ interface and verify the version in the wheel, CLI, status API and start page.
   absolute path. A file that cannot be read never stops a turn, a list or its own
   repair: `personalization.load` returns defaults with `problems`,
   `memory.load_settings` pauses notes with `problem` until the switches are set
-  again, `memory.notes(unreadable=True)` lists a broken note so that the Memory
+  again (the projects switched off are lost with the file, and `problem` says so), `memory.notes(unreadable=True)` lists a broken note so that the Memory
   page can delete it, and it blocks no other write. `personalization.save`
   writes an unreadable instructions file only with typed instructions.
   `Hub.preference_problems` (`GET /api/memory/problems`) feeds the interface's
@@ -4697,11 +4697,13 @@ nowhere else: a web or mail address opens in a new tab; a path relative to the
 open folder opens in the viewer beside the conversation (`openViewer`,
 `viewerHref`), whose server checks the path as for any file; the links of a
 Markdown file or a notebook start from its folder (`Markdown`'s `linkBase`);
-a sandbox run's file goes to `/api/artifacts`; `#id` scrolls to that place in the same `.prose` text
-(footnotes) without changing the address. Any other target is shown as its
-text, never as a link to an empty address, which would open the start page. An
-image source that names such a file, but not a run's figure or chart, becomes a
-link to it.
+a sandbox run's file goes to `/api/artifacts`; a footnote's `#user-content-…`
+scrolls to its place in the same `.prose` text without changing the address
+(headings have no id). Any other target is shown as its text, never as a link
+to an empty address, which would open the start page. A line that is itself
+inside a link (a conversation's row) shows its links as text (`Inline`'s
+`unlinked`). An image source that names such a file, but not a run's figure or
+chart, becomes a link to it.
 
 The series colours are the eight `--chart-*` tokens of `Chart.css`, in a fixed
 order, with separate light and dark steps. They were checked for colour-vision

@@ -43,8 +43,9 @@ export const folderOf = (path: string) => path.includes('/') ? path.slice(0, pat
 export function linkTarget(url: string, base = ''): LinkTarget {
   const href = url.trim()
   if (/^(?:https?:|mailto:)/i.test(href)) return { kind: 'web', href }
-  // The id as written: react-markdown percent-encodes a footnote's label in its id as in the links to it.
-  if (href.startsWith('#')) return href.length > 1 ? { kind: 'anchor', id: href.slice(1) } : TEXT
+  // Footnotes alone have an id in the text: react-markdown's prefix, then the label, percent-encoded as in the links to
+  // it. A heading has none, so a link to one leads nowhere.
+  if (href.startsWith('#')) return href.startsWith('#user-content-') ? { kind: 'anchor', id: href.slice(1) } : TEXT
   const served = experimentFile(href)
   if (served) return { kind: 'run', href: served }
   // Another scheme, an absolute or a network path: nothing in this folder the interface can open.

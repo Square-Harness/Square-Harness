@@ -344,7 +344,8 @@ def _paused(path, reason):
     # `explained`: the file existed, so the user has met the notes; nothing writes it while it cannot be read.
     return {'enabled': False, 'projects_off': [], 'explained': True, 'file': shown(path),
             'problem': f'The memory switches ({shown(path)}) cannot be read: the file {reason}. Notes are paused '
-                       'until you switch them on or off on the Memory page, which writes the file again.'}
+                       'until you switch them on or off on the Memory page, which writes the file again. If you had '
+                       'switched notes off for a project, switch them off there again.'}
 
 
 def save_settings(base, *, enabled, projects_off, explained=None):
