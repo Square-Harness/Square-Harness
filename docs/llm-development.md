@@ -720,6 +720,13 @@ interface and verify the version in the wheel, CLI, status API and start page.
   a resume clears the old operational error only after its normal admission
   checks. Progress falls back only to the latest child, never an earlier one.
 
+- **Text that cannot be typeset.** `AsWritten` surrounds each `Markdown`, each
+  text of a shared copy and the notes of a Markdown file: an error while
+  typesetting shows that text as written and leaves the page. Preparing a text
+  can fail too: do it inside (`Markdown`'s `message`), not in the caller. An error does not catch a tab that crashes on a page
+  nested too deep, so `remarkShallow` keeps nesting within the 512 levels at
+  which browsers stop when they read HTML. It must stay the first plugin: those
+  after it are recursive.
 - **Chat notation.** The server extracts macro definitions from explicit
   sources, requests, personal defaults, a selected style and a sole saved
   template (`store.chat_macros`), all of them; a request's definitions quoted as

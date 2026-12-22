@@ -33,7 +33,6 @@ import { recentMessages, rememberMessage, useRecall } from '../recall'
 import { loadDraft, saveDraft } from '../drafts'
 import { artifactsOf, displayOf, placedArtifacts, type Artifact } from '../artifacts'
 import { RunChart } from '../components/Chart'
-import { literalUnderscores } from '../mathtext'
 import { ago, displayPath, elapsed } from '../format'
 import { MODES } from '../modes'
 import { FIXED_EFFORT } from '../review'
@@ -1241,7 +1240,7 @@ function UserMessage({ item, call, card }: { item: TranscriptItem; call?: Transc
         </p>}
         {!!item.quotes?.length && <QuotedPassages quotes={item.quotes} />}
         {item.answers && card ? <GivenAnswers questions={card} answers={item.answers} />
-          : <Markdown quiet>{literalUnderscores(item.content)}</Markdown>}
+          : <Markdown quiet message>{item.content}</Markdown>}
         {item.notes && <NotesPlace notes={item.notes} />}
         {attached.length > 0 && (
           <div className="attachments" role="group" aria-label="Attached to this message">{attached.map(path =>

@@ -12,7 +12,6 @@
 import { useEffect, useId, useState } from 'react'
 import type { AskedQuestion, CardAnswers, QuestionAnswer } from '../api'
 import { loadDraftAnswers, saveDraftAnswers } from '../drafts'
-import { literalUnderscores } from '../mathtext'
 import { Collapse, ErrorNote } from './common'
 import { CheckIcon } from './Icons'
 import { Inline, Markdown } from './Markdown'
@@ -132,7 +131,7 @@ export function GivenAnswers({ questions, answers }: { questions: AskedQuestion[
         <dt><Markdown quiet>{question.question}</Markdown></dt>
         <dd>
           {item.choices.map((choice) => question.options[choice] && <Option key={choice} option={question.options[choice]} chosen />)}
-          {item.text && <Markdown quiet>{literalUnderscores(item.text)}</Markdown>}
+          {item.text && <Markdown quiet message>{item.text}</Markdown>}
         </dd>
       </div>
     })}</dl>

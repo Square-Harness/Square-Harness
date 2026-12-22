@@ -19,13 +19,14 @@ export const GFM = { singleTilde: false }
 const parser = unified().use(remarkParse).use(remarkGfm, GFM).use(remarkMath)
 function literalRanges(text: string) {
   const ranges: NonNullable<Nodes['position']>[] = []
-  const visit = (node: Nodes) => {
-    const pos = node.position
+  // By a stack, in the order of the text: a call per level fails on thousands of them.
+  const rest: Nodes[] = [parser.parse(text)]
+  while (rest.length) {
+    const node = rest.pop()!, pos = node.position
     if (pos && (node.type === 'code' || node.type === 'inlineCode' ||
       (node.type === 'link' && text[pos.start.offset!] !== '['))) ranges.push(pos)
-    else if ('children' in node) node.children.forEach(visit)
+    else if ('children' in node) for (let i = node.children.length - 1; i >= 0; i--) rest.push(node.children[i])
   }
-  visit(parser.parse(text))
   return ranges
 }
 
@@ -337,7 +338,7 @@ export function normalizeMathBlocks(sources: string[], mathProse = false): strin
 // -- citations such as [M1:L3-L6] or [doc-0123abcd:L12-L28] -----------------------
 
 const CITE = /\[((?:doc-[A-Za-z0-9_-]+|S[\w-]+|[MPT]\d+)(?::L\d+(?:-L?\d+)?)?)\]/g
-type MdNode = { type: string; value?: string; children?: MdNode[]; data?: Record<string, unknown> }
+type MdNode = { type: string; value?: string; checked?: boolean | null; children?: MdNode[]; data?: Record<string, unknown> }
 
 function splitCitations(node: MdNode): MdNode[] {
   const value = node.value || ''
@@ -390,6 +391,51 @@ export const remarkDocumentLines = () => (tree: MdNode) => walk(tree, node => {
   if (last < value.length) children.push({ type: 'text', value: value.slice(last) })
   return children
 }, true)
+
+/** How deep elements may be nested on the page. Browsers stop there themselves when they read HTML, and put what is
+ * deeper side by side (512 in Chromium and WebKit); React builds the page without that guard, and Chromium's tab crashes
+ * from about 2000. */
+const MAX_DEPTH = 512
+const NESTING = new Set(['blockquote', 'list', 'listItem', 'emphasis', 'strong', 'delete'])
+
+/** Quotations, lists and emphasis nested beyond MAX_DEPTH stay at that level: their bars, bullets, numbers and style go,
+ * all their text stays, and so do task boxes (Notes finds the line to tick by counting them). Goes first, and by a queue:
+ * the plugins after it call themselves once per level. */
+export const remarkShallow = () => (tree: MdNode) => {
+  const queue = [{ node: tree, depth: 0 }]
+  for (const { node, depth } of queue) {
+    if (!node.children) continue
+    // A list keeps its items: they are what is emptied into it.
+    if (depth >= MAX_DEPTH && node.type !== 'list') {
+      const flat: MdNode[] = [], rest = [...node.children].reverse()
+      while (rest.length) {
+        const child = rest.pop()!
+        if (!NESTING.has(child.type) || !child.children) { flat.push(child); continue }
+        let from = 0
+        if (typeof child.checked === 'boolean') {
+          // A task keeps its box and its own text, as a list of one; what is nested in it follows.
+          while (from < child.children.length && !NESTING.has(child.children[from].type)) from++
+          flat.push({ type: 'list', children: [{ ...child, children: child.children.slice(0, from) }] })
+        }
+        for (let i = child.children.length - 1; i >= from; i--) rest.push(child.children[i])
+      }
+      node.children = flat
+    }
+    for (const child of node.children) queue.push({ node: child, depth: depth + 1 })
+  }
+}
+
+type Tree = { children: Iterable<Tree> }
+/** Whether a formula KaTeX has built on the page itself is nested beyond MAX_DEPTH (the app's go through the browser's
+ * reading of HTML, which stops there). */
+export function tooDeep(formula: Tree): boolean {
+  let level = [formula]
+  for (let depth = 0; level.length; depth++) {
+    if (depth > MAX_DEPTH) return true
+    level = level.flatMap((node) => [...node.children])
+  }
+  return false
+}
 
 export type PaperLinks = Map<number, { url: string; title: string }>
 /** Only link numbers that the saved review assigns to an actual paper. */

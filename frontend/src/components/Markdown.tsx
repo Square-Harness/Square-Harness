@@ -7,6 +7,7 @@
 // authenticated /api/artifacts endpoint serves after validating its id and name.
 import { Fragment, memo, useContext, useEffect, useMemo, useRef, type ReactNode, type RefObject } from 'react'
 import { continuedList, useSectionCount } from './MarkdownSections'
+import { AsWritten } from './AsWritten'
 import { KATEX, MathMacros, macrosKey, withMacros } from './MathMacros'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -15,7 +16,7 @@ import rehypeKatex from 'rehype-katex'
 import 'katex/dist/katex.min.css'
 // Copying a selection that contains typeset mathematics puts its LaTeX source, between $ or $$, in plain text.
 import 'katex/contrib/copy-tex'
-import { GFM, LONG_TEXT, normalizeMath, remarkCitations, remarkDocumentLines, remarkOneLine, rehypeSides, remarkPaperLinks, snippet, splitBlocks, splitSections, typedTitle, type PaperLinks, type Section } from '../mathtext'
+import { GFM, literalUnderscores, LONG_TEXT, normalizeMath, remarkCitations, remarkDocumentLines, remarkOneLine, rehypeSides, remarkPaperLinks, remarkShallow, snippet, splitBlocks, splitSections, typedTitle, type PaperLinks, type Section } from '../mathtext'
 import type { PluggableList } from 'unified'
 import { experimentChart, experimentImage } from '../artifacts'
 import { ChartBlock, RunChart, chartFence, hasChartImage } from './Chart'
@@ -192,6 +193,8 @@ type Props = {
   quiet?: boolean
   /** Text still being written: a chart block whose JSON is not complete yet waits instead of reporting an error. */
   live?: boolean
+  /** What the person wrote themselves, shown as typed: an underscore is a letter (mathtext's literalUnderscores). */
+  message?: boolean
   /** `children` already went through normalizeMath (the blocks of Markdown notes, numbered together). */
   prepared?: boolean
   /** Task list boxes can be clicked (Markdown notes: the viewer ticks the box in the file). */
@@ -210,7 +213,12 @@ type Props = {
 
 const FIRST_CHARS = 1200
 
-export const Markdown = memo(function Markdown({ children, className, onCite, flagged, inline, unlinked, mathProse, papers, quiet, live, only, fromEnd, prepared, tasks, ticks, tickRows, onSendTicked }: Props) {
+/** Text in Markdown and LaTeX, typeset; one that cannot be is shown as written (AsWritten). */
+export const Markdown = memo(function Markdown(props: Props) {
+  return <AsWritten text={props.children || ''} inline={props.inline} hidden={props.only !== undefined}><Typeset {...props} /></AsWritten>
+})
+
+const Typeset = memo(function Typeset({ children, className, onCite, flagged, inline, unlinked, mathProse, papers, quiet, live, only, fromEnd, message, prepared, tasks, ticks, tickRows, onSendTicked }: Props) {
   const macros = useContext(MathMacros)
   const katex = useMemo(() => ({ ...KATEX, macros: { ...macros }, ...(quiet ? { errorColor: 'currentColor' } : {}) }), [macros, quiet])
   const components = useMemo<Components>(() => ({
@@ -282,10 +290,10 @@ export const Markdown = memo(function Markdown({ children, className, onCite, fl
   }), [onCite, flagged, inline, unlinked, live, quiet, tasks])
   const source = useMemo(() => {
     const text = tickRows ? numberTicks(children || '', tickRows) : children || ''
-    return prepared ? text : normalizeMath(text, mathProse)
-  }, [children, mathProse, prepared, tickRows])
+    return prepared ? text : normalizeMath(message ? literalUnderscores(text) : text, mathProse)
+  }, [children, mathProse, message, prepared, tickRows])
   const plugins = useMemo<PluggableList>(() => {
-    const list: PluggableList = [[remarkGfm, GFM], remarkMath]
+    const list: PluggableList = [[remarkGfm, GFM], remarkMath, remarkShallow]
     if (inline) list.push(remarkOneLine)
     else if (!quiet) list.push(remarkDocumentLines)
     if (onCite) list.push(remarkCitations)

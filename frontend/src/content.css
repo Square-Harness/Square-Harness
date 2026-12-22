@@ -168,6 +168,7 @@
 /* A long word or path breaks rather than widening the tab. (Not overflow-x: auto on the blocks: it would turn a whole
    answer into a scroll box and add stray vertical bars; display math scrolls in its own wrapper already.) */
 .stream-body > * { overflow-wrap: anywhere; }
+.as-written { white-space: pre-wrap; overflow-wrap: anywhere; }
 .json-live { max-height: 300px; margin: 4px 0; overflow: auto; white-space: pre-wrap; word-break: break-word; font: 12px/16px var(--font-mono); color: var(--text-2); }
 .thinking > summary { color: var(--text-3); }
 .thinking-text.prose { font-size: 14px; color: var(--text-2); }

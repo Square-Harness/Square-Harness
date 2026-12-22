@@ -52,10 +52,14 @@ function jobsOf(chat: Chat, seen: Set<string>): Job[] {
     const id = chat.id + ':' + index + ':' + item.content.length
     if (seen.has(id)) continue
     seen.add(id)
-    const quiet = item.role === 'user', text = quiet ? literalUnderscores(item.content) : item.content
+    const quiet = item.role === 'user', text = item.content
     // A long text is prepared section by section, as Markdown typesets it, the last section first. One that cannot
-    // be cut is left to its view when it is too long to pass unnoticed.
-    const sections = text.length > LONG_TEXT ? splitSections(normalizeMath(text))?.length || 0 : 0
+    // be cut is left to its view when it is too long to pass unnoticed, as is one that cannot be read (AsWritten).
+    let sections = 0
+    try {
+      const source = quiet ? literalUnderscores(text) : text
+      if (source.length > LONG_TEXT) sections = splitSections(normalizeMath(source))?.length || 0
+    } catch { continue }
     if (!sections && text.length > MAX_CHARS) continue
     for (let only = Math.max(sections, 1) - 1; only >= 0; only--) jobs.push({ id: id + ':' + only, quiet, text, macros: chat.math_macros, only })
   }
@@ -116,6 +120,6 @@ export function Warmup() {
   }, [recent, current, wake])
   if (!current) return null
   return <div hidden aria-hidden="true">
-    <MathMacrosProvider definitions={current.macros}><Markdown key={current.id} quiet={current.quiet} only={current.only}>{current.text}</Markdown></MathMacrosProvider>
+    <MathMacrosProvider definitions={current.macros}><Markdown key={current.id} quiet={current.quiet} message={current.quiet} only={current.only}>{current.text}</Markdown></MathMacrosProvider>
   </div>
 }

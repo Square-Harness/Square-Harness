@@ -3,6 +3,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { api, apiFetch, ApiError, fileDownloadUrl, fileRawUrl, isFileQuote, REFRESH_CITATIONS, type CitedDocument, type FileQuote, type ReplyQuote, type CompileError, type FileCompile, type FilePlacement, type NotesAnchor, type PlacementChoice, type ViewedFile } from '../api'
+import { AsWritten } from '../components/AsWritten'
 import { PdfView, type PdfHandle, type PdfPoint } from '../components/PdfView'
 import { CodeEditor, CodeView } from '../components/CodeEditor'
 import { fileSource, QuoteMargin } from '../components/FileQuote'
@@ -923,11 +924,11 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
         {file?.kind === 'markdown' && (editing
           ? <CodeEditor name={file.name} value={draft} onChange={setDraft} lines={lines} caret={caret} autoFocus={!caret}
               overlay={quoteMargin} margin={!!quoteMargin} />
-          : <NotesDocument text={draft} onEdit={(line) => { setCaret({ line }); setEditing(true) }} onToggle={tick}
+          : <AsWritten text={draft}><NotesDocument text={draft} onEdit={(line) => { setCaret({ line }); setEditing(true) }} onToggle={tick}
               cell={cell} onCell={file.editable ? (block, line) => setCell({ start: block.start, end: block.end, caret: line }) : undefined}
               onCellText={editCell} onCellClose={leaveCell}
               onAsk={notesPath ? ask : undefined} asked={asked}
-              onDismiss={(id) => updateAsked(path, (list) => list.filter((item) => item.id !== id))} />)}
+              onDismiss={(id) => updateAsked(path, (list) => list.filter((item) => item.id !== id))} /></AsWritten>)}
         {file?.kind === 'text' && (jupyter && !editing ? <NotebookDocument text={draft} />
           : <CodeEditor name={file.name} value={draft} onChange={setDraft} lines={lines} errorLines={errorLines}
           onSyncClick={file.pair ? (line) => void toPdf(line) : undefined} overlay={quoteMargin} margin={!!quoteMargin} />)}

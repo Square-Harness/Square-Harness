@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Deeply nested text (bug-reports#41). A message with thousands of nested
+  quotations, lists or emphasis no longer replaces the application by an error
+  or crashes the tab, neither when it is opened nor when it is only prepared
+  in the background: beyond 512 levels, where browsers stop too, the text stays
+  at that level (without its bars, bullets or numbers; task boxes stay), and a
+  text or a Markdown file that cannot be typeset is shown as written, alone.
+  A public copy does the same, and shows the source of a formula nested deeper.
 - LaTeX macros in conversations (bug-reports#41). A macro definition you quote
   as code (between backticks or in a code block) is no longer applied to the
   conversation's formulas and its public copy: asking about

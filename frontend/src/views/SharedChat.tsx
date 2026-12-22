@@ -16,7 +16,8 @@ import { EmailDraft, emailFence } from '../components/EmailDraft'
 import { KATEX, MathMacros, MathMacrosProvider, withMacros } from '../components/MathMacros'
 import { bytes } from '../format'
 import { continuedList, useSectionCount } from '../components/MarkdownSections'
-import { GFM, literalUnderscores, LONG_TEXT, normalizeMath, rehypeSides, splitSections, type Section } from '../mathtext'
+import { AsWritten } from '../components/AsWritten'
+import { GFM, literalUnderscores, LONG_TEXT, normalizeMath, rehypeSides, remarkShallow, splitSections, tooDeep, type Section } from '../mathtext'
 import { isSharedFigure, SharedFigure } from './SharedFigure'
 import './SharedChat.css'
 
@@ -40,8 +41,10 @@ const fileFromMarkdown = (url: string, files: FileIndex) => {
 }
 
 function sectionsOf(text: string, role?: string): Section[] {
-  const source = normalizeMath(role === 'user' ? literalUnderscores(text) : text)
-  return (source.length > LONG_TEXT && splitSections(source)) || [{ text: source, cont: false }]
+  try {
+    const source = normalizeMath(role === 'user' ? literalUnderscores(text) : text)
+    return (source.length > LONG_TEXT && splitSections(source)) || [{ text: source, cont: false }]
+  } catch { return [{ text, cont: false }] }
 }
 
 // Keep file links local to this snapshot. No workspace lookups, even for a document citation.
@@ -60,12 +63,13 @@ const SharedSection = memo(function SharedSection({ section, role, files, katex 
     const Wrapper = displayMode ? 'div' : 'span'
     return <Wrapper ref={target => {
       if (!target) return
-      try { withMacros(source, displayMode, katex.macros, macros => renderMath(source, target, { ...katex, macros, displayMode })) }
+      try { withMacros(source, displayMode, katex.macros, macros => renderMath(source, target, { ...katex, macros, displayMode }))
+        if (tooDeep(target)) throw new Error('nested too deep') }
       catch { target.textContent = source; target.className = 'katex-error' }
     }} />
   }
   const tree = ReactMarkdown({
-    children: section.text, remarkPlugins: [[remarkGfm, GFM], remarkMath], rehypePlugins: [rehypeSides],
+    children: section.text, remarkPlugins: [[remarkGfm, GFM], remarkMath, remarkShallow], rehypePlugins: [rehypeSides],
     urlTransform: (url, key) => {
       if (fileFromMarkdown(url, files)) return url
       return key === 'href' && /^(https?:\/\/|mailto:)/i.test(url) ? url : ''
@@ -102,7 +106,11 @@ const SharedSection = memo(function SharedSection({ section, role, files, katex 
   return section.cont ? continuedList(tree) : tree
 })
 
-function SharedText({ text, role, files, sections, count }: {
+function SharedText(props: Parameters<typeof SetText>[0]) {
+  return <AsWritten text={props.text}><SetText {...props} /></AsWritten>
+}
+
+function SetText({ text, role, files, sections, count }: {
   text: string; role?: string; files: FileIndex; sections?: Section[]; count?: number
 }) {
   const macros = useContext(MathMacros)
