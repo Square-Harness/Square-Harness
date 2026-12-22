@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Email drafts in any language (bug-reports#41). The Assistant names the headers
+  To, Cc, Bcc and Subject in every language, so that a draft in Dutch or Chinese
+  gets its fields too, and a message whose first line looks like
+  "A: Monday works." is no longer read as a recipient. In a draft already written
+  with translated names (À:, Cci:, Objet:), the header lines from the first
+  translated name on show at the top of the message, and are part of its text
+  when it is copied or opened in a mail program.
 - Deeply nested text (bug-reports#41). A message with thousands of nested
   quotations, lists or emphasis no longer replaces the application by an error
   or crashes the tab, neither when it is opened nor when it is only prepared

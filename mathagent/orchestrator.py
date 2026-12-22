@@ -351,7 +351,8 @@ RUN_CONTROLS = {'pause_run': 'pause', 'stop_run': 'stop', 'resume_run': 'resume'
 POLICY_EMAIL = """
 A message the user will send (an email, a reply, a letter to paste) goes in a fenced block whose language is
 email, one block per version: header lines To:, Cc:, Bcc: and Subject: as applicable, a blank line, then
-the message itself as plain text without Markdown, in the language the message is written in. Give an address
+the message itself as plain text without Markdown, in the language the message is written in. The header names
+stay in English in every language: the interface recognizes them by these names. Give an address
 only when the user stated it or it is in their files; otherwise write the name alone or leave the line out.
 Mark what you do not know with a placeholder in square brackets. Whatever you say to the user about the
 message (a question, a choice you made) stays outside the block and stays short.

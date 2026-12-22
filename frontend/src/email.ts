@@ -1,20 +1,16 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-// The email format of an answer: what the model writes in an ```email block. Header lines
-// (To, Cc, Bcc, Subject), a blank line, then the message as plain text. The text is untrusted
-// and is only ever shown as text; the one link built from it is a mailto: address.
+// The email format of an answer: what the model writes in an ```email block. Header lines, a blank line, then the
+// message as plain text. A header is named To, Cc, Bcc or Subject whatever the language of the message, which is how it is
+// recognized. The text is untrusted and is only ever shown as text; the one link built from it is a mailto: address.
 
-export type EmailDraft = { to: string; cc: string; bcc: string; subject: string; body: string }
+export const NAMES = { to: 'To', cc: 'Cc', bcc: 'Bcc', subject: 'Subject' }
+type Field = keyof typeof NAMES
+export const FIELDS = Object.keys(NAMES) as Field[]
+export type EmailDraft = Record<Field, string> & { body: string }
 
-// A model writing in the language of the message may also translate the header names.
-const FIELDS: [keyof Omit<EmailDraft, 'body'>, RegExp][] = [
-  ['to', /^(?:to|à|a|pour|destinataires?|an|para)$/i],
-  ['cc', /^(?:cc|copie)$/i],
-  ['bcc', /^(?:bcc|cci)$/i],
-  ['subject', /^(?:subject|objet|sujet|betreff|asunto|oggetto)$/i],
-]
-const HEADER = /^\s*([\p{L}]{1,14})\s*:\s*(.*)$/u
+const HEADER = /^\s*(To|Cc|Bcc|Subject)\s*[:：](.*)$/i
 
 /** The fields and the message of an email block; a block with no header lines is all message. */
 export function parseEmail(source: string): EmailDraft {
@@ -25,9 +21,8 @@ export function parseEmail(source: string): EmailDraft {
   const headerStart = index
   for (; index < lines.length; index++) {
     // A model sometimes emphasizes the label as **To:** or **To**:. Keep the value literal.
-    const line = lines[index].replace(/^\s*\*\*([\p{L}]{1,14})(?:\s*:\*\*|\*\*\s*:)/u, '$1:')
-    const match = HEADER.exec(line)
-    const field = match && FIELDS.find(([, names]) => names.test(match[1]))?.[0]
+    const match = HEADER.exec(lines[index].replace(/^\s*\*\*([^*:：]+)(?:([:：])\*\*|\*\*\s*([:：]))/, '$1$2$3'))
+    const field = match?.[1].toLowerCase() as Field | undefined
     if (!match || !field || draft[field]) break
     draft[field] = match[2].trim()
   }
@@ -94,7 +89,6 @@ export function mailto(draft: EmailDraft) {
 
 /** The draft as text to paste anywhere: its fields, then the message. */
 export function emailText(draft: EmailDraft): string {
-  const head = [['To', draft.to], ['Cc', draft.cc], ['Bcc', draft.bcc], ['Subject', draft.subject]]
-    .filter(([, value]) => value).map(([name, value]) => `${name}: ${value}`)
+  const head = FIELDS.filter((field) => draft[field]).map((field) => `${NAMES[field]}: ${draft[field]}`)
   return [...head, ...(head.length ? [''] : []), draft.body].join('\n')
 }

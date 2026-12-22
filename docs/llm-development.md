@@ -4753,9 +4753,9 @@ the palette or the marks.
 
 A message the user will send goes in a fenced `email` block: header lines
 (`To`, `Cc`, `Bcc`, `Subject`), a blank line, then the message as plain text.
+These names are the same in every language. Do not add a list of translations.
 `orchestrator.POLICY_EMAIL` tells the Assistant when to write one, under the
-same `draws_charts` flag. `frontend/src/email.ts` parses the block (it also
-reads header names translated into the language of the message) and
+same `draws_charts` flag. `frontend/src/email.ts` parses the block and
 `components/EmailDraft.tsx` draws it in private and shared answers. The
 body is plain text. Copy and compose controls become available when the answer
 finishes. The `mailto:` link includes complete, recognized addresses and
