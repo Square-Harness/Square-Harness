@@ -494,9 +494,10 @@ const INDENTED = /^(?: {2,}|\t)\s*\S/
  * it whole. Cuts fall only where a top-level block ends: before a heading, at a blank line before a plain line, and
  * between the items of a long tight list (`cont`: that piece continues the list of the piece before; an ordered
  * piece is renumbered so that it starts where the list had got to). Returns null when the text cannot be cut safely
- * (footnotes, link definitions and raw HTML tie distant parts together) or need not be. */
+ * (footnotes, link definitions, raw HTML and macros defined for the formulas after them tie distant parts together) or
+ * need not be. */
 export function splitSections(text: string, size = 1800): Section[] | null {
-  if (/\[\^|^ {0,3}\[[^\]\n]+\]:|^ {0,3}<[A-Za-z!/?]/m.test(text)) return null
+  if (/\[\^|^ {0,3}\[[^\]\n]+\]:|^ {0,3}<[A-Za-z!/?]|\\(?:gdef|xdef|global)(?![A-Za-z])/m.test(text)) return null
   const lines = text.split('\n')
   // Lines inside (or delimiting) a code fence or a displayed formula are never a place to cut.
   const closed = codeLines(text)

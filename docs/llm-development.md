@@ -720,9 +720,14 @@ interface and verify the version in the wheel, CLI, status API and start page.
   a resume clears the old operational error only after its normal admission
   checks. Progress falls back only to the latest child, never an earlier one.
 
-- **Chat notation.** The server extracts bounded macro definitions from explicit
+- **Chat notation.** The server extracts macro definitions from explicit
   sources, requests, personal defaults, a selected style and a sole saved
-  template. The browser loads them into a fresh KaTeX scope per conversation,
+  template (`store.chat_macros`), all of them; a request's definitions quoted as
+  code are not notation (`style.stated_definitions`). A list row carries only the
+  macros its title and preview use (`style.used_macros`). `MathMacros.tsx` drops a
+  redefinition of a KaTeX command that needs a command KaTeX lacks, and
+  `withMacros` sets each formula with its own definitions, in the app and in
+  shared copies; a text with `\gdef` is not cut into sections. The browser loads them into a fresh KaTeX scope per conversation,
   including sidebar previews; `trust` stays false and expansion limits stay in
   force. `gui/personalization.py` stores preferences at the authenticated GUI
   root using a private atomic write and revision check. The Assistant captures

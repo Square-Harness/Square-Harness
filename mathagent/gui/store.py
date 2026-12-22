@@ -50,7 +50,7 @@ from ..tools import (ATTACHMENT_TEXT, FALLBACK, LOCAL_PDF_BYTES, OFFICE_SUFFIXES
                      register_source, source_bytes, source_candidate,
                      source_file, source_suffix, text_name, unlink_if_unchanged as unlink_upload, unregister_source)
 from ..style import (delete_profile, edit_profile, list_profiles, load_choice, macro_definitions, public_profile, read_template,
-                     rename_profile, save_choice, scan, set_template)
+                     rename_profile, save_choice, scan, set_template, stated_definitions, tex_commands, used_macros)
 from ..writeup import (SOURCE_BUNDLE_BYTES, TEMPLATE_SUFFIXES, before_review, delivered_bundle, delivery_folder,
                        download_name, entry_identifiers, record_identifiers, review_pending, unverified_figures)
 from .. import images, memory, questions
@@ -1855,6 +1855,7 @@ def _list_row(chat):
                  for item in reversed(chat['transcript'])
                  if (item.get('role') in ('assistant', 'review') and (item.get('content') or item.get('questions')))
                  or (item.get('role') == 'route' and item.get('status') not in ('dismissed',))), '')
+    preview = one_line(last, 140)
     return {'id': chat['id'], 'kind': chat['mode'], 'title': chat['title'] or 'New conversation',
             'title_source': chat.get('title_source'), 'project_id': chat.get('project_id'),
             **({'notes': chat['notes']['path']} if isinstance(chat.get('notes'), dict) else {}),
@@ -1863,7 +1864,8 @@ def _list_row(chat):
                                for lane in agent_views.agents(chat, current_only=True)]
             if (chat.get('assistant_state') or {}).get('status') == 'running' else [],
             'messages': sum(1 for item in chat['transcript'] if item.get('role') == 'user'),
-            'preview': one_line(last, 140), 'math_macros': chat['_display_macros']}
+            # A row draws its title and its preview only: a paper's hundreds of macros stay with the conversation.
+            'preview': preview, 'math_macros': used_macros(chat['_display_macros'], tex_commands((chat['title'] or '') + ' ' + preview))}
 
 
 def _listing(chat):
@@ -5434,7 +5436,8 @@ def style_choice(root):
 
 
 def chat_macros(root, chat, base=None, *, preferences=None):
-    """Display notation from the selected style, templates, attachments and user requests."""
+    """Display notation from the selected style, templates, attachments and user requests, the last to define a name
+    first. All of it: a bound here would drop the user's own notation behind a paper's."""
     base = base or root
     profiles, choice = list_profiles(base), load_choice(base)
     profile = next((p for p in profiles if p['name'] == choice.get('style')), None) if choice['mode'] in ('style', 'domain') else None
@@ -5459,17 +5462,19 @@ def chat_macros(root, chat, base=None, *, preferences=None):
     workspace = Workspace(root)
     files = list(dict.fromkeys(name for item in chat['transcript'] if item.get('role') in ('user', 'route')
                                for name in item.get('files') or []))
-    for name in files[-20:]:
+    for name in files:
         try:
             path = workspace.path(name)
             if source_suffix(path) in ('.tex', '.sty', '.cls'):
                 texts.append(workspace.text(path))
         except (OSError, ValueError, UnicodeError):
             continue
-    texts.extend(item.get('content', '') for item in chat['transcript'] if item.get('role') == 'user')
     for text in texts:
         definitions.update(macro_definitions(text))
-    return dict(list(definitions.items())[-200:])
+    for item in chat['transcript']:
+        if item.get('role') == 'user':
+            definitions.update(stated_definitions(item.get('content', '')))
+    return definitions
 
 
 def set_style_choice(root, mode, style=None, domain=None):

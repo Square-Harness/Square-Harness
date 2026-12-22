@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- LaTeX macros in conversations (bug-reports#41). A macro definition you quote
+  as code (between backticks or in a code block) is no longer applied to the
+  conversation's formulas and its public copy: asking about
+  `\renewcommand{\sum}{\prod}` turned every sum into a product. Write it outside
+  code to use it. A paper with many macros no longer hides your own. A paper
+  that redefines `\left`, `\right` or `\sqrt` through a command KaTeX does not
+  have leaves KaTeX's own in place instead of breaking those formulas. A formula
+  can define its own macros, and symbols such as `\ss` or `\textdollar` show in
+  its text.
 - Conversations display several texts as written (bug-reports#41). Arabic and
   Hebrew paragraphs, lists and quotations read from the right, and their formulas
   still from the left. A `www.` address keeps its underscores, so its link

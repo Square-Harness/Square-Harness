@@ -17,7 +17,7 @@ from .. import images, project_index, questions, revisions
 from ..agent import AgentError
 from ..investigation import load_record
 from ..numerics.artifacts import ExperimentStore
-from ..style import macro_definitions
+from ..style import macro_definitions, stated_definitions, tex_commands, used_macros
 from ..tools import decode_text, generic_source_name, is_project_notebook
 from . import share_outputs, store
 
@@ -26,7 +26,6 @@ MAX_SNAPSHOT = 32 * 1024 * 1024
 MAX_FILES = 2048
 _UNAVAILABLE = (store.NotFound, AgentError, OSError, ValueError, KeyError, TypeError)
 _MARKDOWN_URL = re.compile(r'(!?\[[^\]\n]*\]\(<?)([^\s)>]+)(>?(?:\s+"[^"\n]*")?\))')
-_TEX_COMMAND = re.compile(r'\\([A-Za-z]+)')
 
 
 class ShareTooLarge(Exception):
@@ -225,7 +224,7 @@ class _Snapshot:
                 if card:
                     # What the user gave on a card of questions (questions.py), under the questions it answers.
                     text = questions.shared(card, item['answers']['items'])
-                self.macros.update(macro_definitions(text))
+                self.macros.update(stated_definitions(text))
                 title = 'Chat author'
             elif role == 'assistant':
                 title = 'Square Harness'
@@ -430,7 +429,7 @@ class _Snapshot:
 
         def display(text):
             text = _MARKDOWN_URL.sub(public_link, text)
-            used.update(_TEX_COMMAND.findall(text))
+            used.update(tex_commands(text))
             return text
 
         for entry in self.messages + self.notebook:
@@ -443,12 +442,7 @@ class _Snapshot:
         # The private chat renderer also reads source files selected by jobs, including unshared ones.
         definitions = store.chat_macros(self.root, {'transcript': []}, base) if used else {}
         definitions.update(self.macros)
-        macros = {}
-        while used:
-            name = used.pop()
-            if name not in macros and name in definitions:
-                macros[name] = definitions[name]
-                used.update(_TEX_COMMAND.findall(macros[name]))
+        macros = used_macros(definitions, used)
         document = {'title': self.chat['title'] or 'Shared conversation', 'mode': view['mode'],
                     'messages': self.messages, 'notebook': self.notebook, 'files': self.files,
                     'warnings': self.warnings, 'math_macros': macros}

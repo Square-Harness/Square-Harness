@@ -13,7 +13,7 @@ import { ChevronIcon, CommentIcon, DownloadIcon, FileIcon, NotebookIcon } from '
 import { Glyph, type Cover } from '../components/Glyph'
 import { ChartBlock, chartFence, hasChartImage } from '../components/Chart'
 import { EmailDraft, emailFence } from '../components/EmailDraft'
-import { KATEX, MathMacros, MathMacrosProvider } from '../components/MathMacros'
+import { KATEX, MathMacros, MathMacrosProvider, withMacros } from '../components/MathMacros'
 import { bytes } from '../format'
 import { continuedList, useSectionCount } from '../components/MarkdownSections'
 import { GFM, literalUnderscores, LONG_TEXT, normalizeMath, rehypeSides, splitSections, type Section } from '../mathtext'
@@ -60,7 +60,7 @@ const SharedSection = memo(function SharedSection({ section, role, files, katex 
     const Wrapper = displayMode ? 'div' : 'span'
     return <Wrapper ref={target => {
       if (!target) return
-      try { renderMath(source, target, { ...katex, displayMode }) }
+      try { withMacros(source, displayMode, katex.macros, macros => renderMath(source, target, { ...katex, macros, displayMode })) }
       catch { target.textContent = source; target.className = 'katex-error' }
     }} />
   }

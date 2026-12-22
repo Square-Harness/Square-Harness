@@ -7,8 +7,7 @@
 // authenticated /api/artifacts endpoint serves after validating its id and name.
 import { Fragment, memo, useContext, useEffect, useMemo, useRef, type ReactNode, type RefObject } from 'react'
 import { continuedList, useSectionCount } from './MarkdownSections'
-import { renderToString } from 'katex'
-import { KATEX, MathMacros, macrosKey } from './MathMacros'
+import { KATEX, MathMacros, macrosKey, withMacros } from './MathMacros'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
@@ -29,7 +28,7 @@ import { FileIcon } from './Icons'
 import { numberTicks, type TickRows } from '../tickTables'
 import { rehypeTickTables, TickAllCell, TickCell, TickProvider } from './TickTables'
 import { highlight, languageOfFence, MAX_COLOURED, type Language } from '../highlight'
-import type { Element } from 'hast'
+import type { Element, Root } from 'hast'
 import './CodeEditor.css'
 
 export { MathMacrosProvider } from './MathMacros'
@@ -93,32 +92,23 @@ function rehypeNumericColumns() {
   return (tree: unknown) => visit(tree as HastElement)
 }
 
-// A command KaTeX does not know (\cE, \Tr: a macro of the writer's own) is shown as its name, upright, instead of the
-// formula's raw source. Which names KaTeX knows is learnt once per name.
-const known = new Map<string, boolean>()
-function unknownCommand(name: string, macros: Record<string, unknown>) {
-  if (('\\' + name) in macros) return false
-  let defined = known.get(name)
-  if (defined === undefined) {
-    try { renderToString('\\' + name, { ...KATEX, throwOnError: true }); defined = true }
-    catch (error) { defined = !/Undefined control sequence/.test(String((error as Error).message)) }
-    known.set(name, defined)
-  }
-  return !defined
-}
-
-function rehypeUnknownMacros(settings: { macros: Record<string, string | object> }) {
-  const visit = (node: HastElement) => {
-    const classes = node.properties?.className
-    if (Array.isArray(classes) && (classes.includes('math-inline') || classes.includes('math-display'))) {
-      for (const match of hastText(node as HastNode).matchAll(/(?<!\\)\\([A-Za-z]+)/g)) {
-        if (unknownCommand(match[1], settings.macros)) settings.macros['\\' + match[1]] = `\\textrm{${match[1]}}`
-      }
-      return
+/** Every formula set by KaTeX in the order of the text, each with its own macros (MathMacros.tsx, withMacros). */
+function rehypeFormulas(settings: { macros: Record<string, string | object> }) {
+  const isMath = (node?: HastElement) => Array.isArray(node?.properties?.className) && node.properties.className.includes('language-math')
+  return (tree: unknown, file: Parameters<ReturnType<typeof rehypeKatex>>[1]) => {
+    const visit = (parent: HastElement) => {
+      parent.children = (parent.children || []).flatMap((node) => {
+        const inner = isMath(node) ? node : node.tagName === 'pre' ? node.children?.find(isMath) : undefined
+        if (!inner) { visit(node); return [node] }
+        // rehype-katex replaces the formula in its parent: here, a root of its own.
+        const root = { type: 'root', children: [node] }
+        withMacros(hastText(inner as HastNode), node !== inner, settings.macros,
+          (macros) => rehypeKatex({ ...settings, macros } as Parameters<typeof rehypeKatex>[0])(root as Root, file))
+        return root.children
+      })
     }
-    for (const child of node.children || []) visit(child)
+    visit(tree as HastElement)
   }
-  return (tree: unknown) => visit(tree as HastElement)
 }
 
 /** A display formula wider than its column scrolls sideways (without a scrollbar); its right edge fades while
@@ -327,7 +317,7 @@ export const Markdown = memo(function Markdown({ children, className, onCite, fl
     const make = (text: string) => ReactMarkdown({
       remarkPlugins: plugins, components, urlTransform: safeUrl, children: text,
       rehypePlugins: [rehypeSides, rehypeNumericColumns, ...(ticks ? [[rehypeTickTables, { bound: !!tickRows }] as [typeof rehypeTickTables, { bound: boolean }]] : []),
-        [rehypeUnknownMacros, katex], [rehypeKatex, katex]],
+        [rehypeFormulas, katex]],
     })
     if (whole) return only === undefined ? make(source) : null
     const key = (text: string, cont = false) => [inline ? (unlinked ? 'iu' : 'i') : 'b', quiet ? 'q' : '', cont ? 'c' : '', ticks ? (tickRows ? 'tb' : 't') : '', macrosKey(macros), text].join('\u0000')
