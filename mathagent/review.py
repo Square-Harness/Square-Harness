@@ -898,7 +898,7 @@ class ReviewBase(ResearchRunner):
             if len(requested) == 1:
                 main = requested[0]
             try:
-                assembled = assemble_tex(members, main)
+                assembled = assemble_tex(members, main, cancelled=self.agent.workspace.cancelled)
             except SourceArchiveError as exc:
                 self._warn(f'{archive}: the TeX files could not be assembled ({exc}); only {main} is reviewed as the manuscript.')
                 continue
@@ -926,6 +926,9 @@ class ReviewBase(ResearchRunner):
             self._warn(f'{archive}: the manuscript {main} was assembled from {len(assembled["members"])} archive file(s) '
                        f'({files}) by inlining \\input/\\include as text; nothing was compiled or executed, and macro '
                        'definitions were not expanded. Locations name the archive file and its line.')
+            if assembled['unread']:
+                self._warn(f'{archive}: left out, because it follows an \\endinput, where TeX stops reading a file: '
+                           + '; '.join(f'{m}, {_lines_text(a, b)}' for m, a, b in assembled['unread']) + '.')
             if assembled['missing']:
                 self.state['source_incomplete'] = True
                 self._warn(f'{archive}: these inclusions could not be resolved, so their content is outside this review: '
@@ -1120,7 +1123,7 @@ class ReviewBase(ResearchRunner):
             matches = documents(manuscripts) or [sources[0]]
             if len(matches) > 1 and self.PIPELINE == READINGS_PIPELINE:
                 from .arxiv_source import unique_tex_root
-                root = unique_tex_root(matches, sources)
+                root = unique_tex_root(matches, sources, cancelled=self.agent.workspace.cancelled)
                 if root is not None:
                     matches = [root]
             if len(matches) > 1:

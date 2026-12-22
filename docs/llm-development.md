@@ -1073,7 +1073,8 @@ interface and verify the version in the wheel, CLI, status API and start page.
   Python from the source. Validate physical headers before semantic tar parsing,
   including PAX/GNU metadata; reject links, sparse/special members, unsafe names,
   normalized path collisions and incomplete archives. Bounds: 10 MB input,
-  32 MB decompressed, 512 physical members including metadata, 2 MB per source
+  32 MB decompressed, 512 files and folders (PAX global headers
+  count too; records for one member have their own bounds), 2 MB per source
   file and 4 MB combined decoded text including the manifest. Reading also has
   a ten-second ceiling and cancellation/deadline checks. Preserve raw archive
   and member hashes separately from normalized text hashes and line ranges.
@@ -1091,7 +1092,11 @@ interface and verify the version in the wheel, CLI, status API and start page.
   `assembled_from` (member and text hashes) and a `line_map` of runs
   `[assembled_line, member, member_line, count]`; report locations name the
   member and its line. Unresolved inclusions and macros remain explicit
-  warnings; without a main file the members stay separate.
+  warnings; without a main file the members stay separate. An included member
+  ends at an `\endinput` alone on its line, unless a later `\fi`, closing
+  brace or `\end` shows it may be skipped (not a guarantee: `\csname fi\endcsname`
+  or beamer's `\mode` can still skip it); `unread` lists the lines left out, and
+  the arXiv reader then uses the rendered paper.
   Remote source requests use exact trusted arXiv `/src/` or `/e-print/` URLs,
   a separate `arxiv-source:` cache identity and version checks. Restrict every
   content redirect to arXiv origins and retain robots rules. The export host's
