@@ -67,6 +67,14 @@
 .prose > :last-child { margin-bottom: 0; }
 .prose p, .prose ul, .prose ol, .prose dl { margin: 0 0 0.75em; }
 .prose ul, .prose ol { padding-left: 1.4em; }
+.prose :is(ul, ol):has(> li[dir=rtl]) { padding-right: 1.4em; }
+.prose blockquote[dir=rtl] { padding: 0 14px 0 0; border-left: 0; border-right: 3px solid var(--line-strong); }
+/* Code, tables and cards keep their own layout inside an item that reads from the right. */
+.prose :is(.md-code, pre, table, .email-draft, .chart) { direction: ltr; }
+/* Each paragraph reads from the side its own text starts from (Arabic and Hebrew from the right), whatever the
+   language of the interface. A formula always reads from the left and does not decide for its paragraph. */
+.prose :is(p, li, h1, h2, h3, h4, h5, h6, th, td), .prose-inline, .email-draft-body, .email-draft-fields dd, .composer textarea, .reply-quote-field { unicode-bidi: plaintext; }
+.katex { direction: ltr; unicode-bidi: isolate; }
 .prose li + li { margin-top: 0.2em; }
 /* A long list typeset in pieces (Markdown's sections) reads as one list: no gap between the pieces. */
 .prose > :has(+ .md-cont) { margin-bottom: 0; }

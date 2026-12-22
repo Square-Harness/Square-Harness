@@ -96,7 +96,7 @@ export function RecordTab({ chat, onOutput, index }: { chat: Chat; onOutput: (id
           const title = source ? entry.summary : entry.task.text || entry.summary || researchModeName(entry.mode)
           const places = [...new Set((entry.documents || []).flatMap(doc => (doc.passages || []).map(passage => passage.label || '').filter(Boolean)))]
           return <li key={entry.id}><details className="work-fold">
-            <summary><span className="work-entry-kind">{researchModeName(entry.mode)}</span><Inline>{title}</Inline></summary>
+            <summary><span className="work-entry-kind">{researchModeName(entry.mode)}</span><Inline unlinked>{title}</Inline></summary>
             <div className="work-entry-content">
               {source && places.length > 0 && <p className="work-entry-note">Read there: {places.slice(0, 8).join(', ')}{places.length > 8 ? '…' : ''}</p>}
               {source && entry.task.text && <p className="work-entry-note">Found for: <Inline limit={160}>{entry.task.text}</Inline></p>}

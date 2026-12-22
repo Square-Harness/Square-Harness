@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Conversations display several texts as written (bug-reports#41). Arabic and
+  Hebrew paragraphs, lists and quotations read from the right, and their formulas
+  still from the left. A `www.` address keeps its underscores, so its link
+  works. A title you typed is shown exactly, with its quotes, `*`, `_` or
+  "Title:". Titles and previews stay on one line when they start like a list, a
+  quote or a code block, and a link inside one no longer opens instead of the
+  conversation.
+- Reply quotes a formula with its commands when their argument has no braces
+  (`\sqrt 2`, `\mathbb R`), an email draft with its fields apart and without the
+  card's buttons, and a chart by its title, what its axes hold, its legend and
+  its open data table instead of its tick labels. A quoted passage longer than
+  the bubble scrolls sideways; click it to read it on two lines that scroll
+  down.
 - In a conversation, LaTeX's tie reads as a space, as in the PDF
   (`Lemma~\ref{lem:a}` shows "Lemma lem:a"). Two ties in one paragraph no
   longer strike out the text between them, which made a cross-reference look

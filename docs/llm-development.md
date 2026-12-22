@@ -4862,13 +4862,17 @@ is fenced as a whole), so that the model knows it is code and the bubble does no
 the part selected (`texParts.formulaPart`): the source is cut into its top-level pieces
 (a symbol with its scripts, a command with its braced arguments, a group, an environment,
 `\left…\right`), each piece is drawn alone by KaTeX with the conversation's macros, and
-the pieces whose glyphs the selection covers are quoted. When the pieces drawn alone do
-not give the formula's glyphs exactly, the whole formula is quoted. The
+the pieces whose glyphs the selection covers are quoted. A piece KaTeX refuses alone
+(`\sqrt` in `\sqrt 2`) is joined to those that complete it. When the pieces drawn alone do
+not give the formula's glyphs exactly, the whole formula is quoted. A widget marks its own
+labels `data-unquoted` (the email card's head) and `textOf` leaves them out; `data-quoted` gives the
+words quoted in place of a drawing (a chart). The
 bubble recalls the passage with `Excerpt`: the passage rendered as Markdown, as in the
 reply, and laid on one line by CSS (its blocks `display: inline`, a quad apart), never
 flattened as text and parsed again (a passage that began with a list item became one long
 list item). `Excerpt` sets `reply-quote-clipped`, which fades the line's end, only when
-the line is wider than the bubble. In the bubble, Enter calls `onQuote` (the passage and
+the line is wider than the bubble and not scrolled to its end; a click, or its chevron,
+opens it on two lines that scroll down and leaves the focus in the comment. In the bubble, Enter calls `onQuote` (the passage and
 the comment join `quotes`, shown by `QuoteChips` in the message box) and Ctrl/⌘+Enter
 calls `onSend`, which is
 `send(text, undefined, quote)`: the typed words are the message, sent with that passage

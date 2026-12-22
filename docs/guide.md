@@ -1667,7 +1667,8 @@ several cards. Tell it if you want more questions before work starts, or none.
 **Reply to a passage.** Select part of a reply with the mouse (or the keyboard,
 or a touch screen's handles) and a **Reply** button appears under it. Click it:
 a bubble recalls the passage on one line (its lines a space apart, its end
-fading out when it is longer than the bubble; hover it to read all of it) and
+fading out when it is longer than the bubble: scroll it sideways, or click it to
+read it on two lines that scroll down) and
 takes your words about it. Enter (**Add to
 message**) puts the passage and your comment, if any, in the message box, to
 send later with other passages, files and your message. Ctrl+Enter (⌘+Enter on

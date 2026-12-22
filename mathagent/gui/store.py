@@ -1856,7 +1856,7 @@ def _list_row(chat):
                  if (item.get('role') in ('assistant', 'review') and (item.get('content') or item.get('questions')))
                  or (item.get('role') == 'route' and item.get('status') not in ('dismissed',))), '')
     return {'id': chat['id'], 'kind': chat['mode'], 'title': chat['title'] or 'New conversation',
-            'project_id': chat.get('project_id'),
+            'title_source': chat.get('title_source'), 'project_id': chat.get('project_id'),
             **({'notes': chat['notes']['path']} if isinstance(chat.get('notes'), dict) else {}),
             'updated_at': chat['updated_at'], 'created_at': chat['created_at'],
             'agent_statuses': [{k: lane[k] for k in ('id', 'mode', 'status')}

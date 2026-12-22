@@ -128,7 +128,9 @@ function theoremHeadings(text: string): string {
 }
 
 // Addresses and link destinations, where text is never changed.
-const ADDRESSES = /(https?:\/\/\S+|\]\([^\n)]*\))/
+// An address starts as GitHub Markdown reads one: with its scheme, or with www.
+const ADDRESS = /https?:\/\/\S+|(?<![\p{L}\p{N}])www\.\S+|\]\([^\n)]*\)/iu.source
+const ADDRESSES = new RegExp(`(${ADDRESS})`, 'iu')
 const TIE_BEFORE = /[\p{L}\p{N}.,;:)\]}]/u, TIE_AFTER = /[\p{L}\p{N}\\$(]/u
 
 /** LaTeX's tie: a ~ that joins a word to the next word, number, command or formula (Lemma~\ref{a}, of~$f$, Fig.~2)
@@ -267,8 +269,9 @@ const literalDollars = (text: string) => text.replace(/(?<!\\)\$/g, '\\$')
  * Emphasis written as _word_ is kept (its underscores touch a space or punctuation outside). Links and the
  * mathematics typesetSymbols has just delimited are left alone. */
 const SUBSCRIPT_UNDERSCORE = /(?<!\\)(?:(?<=[\p{L}\p{N})\]}])_(?=[\p{L}\p{N}{\\(])|_(?=\{))/gu
+const UNTOUCHED = new RegExp(`(${ADDRESS}|\\$[^$\\n]*\\$|\\uE000[^\\uE001]*\\uE001)`, 'iu')
 export function subscriptUnderscores(text: string): string {
-  return text.split(/(https?:\/\/\S+|\]\([^\n)]*\)|\$[^$\n]*\$|\uE000[^\uE001]*\uE001)/g)
+  return text.split(UNTOUCHED)
     .map((part, index) => index % 2 ? part : part.replace(SUBSCRIPT_UNDERSCORE, '\\_')).join('')
 }
 
@@ -410,6 +413,49 @@ export function literalUnderscores(text: string): string {
   const escape = (prose: string) => prose.split(/(\$\$[\s\S]*?\$\$|\$(?:[^$\n]|\n(?!\s*\n))*\$|\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\])/)
     .map((part, index) => index % 2 ? part : part.replace(/(?<!\\)_/g, '\\_')).join('')
   return literalParts(text, true).map((part, index) => index % 2 ? part : escape(part)).join('')
+}
+
+type SideNode = { type: string; value?: string; tagName?: string; properties?: Record<string, unknown>; children?: SideNode[] }
+const RIGHT_TO_LEFT = /[\p{Script=Hebrew}\p{Script=Arabic}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}\p{Script=Samaritan}\p{Script=Mandaic}\p{Script=Adlam}]/u
+
+/** List items and quotations take the side their text starts from, for their marker, bar and indent (paragraphs do so
+ * in content.css). As there, a formula does not decide. Runs before KaTeX, while a formula is still one node. */
+export const rehypeSides = () => (tree: unknown) => {
+  // Returns the node's first letter, so that nested items are each read once.
+  const visit = (node: SideNode): string | undefined => {
+    if (node.type === 'text') return /\p{L}/u.exec(node.value || '')?.[0]
+    const classes = node.properties?.className
+    if (Array.isArray(classes) && classes.includes('language-math')) return
+    let letter: string | undefined
+    for (const child of node.children || []) { const found = visit(child); letter ??= found }
+    if (letter && (node.tagName === 'li' || node.tagName === 'blockquote')) {
+      node.properties = { ...node.properties, dir: RIGHT_TO_LEFT.test(letter) ? 'rtl' : 'ltr' }
+    }
+    return letter
+  }
+  visit(tree as SideNode)
+}
+
+/** A title the person typed, as Markdown that shows it exactly as typed: only its mathematics is typeset. */
+export function typedTitle(text: string, mathProse = false): string {
+  const source = text.replace(/\\\(([\s\S]+?)\\\)/g, (_m, body: string) => `$${body.trim()}$`)
+  const spans = (part: string, plain: (prose: string) => string) => {
+    let out = '', last = 0
+    for (const span of mathSpans(part)) { out += plain(part.slice(last, span.index)) + `$${span.body.trim()}$`; last = span.end }
+    return out + plain(part.slice(last))
+  }
+  const literal = (prose: string) => prose.replace(/[!-/:-@[-`{-~]/g, '\\$&')
+  return spans(source, prose => mathProse ? spans(typesetSymbols(prose), literal) : literal(prose))
+}
+
+/** One line of text (a title, a preview, a label): Markdown's block constructs are read as the characters they are, so
+ * that "- ", "> ", "2. ", a code fence or a displayed formula at its start stays on the line. A heading is still read,
+ * and shown as its text. The names are those of the
+ * parser's own constructs. */
+export function remarkOneLine(this: { data: () => object }) {
+  const data = this.data() as { micromarkExtensions?: object[] }
+  ;(data.micromarkExtensions ??= []).push({ disable: { null: ['list', 'blockQuote', 'codeFenced', 'codeIndented', 'thematicBreak',
+    'setextUnderline', 'definition', 'htmlFlow', 'mathFlow', 'table', 'gfmFootnoteDefinition'] } })
 }
 
 /** Split streaming text into stable blocks so only the growing tail re-renders. */

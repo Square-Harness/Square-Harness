@@ -145,9 +145,9 @@ export function ProjectLists({ project }: { project: Project }) {
           <MathMacrosProvider definitions={chat.math_macros}>
           <a className="project-chat" href={href(chat.kind, chat.id)}>
             <span className="project-row-text">
-              <strong><Inline mathProse limit={110}>{chat.title}</Inline></strong>
+              <strong><Inline unlinked typed={chat.title_source === 'manual'} mathProse limit={110}>{chat.title}</Inline></strong>
               <span className="project-row-status">{state ? <><Square variant={state.variant} size={12} /><span>{state.text}</span></>
-                : <span>{chat.preview ? <Inline mathProse limit={90}>{chat.preview}</Inline> : 'No answer yet'}</span>}</span>
+                : <span>{chat.preview ? <Inline unlinked mathProse limit={90}>{chat.preview}</Inline> : 'No answer yet'}</span>}</span>
             </span>
             <time className="project-row-time" dateTime={chat.updated_at}>{ago(chat.updated_at)}</time>
           </a>

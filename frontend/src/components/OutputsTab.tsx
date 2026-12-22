@@ -164,7 +164,7 @@ function ResultsList({ outputs, choose }: { outputs: WorkOutput[]; choose: (id: 
     const grouped = items.length > 1
     const title = <><ResultMark mode={first.mode} /><span className="work-output-title">
       <strong>{grouped ? first.producer : first.name}</strong>
-      {first.objective && <Inline mathProse limit={130}>{first.objective}</Inline>}
+      {first.objective && <Inline unlinked={!grouped} mathProse limit={130}>{first.objective}</Inline>}
       <ResultByline item={first} showProducer={!grouped} /></span></>
     return <li key={first.job}>{grouped ? <>
       <div className="work-output-group-title">{title}</div>

@@ -70,7 +70,7 @@ function AgentList({ chat }: { chat: Chat }) {
           <SkillCover mode={lane.mode} />
           <span className="contents-text">
             <span className="contents-name">{skillName(lane.mode)}{repeated.has(lane.mode) && lane.objective
-              ? <>: <Inline mathProse limit={90}>{lane.objective}</Inline></> : null}<JobModel model={lane.model} /></span>
+              ? <>: <Inline unlinked mathProse limit={90}>{lane.objective}</Inline></> : null}<JobModel model={lane.model} /></span>
             <span className="contents-status">{(lane.status !== 'finished' || lane.result.variant === 'limited') && <LaneMark lane={lane} />}<span>{laneStatus(lane)}</span><LaneAttempts lane={lane} /></span>
           </span>
           {Number.isFinite(seconds) && <time className="contents-time">{elapsed(seconds)}</time>}
