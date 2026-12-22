@@ -122,26 +122,26 @@ def _read(root, name, private=False):
     return data
 
 
-def _jpeg_ends(data, offset):
-    """Whether a JPEG reaches its end-of-image marker, read from `offset` (just after its first scan header) through
-    its compressed scans and the segments between them, without decoding: in scan data a 0xFF byte is followed by
-    0x00 or a restart marker, so any other marker ends the scan."""
+def _jpeg_end(data, offset):
+    """Where a JPEG ends, just after its end-of-image marker, or None when it is cut before it. Read from `offset`
+    (just after its first scan header) through its compressed scans and the segments between them, without decoding:
+    in scan data a 0xFF byte is followed by 0x00 or a restart marker, so any other marker ends the scan."""
     while True:
         offset = data.find(b'\xff', offset)
         if offset < 0:
-            return False
+            return None
         while offset < len(data) and data[offset] == 0xff:
             offset += 1
         if offset >= len(data):
-            return False
+            return None
         marker = data[offset]
         offset += 1
         if marker == 0xd9:
-            return True
+            return offset
         if marker in (0x00, 0x01, *range(0xd0, 0xd8)):
             continue
         if offset + 2 > len(data):
-            return False
+            return None
         length = int.from_bytes(data[offset:offset + 2], 'big')
         if length < 2:
             _fail('Invalid JPEG segment length')
@@ -149,9 +149,9 @@ def _jpeg_ends(data, offset):
 
 
 def _format(data):
-    """Read dimensions from bounded headers; never execute a decoder or inflate pixel data. Bytes after the image's
-    own end (a phone's Motion Photo video or maker trailer) are not part of it and are ignored, as decoders do; an
-    image cut before its end is refused."""
+    """(mime, width, height, end) from bounded headers; never execute a decoder or inflate pixel data. Bytes after the
+    image's own `end` (a phone's Motion Photo video or maker trailer) are not part of it and are ignored, as decoders
+    do; an image cut before its end is refused."""
     if data.startswith(b'\x89PNG\r\n\x1a\n'):
         offset, width, height, pixels, ended = 8, None, None, False, False
         while offset + 12 <= len(data):
@@ -213,7 +213,8 @@ def _format(data):
                 scan = offset
         if not width or not height:
             _fail('JPEG has no supported dimension header')
-        if scan is None or not _jpeg_ends(data, scan):
+        end = None if scan is None else _jpeg_end(data, scan)
+        if end is None:
             _fail('Incomplete JPEG image')
         mime = 'image/jpeg'
     elif len(data) >= 20 and data[:4] == b'RIFF' and data[8:12] == b'WEBP':
@@ -247,7 +248,7 @@ def _format(data):
         _fail('Images must be actual PNG, JPEG or static WebP files')
     if width > MAX_SIDE or height > MAX_SIDE or width * height > MAX_PIXELS:
         _fail('Image dimensions exceed 8192 pixels per side or 32 megapixels')
-    return mime, width, height
+    return mime, width, height, end
 
 
 def _cache(root):
@@ -262,14 +263,16 @@ def _cache(root):
 
 
 def describe(name, data):
-    """Validate image bytes and describe them without creating a snapshot."""
+    """(ref, bytes) of the image in a file's data, checked, without creating a snapshot. The bytes stop at the image's
+    own end: what a phone adds after it (a video, a maker's trailer) is never frozen, sent to a model or shared."""
     if not 0 < len(data) <= MAX_IMAGE_BYTES:
         _fail('Each image must be nonempty and at most 8 MiB')
-    mime, width, height = _format(data)
+    mime, width, height, end = _format(data)
+    data = data[:end]
     if mime != _SUFFIXES.get(Path(name).suffix.lower()):
         _fail('Image content does not match its filename type')
     return {'sha256': hashlib.sha256(data).hexdigest(), 'mime': mime, 'name': name,
-            'width': width, 'height': height, 'bytes': len(data)}
+            'width': width, 'height': height, 'bytes': len(data)}, data
 
 
 def _workspace_image(root, path):
@@ -280,8 +283,7 @@ def _workspace_image(root, path):
         name = _name(root, path)
         if not is_image(name):
             _fail('Images need a PNG, JPEG or WebP filename')
-        data = _read(root, name)
-        return describe(name, data), data
+        return describe(name, _read(root, name))
     except AgentError as exc:
         _fail(f'{path}: {exc}')
 
@@ -365,7 +367,7 @@ def snapshot_bytes(root, name, data):
     under a display name that need not exist in the workspace."""
     with _snapshot_lock:
         root = _root(root)
-        ref = describe(_name(root, name), data)
+        ref, data = describe(_name(root, name), data)
         directory = _cache(root)
         destination = directory / (ref['sha256'] + _EXTENSIONS[ref['mime']])
         if not destination.exists():
@@ -393,7 +395,7 @@ def read(root, sha):
             data = _read(root, '.mathagent/images/' + sha + extension, private=True)
         except FileNotFoundError:
             continue
-        mime, _, _ = _format(data)
+        mime, *_ = _format(data)
         if hashlib.sha256(data).hexdigest() != sha or _EXTENSIONS[mime] != extension:
             _fail('Image snapshot content changed; original files were not substituted')
         return data, mime
@@ -407,7 +409,7 @@ def validate(root, ref):
     if not name or not is_image(name):
         _fail('Invalid saved image name')
     data, mime = read(root, ref.get('sha256'))
-    actual, width, height = _format(data)
+    actual, width, height, _ = _format(data)
     if (mime != ref['mime'] or actual != mime or _SUFFIXES[Path(name).suffix.lower()] != mime
             or name != ref['name'] or ref['width'] != width or ref['height'] != height
             or ref['bytes'] != len(data) or any(type(ref[key]) is not int for key in ('width', 'height', 'bytes'))):

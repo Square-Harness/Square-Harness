@@ -97,7 +97,7 @@ class PendingUploads:
     def stage(self, root, project, name, data):
         base = store.upload_name(name, data)
         folder = projects.read_project(root, project)['folder'] if project else ''
-        image = images.describe(base, data) if images.is_image(base) else None
+        image = images.describe(base, data)[0] if images.is_image(base) else None
         with self._lock:
             if self._closed:
                 raise ValueError('The interface is shutting down.')

@@ -31,8 +31,9 @@
 - A phone photo that keeps more data after the picture, such as the short
   video of a Motion Photo or a maker's trailer, can now be attached: it was
   refused as an incomplete JPEG. What follows the end of an image is ignored,
-  as image viewers do, for PNG and WebP too. An image that is cut short is
-  still refused.
+  as image viewers do, for PNG and WebP too: it is neither sent to the model
+  nor included in a shared conversation. An image that is cut short is still
+  refused.
 - In a conversation, LaTeX's tie reads as a space, as in the PDF
   (`Lemma~\ref{lem:a}` shows "Lemma lem:a"). Two ties in one paragraph no
   longer strike out the text between them, which made a cross-reference look

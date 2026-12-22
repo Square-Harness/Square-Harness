@@ -285,9 +285,11 @@ Each conversation or job accepts up to eight images, 8 MiB each and 24 MiB
 combined, with at most 8,192 pixels per side and 32 megapixels per image.
 The model receives the actual images. Their immutable private copies
 are kept with the workspace: saved chats, follow-up questions and paused jobs
-retain the original bytes even if the uploaded file changes or is deleted. An
-image from the folder is copied when you send the message, so a message waiting
-for the reply in progress gets the image as it was then.
+retain the original picture even if the uploaded file changes or is deleted.
+Only the picture is copied: the video a phone adds after it in the same file
+(Motion Photo) is neither sent to the model nor shared. An image from the
+folder is copied when you send the message, so a message waiting for the reply
+in progress gets the image as it was then.
 Naming an image of the folder in your message does not attach it: the
 Assistant gives it to the work that needs to see it, and it is copied then, as
 an attachment is. A skill you select, such as `@explain figure.png`, is given it

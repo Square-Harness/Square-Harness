@@ -2696,6 +2696,8 @@ the bounded title or routing request. A failed title is printed to stderr.
 workspace's content-addressed `.mathagent/images` cache. JSON histories and job
 state carry only validated image references, never base64. Freeze before queue
 admission; subsequent turns, child workers and resume use those same snapshots.
+A snapshot stops at the image's own end (`images.describe`): what a phone adds after it, such as a Motion Photo's
+video, stays in the user's file and never reaches a provider or a shared conversation.
 An image of the folder that a planner gives a task (one the user named without attaching it) is frozen when the
 task is delegated (`Orchestrator._folder_image`), with an attachment's checks, and joins the turn's images; a
 refusal (no image support, the eight-image or 24 MiB limit) is a tool error for the planner to report.
