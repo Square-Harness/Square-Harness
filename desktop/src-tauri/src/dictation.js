@@ -91,7 +91,7 @@
 
   function abort() {
     if (phase === 'idle') return
-    if (phase === 'recording' && owner?.isConnected) owner.dispatchEvent(new Event('dictationcancel', { bubbles: true }))
+    if ((phase === 'recording' || phase === 'decoding') && owner?.isConnected) owner.dispatchEvent(new Event('dictationcancel', { bubbles: true }))
     generation++
     set('idle')
     // A cancel that meets a request in flight stops the worker, which then reloads the model on the next
@@ -104,9 +104,14 @@
   async function listen(id, element) {
     let shown = 0
     while (id === generation && phase === 'recording') {
-      listening = call('level').catch(() => null)
+      let failure = null
+      listening = call('level').catch((error) => { failure = error })
       const reply = await listening, level = reply?.level
-      if (typeof level !== 'number' || id !== generation || phase !== 'recording') return
+      if (id !== generation || phase !== 'recording') return
+      if (failure) {
+        void call('cancel').catch(() => {}) // the microphone must not stay open
+        return fail(id, element, failure)
+      }
       if (typeof reply.text === 'string' && reply.text !== said) {
         said = reply.text
         element.dispatchEvent(new CustomEvent('dictationpartial', { bubbles: true, detail: { chat: recorded, text: said } }))
@@ -119,10 +124,19 @@
     }
   }
 
+  // The words already written stay, as plain text.
   function fail(id, element, error) {
     if (id !== generation) return
+    const begun = phase === 'recording' || phase === 'decoding'
     set('idle')
+    if (begun) deliver(element, { chat: recorded, text: said, space: false })
     element.alert('Dictation unavailable', String(error))
+  }
+
+  // The final text, to the page's composer, or to the document once the element has left it.
+  function deliver(element, detail) {
+    const target = element.isConnected ? element : document
+    target.dispatchEvent(new CustomEvent('dictation', { bubbles: true, detail }))
   }
 
   // The microphone clicked: record with the model in use, or first ask which model to use.
@@ -134,7 +148,7 @@
       if (id !== generation) return
       if (info.unavailable || !info.configured) {
         set('idle')
-        return element.setup(info)
+        return element.isConnected ? element.setup(info) : undefined
       }
     } catch (error) {
       return fail(id, element, error)
@@ -150,7 +164,7 @@
       const ready = await call(action)
       if (id !== generation) return
       set('idle')
-      if (!ready?.ready) return element.setup(ready || await call('status'))
+      if (!ready?.ready) return element.isConnected && element.setup(ready || await call('status'))
       if (!record) return element.alert(`${ready.name} is ready`, ['Click the microphone to dictate.'], [settingsAction(element)])
       if (!document.hasFocus() || !element.isConnected || element.chat !== chat) return
       set('loading', element)
@@ -175,16 +189,14 @@
       if (id !== generation) return
       set('idle')
       if (text || said) {
-        const target = element.isConnected ? element : document
-        target.dispatchEvent(new CustomEvent('dictation', { bubbles: true, detail: { chat, text, space } }))
+        deliver(element, { chat, text, space })
       } else if (element.isConnected) {
         element.alert('No speech detected', ['Your draft is unchanged.',
           'If you spoke, check that Square Harness may use the microphone in the system settings.'],
         [settingsAction(element)])
       }
     } catch (error) {
-      if (element.isConnected) fail(id, element, error)
-      else if (id === generation) set('idle')
+      fail(id, element, error)
     }
   }
 
@@ -280,8 +292,8 @@
       if (value === this.#chat) return
       this.#chat = value
       if (owner !== this) return
+      // A model being installed or loaded goes on; `prepare` then does not record for another conversation.
       if (phase === 'recording') void stop()
-      else if (phase === 'loading') abort()
     }
 
     connectedCallback() {
@@ -294,7 +306,6 @@
       if (owner !== this) return
       // Another conversation opened: keep what was said, but never start the microphone.
       if (phase === 'recording') void stop()
-      else if (phase === 'loading') abort()
     }
 
     toggle() {

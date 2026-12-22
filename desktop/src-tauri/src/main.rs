@@ -93,8 +93,9 @@ struct Launcher {
     last_offline: AtomicBool,
     connection_cancel: Mutex<Option<Arc<AtomicBool>>>,
     session_accounts: Mutex<HashMap<&'static str, (String, AccountInfo)>>,
-    /// Saved keys read once per launch: each Keychain read can ask for the user's password.
-    saved_keys: Mutex<HashMap<&'static str, String>>,
+    /// Saved keys read once per launch: each Keychain read can ask for the user's password. None: the read was
+    /// refused or found nothing, and is not tried again before `restart` or the next launch.
+    saved_keys: Mutex<HashMap<&'static str, Option<String>>>,
     tex: Arc<tex::Progress>,
     lab: Arc<Mutex<lab::Status>>,
     update: Mutex<Option<updates::Pending>>,
@@ -105,12 +106,10 @@ impl Launcher {
     fn key(&self, settings: &Settings, provider: Provider) -> Option<String> {
         if settings.account(provider).is_some() {
             let mut keys = self.saved_keys.lock().unwrap();
-            if let Some(key) = keys.get(provider.id()) {
-                return Some(key.clone());
-            }
-            let key = secret::load_key(&self.paths, settings, provider)?;
-            keys.insert(provider.id(), key.clone());
-            return Some(key);
+            return keys
+                .entry(provider.id())
+                .or_insert_with(|| secret::load_key(&self.paths, settings, provider))
+                .clone();
         }
         self.session_accounts
             .lock()
@@ -149,7 +148,7 @@ impl Launcher {
         if session {
             keys.remove(provider.id());
         } else {
-            keys.insert(provider.id(), key.to_owned());
+            keys.insert(provider.id(), Some(key.to_owned()));
         }
         let mut accounts = self.session_accounts.lock().unwrap();
         if session {
@@ -453,6 +452,8 @@ fn persist_connection(
             return Err("Forget the saved key before changing to this storage option.".into());
         }
     }
+    // Before the storage changes: if a later step fails, the replaced key must not stay in use.
+    launcher.saved_keys.lock().unwrap().remove(provider.id());
     info.storage = Some(secret::store_key(paths, provider, key, storage)?);
     settings.provider = provider;
     if settings.workspace.is_none() {
@@ -545,10 +546,12 @@ fn desktop_build(app: &AppHandle<Wry>) -> String {
 fn launcher_state(app: AppHandle<Wry>, launcher: State<Launcher>) -> Value {
     let settings = Settings::load(&launcher.paths);
     let workspace = settings.workspace_or_default();
+    // Only the provider in use has its key read, which can ask for a password; the other's is read when chosen.
     let available = |provider| {
-        launcher
-            .key(&settings, provider)
-            .and_then(|_| launcher.account(&settings, provider))
+        if provider == settings.provider {
+            launcher.key(&settings, provider)?;
+        }
+        launcher.account(&settings, provider)
     };
     let saved = |provider| {
         settings
@@ -613,7 +616,13 @@ fn start(app: AppHandle<Wry>, offline: Option<bool>) -> Result<(), String> {
 
 #[tauri::command]
 fn restart(app: AppHandle<Wry>) -> Result<(), String> {
-    let offline = app.state::<Launcher>().last_offline.load(Ordering::Relaxed);
+    let launcher = app.state::<Launcher>();
+    let offline = launcher.last_offline.load(Ordering::Relaxed);
+    launcher
+        .saved_keys
+        .lock()
+        .unwrap()
+        .retain(|_, key| key.is_some());
     start_harness(&app, offline)
 }
 
@@ -782,6 +791,8 @@ fn forget_provider(launcher: &Launcher, provider: Provider) -> Result<(), String
     let _idle = launcher.idle()?;
     launcher.cancel_connection();
     let mut settings = Settings::load(&launcher.paths);
+    // First: a forgotten key must not stay in use if a later step fails.
+    launcher.saved_keys.lock().unwrap().remove(provider.id());
     if let Some(account) = settings.account(provider) {
         secret::delete_key(&launcher.paths, provider, account.storage)?;
     }
@@ -792,7 +803,6 @@ fn forget_provider(launcher: &Launcher, provider: Provider) -> Result<(), String
         .lock()
         .unwrap()
         .remove(provider.id());
-    launcher.saved_keys.lock().unwrap().remove(provider.id());
     Ok(())
 }
 
@@ -1081,6 +1091,12 @@ fn main() {
             )
             .initialization_script(command_script)
             .initialization_script(dictation::initialize(&handle)?)
+            // The page that was recording is gone: its microphone must not stay open.
+            .on_page_load(|window, payload| {
+                if payload.event() == tauri::webview::PageLoadEvent::Started {
+                    dictation::shutdown(window.app_handle());
+                }
+            })
             .initialization_script(format!(
                 "if (window === window.top && location.origin.startsWith('http://127.0.0.1:') && location.pathname === '/') \
                  Object.defineProperty(window, 'squareDesktopBuild', {{value: {}}});",

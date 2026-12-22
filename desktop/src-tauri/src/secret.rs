@@ -373,7 +373,7 @@ mod platform {
     pub fn load(provider: Provider) -> Result<Option<String>, String> {
         match get_generic_password(application_id(), provider.id()) {
             Ok(bytes) => String::from_utf8(bytes)
-                .map(Some)
+                .map(|key| Some(key.trim().to_owned()).filter(|key| !key.is_empty()))
                 .map_err(|_| "Invalid saved credential.".into()),
             Err(error) if error.code() == ITEM_NOT_FOUND => Ok(None),
             Err(error) => Err(error.to_string()),

@@ -5580,7 +5580,7 @@ engine keeps its own settings file. The web interface has no dictation yet.
   closure. It polls the worker's `level` once per frame for the volume and
   the text so far, and gives the page text only: `dictationstart`,
   `dictationpartial` with `{chat, text}` whenever the text grows, then
-  `dictation` with the final `{chat, text}`, or `dictationcancel`. `text` is
+  `dictation` with the final `{chat, text, space}`, or `dictationcancel`. `text` is
   everything said since the start.
   The same script defines `square-dictation-settings`, which
   `Personalization.tsx` places: the model in use and its folder in full,

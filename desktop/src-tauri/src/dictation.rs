@@ -44,7 +44,7 @@ pub fn initialize(app: &tauri::AppHandle<Wry>) -> Result<String, String> {
     Ok(include_str!("dictation.js").replace("[/*TOKEN*/]", &json!(token).to_string()))
 }
 
-/// Stop the worker with the app: a download in progress ends and the microphone closes.
+/// Stop the worker with the app or the page (reload, restarted harness): a download in progress ends and the microphone closes.
 pub fn shutdown(app: &tauri::AppHandle<Wry>) {
     if let Some(state) = app.try_state::<Dictation>() {
         state.worker.lock().unwrap().take();
@@ -117,6 +117,9 @@ fn exchange(
     request: &Value,
 ) -> Result<Value, String> {
     let mut pipes = state.pipes.lock().unwrap();
+    if state.worker.lock().unwrap().is_none() {
+        *pipes = None; // stopped since the last request
+    }
     if pipes.is_none() {
         // The worker inherits the environment like the harness: Linux audio needs the
         // session's variables. Isolated mode (-I) ignores the PYTHON* ones.

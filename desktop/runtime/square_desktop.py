@@ -484,12 +484,12 @@ Respect later instructions when the original result arrives.
 if __name__ == '__main__':
     # Consume and close the inherited credential socket before starting any worker.
     from mathagent.deepinfra import set_desktop_key
-    for provider in ('OPENROUTER', 'MISTRAL'):
+    for provider, display in (('OPENROUTER', 'OpenRouter'), ('MISTRAL', 'Mistral')):
         name = provider + '_API_KEY'
         descriptor = os.environ.pop(name + '_FD', None)
         if descriptor is not None:
             with os.fdopen(int(descriptor), 'rb') as channel:
-                set_desktop_key(name, channel.read(16_385).decode('ascii'))
+                set_desktop_key(name, channel.read(16_385).decode('ascii'), display)
     transport = _transport()
     from mathagent.cli import main
     raise SystemExit(main(desktop_runtime=True, desktop_command=Client(transport) if transport else None))

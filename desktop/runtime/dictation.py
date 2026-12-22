@@ -96,7 +96,8 @@ class Live:
         self.thread.start()
 
     def feed(self, samples):
-        self.blocks.put(samples)
+        if not self.error:  # nothing reads the blocks any more
+            self.blocks.put(samples)
 
     def run(self):
         try:
@@ -105,7 +106,7 @@ class Live:
                 while self.recognizer.is_ready(self.stream):
                     self.recognizer.decode_stream(self.stream)
                 self.text = self.recognizer.get_result(self.stream).strip()
-        except Exception as error:  # reported by finish(): the recording is not silently cut short
+        except Exception as error:  # reported by the next `level` or by finish(): never silently cut short
             self.error = error
 
     def end(self):
@@ -126,7 +127,7 @@ class Live:
 
 class Whole:
     """One recording with Parakeet: the blocks are kept, and transcribed together at the stop. No text meanwhile."""
-    text = None
+    text = error = None
 
     def __init__(self, model):
         self.model, self.frames = model, []
@@ -193,7 +194,7 @@ class Worker:
         folder this worker created and recorded is ever removed."""
         import certifi
         spec = self.spec
-        if target.exists():
+        if any((target / name).exists() for name in spec.files) or target.exists() and not target.is_dir():
             raise ValueError(f'{target} already exists. Use it, or choose another folder.')
         left = self.path('partial')
         if left and left.name.startswith(f'.{spec.folder}.'):  # a folder named as mkdtemp names ours
@@ -216,7 +217,12 @@ class Worker:
                 spec.verify(partial)
             except ValueError:
                 raise ValueError('The download does not match the published model. Try again.') from None
-            partial.rename(target)
+            if target.exists():  # left by a deletion, with something the user or the system added
+                for name in spec.files:
+                    (partial / name).rename(target / name)
+                partial.rmdir()
+            else:
+                partial.rename(target)
         except BaseException:
             spec.discard(partial)
             raise
@@ -328,6 +334,8 @@ class Worker:
             return {}
         if action == 'level' and self.stream:
             # The volume and the text written so far, never audio.
+            if self.session.error:
+                raise self.session.error
             level, self.peak = self.peak, 0.0
             return dict(level=level, text=self.session.text)
         if action == 'stop' and self.stream:

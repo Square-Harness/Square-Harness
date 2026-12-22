@@ -548,8 +548,8 @@ def _retry_delay(header, attempt=0):
 _desktop_keys = {}
 
 
-def set_desktop_key(key_env, raw):
-    _desktop_keys[key_env] = read_api_key(key_env=key_env, pasted=raw)
+def set_desktop_key(key_env, raw, display):
+    _desktop_keys[key_env] = read_api_key(key_env=key_env, display=display, pasted=raw)
 
 
 def read_api_key(key_file_env='DEEPINFRA_API_KEY_FILE', key_env='DEEPINFRA_API_KEY', display='DeepInfra', *, pasted=None):

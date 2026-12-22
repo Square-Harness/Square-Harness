@@ -639,6 +639,8 @@ When asked to help with an installed app:
   an unnamed socket. Older builds created a temporary key file until quit.
   On macOS, when rotating an older key, use **Forget key** before saving the
   replacement so the updated app creates a fresh Keychain item.
+  If the user refuses the Keychain prompt, the app does not ask again before
+  it is restarted.
 - **Files:** settings, optional private keys (`openrouter/credential` or
   `mistral/credential`, mode 0600), the app's LaTeX (`tinytex/`, with
   `downloads/` holding its archive until it is ready) and `logs/harness.log` are in

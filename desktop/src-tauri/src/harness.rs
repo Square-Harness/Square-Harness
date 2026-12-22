@@ -222,7 +222,7 @@ impl Harness {
         }
         unsafe {
             command.pre_exec(move || {
-                // Both sockets are close-on-exec in the parent and in concurrent launches.
+                // Both sockets are close-on-exec in the parent.
                 if let Some(fd) = key_fd {
                     if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
                         return Err(std::io::Error::last_os_error());
@@ -257,7 +257,9 @@ impl Harness {
             drop(reader);
             let result = writer
                 .set_write_timeout(Some(STARTUP_TIMEOUT))
-                .and_then(|()| writer.write_all(key.as_bytes()));
+                .and_then(|()| writer.write_all(key.as_bytes()))
+                // Ends the child's read even if a process spawned at the same moment inherited a copy.
+                .and_then(|()| writer.shutdown(std::net::Shutdown::Write));
             if let Err(error) = result {
                 let _ = child.kill();
                 let _ = child.wait();

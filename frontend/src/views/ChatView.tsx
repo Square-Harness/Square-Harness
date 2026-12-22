@@ -77,6 +77,8 @@ type Piece = { before: string; after: string; shown: string }
  * the conversation is closed while recording, the final text goes into its saved draft. */
 type Dictating = { said: string; taken: number; piece: Piece | null }
 const dictating = new Map<string, Dictating>()
+/** Words written into a saved draft after its conversation was closed: a view of it opened meanwhile shows them. */
+const DICTATED = 'square-dictated'
 const unseen = (session: Dictating, said: string) => said.slice(session.taken).trim()
 /** The draft with `text` between `before` and `after`, a space apart from the words around it: where the text is and
  * where the caret goes, after it, or after the space that follows it when `space` (the key that stopped dictation). */
@@ -93,8 +95,11 @@ globalThis.document?.addEventListener('dictation', (event) => {
   const session = dictating.get(chat) || { said: '', taken: 0, piece: null }, saved = loadDraft(chat)
   dictating.delete(chat)
   const open = session.piece && session.piece.shown === saved ? session.piece : null
+  if (session.piece && !open) session.taken = session.said.length // edited or sent meanwhile: those words are plain text
   const rest = unseen(session, text)
-  if (rest || open) saveDraft(chat, withPiece(open || { before: saved, after: '', shown: saved }, rest).draft)
+  if (!rest && !open) return
+  saveDraft(chat, withPiece(open || { before: saved, after: '', shown: saved }, rest).draft)
+  window.dispatchEvent(new CustomEvent(DICTATED, { detail: chat }))
 })
 const scrollGhost = (div: HTMLElement, box: HTMLElement) => {
   // Italics wrap a little differently, so the two texts can differ by a line: the end of one is the end of the other.
@@ -280,6 +285,8 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   // The draft now, including a change made since the last render: words can arrive faster than renders.
   const draftNow = useRef(draft)
   draftNow.current = draft
+  /** The conversation the recording began in: a first message sent meanwhile gives this view another id. */
+  const recording = useRef(id || '')
   /** The words of the piece in grey become the user's plain text: what is said next starts a new piece at the caret. */
   const takePiece = (session: Dictating) => {
     if (!session.piece) return
@@ -290,7 +297,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   /** What was said into the draft: in place if the draft is as the dictation left it, else as a new piece at the caret.
    * `last` when the recording has stopped: the text is final and plain. */
   const writePiece = (said: string, last: boolean, space = false) => {
-    const chat = id || '', box = composer.current?.querySelector('textarea'), now = draftNow.current
+    const chat = recording.current, box = composer.current?.querySelector('textarea'), now = draftNow.current
     const session = dictating.get(chat) || { said: '', taken: 0, piece: null }
     dictating.set(chat, session)
     if (session.piece && session.piece.shown !== now) takePiece(session)
@@ -299,8 +306,17 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     let current = session.piece
     if (!current) {
       if (last) { dictating.delete(chat); setGrey(null) }
-      if (!text) return
       const at = box ? box.selectionStart : now.length
+      if (!text) {
+        // Everything said is plain text already; the Space that stopped is still typed.
+        if (!last || !space || !box) return
+        const typed = now.slice(0, at) + ' ' + now.slice(box.selectionEnd)
+        draftNow.current = typed
+        flushSync(() => { setDraft(typed); setSelectedCall((call) => updateCall(now, typed, call)) })
+        box.focus()
+        box.setSelectionRange(at + 1, at + 1)
+        return
+      }
       current = { before: now.slice(0, at), after: now.slice(at), shown: now }
     }
     const next = withPiece(current, text, last && space)
@@ -314,15 +330,14 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       setSelectedCall((call) => updateCall(now, next.draft, call))
       setGrey(last ? null : next.range)
     })
-    requestAnimationFrame(() => {
-      if (last) box?.focus()
-      if (box && document.activeElement === box) box.setSelectionRange(next.caret, next.caret)
-    })
+    // At once too: a frame later, the user may have typed or selected something.
+    if (last) box?.focus()
+    if (box && document.activeElement === box) box.setSelectionRange(next.caret, next.caret)
   }
   /** Escape: the words of the piece being written go; the draft is as it was before them. */
   const dropPiece = () => {
-    const current = dictating.get(id || '')?.piece
-    dictating.delete(id || '')
+    const current = dictating.get(recording.current)?.piece
+    dictating.delete(recording.current)
     setGrey(null)
     if (!current || current.shown !== draftNow.current) return
     const next = withPiece(current, '')
@@ -333,9 +348,14 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   // The user changed the draft while words were being written: they are theirs now, plain text; the microphone stays
   // open and the next words start a new piece at the caret.
   useEffect(() => {
-    const session = dictating.get(id || '')
+    const session = dictating.get(recording.current)
     if (session?.piece && session.piece.shown !== draft) takePiece(session)
   }, [draft, id])
+  useEffect(() => {
+    const written = (event: Event) => { if ((event as CustomEvent<string>).detail === (id || '')) setDraft(loadDraft(id)) }
+    window.addEventListener(DICTATED, written)
+    return () => window.removeEventListener(DICTATED, written)
+  }, [id])
   const [attachments, setAttachments] = useState<string[]>(kept?.attachments || [])
   // Passages of replies, and of files in the viewer beside the conversation, quoted in the next message (Reply,
   // components/ReplyQuote.tsx, FileQuote.tsx), shared with the viewer (quoteDrafts.ts); the quote whose chip was
@@ -1071,7 +1091,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
           {/* Only the desktop shell defines this element; it records and transcribes, the text is written here. */}
           {dictation && createElement('square-dictation', {
             key: 'dictation', chat: id || '',
-            ondictationstart: () => { dictating.set(id || '', { said: '', taken: 0, piece: null }) },
+            ondictationstart: () => { recording.current = id || ''; dictating.set(recording.current, { said: '', taken: 0, piece: null }) },
             ondictationpartial: (event: CustomEvent<{ text: string }>) => writePiece(event.detail.text, false),
             ondictation: (event: CustomEvent<{ text: string; space?: boolean }>) => writePiece(event.detail.text, true, !!event.detail.space),
             ondictationcancel: () => dropPiece(),
