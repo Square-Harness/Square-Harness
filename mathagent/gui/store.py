@@ -2606,10 +2606,11 @@ def claim_memory_review(root, chat_id, *, transport=None):
     return _stretch(load_chat(root, chat_id), transport)
 
 
-def pending_memory_reviews(root, *, expire=False, transport=None):
+def pending_memory_reviews(root, *, undoable=lambda change: True, transport=None):
     """The conversations that hold a stretch no review has read (a review that failed, or the application stopped
-    before it ran), oldest change first: the hub reads them when it starts. `expire`: in the same pass, mark the
-    lines whose kept text the start erased (memory.erase_kept), so that they no longer offer an Undo."""
+    before it ran), oldest change first: the hub reads them when it starts. `undoable(change)`: whether the
+    text a line's Undo needs is still kept (memory.undoable): in the same pass, the other lines are marked, so that
+    they no longer offer it."""
     base = _chats(root)
     if base is None:
         return []
@@ -2621,7 +2622,7 @@ def pending_memory_reviews(root, *, expire=False, transport=None):
             chat = load_chat(root, path.name[:-5])
             if _stretch(chat, transport) is not None:
                 found.append((path.lstat().st_mtime_ns, path.name[:-5]))
-            kept = kept_memory_changes(chat['transcript']) if expire else ()
+            kept = [change for change in kept_memory_changes(chat['transcript']) if not undoable(change)]
             if kept:
                 mark_memory_expired(root, path.name[:-5], [memory_change_key(change) for change in kept])
         except (OSError, ValueError, NotFound):

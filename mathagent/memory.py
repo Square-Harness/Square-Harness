@@ -39,9 +39,10 @@ MAX_NOTES = 500  # one scope's folder: the bound of a project's file listing
 _NAME = re.compile(r'[a-z0-9][a-z0-9-]{0,63}\.md\Z')
 _LINE_NUMBER = re.compile(r'[1-9][0-9]*: ')  # the start of a line as view shows it (Memory._window)
 _FILE = 'settings.json'
-_FIELDS = ('name', 'description', 'type', 'created', 'modified', 'chat', 'sources', 'by')
+_FIELDS = ('name', 'description', 'type', 'created', 'modified', 'chat', 'sources', 'by', 'edited')
 # Who wrote a note's current text: the user (on the Memory page), the Assistant in a turn, the review after a turn
-# (memory_review), or an import from another assistant. A note written before this field has none.
+# (memory_review), or an import from another assistant. A note written before this field has none. A note of the user
+# stays theirs when the Assistant changes it (the review then still leaves it alone): `edited` says that it did.
 AUTHORS = ('user', 'assistant', 'review', 'import')
 WRITES = ('create', 'str_replace', 'delete')
 DELETED = 'deleted:'  # the start of the revision a deletion leaves (_gone)
@@ -407,7 +408,8 @@ def _load(folder, name):
             'type': meta.get('type') if meta.get('type') in TYPES else 'user',
             'created': meta.get('created', ''), 'modified': meta.get('modified', ''),
             'chat': meta.get('chat', '') if _ID.fullmatch(meta.get('chat', '')) else '',
-            'sources': meta.get('sources') == 'yes', 'by': meta.get('by') if meta.get('by') in AUTHORS else ''}
+            'sources': meta.get('sources') == 'yes', 'by': meta.get('by') if meta.get('by') in AUTHORS else '',
+            'edited': meta.get('edited') == 'yes'}
     return meta, body, hashlib.sha256(raw.encode()).hexdigest()
 
 
@@ -585,11 +587,13 @@ def write(folder, name, *, description, kind, text, revision=None, chat='', sour
                     except (OSError, UnicodeDecodeError):
                         continue
         stamp = _now()
+        theirs = bool(old and old[0]['by'] == 'user')
         meta = {'name': name[:-3], 'description': _line(description, DESCRIPTION_CHARS), 'type': kind,
                 'created': old[0]['created'] if old and old[0]['created'] else stamp, 'modified': stamp,
                 'chat': chat or (old[0]['chat'] if old else ''),
                 'sources': 'yes' if sources or (old and old[0]['sources']) else '',
-                'by': 'user' if old and old[0]['by'] == 'user' else by or (old[0]['by'] if old else '')}
+                'by': 'user' if theirs else by or (old[0]['by'] if old else ''),
+                'edited': 'yes' if theirs and (by != 'user' if by else old[0]['edited']) else ''}
         _store(folder, name, meta, text)
     return read(folder, name)
 
@@ -686,6 +690,29 @@ def erase_kept(folder):
     return count
 
 
+def open_user_notes(base, held=None):
+    """Hold the user's notes for one interface, until the returned file is closed or the process ends, and erase the
+    texts they keep for an undo (erase_kept) when no other interface holds them: every interface under one --gui-root
+    shares these notes, and another one's conversations may still offer those Undos. Returns (file, erased).
+    `held`: the file of an earlier call, when the interface opens another folder."""
+    folder = Path(base) / '.mathagent' / 'memory'
+    with _locked(folder):  # one interface at a time tries: a failed try gives up the shared lock for a moment
+        if held is None:
+            held = os.fdopen(os.open(folder / '.open', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), 'r+')
+        try:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            alone = False
+        else:
+            alone = True
+        try:
+            if alone:
+                erase_kept(user_notes(base))
+        finally:
+            fcntl.flock(held, fcntl.LOCK_SH)
+    return held, alone
+
+
 def canonical(path):
     """A path of the tree as the tree itself reads it (Memory._resolve): surrounding spaces and repeated or trailing
     slashes do not make another path."""
@@ -716,6 +743,24 @@ def read_projects(state):
     return unknown
 
 
+def _current(folder, name, saved, exists, revision):
+    """The revision a note stands at, in the form of `revision` (what the change to undo left). `saved`: the text kept."""
+    return _load(folder, name)[2] if exists else _gone(saved) if revision.startswith(DELETED) else ''
+
+
+def undoable(folder, name, revision):
+    """Whether undo(folder, name, revision) still has the text it needs. The folder says it, not who erased the text:
+    another interface under the same --gui-root may have."""
+    if not _folder(folder):
+        return False
+    with _locked(folder):
+        previous = _previous(folder, name)
+        if not previous.is_file():
+            return False
+        saved, exists = _read(previous, limit=4 * NOTE_CHARS + 2000), (folder / name).is_file()
+        return (exists or saved != ERASED) and revision == _current(folder, name, saved, exists, revision)
+
+
 def undo(folder, name, revision=None):
     """Put back what the last write or deletion of this note replaced. Returns whether the note exists now.
     `revision` is the version that change left (for a deletion, the removed version: _gone): a note changed or
@@ -729,8 +774,7 @@ def undo(folder, name, revision=None):
         exists = (folder / name).is_file()
         if saved == ERASED and not exists:
             raise FileNotFoundError('This deletion can no longer be undone: the text of the note was erased')
-        if revision is not None and revision != (_load(folder, name)[2] if exists else
-                                                 _gone(saved) if revision.startswith(DELETED) else ''):
+        if revision is not None and revision != _current(folder, name, saved, exists, revision):
             raise StaleNote('This note changed again since. Open your notes to edit it.')
         if saved and not exists and sum(1 for p in folder.iterdir() if _NAME.fullmatch(p.name)) >= MAX_NOTES:
             raise ValueError('This folder is full: make room before putting the note back.')

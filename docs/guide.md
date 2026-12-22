@@ -381,7 +381,9 @@ only for as long as you may want it back: it is erased when you send your next
 message in that conversation (the one after, for a line added after the reply, and
 for a message you sent while the Assistant was still writing that reply),
 when you delete the conversation, and when the application starts or opens another
-folder; the line then stops offering Undo. While work goes on in the background, any
+folder; the line then stops offering Undo. The notes about you are shared by every
+interface under the same `--gui-root`: at a start, their text is erased only if no
+other one is open, whose Undo may still need it. While work goes on in the background, any
 message you send counts, so the window can be short. A note deleted on the Memory
 page is erased at once, and an edit there keeps no earlier version. Deleting
 a project erases the notes the Assistant kept for it. The memory then keeps nothing
@@ -442,8 +444,8 @@ uses, a key with a provider's prefix, a signed token, a private key, a password 
 an address) is refused, whoever writes it, with the kind of key and never its text;
 a formula or a sentence that merely contains the word "token" or "secret" is not. The list says who wrote each note when it was
 not the Assistant in a conversation: **written by you**, **noted after a reply** or
-**imported**.
-Closing the Memory page, or the note, with an
+**imported**. A note of yours that the Assistant has changed since says **modified by
+the Assistant**, until you edit it again. Closing the Memory page, or the note, with an
 edit you have not saved asks first. When a note or your instructions change in another
 window while you type, both versions are shown and you choose which to keep.
 

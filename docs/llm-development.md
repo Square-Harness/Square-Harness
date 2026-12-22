@@ -863,7 +863,9 @@ interface and verify the version in the wheel, CLI, status API and start page.
   when the message was queued during it (`followup`), last one message more),
   until the conversation is deleted, or until the application starts or opens
   another folder (`Hub.start_memory`, `memory.erase_kept`,
-  `store.pending_memory_reviews(expire=True)`); the conversation line then
+  for the user's notes, only when no other interface under `--gui-root` is open,
+  `memory.open_user_notes`; a line whose text is gone, whoever erased it, is then
+  marked by `store.pending_memory_reviews`, `memory.undoable`); the conversation line then
   carries `expired` and the interface offers no Undo. A line whose Undo fails
   for any reason that cannot change (text erased, note changed again, project
   deleted) is marked by `server.memory_undo`. This concerns the memory folders

@@ -74,7 +74,9 @@ export type MemoryType = 'user' | 'feedback' | 'project' | 'reference'
  * had read files or web pages. */
 export type MemoryNote = { name: string; description: string; type: MemoryType; created: string; modified: string; chat: string; sources: boolean; chars: number; revision: string
   /** Who wrote its current text; '' for a note older than the field. */
-  by: '' | 'user' | 'assistant' | 'review' | 'import' }
+  by: '' | 'user' | 'assistant' | 'review' | 'import'
+  /** A note of the user that the Assistant has changed since. */
+  edited: boolean }
 export type MemoryRef = { scope: 'user' | 'project'; project: string | null; name: string }
 /** What a "Saved to memory" line of a conversation carries: the note, and the version that change left. With
  * `read`, the line says that the Assistant read the notes of another project (`project`), which it can show, or

@@ -5355,22 +5355,31 @@ class Hub:
     def start_memory(self):
         """When the application starts or opens another folder: erase every text kept for an Undo (what the user
         removed or replaced does not stay on disk from one session to the next), and bring back the reviews that
-        did not run (a failed one, or the application stopped first). In the background: it reads every
-        conversation of the folder."""
+        did not run (a failed one, or the application stopped first). The user's own notes are shared with the other
+        interfaces under --gui-root: their texts are erased only when none is open (memory.open_user_notes), here and
+        not in the background, so that nothing this session keeps is taken for a text of an earlier one. The rest is
+        in the background: it reads every conversation of the folder."""
         root = self.root
+        try:
+            self._user_notes, alone = memory.open_user_notes(self.base, getattr(self, '_user_notes', None))
+            if not alone:
+                print('Memory: another interface is open on your notes. Texts kept to undo a change of a note are '
+                      'erased at the next start with no other one open.', file=sys.stderr, flush=True)
+        except (OSError, ValueError) as exc:
+            print(f'Memory start-up: your notes were not cleared: {type(exc).__name__}: {exc}', file=sys.stderr, flush=True)
 
         def work():
             try:
-                erased = True
-                for folder in [memory.user_notes(self.base),
-                               *(memory.project_notes(root, project['id']) for project in projects.list_projects(root))]:
+                for folder in [memory.project_notes(root, project['id']) for project in projects.list_projects(root)]:
                     try:
                         memory.erase_kept(folder)
                     except (OSError, ValueError) as exc:
-                        erased = False  # the lines keep their Undo, which still has its text
+                        # The lines keep their Undo, which still has its text.
                         print(f'Memory start-up: {folder} was not cleared: {type(exc).__name__}: {exc}',
                               file=sys.stderr, flush=True)
-                waiting = store.pending_memory_reviews(root, expire=erased, transport=assistant_transport(self.args))
+                waiting = store.pending_memory_reviews(root, undoable=lambda change: memory.undoable(
+                    self._notes_of(root, change['scope'], change.get('project')), change.get('name'),
+                    change.get('revision') or ''), transport=assistant_transport(self.args))
                 if not getattr(self.args, 'gui_memory_review', True):
                     return
                 with self._lock:

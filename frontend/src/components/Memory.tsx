@@ -116,7 +116,7 @@ function Notes({ notes, scope, project, open, onOpen, onClose, draft, onDraft, o
     {notes.map((note) => {
       const target = { scope, project, name: note.name + '.md' }
       const shown = sameNote(open, target)
-      const facts = [TYPES.find((type) => type.id === note.type)?.name, note.modified.slice(0, 10), AUTHORS[note.by],
+      const facts = [TYPES.find((type) => type.id === note.type)?.name, note.modified.slice(0, 10), note.edited ? 'modified by the Assistant' : AUTHORS[note.by],
         note.sources && note.by !== 'import' ? 'sources read' : ''].filter(Boolean)
       return <li key={note.name}>
         <button type="button" className="memory-note" aria-expanded={shown} onClick={() => shown ? onClose() : onOpen(target)}>
