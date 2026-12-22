@@ -462,8 +462,10 @@ interface and verify the version in the wheel, CLI, status API and start page.
     a dialog on its own;
   - form controls come from `shell.css` (`.field`, `.text-input`, `select`,
     `Toggle`), icons from `Icons.tsx`;
-  - Square Concrete (CMU Concrete, OFL) with KaTeX for prose, Atkinson
-    Hyperlegible Next for the interface.
+  - Atkinson Hyperlegible Next, with its italic, for the interface and the
+    prose alike (`--font-text` is `--font-ui`), KaTeX for mathematics. Square
+    Concrete (CMU Concrete, OFL) drew letters at uneven heights at reading size;
+    it remains in `--font-math` and the desktop pages.
 
 ### Dependencies
 
@@ -805,7 +807,21 @@ interface and verify the version in the wheel, CLI, status API and start page.
   it. The
   standing instructions are the file `user/INSTRUCTIONS.md`;
   `personalization.json` keeps the macros and a copy of the text, from which an
-  older installation is migrated on first load. Feedback bundles
+  older installation is migrated on first load, unless the copy holds no text or
+  cannot all be read (`_unmirrored`): then neither file is written. The user
+  may edit these files, the notes and `memory/settings.json` by hand:
+  `memory._text` reads them as any
+  user text file (`tools.decode_text`) and raises `memory.Unreadable` with the
+  path from `.mathagent` and the reason, never the proof ledger's message or an
+  absolute path. A file that cannot be read never stops a turn, a list or its own
+  repair: `personalization.load` returns defaults with `problems`,
+  `memory.load_settings` pauses notes with `problem` until the switches are set
+  again (the projects switched off are lost with the file, and `problem` says so), `memory.notes(unreadable=True)` lists a broken note so that the Memory
+  page can delete it, and it blocks no other write. `personalization.save`
+  writes an unreadable instructions file only with typed instructions.
+  `Hub.preference_problems` (`GET /api/memory/problems`) feeds the interface's
+  warning line, asked again at each change and when the tab regains focus.
+  Feedback bundles
   (`feedback._redact`) and shared pages (`chat_share`) leave out the notes, their
   names, the standing context, the workers' `notes_context` and the memory tool's
   results; feedback bundles also drop `personal_context`, `memory_tool` and `frozen` at any depth,
@@ -4753,6 +4769,19 @@ with the reason so the script can be fixed, and the run's result lists it under
 figures and charts represented by Markdown image nodes (`placedArtifacts`).
 The published reader uses the same chart component. It resolves file IDs only
 against its snapshot manifest and reads published files without credentials.
+
+Links in rendered Markdown go where `links.ts` (`linkTarget`) sends them, and
+nowhere else: a web or mail address opens in a new tab; a path relative to the
+open folder opens in the viewer beside the conversation (`openViewer`,
+`viewerHref`), whose server checks the path as for any file; the links of a
+Markdown file or a notebook start from its folder (`Markdown`'s `linkBase`);
+a sandbox run's file goes to `/api/artifacts`; a footnote's `#user-content-…`
+scrolls to its place in the same `.prose` text without changing the address
+(headings have no id). Any other target is shown as its text, never as a link
+to an empty address, which would open the start page. A line that is itself
+inside a link (a conversation's row) shows its links as text (`Inline`'s
+`unlinked`). An image source that names such a file, but not a run's figure or
+chart, becomes a link to it.
 
 The series colours are the eight `--chart-*` tokens of `Chart.css`, in a fixed
 order, with separate light and dark steps. They were checked for colour-vision

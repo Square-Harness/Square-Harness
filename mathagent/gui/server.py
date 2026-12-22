@@ -1141,13 +1141,21 @@ def _note(function, hub, body):
 
 @route('GET', '/api/memory')
 def memory_overview(h, body):
-    """The Assistant's notes: the user's, then each listed project's, with whether notes are switched on."""
+    """The Assistant's notes: the user's, then each listed project's, with whether notes are switched on. Notes that
+    cannot be read are listed too, with `problem`, so that the user can delete them; `problem` on the whole says the
+    switches themselves cannot be read (memory.load_settings)."""
     hub = h.server.hub
     settings = memory.load_settings(hub.base)
-    return {**settings, 'user': memory.notes(memory.user_notes(hub.base)),
+    return {**settings, 'user': memory.notes(memory.user_notes(hub.base), unreadable=True),
             'projects': [{'id': project['id'], 'name': project['name'],
-                          'notes': memory.notes(memory.project_notes(hub.root, project['id']))}
+                          'notes': memory.notes(memory.project_notes(hub.root, project['id']), unreadable=True)}
                          for project in projects.list_projects(hub.root)]}
+
+
+@route('GET', '/api/memory/problems')
+def memory_problems(h, body):
+    """What of the user's preferences cannot be read (Hub.preference_problems): the interface warns until it is fixed."""
+    return {'problems': h.server.hub.preference_problems()}
 
 
 @route('POST', '/api/memory/settings')
@@ -1202,7 +1210,10 @@ def _mark_removed(hub, body, chat, revision=None):
 @route('POST', '/api/memory/delete')
 def memory_delete(h, body):
     hub = h.server.hub
-    note = _note(memory.read, hub, body)
+    try:
+        note = _note(memory.read, hub, body)
+    except memory.Unreadable:
+        note = {'chat': ''}  # a note that cannot be read (Memory page, `problem`) is deleted all the same
     # The user's own Delete erases the text at once: nothing of it is kept for an undo.
     _note(lambda folder, name: memory.remove(folder, name, revision=_revision(body), keep=False), hub, body)
     _mark_removed(hub, body, note['chat'])
@@ -1225,6 +1236,11 @@ def memory_promote(h, body):
     if _revision(body) not in (None, note['revision']):
         raise memory.StaleNote('This note changed in the meantime. Reopen it to load the saved version.')
     if scope == 'user':
+        try:
+            memory.read_instructions(hub.base)
+        except memory.Unreadable as exc:
+            # Adding to a file that cannot be read would replace it with this note alone.
+            raise ValueError(f'{exc}. Fix or remove it before moving a note into your instructions.') from None
         current = personalization.load(hub.base)
         personalization.save(hub.base, macros=current['macros'], revision=current['revision'],
                              instructions='\n\n'.join(part for part in (current['instructions'].rstrip(), note['text'].strip()) if part))

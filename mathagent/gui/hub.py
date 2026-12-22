@@ -5320,6 +5320,28 @@ class Hub:
                 print(f'Memory: the lines of conversation {chat_id} could not be marked: {type(exc).__name__}: {exc}',
                       file=sys.stderr, flush=True)
 
+    def preference_problems(self):
+        """What of the user's own preferences cannot be read, each as {'file', 'text'}: the instructions file and the
+        Personalization settings, the memory switches and the notes. These files may be edited by hand; none of
+        them stops a conversation, which goes on without what it cannot read, and the interface shows these until
+        the files are fixed."""
+        found = list(personalization.load(self.base, migrate=False)['problems'])
+        settings = memory.load_settings(self.base)
+        if settings.get('problem'):
+            found.append({'file': settings['file'], 'text': settings['problem']})
+        root = self.root
+        for folder in [memory.user_notes(self.base),
+                       *(memory.project_notes(root, project['id']) for project in projects.list_projects(root))]:
+            try:
+                broken = [note for note in memory.notes(folder, unreadable=True) if note.get('problem')]
+            except (OSError, ValueError):
+                continue
+            for note in broken:
+                path = memory.shown(folder / (note['name'] + '.md'))
+                found.append({'file': path, 'text': f'The note {path} {note["problem"]}. The Assistant does not see '
+                                                    'it: fix the file, or delete the note on the Memory page.'})
+        return found
+
     def start_memory(self):
         """When the application starts or opens another folder: erase every text kept for an Undo (what the user
         removed or replaced does not stay on disk from one session to the next), and bring back the reviews that

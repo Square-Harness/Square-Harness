@@ -269,6 +269,9 @@
 .connection { flex: none; padding: 7px 128px 7px 16px; font-size: 12px; background: var(--ochre-soft); border-bottom: 1px solid var(--line); }
 @media (max-width: 760px) { .connection { padding-right: 16px; } }
 .connection-notice { display: flex; align-items: center; justify-content: space-between; gap: 10px; background: var(--ink-soft); }
+/* A preference file cannot be read (Memory.tsx PreferenceWarning): shown until it is fixed. */
+.preference-warning { background: var(--ochre-soft); }
+.preference-warning-actions { display: flex; flex: none; align-items: center; gap: 6px; }
 .main:focus { outline: none; }
 /* The first stop for keyboard users: straight to the message box, past the conversation list. */
 .skip-link { position: fixed; top: 8px; left: 8px; z-index: 200; padding: 8px 12px; border: 1px solid var(--ink); border-radius: 6px; background: var(--sheet); color: var(--ink); font: inherit; font-size: 14px; transform: translateY(-160%); }
@@ -830,6 +833,9 @@ a.icon-btn { display: inline-grid; place-items: center; color: inherit; }
 .memory-note:hover, .memory-note[aria-expanded="true"] { background: var(--ink-soft); }
 .memory-note:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .memory-note-text { min-width: 0; overflow-wrap: anywhere; }
+/* A note whose file cannot be read: no editor to open, only its reason and Delete. */
+.memory-note-unreadable { cursor: default; justify-items: start; }
+.memory-note-unreadable:hover { background: none; }
 .memory-editor { display: grid; gap: 12px; padding: 12px 10px 16px; }
 .memory-editor textarea, .memory-editor .text-input { width: 100%; }
 .memory-editor-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; }

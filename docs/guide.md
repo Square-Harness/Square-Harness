@@ -405,6 +405,19 @@ write. A note written in a turn that had read files or web pages is marked
 conversations. The terminal neither keeps nor uses notes; it reads a project's
 notebook when you name the project.
 
+Your instructions, the memory switches and each note are files of the
+`.mathagent/memory/` folder of `--gui-root`, which you may also edit in another
+editor; a file in an older encoding (Latin-1, Windows-1252) is read as it is.
+A file the application cannot read (not text, too large, damaged) stops
+nothing: a line above every page names it and says what it means, shown when you
+come back to the page and gone once the file is fixed. Conversations go on
+without unreadable instructions, notes stay paused while the switches cannot be
+read (switching them on or off writes the file again, without the projects you
+had switched notes off for: switch them off again), and a note that cannot be
+read is listed on the Memory page so that you can delete it. Instructions typed
+on the Memory page replace an instructions file that cannot be read; saving
+anything else there leaves it as it is.
+
 **After the reply.** A turn busy with the mathematics often lets a fact said in
 passing go ("I formalize everything in Lean 4, so keep that in mind"). Once the
 Assistant has no reply to write in a conversation (jobs may still work in the
@@ -1216,9 +1229,12 @@ refused with a short message and the buttons redraw to the current state.
   **View file**, or a double click on a file attached above the text box or in a
   message, opens the file viewer as a tab of the notebook beside the
   conversation (a document icon, the file's name and its ×); opening the same
-  file again brings its tab forward. The file keeps the notebook's width: resize
-  it by its left edge, up to 75% of the window, and keep writing your message
-  while you read. Going to another tab and back keeps the file as it was: a PDF
+  file again brings its tab forward. A link to a file of the folder in an answer,
+  in a Markdown file or in a Jupyter notebook opens it the same way, and a link
+  to a place in the same text (a footnote) scrolls to it. The file keeps the
+  notebook's width: resize it by its left edge, up to 75% of the window, and
+  keep writing your message while you read. Going to another tab and back keeps
+  the file as it was: a PDF
   is not loaded or drawn again and keeps its page and zoom, and the editor keeps
   your unsaved text, caret and scroll, without asking anything. Closing the
   file's tab returns to the tab that was in front before, and asks first if the
