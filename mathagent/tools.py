@@ -791,6 +791,10 @@ class Workspace:
             if suffix in OFFICE_SUFFIXES:
                 raise ValueError('Word and Excel files are read by the Assistant in an ordinary message, '
                                  'without a selected worker. Other tasks read text, LaTeX, Markdown, code and PDF sources.')
+            from .images import is_image
+            if is_image(p):
+                raise ValueError(f'{filename} is an image, which is not read as text. A worker given it in its '
+                                 "task's files sees the picture.")
             raise ValueError('Unsupported extension; use text, LaTeX, Markdown or code files, or a TeX source archive (.tar.gz/.tgz/.tar/.gz)')
         return p
 

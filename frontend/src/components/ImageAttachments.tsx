@@ -40,8 +40,10 @@ export function PinnedImages({ paths, pending, onRemove }: {
   useEffect(() => {
     let current = true
     if (published.length) {
+      // A refused file keeps the other thumbnails; its message names it.
       api.previewImages(published).then((result) => {
-        if (current) setSnapshot({ key, images: result.images.map((image, index) => ({ ...image, name: published[index] })), error: '' })
+        if (current) setSnapshot({ key, error: (result.errors || []).join('\n'),
+          images: result.images.flatMap((image, index) => image ? [{ ...image, name: published[index] }] : []) })
       }, (reason: Error) => { if (current) setSnapshot({ key, images: [], error: reason.message }) })
     }
     return () => { current = false }
@@ -63,7 +65,7 @@ export function PinnedImages({ paths, pending, onRemove }: {
       <div className="attachments">{missing.map((path) => <span key={path} className="chip"><FileIcon size={14} /><span>{path}</span>{onRemove && <button type="button" className="chip-remove" aria-label={`Remove ${path}`} onClick={() => onRemove(path)}><CloseIcon size={13} /></button>}</span>)}</div>
       <p className="muted small">{ready?.error ? 'Image preview unavailable.' : 'Preparing image previews…'}</p>
     </>}
-    {ready?.error && <p className="error-note" role="alert">{ready.error}</p>}
+    {ready?.error && <div role="alert">{ready.error.split('\n').map((line) => <p key={line} className="error-note">{line}</p>)}</div>}
     <p className="muted small">Up to 8 PNG, JPEG or WebP images · 8 MiB each · 24 MiB combined.</p>
   </div>
 }

@@ -2364,6 +2364,14 @@ workers are records with `origin.by investigation` (no events; Resume all never 
 terminal (`terminal_investigation.py`) waits on that carrier Task, pauses it on Ctrl-C and resumes it with
 Resume all (`/investigate-resume`); it reads the investigation's chain, not the newest one.
 
+Register each blocking worker before its waiting record becomes visible.
+If just that worker stops, return the same terminal `STOPPED_VALUE` as on
+reattachment. Check the saved worker and carrier states because Stop all
+can update both before signalling the threads. A worker waiting for the
+turn's slot can leave the queue without withdrawing the other workers' request.
+Use the carrier's cancellation flag to distinguish an investigation pause or
+stop from a retryable provider failure. Both can raise `WorkerInterrupted`.
+
 Before an automatic handoff, `route_request` checks the subject in a separate
 model call using the request, conversation and attachments. Leave out the
 workspace listing and the proposed plan. A planner once selected Investigation
@@ -2704,6 +2712,13 @@ the bounded title or routing request. A failed title is printed to stderr.
 workspace's content-addressed `.mathagent/images` cache. JSON histories and job
 state carry only validated image references, never base64. Freeze before queue
 admission; subsequent turns, child workers and resume use those same snapshots.
+A snapshot stops at the image's own end (`images.describe`): what a phone adds after it, such as a Motion Photo's
+video, stays in the user's file and never reaches a provider or a shared conversation.
+An image of the folder that a planner gives a task (one the user named without attaching it) is frozen when the
+task is delegated (`Orchestrator._folder_image`), with an attachment's checks, and joins the turn's images; a
+refusal (no image support, the eight-image or 24 MiB limit) is a tool error for the planner to report.
+A skill that starts without a planner freezes it too, when the source classification names it
+(`Orchestrator._take_named_files`); there a refusal is a notice, and the worker starts without the image.
 The DeepInfra and OpenRouter adapters insert user-role native image blocks only
 into transport copies for models that accept images. OpenRouter sends the same provider
 allow-list, privacy filters and price caps for image and text requests.
@@ -2729,7 +2744,10 @@ reading a changed original. Image input must fit the existing effort budget.
 The frontend previews selected sources through authenticated same-origin image
 routes and renders saved transcript refs directly. Preview state is keyed by
 workspace, selected paths and file-change events; late responses cannot replace
-the next selection. Image-only chat requests retain an explicit visible text
+the next selection. The watcher follows the workspace images it last previewed (`Watcher.follow`) and publishes a
+files event when one changes outside the app. The preview checks each file apart: a refused file is named and leaves
+the others' thumbnails. Every send runs the upload validation, uploads or not (`PendingUploads.publish`), and counts
+the conversation's images as the model call does, every occurrence (`Hub._sent_images`, `images.message_images`). Image-only chat requests retain an explicit visible text
 instruction, including when a user selected an `@` skill.
 
 `gui/feedback.py` exports the selected conversation and its linked durable
@@ -3009,6 +3027,14 @@ and review separate from the proposed target even if the variant corrects it.
 The report gives such a correction (`corrected_statements`) its own sections,
 "Corrected statement vN" and "Status of corrected statement vN", and the
 interface leads with it when no Proof examined the proposal.
+Give each related statement its own corresponding sections and check its
+review against the exact claim and digest. Requests and answers can quote
+earlier reports. Read variant verdicts only from the current report and
+match them to the Proof step, claim, job and indexed outcome. Keep reading older grouped
+`Related statements` sections and their saved review footers. Save new
+syntheses as writer prose alone so later drafts and conversions receive that
+same text. The scrollable reader shows the original Explore or Literature
+result in full, in source order. A saved lead is only a partial fallback.
 Reserve each decision's share on the provider request, including reasoning.
 On Resume, account for outstanding worker and writer shares together before
 reusing unspent tokens. A local context failure cannot be retried unchanged.
@@ -3094,6 +3120,16 @@ workspace keeps its usual scope. Independent workers receive their assigned sour
 When the user asks whether an earlier document is readable, record a real
 `read_file` result before making an access claim. A filename, or a child job
 that merely received the path, does not establish that any text was read.
+The files of a message are the ones the user attached (`Hub._turn_sources`). A file name typed in the request
+selects nothing before a model has read it: the routing step and the Assistant find a named file in the listing,
+as any file the request mentions, and the message is never refused for it. Typed names still designate a file
+for the permission checks (`Orchestrator._designated`, `_revision_target`) and keep a `@referee` follow-up from
+reusing the older snapshot (`Hub._review_reference`).
+An attachment whose name was taken is saved under another one, while the message uses the user's own name, which is now
+an older file's. `post_message` keeps the pairs on the user item (`renamed_files`, from `PendingUploads.renamed`), and
+`uploads.with_renamed` states them after the request in the text the models read. In an Assistant conversation that
+text is the message's `card_context`, never its `content` or the turn's query: it names the older file, which must not
+count as named by the user. Without it, the older file was used, alone or with the attached one, in 11 of 15 live runs.
 Attached files say what a request is about; they do not hide the folder. The
 routing step gives each task the files its work needs, attached or named by
 the request (`source_tasks.SOURCE_POLICY`), and asks when it is unclear which
@@ -3105,7 +3141,7 @@ field; measured that day, a request that attached one file and named another
 got no plan in 39 runs of 40. Local reads are limited only by the user's own
 limit to the given sources (`web_restriction: given_sources_only`), whose
 supplied material is the attached files and the files the plan reads
-(`apply_source_plan`), by an attachment that cannot be opened, or by a
+(`apply_source_plan`), by a source that a resumed older turn found missing, or by a
 standing limit. A listed file that the request neither attaches, names nor refers to stays out of the plan
 (`SOURCE_POLICY`): with requests that say little, the routing step added files on a close subject (a draft, a
 survey) in 20 to 40% of plans; after the sentence, in none of 20 on the same request.
@@ -4052,14 +4088,56 @@ them (`skeleton_from_texts`) and the model only annotates it
 `replace_symbol`; duplicates by `_frozen_edits` that may remove their one
 token; and
 bridges under `frozen_guard`; fidelity then reads `state['splice']['hunks']`) → `draft` (one writing call, or consecutive parts for long material; the
+writer begins with its `\title`, with a short form `\title[...]{...}` when the
+class prints one (`SHORT_TITLE_CLASSES`, told by `_document_class`), kept by
+`split_titled` in `state['title']` and `state['short_title']` (a comment inside them
+is dropped, so that the joined line keeps the whole command); the plan's title is
+plain text for the prompts, printed as text (`latex_text`) only when the writer wrote no
+title, as 1.4.0 did; the
 controller then takes the model's BibTeX out and keeps equation numbers only
-where they are referred to) → `assemble` (the preamble with `hyperref`, the made bibliography,
+where they are referred to) → `assemble` (the preamble with the writer's title as written (`title_line`;
+a template's own `\title` is replaced, `_retitled`) and `hyperref`, `WHOLE_CAPITALS` with an AMS class (`AMS_CLASSES`: they put the title and running heads in capitals with `\uppercase`, byte by byte, which turns a character of several UTF-8 bytes into one the text does not have; it loads `textcase`, with which they change case by whole characters, and keeps the title's macros from expanding meanwhile, since expanding a `\footnote` stops LaTeX; a template's own `\uppercasenonmath` stays), the made bibliography,
 `state['abstract']` as front matter and the "Points to check" block) → `compile` (latexmk in a temporary folder with the template
 files and the figures the text includes; commands and environments the text
-uses without defining are supplied) → `repair` (one call on the whole body, or
-one per error passage when the body is too long, each refused by `_repair_guard`
-when it changes labels, citations, figures, listings, theorem-like environments
-or displays) →
+uses without defining are supplied, named by `undefined_names` from the end of the top line of TeX's context, as TeX's help says, so that one inside a macro argument, a heading or the title, printed later, is found too; the preamble provides standard notation, personal and style macros and packages for the title and its short form as for the abstract and the body) → `repair` (on the errors as `_repair_errors` places them: LaTeX reports a
+character it cannot print where it typesets it, which for a title is the first paragraph, so such an error is put
+on each line that has the character in either case (a class that prints the title in capitals names the capital; literal code only when LaTeX stopped in it or no other line has it, and never the app's own table of symbols for listings, `_LISTING_HEADER`: pointed at either, a repair rewrites the author's code), or, when no line has it, says that LaTeX made it while typesetting; one call per error passage of
+the body; then, when that does not help and the document fits one call, one call
+on the whole document as compiled, preamble included (again, at most `REPAIR_WHOLE` calls in all, only when the last one cleared the error it was given, `state['repair_whole_given']`: its message, the text of its line and the undefined commands, since LaTeX stops at its first error and a second one in the title shows only then): `_repaired_document` takes
+the body back from its answer (lines inserted at either end of the body, or between its
+end and the next line of the document, belong to it, so the guard reads them), a change to the `\title` command goes back to
+`state['title']` and `state['short_title']` (both sides are compared with the command
+written as `title_line` writes it, so no fix holds the title; the title the document
+printed before is kept in `state['written_title']`, and `_title_note` tells the
+Assistant what the repair changed), and its changes to the preamble go to
+`state['document_fixes']`, which `_assemble` makes again on every assembly. Only the LaTeX
+setup is changed there: the preamble from the class line to `\begin{document}`. A change
+before the class line (the made bibliography), after `\begin{document}` (the title block,
+the abstract, the points to check) or after the body (the bibliography, the end of the
+document), a `\title` command removed, added or moved, a change to the user's own lines
+(templates, `state['user_preamble']`) or a new definition of one of their commands
+(`template_vocabulary`), and any change to a manuscript the text is added to, its title
+included (its assembly, `_assemble_append`, replays no fix), is not kept and is said; an
+answer that changes nothing ends the repair without another compile. The call is asked for
+the whole document: an answer not recognised as one, or whose body cannot be told apart, is
+refused, never read as a body. `line_changes` gives each change the context that makes it
+unique, with a new `SequenceMatcher` per width (`get_grouped_opcodes` trims the matcher's own
+opcodes). Candidates keep `short_title` and `document_fixes`, and `_select` restores them.
+A whole document is cut from an answer by `document_reply`, by where it begins and ends,
+not by fences (a verbatim block may hold some): from the document's first line, else its
+first line of LaTeX, to its n-th `\end{document}` line when the document has n, so that a
+sentence before it never becomes a fix of the preamble and a second version after it is not
+read. A passage answer is read
+through `fenced_reply` (the inside of its one backtick-fenced block, since a LaTeX line may
+begin with `~~~`; none when it has several), as are the frame and poster-block
+answers and the Document worker's repair (`documents._parse_repair`, whose markers are
+read in any case and whose preamble part counts only with a LaTeX command, and
+`documents._whole_document`, which takes a whole document through `document_reply`, keeps
+what follows `\end{document}` in the file, and stops on an unchanged one; a whole document
+given for a passage replaces the file only when it changes nothing but that passage and the
+preamble). Every body repair is refused by
+`_repair_guard` when it changes labels, citations, figures, listings, theorem-like
+environments or displays) →
 `tidy` (after a successful compile: `texcheck.log_warnings` classifies every
 log warning as fix, hold or list; fixes by code, at most one `resolve_refs` call
 and one passage repair per step, three passes per text, recorded in
@@ -4945,8 +5023,9 @@ questions to the user on a card under its reply. Read the module's docstring fir
   still-open card appeared. The last case records the order so the model knows the
   message does not answer the card. A message addressed to a skill with @ goes as written.
   Keep this rendered context on the native user message as `card_context`, including
-  across Resume. The router and the Assistant use it in model-facing copies
-  (`questions.for_model`). The workers have it in the conversation.
+  across Resume (the names of renamed attachments are given there too). The router
+  and the Assistant use it in model-facing copies (`questions.for_model`). The
+  workers have it in the conversation.
   The query and the user's own message keep the original input. Use those for
   file selection, URLs, source permissions and worker admission, including on later
   turns. A suggested option alone designates no file and grants no permission.
@@ -5945,6 +6024,15 @@ decision by inherited restrictions, the configured network policy and
 selected files. Check the saved transport before any resumed inference.
 Direct jobs can spend an additional classification call before the worker
 budget begins. Local conversion and recompilation need no such call.
+For a skill the user selected that has no planner (Explain, TikZ, Literature,
+Python Lab, Proof preparation, Investigate), that call also reads which files
+the request speaks of (`resolve_source_scope`, `folder` and `take`). It sees
+what the routing step sees: the folder listing and the earlier attachments.
+`Orchestrator._take_named_files` adds the listed ones to the turn's files, so
+that the worker gets them and `given_sources_only` counts them as supplied.
+Without this, a request limited to a file it only names leaves its worker with
+no file at all. The call is made for the files even when the network is off. A
+Proof takes only a file `_designated` accepts; the user confirms any other.
 The web setting remains a hard limit. A plan that calls for public web
 retrieval when it is unavailable returns to the Assistant with route `other`.
 

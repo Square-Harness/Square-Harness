@@ -451,9 +451,22 @@ def image_preview(h, body):
     paths = _files(body, 'files')
     if any(not images.is_image(path) for path in paths):
         raise ValueError('Image previews accept only PNG, JPEG or WebP files')
+    if len(paths) > images.MAX_IMAGES:
+        raise ValueError('Attach at most eight images to one task')
     hub = h.server.hub
+    # One file at a time: a refused file (its message names it) leaves the others' thumbnails, in the order asked.
+    shown, errors = [], []
     with hub.uploads.publication:
-        return {'images': images.snapshot(hub.root, paths)}
+        for path in paths:
+            try:
+                shown.append(images.snapshot(hub.root, [path])[0])
+            except (AgentError, ValueError, OSError) as exc:
+                shown.append(None)
+                errors.append(str(exc) if isinstance(exc, (AgentError, ValueError)) else _os_message(exc))
+    watcher = getattr(h.server, 'watcher', None)
+    if watcher is not None:
+        watcher.follow([ref['name'] for ref in shown if ref])
+    return {'images': shown, 'errors': errors}
 
 
 @route('GET', r'/api/images/(?P<sha>[a-f0-9]{64})')
@@ -1846,15 +1859,21 @@ def _investigation_view(record, can_stop=False, *, current=False, usage=None):
                       'job_id': result.get('job_id'), 'child_id': result.get('child_id'), 'reason': result.get('reason')})
     budget = usage if current else record.get('usage')
     totals = store.budget_view(budget or {}, current and record['phase'] == 'running')
+    corrections, related = [], []
+    if record.get('plan'):
+        corrected = {v['id'] for v in corrected_statements(record)}
+        for v in record.get('variants', ()):
+            review = proof_scope(record['tasks'][v['task']], record['target'], v)['review']
+            if v['id'] in corrected or review:
+                rows = corrections if v['id'] in corrected else related
+                rows.append({'id': v['id'], 'statement': v['statement'], 'review': review})
     return {'id': record['id'], 'phase': record['phase'], 'tasks': tasks, 'approved': bool(record.get('approved')),
             'synthesis': record.get('synthesis', ''), 'synthesis_steps': record.get('synthesis_steps', []),
             'target_reviews': sorted({v for s in record.get('tasks', {}).values()
                                       if record.get('target') and (v := exact_review(s, record['target']))}),
             'current': current, 'usage': totals, 'reading': (record.get('plan') or {}).get('reading', ''),
             'statement': (record.get('target') or {}).get('statement', ''),
-            'corrections': [{'id': v['id'], 'statement': v['statement'],
-                             'review': proof_scope(record['tasks'][v['task']], record['target'], v)['review']}
-                            for v in corrected_statements(record)] if record.get('plan') else [],
+            'corrections': corrections, 'related': related,
             'ceiling': {k: v for k, v in (record.get('ceiling') or {}).items()
                         if v is not None and not (k == 'seconds' and v == UNLIMITED_SECONDS)},
             'can_stop': bool(can_stop and record['phase'] not in TERMINAL)}

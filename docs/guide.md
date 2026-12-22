@@ -285,9 +285,16 @@ Each conversation or job accepts up to eight images, 8 MiB each and 24 MiB
 combined, with at most 8,192 pixels per side and 32 megapixels per image.
 The model receives the actual images. Their immutable private copies
 are kept with the workspace: saved chats, follow-up questions and paused jobs
-retain the original bytes even if the uploaded file changes or is deleted. An
-image from the folder is copied when you send the message, so a message waiting
-for the reply in progress gets the image as it was then.
+retain the original picture even if the uploaded file changes or is deleted.
+Only the picture is copied: the video a phone adds after it in the same file
+(Motion Photo) is neither sent to the model nor shared. An image from the
+folder is copied when you send the message, so a message waiting for the reply
+in progress gets the image as it was then.
+Naming an image of the folder in your message does not attach it: the
+Assistant gives it to the work that needs to see it, and it is copied then, as
+an attachment is. A skill you select, such as `@explain figure.png`, is given it
+too. With a model that does not read images, the reply says so
+instead of the message being refused.
 Images stay with the message where you attached them. Sending a text-only
 follow-up does not attach them again; the model can still refer to them in the
 earlier conversation context. Attach an image again only when you want it on a
@@ -1169,6 +1176,9 @@ refused with a short message and the buttons redraw to the current state.
   name is taken, the new file gets a number. For example, another `Makefile`
   is saved as `Makefile-2`. A further copy can become `Makefile-3`. A name such
   as `Makefile (1)` is not recognised as a build file.
+  In the message you attach it to, you can keep calling the file by its own
+  name: the Assistant knows which copy is yours. To speak of the older file,
+  say so ("the `notes.tex` already in my folder").
   You can also attach UTF-8 source files with other extensions or with no
   extension. Square opens them as text. It keeps the original filename
   when available and lets you edit, download or ask **Revise** to change
@@ -1909,8 +1919,9 @@ project. Unfinished preparation is not adopted as a proof or task
 brief. Proof's solve and review allowances are unchanged. For new delegated jobs, both solver and reviewer receive the original user
 request, your earlier messages, the Assistant's earlier answers and the same
 pinned source text, so "prove the lemma you stated above" reaches both with its
-statement. Pinned sources are the files attached to or named in your message (a
-PDF as extracted text, which can damage formulas) and the passages that a
+statement. Pinned sources are the files attached to your message, and the
+files of the open folder that the Assistant gives the job, such as one you name
+in your message (a PDF as extracted text, which can damage formulas), and the passages that a
 reference check or a literature review of the same message read; both can
 inspect the cited theorem and check its hypotheses. The Assistant can add
 another file of the open folder on its own. If such a file cannot be read, for
@@ -2031,7 +2042,12 @@ experiments are available through Explore when the numerical sandbox is enabled.
 An investigation that explicitly asks for prior literature includes a
 reference check or literature review in its plan.
 
-Pause saves the investigation. If Explore has already run a numerical check,
+To stop just one worker, ask the Assistant to stop that step. Independent
+steps can finish and the investigation writes its report automatically.
+The **Stop** button ends all work in the conversation. The investigation
+reports what it found using the evidence saved so far.
+
+**Pause** saves the investigation. If Explore has already run a numerical check,
 its result remains available on Resume, including checks without figures. **Resume** continues the saved plan. **Stop and
 report** finishes a paused run using its existing evidence, even when the model
 is offline. If the model does not answer while the plan is being prepared, the
@@ -2051,11 +2067,14 @@ direction for later work. As findings arrive, the investigation drafts an answer
 in the conversation and revises it using the newer evidence. A draft that is
 finished when another step completes is shown at once and revised next. A
 report requested while a revision was pending says which finished steps its
-answer was written without. Finished findings
-are readable immediately, including while a revision is being written. The
-right-hand notebook lets you read a literature review or an exploration alongside
-the answer. If the writing allowance runs out, the completed findings and the
-latest saved answer remain available. Select **@writeup** with nothing after it for a separate LaTeX summary.
+answer was written without. You can read each finding as soon as it is ready.
+Scroll within an exploration or literature review to read the whole result.
+If the original is unavailable, the panel identifies any partial excerpt
+kept in an older report. The right-hand notebook also lets you read the
+result alongside the answer. Proof reviews appear beside the statements
+examined, separately from the research answer. If the writing allowance runs
+out, the completed findings and the latest saved answer remain available.
+Select **@writeup** with nothing after it for a separate LaTeX summary.
 
 When a Proof solver or verifier asks for literature, it can use papers already
 read in the same investigation. It checks the relevant passages against the new
@@ -2838,8 +2857,13 @@ How it works:
 4. The document is compiled with `latexmk` when it is installed, in a temporary
    folder, without shell escape and with restricted file access; your own
    `latexmkrc` is not read. If it does not
-   compile, one repair call fixes the reported errors (passage by passage for a
-   long document). A repair that changes more than LaTeX (a label, a citation,
+   compile, repair calls fix the reported errors: passage by passage, then, if
+   that does not help, one call that reads and corrects the whole document,
+   preamble included, and a second one if the first cleared its error and
+   another shows (LaTeX reports one error at a time) (a fix to the LaTeX setup is kept; your template, your own
+   notation, the abstract, the bibliography and the end of the document are left
+   as they are, the title is corrected but never removed, and when the title has
+   to change, the reply says so). A repair that changes more than LaTeX (a label, a citation,
    a figure, a listing, a theorem or a display) is refused, and the errors are
    left on the document's page.
    Missing supported commands are supplied within one bounded compile allowance;

@@ -544,8 +544,9 @@ def _named(name):
 def _checked(description, kind, text):
     if not isinstance(description, str) or not _line(description, DESCRIPTION_CHARS):
         raise ValueError('Give the note a one-line description')
-    if len(_line(description, DESCRIPTION_CHARS + 1)) > DESCRIPTION_CHARS:
-        raise ValueError(f'Keep the description under {DESCRIPTION_CHARS} characters')
+    length = len(_line(description, len(description)))
+    if length > DESCRIPTION_CHARS:
+        raise ValueError(f'A description holds at most {DESCRIPTION_CHARS} characters; this one has {length}')
     if kind not in TYPES:
         raise ValueError('The type is one of ' + ', '.join(TYPES))
     if not isinstance(text, str) or not text.strip() or '\x00' in text or any('\ud800' <= c <= '\udfff' for c in text):
@@ -1257,6 +1258,8 @@ class Memory:
                            '/memories/project/notes/<name>.md, with a one-line description (what the note says; its type '
                            'and date are shown beside it without your writing them), a type and its text. '
                            'str_replace replaces one exact passage of a note (and its description, when given). '
+                           f'A description, given to create or str_replace, holds at most {DESCRIPTION_CHARS} characters. '
+                           'A note\'s <name> holds only lower-case letters, digits and hyphens. '
                            'delete removes a note. A conversations folder holds earlier conversations, read-only: '
                            'view lists or reads them, search finds the messages that hold all the words of a query.',
             'parameters': {'type': 'object', 'additionalProperties': False, 'required': ['command'], 'properties': {

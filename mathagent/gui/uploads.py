@@ -46,6 +46,23 @@ class Upload:
         return self.read()
 
 
+def with_renamed(request, renamed, files, root):
+    """The request as the models read it, followed by the attachments saved under another name than the user's file
+    (`renamed`, PendingUploads.renamed; `files`: all the files of the message). A message names the user's own file, and
+    an older file of the folder can have that name: without this, the older one is read. This text names files the user
+    did not: it never goes where the user's own words designate a file (the turn's query, a message's `content`)."""
+    if not renamed:
+        return request
+    facts = []
+    for path, name in renamed.items():
+        other = Path(path).with_name(name).as_posix()
+        facts.append(f"- {path} is the user's attached file {name}, saved under a new name."
+                     + (f' The folder already held another file, {other}, which they did not attach. In their message, '
+                        f'{name} is the file they attached, unless they speak of the one that was already there.'
+                        if other not in files and (Path(root) / other).is_file() else ''))
+    return request + '\n\nABOUT THE ATTACHED FILES (from the interface, not written by the user):\n' + '\n'.join(facts)
+
+
 class PendingUploads:
     def __init__(self):
         self._items = {}
@@ -80,7 +97,7 @@ class PendingUploads:
     def stage(self, root, project, name, data):
         base = store.upload_name(name, data)
         folder = projects.read_project(root, project)['folder'] if project else ''
-        image = images.describe(base, data) if images.is_image(base) else None
+        image = images.describe(base, data)[0] if images.is_image(base) else None
         with self._lock:
             if self._closed:
                 raise ValueError('The interface is shutting down.')
@@ -127,6 +144,13 @@ class PendingUploads:
             for key in ids:
                 self._get(key, root)
 
+    def renamed(self, ids, root):
+        """The drafts that are saved under another name than the user's file (that name was not free), as
+        {path in the folder: name of the user's file}."""
+        with self._lock:
+            items = [self._get(key, root) for key in dict.fromkeys(ids)]
+        return {item.path: item.original_name for item in items if Path(item.path).name != item.original_name}
+
     def discard(self, ids):
         # The opaque ID stays bound to its original file after switching workspaces.
         with self._lock:
@@ -139,8 +163,11 @@ class PendingUploads:
 
     @contextmanager
     def publish(self, root, files, ids, validate):
-        """Called under the hub's admission lock; failed admission keeps the private inputs for retry."""
+        """Called under the hub's admission lock; failed admission keeps the private inputs for retry. A message
+        without new uploads is checked the same way (its images against the conversation's limits and the model),
+        so that a refusal comes back at send and the draft stays in the composer."""
         if not ids:
+            validate(list(files), [])
             yield list(files)
             return
         with self._lock, self.publication:

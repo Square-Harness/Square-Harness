@@ -227,10 +227,11 @@ For two independent objectives, return both delegate calls in the same response:
 the controller runs them concurrently within a shared budget. Do not delegate
 dependent objectives together; inspect the first result before choosing the next.
 You plan the work; workers do it. WORKSPACE FILES lists the open folder, files
-uploaded in earlier conversations included: a document the user mentions without
-attaching it (by title, author, subject, "the paper I sent") is usually there.
+uploaded in earlier conversations included: a file the user mentions without
+attaching it (by its name, title, author, subject, "the paper I sent") is usually there.
 Find it from the list, or with search_text, and read a few lines only when the
-name does not identify it; then give its path in the delegated task's files.
+name does not identify it; then give its path in the delegated task's files. A
+worker given an image of the list in its files sees the picture.
 Read a file to identify it or to choose the right task, never to do the reading
 a worker will do. A review, an explanation or a write-up of a file the user did
 not name needs that file confirmed this turn with search_text or read_file. Use only files the user mentioned or attached, or needed
@@ -2572,7 +2573,8 @@ class Orchestrator:
         files = self.state.get('files') or ()
         if scope is None:
             grants = [] if self.state.get('required_mode') in ('explore', 'literature') else None
-            scope = resolve_source_scope(self.agent, self.state['query'], files, grants=grants)
+            scope = resolve_source_scope(self.agent, self.state['query'], files, grants=grants,
+                                         folder=self._folder_to_read(), take=self._take_named_files)
             if grants:
                 self.state['retrieve_papers'] = grants
             self.state['source_scope'] = scope
@@ -2581,6 +2583,46 @@ class Orchestrator:
             restrict(getattr(self.agent.workspace, 'literature', None), scope, files)
         if scope == 'given_sources_only':
             apply_source_plan(self.agent, self.state, {'web_restriction': scope})
+
+    def _folder_to_read(self):
+        """The files a request may name without attaching them, as the routing step sees them. None without any."""
+        from .source_tasks import source_context
+        prior = [name for group in source_context(self.agent, self.state).get('prior_attachments', ()) for name in group]
+        if not self.state.get('workspace_paths') and not prior:
+            return None
+        return {'workspace_files': self.state.get('workspace_overview', ''), 'earlier_attachments': prior,
+                'attached_files': list(self.state['files'])}
+
+    def _take_named_files(self, names):
+        """The files a request without a planner is about join the ones attached to it, for its worker and its source
+        limits. They are named in the message the models read, as attached files are; a picture is frozen for the
+        worker, which sees it. Returns the files of the request."""
+        from . import images
+        known = {*(self.state.get('workspace_paths') or ()), *self._folder_to_read()['earlier_attachments']}
+        taken = []
+        for name in dict.fromkeys(names):
+            if name not in known or name in self.state['files']:
+                continue
+            if self.state.get('required_mode') == 'prove' and not self._designated(name):
+                continue  # the main agent, which prepares this Proof, has the user confirm it (_validate_delegate)
+            if images.is_image(name) and not any(ref['name'] == name for ref in self.state.get('images', [])):
+                try:
+                    self._folder_image(name)
+                except (AgentError, ValueError, OSError) as exc:
+                    self._warning(str(exc))
+                    continue
+            taken.append(name)
+        if taken:
+            self.state['files'] += taken
+            message = next(m for m in reversed(self.state['messages']) if m.get('role') == 'user' and not m.get('foreign'))
+            note = '\n\nFILES OF THE FOLDER THIS REQUEST IS ABOUT (a worker given an image sees it):\n' + '\n'.join(taken)
+            for key in ('content', 'card_context'):
+                if message.get(key):
+                    message[key] += note
+            for pending in self.state['pending_calls']:  # the worker the user selected, prepared from the message alone
+                arguments = pending['call']['function']['arguments']
+                arguments['files'] = list(dict.fromkeys([*arguments['files'], *taken]))
+        return self.state['files']
 
     def _writer_proof_child(self):
         route = self.state.get('proof_routing') or {}
@@ -2603,6 +2645,23 @@ class Orchestrator:
     def _writer_proof_text(child):
         from .router import reviewed_proof
         return reviewed_proof(child.get('result')) if child and child.get('status') == 'complete' else ''
+
+    def _folder_image(self, filename):
+        """An image of the folder that the planner gives to a task: one the user named without attaching it, found in
+        the folder listing. It is frozen now, with the checks of an attachment, and joins this turn's images, so that
+        its worker sees it and a later task of the turn gets the same picture. A refusal is the planner's to report."""
+        from . import images
+        if filename not in (self.state.get('workspace_paths') or []):
+            raise ValueError("Use only images attached to this conversation or listed among the folder's files: "
+                             + filename)
+        if not images.supported(self.agent.client, self.agent.model):
+            raise ValueError(images.UNSUPPORTED)
+        ref = images.snapshot(self.agent.workspace.root, [filename])[0]
+        known = self.state.get('images', [])
+        if len(known) + 1 > images.MAX_IMAGES or sum(r['bytes'] for r in known) + ref['bytes'] > images.MAX_TOTAL_BYTES:
+            raise ValueError(f'{filename} does not fit: the images of a conversation are at most eight, 24 MiB in all.')
+        self.state['images'] = [*known, ref]
+        return ref
 
     def _validate_delegate(self, args, *, planned=False):
         from .proof_routing import TASK_OPTIONS
@@ -2709,9 +2768,9 @@ class Orchestrator:
             from . import images
             if images.is_image(filename):
                 frozen = next((ref for ref in self.state.get('images', []) if ref['name'] == filename), None)
-                if frozen is None or workspace is None:
+                if workspace is None:
                     raise ValueError('Use only image snapshots attached to this conversation: ' + filename)
-                images.validate(workspace.root, frozen)
+                images.validate(workspace.root, frozen or self._folder_image(filename))
                 continue
             from .briefs import DOC_ID
             if args['mode'] == 'prove' and DOC_ID.fullmatch(filename):
