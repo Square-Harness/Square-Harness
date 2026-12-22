@@ -290,7 +290,8 @@ image from the folder is copied when you send the message, so a message waiting
 for the reply in progress gets the image as it was then.
 Naming an image of the folder in your message does not attach it: the
 Assistant gives it to the work that needs to see it, and it is copied then, as
-an attachment is. With a model that does not read images, the reply says so
+an attachment is. A skill you select, such as `@explain figure.png`, is given it
+too. With a model that does not read images, the reply says so
 instead of the message being refused.
 Images stay with the message where you attached them. Sending a text-only
 follow-up does not attach them again; the model can still refer to them in the

@@ -2573,7 +2573,8 @@ class Orchestrator:
         files = self.state.get('files') or ()
         if scope is None:
             grants = [] if self.state.get('required_mode') in ('explore', 'literature') else None
-            scope = resolve_source_scope(self.agent, self.state['query'], files, grants=grants)
+            scope = resolve_source_scope(self.agent, self.state['query'], files, grants=grants,
+                                         folder=self._folder_to_read(), take=self._take_named_files)
             if grants:
                 self.state['retrieve_papers'] = grants
             self.state['source_scope'] = scope
@@ -2582,6 +2583,46 @@ class Orchestrator:
             restrict(getattr(self.agent.workspace, 'literature', None), scope, files)
         if scope == 'given_sources_only':
             apply_source_plan(self.agent, self.state, {'web_restriction': scope})
+
+    def _folder_to_read(self):
+        """The files a request may name without attaching them, as the routing step sees them. None without any."""
+        from .source_tasks import source_context
+        prior = [name for group in source_context(self.agent, self.state).get('prior_attachments', ()) for name in group]
+        if not self.state.get('workspace_paths') and not prior:
+            return None
+        return {'workspace_files': self.state.get('workspace_overview', ''), 'earlier_attachments': prior,
+                'attached_files': list(self.state['files'])}
+
+    def _take_named_files(self, names):
+        """The files a request without a planner is about join the ones attached to it, for its worker and its source
+        limits. They are named in the message the models read, as attached files are; a picture is frozen for the
+        worker, which sees it. Returns the files of the request."""
+        from . import images
+        known = {*(self.state.get('workspace_paths') or ()), *self._folder_to_read()['earlier_attachments']}
+        taken = []
+        for name in dict.fromkeys(names):
+            if name not in known or name in self.state['files']:
+                continue
+            if self.state.get('required_mode') == 'prove' and not self._designated(name):
+                continue  # the main agent, which prepares this Proof, has the user confirm it (_validate_delegate)
+            if images.is_image(name) and not any(ref['name'] == name for ref in self.state.get('images', [])):
+                try:
+                    self._folder_image(name)
+                except (AgentError, ValueError, OSError) as exc:
+                    self._warning(str(exc))
+                    continue
+            taken.append(name)
+        if taken:
+            self.state['files'] += taken
+            message = next(m for m in reversed(self.state['messages']) if m.get('role') == 'user' and not m.get('foreign'))
+            note = '\n\nFILES OF THE FOLDER THIS REQUEST IS ABOUT (a worker given an image sees it):\n' + '\n'.join(taken)
+            for key in ('content', 'card_context'):
+                if message.get(key):
+                    message[key] += note
+            for pending in self.state['pending_calls']:  # the worker the user selected, prepared from the message alone
+                arguments = pending['call']['function']['arguments']
+                arguments['files'] = list(dict.fromkeys([*arguments['files'], *taken]))
+        return self.state['files']
 
     def _writer_proof_child(self):
         route = self.state.get('proof_routing') or {}

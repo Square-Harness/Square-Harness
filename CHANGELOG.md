@@ -24,7 +24,10 @@
   message: the Assistant is told that `notes-2.tex` is the `notes.tex` you
   attached, so it works on your copy and not on the older file. An image of
   the folder that the Assistant gives to a job is copied then, as an
-  attachment is.
+  attachment is. A skill you select yourself (`@explain`, `@tikz`,
+  `@investigate`, `@prove`, `@literature`, `@python_lab`) is given the
+  documents and images your message speaks of too, also when you ask it to use
+  only them, and not the ones you tell it to leave out.
 - A phone photo that keeps more data after the picture, such as the short
   video of a Motion Photo or a maker's trailer, can now be attached: it was
   refused as an incomplete JPEG. What follows the end of an image is ignored,

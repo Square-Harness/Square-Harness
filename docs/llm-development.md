@@ -2699,6 +2699,8 @@ admission; subsequent turns, child workers and resume use those same snapshots.
 An image of the folder that a planner gives a task (one the user named without attaching it) is frozen when the
 task is delegated (`Orchestrator._folder_image`), with an attachment's checks, and joins the turn's images; a
 refusal (no image support, the eight-image or 24 MiB limit) is a tool error for the planner to report.
+A skill that starts without a planner freezes it too, when the source classification names it
+(`Orchestrator._take_named_files`); there a refusal is a notice, and the worker starts without the image.
 The DeepInfra and OpenRouter adapters insert user-role native image blocks only
 into transport copies for models that accept images. OpenRouter sends the same provider
 allow-list, privacy filters and price caps for image and text requests.
@@ -5989,6 +5991,15 @@ decision by inherited restrictions, the configured network policy and
 selected files. Check the saved transport before any resumed inference.
 Direct jobs can spend an additional classification call before the worker
 budget begins. Local conversion and recompilation need no such call.
+For a skill the user selected that has no planner (Explain, TikZ, Literature,
+Python Lab, Proof preparation, Investigate), that call also reads which files
+the request speaks of (`resolve_source_scope`, `folder` and `take`). It sees
+what the routing step sees: the folder listing and the earlier attachments.
+`Orchestrator._take_named_files` adds the listed ones to the turn's files, so
+that the worker gets them and `given_sources_only` counts them as supplied.
+Without this, a request limited to a file it only names leaves its worker with
+no file at all. The call is made for the files even when the network is off. A
+Proof takes only a file `_designated` accepts; the user confirms any other.
 The web setting remains a hard limit. A plan that calls for public web
 retrieval when it is unavailable returns to the Assistant with route `other`.
 
