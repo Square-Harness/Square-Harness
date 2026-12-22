@@ -19,6 +19,7 @@ const AUTHORS: Record<string, string> = { user: 'written by you', review: 'noted
 const message = (reason: unknown) => reason instanceof Error ? reason.message : String(reason)
 type Switches = { enabled: boolean; projects_off: string[] }
 
+type Request = { end: () => void; done: () => void }
 type NoteText = { description: string; type: MemoryType; text: string }
 /** What is typed in the open note and not saved: `base` is the saved text it was typed over, `revision` its version. */
 type NoteDraft = { typed: NoteText; base: NoteText; revision: string }
@@ -29,10 +30,11 @@ const sameNote = (a: MemoryRef | null, b: MemoryRef) => !!a && a.scope === b.sco
 /** One note, open for reading and editing. Saving sends the version the text was typed over, so that a note changed
  * meanwhile is not replaced unseen. The draft belongs to the page, not to the row: the row goes away when the note is
  * deleted elsewhere, or its group closed. `saved`: the version the list shows, '' once the note is gone, null once
- * its project is. `onStale`: the list may be out of date (a change made by another interface sends no event here). */
-function NoteEditor({ target, saved, draft, onDraft, onDone, onStale, saving, beforeMove }: {
+ * its project is. `onStale`: the list may be out of date (a change made by another interface sends no event here).
+ * `begin`: a request starts for this opening of the note; its answer closes that opening only. */
+function NoteEditor({ target, saved, draft, onDraft, onDone, onStale, begin, beforeMove }: {
   target: MemoryRef; saved: string | null; draft: NoteDraft | null; onDraft: (draft: NoteDraft | null) => void
-  onDone: () => void; onStale: () => void; saving: { current: boolean }; beforeMove: () => Promise<boolean>
+  onDone: () => void; onStale: () => void; begin: () => Request; beforeMove: () => Promise<boolean>
 }) {
   const { data, error, reload } = useLoad(() => api.memoryRead(target), [target.scope, target.project, target.name], saved || '')
   const [failure, setFailure] = useState('')
@@ -43,8 +45,8 @@ function NoteEditor({ target, saved, draft, onDraft, onDone, onStale, saving, be
   const act = (work: () => Promise<unknown>) => {
     setBusy(true)
     setFailure('')
-    saving.current = true
-    work().finally(() => { saving.current = false }).then(onDone, (reason) => {
+    const request = begin()
+    work().finally(request.end).then(request.done, (reason) => {
       // Shows the other version beside the draft, or that the note is gone.
       if (reason instanceof ApiError && (reason.status === 409 || reason.status === 404)) { reload(); onStale() }
       setFailure(message(reason)); setBusy(false)
@@ -106,10 +108,10 @@ function NoteEditor({ target, saved, draft, onDraft, onDone, onStale, saving, be
   )
 }
 
-function Notes({ notes, scope, project, open, onOpen, onClose, draft, onDraft, onDone, onStale, saving, beforeMove }: {
+function Notes({ notes, scope, project, open, onOpen, onClose, draft, onDraft, onDone, onStale, begin, beforeMove }: {
   notes: MemoryNote[]; scope: 'user' | 'project'; project: string | null; open: MemoryRef | null
   onOpen: (target: MemoryRef) => void; onClose: () => void; draft: NoteDraft | null; onDraft: (draft: NoteDraft | null) => void
-  onDone: (target: MemoryRef) => void; onStale: () => void; saving: { current: boolean }; beforeMove: () => Promise<boolean>
+  onDone: () => void; onStale: () => void; begin: () => Request; beforeMove: () => Promise<boolean>
 }) {
   if (!notes.length) return <p className="field-hint memory-empty">No notes yet.</p>
   return <ul className="memory-notes">
@@ -123,7 +125,7 @@ function Notes({ notes, scope, project, open, onOpen, onClose, draft, onDraft, o
           <span className="memory-note-text">{note.description || note.name}</span>
           <span className="field-hint">{facts.join(' · ')}</span>
         </button>
-        {shown && <NoteEditor target={target} saved={note.revision} draft={draft} onDraft={onDraft} onDone={() => onDone(target)} onStale={onStale} saving={saving} beforeMove={beforeMove} />}
+        {shown && <NoteEditor target={target} saved={note.revision} draft={draft} onDraft={onDraft} onDone={onDone} onStale={onStale} begin={begin} beforeMove={beforeMove} />}
       </li>
     })}
   </ul>
@@ -150,6 +152,9 @@ function Group({ name, count, off, open, onToggle, children }: {
 
 const FIELDS = { instructions: 'Standing instructions', macros: 'LaTeX macros', typo_words: 'Typo check: words to keep' } as const
 const fields = Object.keys(FIELDS) as (keyof typeof FIELDS)[]
+/** The fields typed here over `last` that `latest` changed too, differently. */
+const clashes = (typed: Personalization, last: Personalization, latest: Personalization) =>
+  fields.filter((key) => typed[key] !== last[key] && latest[key] !== last[key] && typed[key] !== latest[key])
 const differs = (a: Personalization, b: Personalization) => fields.some((key) => a[key] !== b[key])
 
 /** The user's own standing text (instructions, LaTeX macros, the typo check's words to keep), typed here and saved when a field is left and when
@@ -172,20 +177,25 @@ function useInstructions() {
   const conflictNow = useRef<Personalization | null>(null)
   const failedNow = useRef('')
   const clash = (latest: Personalization | null) => { conflictNow.current = latest; setConflict(latest) }
-  /** What is typed here over `latest`: a field not typed in here takes its value from there. */
-  function rebase(latest: Personalization) {
+  /** What is typed here over `latest`: a field not typed in here takes its value from there, and so does one changed
+   * on both sides unless `mine`. */
+  function rebase(latest: Personalization, mine: boolean) {
     const typed = typedNow.current, last = savedNow.current
     if (!typed || !last) return
-    const merged = { ...latest }
-    for (const key of fields) if (typed[key] !== last[key]) merged[key] = typed[key]
+    const merged = { ...latest }, both = clashes(typed, last, latest)
+    for (const key of fields) if (typed[key] !== last[key] && (mine || !both.includes(key))) merged[key] = typed[key]
     savedNow.current = latest
     setBase(latest)
-    typedNow.current = merged
-    setDraft(merged)
+    typedNow.current = differs(merged, latest) ? merged : null
+    setDraft(typedNow.current)
     clash(null)
   }
   useEffect(() => {
-    if (data && conflictNow.current) { clash(data); return }  // changed again: show the latest one
+    if (data && conflictNow.current && typedNow.current && savedNow.current) {  // changed again: show the latest one
+      if (clashes(typedNow.current, savedNow.current, data).length) clash(data)
+      else rebase(data, true)
+      return
+    }
     if (!data || typedNow.current || busy.current) return
     savedNow.current = data
     setBase(data)
@@ -210,12 +220,12 @@ function useInstructions() {
         try {
           const latest = await api.personalization(), mine = typedNow.current || typed
           // The same field changed on both sides is the user's to settle; changes of different fields are both kept.
-          if (fields.some((key) => mine[key] !== last[key] && latest[key] !== last[key] && mine[key] !== latest[key])) {
+          if (clashes(mine, last, latest).length) {
             failedNow.current = 'they were changed elsewhere.'
             clash(latest)
             return false
           }
-          rebase(latest)
+          rebase(latest, true)
           return 'again'
         } catch { /* The text stays on screen with the first reason. */ }
       }
@@ -231,12 +241,8 @@ function useInstructions() {
   function settle(mine: boolean) {
     const latest = conflictNow.current
     if (!latest) return
-    if (mine) { rebase(latest); void persist(); return }
-    savedNow.current = latest
-    typedNow.current = null
-    setBase(latest)
-    setDraft(null)
-    clash(null)
+    rebase(latest, mine)
+    void persist()
   }
   const value = draft || base
   const edit = (change: Partial<Personalization>) => {
@@ -264,13 +270,17 @@ function ImportMemory({ projects, onClose }: { projects: { id: string; name: str
   const [saved, setSaved] = useState<number | null>(null)
   const [over, setOver] = useState(false)
   const input = useRef<HTMLInputElement>(null)
+  const asked = useRef<File | null>(null)
   const load = async (files: FileList) => {
-    const file = files[0]
+    const file = asked.current = files[0]
     setFailure('')
     try {
-      setText(new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer()))
+      const read = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())
+      if (asked.current !== file) return  // another file was given meanwhile
+      setText(read)
       if (input.current) input.current.files = files  // a dropped file shows its name too
     } catch {
+      if (asked.current !== file) return
       if (input.current) input.current.value = ''
       setFailure(`${file.name} could not be read as UTF-8 text.`)
     }
@@ -396,15 +406,19 @@ export function MemorySettings({ onClose, initial = null }: { onClose: () => voi
   // The open note and what is typed in it. The draft goes only when the user saves it or agrees to lose it.
   const [draft, setDraft] = useState<NoteDraft | null>(null)
   const dirty = !!draft && noteDiffers(draft.typed, draft.base)
-  const saving = useRef(false)  // a request of the open note is running
-  const mayDrop = () => !dirty || window.confirm(saving.current ? 'This note is still being saved. Leave without waiting?' : 'Discard your unsaved changes to this note?')
-  const show = (target: MemoryRef | null) => { setDraft(null); setOpen(target) }
-  // A note saved or removed closes, unless another one was opened while the request ran.
-  const openNow = useRef(open)
-  openNow.current = open
-  const done = (target: MemoryRef) => { if (sameNote(openNow.current, target)) show(null) }
+  const dirtyNow = useRef(dirty)  // read when an answer comes back, later than the click that asked
+  dirtyNow.current = dirty
+  const opening = useRef(0)  // counts the times a note is opened or closed
+  const saving = useRef(-1)  // the opening whose request is running
+  const mayDrop = () => !dirtyNow.current || window.confirm(saving.current === opening.current ? 'This note is still being saved. Leave without waiting?' : 'Discard your unsaved changes to this note?')
+  const show = (target: MemoryRef | null) => { opening.current++; dirtyNow.current = false; setDraft(null); setOpen(target) }
+  const begin = () => {
+    const mine = opening.current
+    saving.current = mine
+    return { end: () => { if (saving.current === mine) saving.current = -1 }, done: () => { if (opening.current === mine) show(null) } }
+  }
   const switchTo = (target: MemoryRef | null) => { if (mayDrop()) show(target) }
-  const notes = { open, onOpen: switchTo, onClose: () => switchTo(null), draft, onDraft: setDraft, onDone: done, onStale: reload, saving, beforeMove: own.persist }
+  const notes = { open, onOpen: switchTo, onClose: () => switchTo(null), draft, onDraft: setDraft, onDone: () => show(null), onStale: reload, begin, beforeMove: own.persist }
   // A note deleted elsewhere (or with its project) while it was being edited has no row left to show its text in.
   const lost = !!open && !!data && dirty && !(open.scope === 'user' ? data.user : data.projects.find((project) => project.id === open.project)?.notes || [])
     .some((note) => note.name + '.md' === open.name)
@@ -418,15 +432,19 @@ export function MemorySettings({ onClose, initial = null }: { onClose: () => voi
   // Leaving saves the instructions first. What cannot be saved is lost only if the user says so, and the page can
   // always be closed.
   const leaving = useRef(false)
+  const closed = useRef(false)  // an answer that comes after the page closed must not close the next one
+  const close = (then?: () => void) => { closed.current = true; onClose(); then?.() }
   const leave = (then?: () => void) => {
     if (!mayDrop()) return
+    if (dirtyNow.current) show(null)  // agreed: not asked again below
     if (leaving.current) {  // the save this is waiting for has not answered
-      if (window.confirm('Your instructions are still being saved. Close without waiting?')) onClose()
+      if (window.confirm('Your instructions are still being saved. Close without waiting?')) close(then)
       return
     }
     leaving.current = true
     void own.persist().finally(() => { leaving.current = false }).then((ok) => {
-      if (ok || window.confirm(`Your instructions could not be saved: ${own.failure()}\n\nClose and lose what you typed in them?`)) { onClose(); then?.() }
+      if (closed.current || !mayDrop()) return  // a note may have been typed in while this waited
+      if (ok || window.confirm(`Your instructions could not be saved: ${own.failure()}\n\nClose and lose what you typed in them?`)) close(then)
     })
   }
   // The rows shown open: the general notes at first, or the project of the note this page was opened on.
@@ -445,7 +463,7 @@ export function MemorySettings({ onClose, initial = null }: { onClose: () => voi
           {!own.value && !own.error && <Loading />}
           {own.conflict && own.value && <div className="warning-note" role="alert">
             <p>These were changed elsewhere while you were typing. What you typed is kept below and is not saved yet. The saved version now reads:</p>
-            {fields.filter((key) => own.conflict![key] !== own.value![key] && own.value![key] !== own.saved?.[key]).map((key) =>
+            {own.saved && clashes(own.value, own.saved, own.conflict).map((key) =>
               <div key={key}><p><strong>{FIELDS[key]}</strong></p><pre className="memory-exact">{own.conflict![key] || '(empty)'}</pre></div>)}
             <div className="modal-actions">
               <button type="button" className="btn btn-small" onClick={() => own.settle(false)}>Use the saved version</button>
@@ -494,7 +512,7 @@ export function MemorySettings({ onClose, initial = null }: { onClose: () => voi
           </header>
           {!data && !error && <Loading />}
           {lost && open && <div className="memory-group-body"><NoteEditor target={open} saved={open.scope === 'user' || data?.projects.some((project) => project.id === open.project) ? '' : null}
-            draft={draft} onDraft={setDraft} onDone={() => done(open)} onStale={reload} saving={saving} beforeMove={own.persist} /></div>}
+            draft={draft} onDraft={setDraft} onDone={() => show(null)} onStale={reload} begin={begin} beforeMove={own.persist} /></div>}
           {data && current && <>
             <Toggle label="Let the Assistant keep and use notes" checked={current.enabled} onChange={(enabled) => set(enabled, current.projects_off)}
               hint="Off: nothing is saved and no note is given to the Assistant. Existing notes stay here. Your projects' notes stay readable when you name one." />

@@ -27,6 +27,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 import unicodedata
 
 from .ledger import _ID, _atomic_write, _directory, _now, _read, _regular
@@ -693,7 +694,7 @@ def erase_kept(folder):
 def open_user_notes(base, held=None):
     """Hold the user's notes for one interface, until the returned file is closed or the process ends, and erase the
     texts they keep for an undo (erase_kept) when no other interface holds them: every interface under one --gui-root
-    shares these notes, and another one's conversations may still offer those Undos. Returns (file, erased).
+    shares these notes, and another one's conversations may still offer those Undos. Returns (file, alone).
     `held`: the file of an earlier call, when the interface opens another folder."""
     folder = Path(base) / '.mathagent' / 'memory'
     with _locked(folder):  # one interface at a time tries: a failed try gives up the shared lock for a moment
@@ -708,6 +709,8 @@ def open_user_notes(base, held=None):
         try:
             if alone:
                 erase_kept(user_notes(base))
+        except (OSError, ValueError) as exc:  # the notes are held all the same: this session has Undos to keep
+            print(f'Memory start-up: your notes were not cleared: {type(exc).__name__}: {exc}', file=sys.stderr, flush=True)
         finally:
             fcntl.flock(held, fcntl.LOCK_SH)
     return held, alone
@@ -750,15 +753,18 @@ def _current(folder, name, saved, exists, revision):
 
 def undoable(folder, name, revision):
     """Whether undo(folder, name, revision) still has the text it needs. The folder says it, not who erased the text:
-    another interface under the same --gui-root may have."""
-    if not _folder(folder):
-        return False
-    with _locked(folder):
-        previous = _previous(folder, name)
-        if not previous.is_file():
+    another interface under the same --gui-root may have. True when it cannot be told (a file that cannot be read)."""
+    try:
+        if not _folder(folder):
             return False
-        saved, exists = _read(previous, limit=4 * NOTE_CHARS + 2000), (folder / name).is_file()
-        return (exists or saved != ERASED) and revision == _current(folder, name, saved, exists, revision)
+        with _locked(folder):
+            previous = _previous(folder, name)
+            if not previous.is_file():
+                return False
+            saved, exists = _read(previous, limit=4 * NOTE_CHARS + 2000), (folder / name).is_file()
+            return (exists or saved != ERASED) and revision == _current(folder, name, saved, exists, revision)
+    except (OSError, ValueError):
+        return True
 
 
 def undo(folder, name, revision=None):
