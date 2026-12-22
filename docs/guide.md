@@ -260,11 +260,10 @@ archive is replaced by that file's text, so the whole paper is reviewed with its
 numbering. Each location in the report names the archive file and its line
 (`sections/results.tex, line 20`). An inclusion that names no readable TeX file of
 the archive, such as a missing file or a `.pgf` figure, is listed as outside the
-review; macros are not expanded. Text after an `\endinput` alone on its line in
-an included file is left out, as in the PDF, and the report says which lines; it
-is kept when a `\fi`, a closing brace or an `\end` after it shows that the
-`\endinput` may be skipped. `\includeonly` is ignored, so
-every chapter is reviewed. Ask about a named file or result when a bundle contains several documents.
+review; macros are not expanded. Text after an `\endinput` alone on its line in an
+included file is still reviewed, and the report names its lines, because they may
+not be in the PDF. `\includeonly` is ignored, so every chapter is reviewed.
+Ask about a named file or result when a bundle contains several documents.
 
 For literature lookup, ordinary arXiv links open the HTML or PDF. If the HTML
 exceeds the download or text limit, the reader tries the PDF under the same

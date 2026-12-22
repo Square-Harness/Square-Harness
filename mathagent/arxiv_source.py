@@ -36,7 +36,8 @@ SOURCE_SUFFIXES = frozenset({'.tex', '.ltx', '.latex', '.bib', '.bbl', '.sty', '
 TEX_SUFFIXES = frozenset({'.tex', '.ltx', '.latex'})
 _CHUNK = 32_768
 # Python's splitlines also breaks at these characters. An editor, grep -n and TeX do not count them as line ends.
-_NOT_LINE_ENDS = str.maketrans(dict.fromkeys('\f\x85\u2028\u2029', ' '))
+# The last two keep their identity, in the notation TeX reads as the same character: a file name may hold them.
+_NOT_LINE_ENDS = str.maketrans({'\f': ' ', '\x85': ' ', '\u2028': '^^^^2028', '\u2029': '^^^^2029'})
 _TEX_SIGNATURE = re.compile(r'\\(?:documentclass|documentstyle|begin|end|input|include|section|chapter|def|newcommand|bye)\b')
 
 
@@ -195,7 +196,7 @@ def _source_text(data, name):
         raise _BinaryContent('Source text member contains binary control characters: ' + repr(name))
     # Cached text is Unicode; line ranges refer to these normalized decoded
     # lines. The original archive and each raw member keep their own digest.
-    # A space for each separator that is not a line end keeps the author's line
+    # Replacing each separator that is not a line end keeps the author's line
     # numbers wherever this text is split again.
     text = '\n'.join(unicode_source(text, encoding).translate(_NOT_LINE_ENDS).splitlines())
     return text, encoding
@@ -355,6 +356,11 @@ MAX_INCLUDE_DEPTH = 12
 MAX_INCLUSIONS = 512
 
 
+def _written_name(name):
+    """The file name an include gives, with the separators _source_text rewrote."""
+    return name.replace('^^^^2028', '\u2028').replace('^^^^2029', '\u2029').strip(' \t').strip('"')
+
+
 def main_document(members):
     """The member that compiles the paper: a TeX file with \\documentclass and \\begin{document}, not a
     `subfiles`/`standalone` child; ties go to the file no other member includes, then to a usual name.
@@ -365,7 +371,7 @@ def main_document(members):
             continue
         clean = '\n'.join(_active_tex(text.split('\n')))
         for inclusion in _INCLUDE.finditer(clean):
-            name = (inclusion.group(3) or inclusion.group(2) or inclusion.group(4) or '').strip()
+            name = _written_name(inclusion.group(3) or inclusion.group(2) or inclusion.group(4) or '')
             included.add(PurePosixPath(unicodedata.normalize('NFC', name)).stem)
         match = _DOCUMENTCLASS.search(clean)
         if not match or '\\begin{document}' not in clean or match.group(2).strip() in ('subfiles', 'standalone'):
@@ -385,7 +391,7 @@ def _member_name(directory, name, members, equivalent):
 
     `equivalent` lists the members by NFC name: a Mac stores decomposed accents that the source does not
     use. The exact name wins; an equivalent one counts only when a single member has it."""
-    name = name.strip().strip('"')
+    name = _written_name(name)
     if not name or '\\' in name or ':' in name or name.startswith('/') or '\0' in name:
         return None
     parts = []
@@ -411,28 +417,6 @@ def _member_name(directory, name, members, equivalent):
     return None
 
 
-def _endinput(lines, active):
-    """Index of the first line holding only \\endinput that nothing around it may skip, or None.
-
-    A \\fi, or a brace or \\end closing what was opened earlier, still follows one that a condition, a macro
-    argument or an environment may skip: the text is then kept. `active` has comments, code and
-    definitions masked; `lines` tells an \\endinput alone from one that shares its line with those."""
-    found, open_groups = None, 0
-    for index in range(len(active) - 1, -1, -1):
-        text = active[index]
-        if '\\fi' in text:  # also \\figurename and the like: the text is then kept
-            break
-        if text.strip() == '\\endinput' and not open_groups and _strip_comment(lines[index]).strip() == '\\endinput':
-            found = index
-        text = text.replace('\\\\', '').replace('\\{', '').replace('\\}', '')
-        for char in reversed(text.replace('\\begin{', '{{').replace('\\end{', '}{')):
-            if char == '}':
-                open_groups += 1
-            elif char == '{' and open_groups:
-                open_groups -= 1
-    return found
-
-
 def assemble_tex(members, main, *, deadline=None, cancelled=lambda: False):
     """Inline \\input, \\include, \\subfile and \\import of archive members into the main file, in memory.
 
@@ -441,11 +425,11 @@ def assemble_tex(members, main, *, deadline=None, cancelled=lambda: False):
     contributes its document body. Returns the assembled text, a line map of runs
     ``[assembled_start, member, member_start, count]`` (one-based) that points every assembled line
     back to its member and line, the members used, the includes that could not be resolved, and the
-    text after an \\endinput, which TeX does not read (`unread`).
+    text after an \\endinput (`after_endinput`). That text is kept: only TeX can tell whether it reads it.
     """
     deadline = min(deadline, time.monotonic() + 10) if deadline is not None else time.monotonic() + 10
     out, origin, used, missing = [], [], [main], {}  # missing: an ordered set of notes
-    unread = {}  # (member, first line, last line) after an \\endinput, in order
+    after_endinput = {}  # an ordered set of (member, first line, last line)
     size = [0, 0]  # bytes, inclusions
     equivalent = {}
     for path in members:
@@ -462,21 +446,26 @@ def assemble_tex(members, main, *, deadline=None, cancelled=lambda: False):
         _check(deadline, cancelled)
         lines = members[member].split('\n')
         active = _active_tex(lines)
-        start, end = 0, len(lines)
+        _check(deadline, cancelled)
+        start, end, skip = 0, len(lines), None
+        stop = next((i for i, line in enumerate(active) if line.strip() == '\\endinput'), None) if stack else None
         if stack:  # a subfile (or a stray complete document): only its body is part of the paper
             begin = next((i for i, line in enumerate(active) if '\\begin{document}' in line), None)
             if begin is not None:
-                start = begin + 1
-                end = next((i for i in range(start, len(lines)) if '\\end{document}' in active[i]), len(lines))
-            elif (stop := _endinput(lines, active)) is not None:
-                rest = [i for i in range(stop + 1, end) if _strip_comment(lines[i]).strip()]
-                if rest:
-                    unread[member, rest[0] + 1, rest[-1] + 1] = True
-                end = stop
+                if stop is not None and stop < begin:
+                    skip = begin  # the document may be an example after the end of the file: keep both
+                else:
+                    start = begin + 1
+                end = next((i for i in range(begin + 1, len(lines)) if '\\end{document}' in active[i]), len(lines))
+            rest = [i for i in range(stop + 1, end) if _strip_comment(lines[i]).strip()] if stop is not None else ()
+            if rest:
+                after_endinput[member, rest[0] + 1, rest[-1] + 1] = True
         directory = str(PurePosixPath(member).parent)
         directory = '' if directory == '.' else directory
         for index in range(start, end):
             _check(deadline, cancelled)  # one member can hold every line of the paper
+            if index == skip:
+                continue
             line(lines[index], active[index], member, index + 1, stack + [member], base, directory)
 
     def line(text, clean, member, number, stack, base, directory):
@@ -491,7 +480,7 @@ def assemble_tex(members, main, *, deadline=None, cancelled=lambda: False):
         if two:
             folder, name = (match.group(2) or ''), (match.group(3) or '')
             relative = command.startswith('sub')
-            target_base = ((directory + '/' if relative and directory else '') + folder.strip()).strip('/')
+            target_base = ((directory + '/' if relative and directory else '') + _written_name(folder)).strip('/')
             searches = [target_base]
         else:
             name = match.group(2) if match.group(2) is not None else match.group(4) or ''
@@ -520,7 +509,9 @@ def assemble_tex(members, main, *, deadline=None, cancelled=lambda: False):
     # A macro may be defined in one member and used in another. Its inputs
     # cannot be resolved by static inlining. Never treat its declaration as a call.
     definitions = []
+    _check(deadline, cancelled)
     active = mask_definitions('\n'.join(_active_tex(out, keep_definitions=True)), definitions)
+    _check(deadline, cancelled)
     loaders = {name for name, body, *_ in definitions if _INCLUDE.search(body)}
     if loaders:
         # A wrapper may call the loader. Follow reachable declarations once
@@ -530,6 +521,7 @@ def assemble_tex(members, main, *, deadline=None, cancelled=lambda: False):
             bodies.setdefault(name, []).append(body)
         pending = [active]
         while pending:
+            _check(deadline, cancelled)
             for name in re.findall(r'(?<!\\)\\[A-Za-z@]+', pending.pop()):
                 pending.extend(bodies.pop(name, ()))
         for name in sorted(loaders.difference(bodies)):
@@ -541,8 +533,9 @@ def assemble_tex(members, main, *, deadline=None, cancelled=lambda: False):
             last[3] += 1
         else:
             runs.append([index, member, number, 1])
+    _check(deadline, cancelled)  # nothing is returned after a Stop or the deadline
     return {'text': '\n'.join(out), 'line_map': runs, 'members': used, 'missing': list(missing),
-            'unread': list(unread)}
+            'after_endinput': list(after_endinput)}
 
 
 def assemble_source_manuscript(metadata, lines, *, deadline, cancelled):
@@ -564,8 +557,7 @@ def assemble_source_manuscript(metadata, lines, *, deadline, cancelled):
             raise SourceArchiveError('No unique main TeX document in the source bundle')
         main = plain[0]
     assembled = assemble_tex(members, main, deadline=deadline, cancelled=cancelled)
-    # Text left out after an \\endinput also sends the reader to the rendered paper, which settles what it holds.
-    if assembled['missing'] or assembled['unread'] or set(other).difference(assembled['members']):
+    if assembled['missing'] or set(other).difference(assembled['members']):
         raise SourceArchiveError('The source bundle does not identify one complete paper')
     body = '\n'.join(_active_tex(assembled['text'].splitlines()))
     if r'\begin{document}' in body:

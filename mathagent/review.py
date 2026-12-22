@@ -926,9 +926,9 @@ class ReviewBase(ResearchRunner):
             self._warn(f'{archive}: the manuscript {main} was assembled from {len(assembled["members"])} archive file(s) '
                        f'({files}) by inlining \\input/\\include as text; nothing was compiled or executed, and macro '
                        'definitions were not expanded. Locations name the archive file and its line.')
-            if assembled['unread']:
-                self._warn(f'{archive}: left out, because it follows an \\endinput, where TeX stops reading a file: '
-                           + '; '.join(f'{m}, {_lines_text(a, b)}' for m, a, b in assembled['unread']) + '.')
+            if assembled['after_endinput']:
+                self._warn(f'{archive}: reviewed, but may not be in the PDF, because it follows an \\endinput: '
+                           + '; '.join(f'{m}, {_lines_text(a, b)}' for m, a, b in assembled['after_endinput']) + '.')
             if assembled['missing']:
                 self.state['source_incomplete'] = True
                 self._warn(f'{archive}: these inclusions could not be resolved, so their content is outside this review: '

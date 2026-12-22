@@ -1092,11 +1092,9 @@ interface and verify the version in the wheel, CLI, status API and start page.
   `assembled_from` (member and text hashes) and a `line_map` of runs
   `[assembled_line, member, member_line, count]`; report locations name the
   member and its line. Unresolved inclusions and macros remain explicit
-  warnings; without a main file the members stay separate. An included member
-  ends at an `\endinput` alone on its line, unless a later `\fi`, closing
-  brace or `\end` shows it may be skipped (not a guarantee: `\csname fi\endcsname`
-  or beamer's `\mode` can still skip it); `unread` lists the lines left out, and
-  the arXiv reader then uses the rendered paper.
+  warnings; without a main file the members stay separate. Text after an
+  `\endinput` alone on its line is kept and listed in `after_endinput`: whether TeX runs the
+  command cannot be decided without running TeX, so never cut there.
   Remote source requests use exact trusted arXiv `/src/` or `/e-print/` URLs,
   a separate `arxiv-source:` cache identity and version checks. Restrict every
   content redirect to arXiv origins and retain robots rules. The export host's
