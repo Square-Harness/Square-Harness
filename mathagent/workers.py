@@ -134,7 +134,7 @@ def _save_answer(root, chat_id, child, result, agent, ident):
                   experiments=list(dict.fromkeys(experiments)), checks=tools['checks'], trail=tools['trail'],
                   launch_project=(child['context'].get('project_snapshot') or {}).get('id'),
                   result_fields={k: result[k] for k in ('source_excerpt', 'source_coverage', 'shown_files', 'recorded_measurements',
-                                                        'experiments', 'web_sources', 'web_sources_only',
+                                                        'experiments', 'saved_files', 'web_sources', 'web_sources_only',
                                                         'web_diagnostics', 'web_retry_of', 'stop_reason')
                                  if k in result})
     data = _bytes(json.dumps(record, ensure_ascii=False, allow_nan=False))
@@ -1421,6 +1421,10 @@ def run_worker(host, parent, budget, action, child, save):
             if agent.workspace.numerics is not None and agent.workspace.numerics.runs:
                 result['shown_files'] = ('The figures and files of its sandbox runs are already displayed in '
                                          'the conversation: refer to them, never insert image links.')
+                files = [item['path'] for ident in child.get('experiment_ids', ())
+                         for item in _saved_run(agent.workspace.numerics, ident).get('artifacts') or ()]
+                if files:
+                    result['saved_files'] = files
             if coverage is not None:
                 result['source_coverage'] = coverage
             elif legacy_packet:
@@ -1520,15 +1524,14 @@ def _check_destination(root, host, child, published=None):
     action = child.get('action') or {}
     if 'output_folder' not in action:
         return
-    folder, name = documents.destination(child['context']['query'], action['output_folder'],
-                                         action.get('output_name', ''))
+    folder, _ = documents.destination(child['context']['query'], action['output_folder'], action.get('output_name', ''))
     base = Path(root).resolve()
     directory = base / host.document_folder() / folder
     if (action['mode'] != 'document' or not directory.is_relative_to(base)
             or directory.resolve() != directory or any(p.startswith('.') for p in directory.relative_to(base).parts)
             or (directory.exists() and not directory.is_dir())):
         raise ValueError('The destination must be a visible directory inside this workspace without links.')
-    if published is not None and ((base / published).parent != directory or (name and Path(published).name != name)):
+    if published is not None and (base / published).parent != directory:
         raise ValueError('The saved file does not match the requested destination. Check the file before retrying.')
     return directory
 
@@ -1539,14 +1542,11 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
     Returns (result, outcome). The parent gets the file's name and outline, never its whole text. The @tikz worker
     is this worker with its own instructions: its file is always a standalone LaTeX figure."""
     # A title, numbered fallback or companion can select a target long after routing.
-    # Treat a sibling's destination as occupied even while its condition is unresolved.
+    # Keep a sibling's destination free, even while its condition is unresolved.
     reserved = set()
     for item in plan.get('deliverables', ()):
         name = item.get('file')
-        if not name or item.get('kind') not in ('new_file', 'file_change'):
-            continue
-        if not item.get('blocked') and (item.get('producer') and item['producer'] == child.get('reader')
-                or not child.get('reader') and action.get('output_name') == name):
+        if not name or item.get('kind') not in ('new_file', 'file_change') or name == action.get('output_name'):
             continue
         target = Path(name)
         reserved.add(documents.destination_key(target.name))
@@ -1680,10 +1680,6 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
         folder = _check_destination(root, host, child) or Path(root) / host.document_folder()
         path = documents.available_path(folder, requested or documents.file_name(text, fmt),
                                         with_pdf=fmt == 'tex', reserved=reserved)
-        exact = requested and ('output_folder' in action or
-                               documents.requested_name(child['context']['query'], requested))
-        if exact and path.name != requested:
-            raise FileExistsError('The requested destination is already in use. No file was replaced.')
         if tools.generic_source_name(path):
             tools.generic_source_text(data)
         record = {'id': str(uuid.UUID(child['id'].removeprefix('child_'))), 'kind': 'creating', 'chat_id': host.chat_id,

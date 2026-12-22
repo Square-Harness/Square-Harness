@@ -1177,9 +1177,11 @@ class ReviewBase(ResearchRunner):
         mapping = self.state['map']
         # The model decides which identifier the user means. It can only cite a literal number.
         original = (self.state.get('reference_context') or {}).get('query') or request
-        numbers = set(re.findall(r'(?<![\w.])' + manuscript.NUMBER, original))
+        numbers = set(re.findall(r'(?<![A-Za-z0-9_.])' + manuscript.NUMBER, original))
         numbers.update(u['number'] for u in mapping['units'] if u.get('number_source') == 'aux'
                        and u['number'] and u['number'] in original)
+        numbers.update(u['number'] for u in mapping['units'] if len(u['number'] or '') == 1 and u['number'].isalpha()
+                       and re.search(rf"(?<![A-Za-z]){u['number']}(?![A-Za-z])", original, re.I))
         schema = P.locate_quick_proof_schema(numbers)
         hints = [(section['line'], f'Heading at L{section["line"]}: {section["title"]}')
                  for section in mapping.get('sections', [])]
@@ -1358,7 +1360,7 @@ class ReviewBase(ResearchRunner):
             raise WorkerInputError('The located proof is in a different section. Nothing was checked. '
                                    'Give its label or quote the statement.', code='target_not_found', details={'checked': False})
         if not qualified:
-            if mapping['format'] == 'tex' and not verified and (requested or len(manuscript.checkable(mapping)) > 1):
+            if mapping['format'] == 'tex' and not verified and requested:
                 raise WorkerInputError('The requested result could not be identified by a verified number in this TeX source. '
                                        'Nothing was checked. Give its label or quote its statement.',
                                        code='target_not_found', details={'checked': False})

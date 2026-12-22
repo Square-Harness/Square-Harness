@@ -6,18 +6,6 @@ saved work, the web app or the guarantees users rely on. Human contributors
 follow the same rules. For what the product does, read [guide.md](guide.md); for
 setting up a machine, [llm-install.md](llm-install.md).
 
-## Progressive source reads
-
-For an eligible serial catalog or document batch, `ExploreTasks` can
-return control after the first result once the queue has taken at least
-the preceding model call's duration. Keep the remaining reads in order.
-Respect explicit scheduling, existing access checks, cancellation and
-the last available model round. Pending checks supply no evidence.
-Join deferred reads before a final answer unless the model explicitly
-marks a deferred lead optional with `await_background_check`. Never
-discard a required verification. Measure total calls as well as time
-to first evidence, since an early conclusion can require regeneration.
-
 ## Hosted model selection
 
 The OpenRouter catalog in `mathagent/openrouter.py` supplies the model menu,
@@ -1041,7 +1029,8 @@ interface and verify the version in the wheel, CLI, status API and start page.
   `Workspace.pin_pdf` binds a reading to the SHA-256 of each PDF at first use. Check the file fingerprint
   across extraction or rendering, even if a writer restores the original contents. A new terminal question
   clears those bindings. A resumed reading restores them from `pdf_versions` in its checkpoint, including
-  for scans whose extracted text is empty.
+  for scans whose extracted text is empty. Readers of one request share the version they saw first, until
+  that request publishes the PDF again (`Orchestrator._pdf_versions`).
   `explore_sources` offers a scan's pages (a PDF whose extraction failed with `no_text`, never another failure)
   whenever its call has tools, with or without other text. Its coverage record says, per source, the text
   supplied and the pages given as images (`pages 4, 7 of 300 read as images`); the answer, the receipt, the
@@ -1972,6 +1961,7 @@ interface and verify the version in the wheel, CLI, status API and start page.
     copy. Routing policy 38 exposes an `edit_target` for a finished Write-up
     with a matching run and download card in this chat. A handle such as
     `writeup://r3` belongs to Revise. It grants no filesystem or URL access.
+    A request that resumes gets the list again, so it can also revise the Write-up that it produced.
     Its row carries `document` (`Hub._writeup_document`: title, card file
     name, whether it compiles and LaTeX's first error), which the Assistant's
     list of targets repeats (`writeup_documents`). A download name can
@@ -2358,7 +2348,7 @@ conversation holds **chains**: one per message, from the message to its final re
 state id (`assistant_<hex>`), carried by the message's user item (`chain`) and by every transcript and history
 item the chain writes; `assistant_state` is the newest chain, `chains` the older open ones (`store.chain_state`,
 `open_chains`, `all_chains`). The chat file also holds an **inbox** of events: `message` (W1), `blocker`,
-`run_end` and `run_paused` (W7), `due` (W9), `resume` (Resume all). `Hub.post_message` saves the message and its event in one write
+`run_end` and `run_paused` (W7), `due` (W9), `continue` (a request that yielded to a newer message), `resume` (Resume all). `Hub.post_message` saves the message and its event in one write
 (W1) and pokes the `ConversationLoop`, which runs at most one **step** per conversation: `startable` takes the
 oldest event that can start (a run event of a held chain, or of a batch with runs still open, waits) and every
 startable event of that chain. A step is `first` (a message), `wake` (an update reached a waiting chain) or
@@ -2422,7 +2412,8 @@ call/task/child).
 A `due` event wakes an open chain with the saved action and predecessor
 outcomes in `state['due']`. `Orchestrator._start_due(exact_only=True)`
 starts exact records first. The model can start others through `start_run`
-or a matching `delegate`. `_finish` starts any remaining due work.
+or a matching `delegate`. `_finish` starts any remaining due work, unless a newer
+message still needs a decision.
 Without an open chain, `Hub._start_due_messages` takes the event and writes
 a start message in one operation.
 
@@ -2472,9 +2463,9 @@ Pause all also holds, in its write, every `message` event still waiting for its 
 a message sent while a reply was written, and the start message a card's Start posts (its record is `scheduled`,
 which cannot be paused). They are marked `queued`, since no step of theirs started. The live step's own message is
 still in the inbox before its first checkpoint: when that step then pauses, `hold_message` removes `queued`, so Stop
-all discards it as above instead of answering it. Resume all puts them back behind
-the `resume` events of its write, so a paused reply finishes first; Stop all releases them (`release=` their ids), as
-it leaves any waiting message. The Assistant's `pause_run` all holds no message: the user may be writing.
+all discards it as above instead of answering it. Resume all releases them, and the paused reply
+continues after them (`startable`), as any work does when a newer message waits; Stop all releases them
+(`release=` their ids), as it leaves any waiting message. The Assistant's `pause_run` all holds no message: the user may be writing.
 A chain the user stops after its first checkpoint but before any of its steps was committed keeps its message in the
 transcript but had none in the history: the model never saw the request, and a follow-up such as "shorten it" bound
 to an earlier reply. When `apply_runs` makes such a chain `stopped`, `store._record_stopped_request` adds, in the same
@@ -2588,7 +2579,7 @@ used by the list cache also identifies the restored byte count for admission.
 Feedback counts the restored size against its own export limit.
 
 A free conversation with unfinished work uses version 3 for plain records
-and 4 for packed records. This prevents an older scheduler from acting on
+and 4 for packed records. An optional suggestion left open is not unfinished work. This prevents an older scheduler from acting on
 new conditions, pending messages or proposals it does not understand.
 Decoding restores the in-memory shape. Decoding alone is unsafe for
 downgrade. Use this version to resolve or cancel outstanding work, drain
@@ -3270,10 +3261,10 @@ routing decision that cannot start the right worker.
 
 The Assistant exposes `write_file` for a planned direct save to a path in the current request.
 `Orchestrator._direct_saves` checks the destination again at execution. Most new text files go through
-Document. `Orchestrator._write_file` uses `Workspace.write_file` and its
-per-call approval, refuses to replace an existing file the message does not name,
-excludes the approval wait from the turn's time and saves the result on the
-pending call so a resume never writes twice.
+Document. `Orchestrator._write_file` creates a new file whose exact name is in the user's
+message, as Document does, without a second approval. A desktop session still shows the diff.
+It never replaces a file, excludes an approval wait from the turn's time and saves the
+result on the pending call so a resume never writes twice.
 
 An `explain` worker is an Explore worker (`workers.run_worker`: `kind` is `explore`, the
 agent gets `MODES['explain']` as its instruction, the card and the saved answer keep the mode
@@ -3399,8 +3390,9 @@ Policy 17 pins the question at verifier dispatch. For a question whether P,
 a verified proof of its negation has `review_status=no_issue_found` and
 `claim_outcome=refuted`. The original question travels as `reviewed_claim`
 with the verdict to the next routing step and is bound into the saved digest.
-Earlier reviews retain their original status. An unanchored review can supply
-a result for `require_either`, but cannot decide a directional condition.
+`router.verdict_text` gives every consumer the verdict and its claim with the
+argument. Proofs accepted before claims were saved stay accepted. A saved
+refutation without its claim can supply a result for `require_either` only.
 `workers.run_worker` passes it to the Assistant as `outcome` and words the Proof
 card from it (`orchestrator.PROOF_OUTCOMES`). For a requested Proof answer,
 including a delegation from a direct turn, deliver the reviewed candidate
@@ -3981,7 +3973,10 @@ sources carry it as `pages`.
 Identify results by occurrence. Keep the section, statement, proof ranges
 and the origin of each number. Only a printed number or corresponding TeX
 auxiliary entry can identify a result by number. An inferred counter is a
-hint. When the structure is uncertain, give the proof locator the request
+hint. A result that the locator finds by its place or its content needs no number.
+The locator receives every number in the request, in any script, and says which one, if
+any, names the result. Digits in a formula are not an identifier, so code does not guess.
+When the structure is uncertain, give the proof locator the request
 and source. Reconcile the selected proof with the statement, label,
 section and printed identifier before building the check packet. Keep
 the locator's split for a prose proof and distinguish alternative proofs.
@@ -3990,13 +3985,14 @@ the boundary checker the full passage, including any continuation found
 by the locator. Require disjoint or nested spans inside that passage.
 A failed search for a particular result
 returns `target_not_found`. A whole-document request with multiple proofs
-returns `one_result_only` and lists the choices. When a single review needs
-new input, return its clarification directly so the Assistant cannot guess
+returns `one_result_only` and lists the choices. The Assistant can then check each
+one. A skill that the user selected runs once, so there the user picks. When a single review needs other new input, return its clarification directly so the Assistant cannot guess
 a different proof during synthesis. A finished quick review records `coverage` (the
 proof checked, the proofs not checked); the worker result carries its summary and the
 Assistant's synthesis gets a `CONTROLLER COVERAGE` note, so one checked proof is never
 reported as a verdict on the document. Review asks which manuscript
-(`ambiguous_source`) when several are pinned and none is named.
+(`ambiguous_source`) when several are pinned and none is named. The Assistant can check
+each one the user named, or ask.
 Treat an attached auxiliary file only as numbering evidence. It must
 match the manuscript's directory and stem. Select a TeX root before
 inlining its inputs. Preserve assembled offsets for
@@ -4683,6 +4679,13 @@ can return the previously published result. The authenticated chat endpoint
 serves outputs to Results and the file viewer. Public chat sharing keeps its
 explicit export rules.
 
+After a plan the Assistant always has `create_office` (`apply_operation(planned=True)`): a wrong
+`office_operation` cannot take the tool away. The conditions of the request are checked when the
+file is created. A planned name keeps its row. A new name that no plan lists follows the rules of
+a Document: `recovery_output`, then the user's click (`_confirm_change`). A new version of a
+workbook of this conversation needs no click, unless an earlier request holds that file under a
+condition or the plan states an operation that writes nothing (`none`, `read`, `extract`).
+
 The optional `office` extra installs the structured file libraries. Poppler
 and Tesseract run locally for OCR. The Assistant receives bounded, source
 labelled excerpts and structured previews. Page form fields independently
@@ -5114,8 +5117,8 @@ questions to the user on a card under its reply. Read the module's docstring fir
   routing that the Assistant asks this from its notes, so that routing plans the
   write-up without asking for it. The writer receives the notes too (memory section).
 - **A check that needs the user's input.** A routed Proof check or review that stopped
-  before checking anything for want of input (`error.scope == 'input'`, such as several
-  proofs matching "the proof") is no longer the reply as written where a card can be drawn:
+  before checking anything for want of input (`error.scope == 'input'`, such as a proof that
+  was not found) is no longer the reply as written where a card can be drawn:
   `_review_reply` sets `input_question`, and the Assistant gets `INPUT_QUESTION` with
   `ask_user` alone, so it cannot run a check of its own choosing. The terminal keeps the
   written refusal. A check or review planned on a file the user never named, attached or
@@ -5811,9 +5814,8 @@ escapes in one field. Never reinterpret already decoded strings as TeX.
 Keep the single-answer and duplicate-key checks at decision boundaries.
 
 For ordinary Assistant turns across profiles, `proof_routing.route_request`
-asks the selected model for a structured decision. A call that can supply
-the final answer keeps the selected reasoning setting. A classification-only
-first call uses `think=False` when supported on text.
+asks the selected model for a structured decision. The first call sets
+`think=False` when the model supports it and the current message has no images.
 An automatic read to identify a proof target repeats the classification from the
 original request and the source excerpt. If the draft starts Proof independently
 while another output requires a different root task, check their source sets.
@@ -5845,181 +5847,223 @@ supporting files available when checking a pasted proof. Older plans without
 roles retain the existing selection rules. `CODE_CHECKS` asks for a term-by-term
 comparison against the source when the implementation must follow it.
 
-The route can leave delivery to the Assistant. A file's `proof_source`
-describes the mathematics (`none`, `supplied`, `saved` or `new`).
-A `producer` names the current writer if known. Each delegated task
-gets a distinct local ID. A file's required `publish_after` lists the
-results the user requires before saving. Task `inputs` describe the
-proposed strategy. An empty array declares an independent file.
-An absent declaration grants no write permission. Legacy `publication`
-records with an explicit `independent` rule remain readable. Preserve
-conditions on a language or presentation update. To lift a condition on
-the same file, quote the change from the current user message.
-The controller checks what is declared. A missing user condition or a
-false independence decision can escape those checks.
+The first plan is a proposal. The user's message and observed results are the
+authority. Keep each guarantee where an effect happens (a dispatch, a save, an
+edit), so that a plan can be cheap to make and easy to change.
 
-Routing policy 51 captures destinations and declared prerequisites before
-scheduling. Reconcile a correction or a follow-up with that record. Use the same
-destination matching after inspection. Resolve listed aliases before
-matching and keep missing targets on hold. Discard the superseded schedule. Preserve the difference
-between waiting, reading
-partial evidence and requiring success or a particular verdict. Do not copy
-an unresolved writer's inputs to unrelated outputs. Only an explicit change
-or withdrawal in the update releases an outstanding destination.
-Changing writers cannot authorize another file, transfer exclusive access
-or drop a required verdict. A sole Proof using earlier runs goes through
-worker admission to bind those inputs. Keep its open-problem confirmation.
-Use per-output conditions for new decisions. Older controllers may still
-read the summary flag on saved routes.
+A decision lists `tasks`, file `deliverables` and optional chat `replies`. Its
+content determines the action. Explicit legacy routes still load. The Assistant
+owns the chat response unless a reply names another author. A file's
+`proof_source` describes the mathematics (`none`, `supplied`, `saved` or `new`).
+Its `producer` names the current writer if known. Its required `publish_after`
+lists what the user requires before saving, and `[]` means it can be saved
+independently. The file row states the destination: a writer that spells it
+differently follows the row. The controller checks what is declared. A user
+condition the model never stated can escape these checks.
 
-From routing policy 52 a task batch or inspection determines its own
-action. Explicit legacy routes still load. The Assistant owns the chat
-response unless the decision includes separate `replies`. A self-contained
-text answer may finish in that call on a fresh turn without personal,
-project or memory context, prior work, selected workflows, files or a
-Desktop command. Keep the usual answer path whenever a tool, a follow-up
-or a memory update is needed. A memory banner alone carries no notes.
+Task `inputs` describe the proposed strategy with an `if_partial` policy.
+`assess_available_evidence` allows a supported subset. `require_full_success`
+needs a successful result. `order_only` waits without passing the result. A writer
+names the verdict it needs (`require_proved`, `require_refuted`, `require_either`)
+on a Proof of its plan. For other work a completed review of either direction is a
+success. `uses` names saved runs. A saved argument used without a stated verdict
+goes to its writer labelled with what its review decided, so the user can ask to
+have an unreviewed argument written down as such.
 
-File `deliverables` have turn-local `goal_id` values. Match exact destinations
-first. References can distinguish unnamed files during correction or
-handover. They never authorize a path, reader or verdict. Preserve declared
-publication conditions, including a verdict present only on an otherwise
-unassigned writer. If the draft names a writer as its own prerequisite,
-the correction must restore the check or explicitly withdraw that
-unbound writer ID via `mistaken_writer`. This cannot remove an actual
-task, a saved result or a verdict. A reader alone cannot create a new unnamed output.
-On interruption keep the evidence chain, saved inputs and user restrictions
-needed by outstanding goals. A worker result, intervening user message or
-deferred decision can reopen scheduling for an independent read. Check the
-same prerequisites and reader access at dispatch. A wake cannot schedule
-a fresh writer through this tool.
+An invalid decision gets one correction. If that fails too, the work that can run
+starts and the Assistant takes over the rest with its ordinary tools. The same single
+correction asks about a requested name found in neither the workspace nor the plan,
+about several names in one conditional row, and about a Write-up planned for a named
+`.tex` file. If the second plan says the same again, it stands. A file that a
+predecessor writes is not a missing source.
+`_carry_conditions` compares the files of two plans, never their wording. A second
+plan can change its method, tasks, claims and file names. Files are paired by name,
+then by goal, then by writer. If a writer and its file state different wait rules after
+the correction, the stricter one holds. An unknown owner of a reply leaves it to the
+Assistant and drops no work. Each condition stays with its task. When that task is
+gone, a condition of the new plan that is at least as strong replaces it, or the only
+Proof that this file does not already wait for takes it over. Otherwise the condition keeps
+its name and the route lists it in `changed` (`_unproved`), so the file is held until the
+Assistant names a reviewed Proof with that verdict. A file that needs two Proofs always
+needs two. An opposite verdict blocks the file. Waiting
+for ordinary work is different: it is usually the first plan's method. The planner is asked
+once whether the user required that step, and its answer stands. When the correction already
+had another cause, there is no second question and the step can go. The
+same rule applies after a file inspection and to files an earlier message left to
+deliver. A plan for a newer message can use an old task name for other work, so there
+the conditions are matched before the names. Changing the claim to prove is the model's
+decision and is not detected. Source exclusions, reader limits
+and web restrictions hold through every plan, fallback and correction. Only an explicit
+change in the user's message withdraws a file (`changed_outputs`) or its condition.
 
-If a Document worker finishes during a follow-up, a new request for
-the same output may require a revision. Use the original worker ID and
-the exact version it created in this conversation. Check the digest
-again at dispatch. A filename, status message or receipt for a different
-worker cannot designate that revision. Keep normal approval checks.
+The Assistant can start a writer for a file without one, and replace a writer that
+ended without saving. It names the file in `output_name` or `target`. The plan chose how
+to do the work, not the user. When ordinary planned work failed or no longer runs, the
+Assistant can name in `inputs`, with `require_full_success`, the later run of this request
+that did the same job (`_replace_input`). Code checks that the Assistant started this run
+itself, that it succeeded and that it started after the failed one. A run stands for one
+piece of planned work each time it is named, a refused call replaces nothing (`_keep_conditions`)
+and the receipt names the run. For a file that the Assistant saves itself, `read_result` takes the
+same `inputs` with its `output_name`.
+`_tools` offers this field only then. A Proof is never replaced this way, even when the plan
+only asks that it succeed: a refuted claim has an answer (`_input_state`, `unproved`). A run
+of another message keeps its own state, so a file cannot call it failed while it runs.
 
-The first decision separates file `deliverables` and optional chat `replies`.
-Normalize both to the existing saved records. Select the native Proof
-path from a standalone assignment. Use workers to bind saved evidence.
-An unidentified claim holds Proof and its dependents. Check the original
-question, effective source roles, saved inputs and required verdict before
-using a corrected assignment. Local IDs alone cannot identify a claim.
-If that binding is ambiguous, keep the affected file on hold.
+A held file must say what would release it (`_strand`). When its writer cannot run, it
+keeps its condition: another run for ordinary work, or a reviewed Proof with the stated
+verdict. If the plans asked for a reviewed proof and stated no verdict, the file is `unstated`:
+the Assistant reads the user's request and names the Proof with the verdict it needs. The
+controller never writes that file by itself. A file is `blocked` only when its condition cannot be
+read, or when the corrected plan still lists it under two different conditions. The user's answer
+releases it. Two rows that differ only in their description are one file (`_single_rows`). The plan
+can be wrong about whether a file exists: `_claim_destination` looks in the folder. A file that
+this request saved, even with a gap, met its condition then, so a revision can complete it. The
+saved path decides which file that is, never the name asked for (`_saved_rows`).
+A dependency on a
+document that was saved with a gap is met once a revision completes that same document
+(`_completed_later`). Until then its consumers wait. A file can also wait for another
+requested file, whoever writes it (`_wait_for_files`, `_file_done`).
+`recovery_output` binds the file's condition to the call: a conditional file needs the
+reviewed results it was waiting for, or a new Proof when the first ended without a
+verdict, never started, or was stopped for another claim or method. The Assistant names the
+Proof that counts, with the verdict that the user asked for. At this point code never picks one, even when
+only one has finished: it can be a lemma. The receipt states its claim. Several first Proofs
+can be replaced together when the file needs the same verdict from each. A file without a
+condition can use any Proof of its request.
+The Assistant names a requested file that no plan named, and can change that name until
+the file is written (`_name_output`). The file keeps its condition. When a request has
+several such files (`_outstanding`) under different conditions, the verdict in `inputs` can
+tell which one is meant. Otherwise code does not guess: the user decides (`_confirm_change`),
+and the question states the conditions. A file has one writer at a
+time. A Write-up or a summary names its own files, so a requested LaTeX or PDF file goes
+to Document, which also compiles a PDF from its LaTeX. `schedule_run` can also schedule a Document after running work. It takes over the
+file's row and its condition (`_scheduled_file`).
 
-A delivery can require both saved and upcoming verdicts. Use `new`
-when any verdict is pending. Validate the individual run IDs, verdicts,
-reviewed claims and bodies on both paths. Never substitute saved evidence
-for a newly requested proof.
+A change on disk comes from the plan, from a second reading of the user's words, or from a click.
+A plan can forget a file. When the Assistant writes one that no row lists, `_confirm_change` first
+looks for files of this request or an earlier one that still wait for a condition (`_conditional`,
+`conditional_files`). If there is one, the user is asked once, and the question names it, because
+the new file would have no condition. Code cannot tell whether it holds the same content. The same
+holds for a Write-up, a summary or a figure. If nothing waits, one structured question goes to the
+model (`FILE_CHECK`, through `_permission`, like the check before a Python run). It sees only what
+the user wrote, the previous reply and the name of the file, never a source, a worker's report or
+the Assistant's reasons. Keep it that way: the Assistant has read untrusted text by then. If the
+user asks for the file, whatever the verdict of any claim, the work goes on. Any other answer, or
+none, asks the user. A yes adds the row without a condition. A no holds for the rest of the request.
+A pause during the question is not a no: it is asked again after Resume. A planned task and a
+skill the user selected need no click. A Write-up, a summary or a figure is a new document, so it
+needs none either when nothing waits. The target of an edit must still come from the user or the
+conversation (`_revision_target`).
 
-On interruption preserve original briefs and run IDs, including after
-read-only actions with no child or delivery. Never replay effects or grants.
-Carry source exclusions, reader limits and web restrictions with the
-unfinished request, including a chat reply. A temporary fallback lock
-does not become a standing instruction. Read results again at admission. Keep pending outputs through a skipped decision and
-respect an admitted empty list after withdrawal. For older handovers,
-retain conditions stored only on writers. The Assistant reports file
-delivery from execution receipts. A conditional file requires no separate
-planning call. Invalid assignments can still trigger the usual correction.
+A name already taken never blocks a new document. It is saved under the next free
+number, the existing file is untouched and the receipt names both. A LaTeX source and
+its PDF are one document (`rendered`). Every requested file and edit is reported from
+its receipt: saved, unchanged, skipped by a reviewed opposite verdict, or not verified.
+`file_state` separates a file that other work can still write, or whose run was
+cancelled, from a failed delivery. A Write-up that the plan did not list delivers a request
+without a name. When the reply did no work yet, for example to ask a question, the file is
+simply not written yet.
+A failed prerequisite blocks its consumers. Unrelated work proceeds.
 
-After an invalid assignment and one unsuccessful correction, allow the
-Assistant to choose another method only within established source permissions.
-Keep restrictions from before inspection. If dropping the schedule would
-lose a required success condition, hold the conditional work. Keep internal
-validation errors out of user questions. A clarification before work starts
-should not generate a missing-file notice. Still check partial deliveries.
-Keep user messages separate from an assistant's suggested search leads.
+A saved Write-up has a stable edit target. Opening it for revision creates a working
+copy. Keep the GUI-relative path for reopening and the chat-relative path for checking
+the receipt. A revision PDF must belong to the published source, including after a
+concurrent merge. Older receipts with insufficient evidence cannot certify a new
+rendering. If a Document worker finishes during a follow-up, a change to its output is
+a revision of the exact version it created. Check the digest again at dispatch.
 
-For a source and its compiled PDF, request one document with `rendered`
-set to true. A saved Write-up has a stable edit target. Opening it for
-revision creates a working copy. Keep the GUI-relative path for reopening
-and the chat-relative path for checking the receipt. A revision PDF must
-belong to the published source, including after a concurrent merge.
-Older receipts with insufficient evidence cannot certify a new rendering.
-Compilation alone says nothing about the correctness of the content.
+**A newer message.** User messages go first. A request that has done nothing yet is
+planned again together with the newer message (`_handover`; the reply that takes it over claims it in its first
+write, so a third message never starts it again), with its files, conditions,
+restrictions and saved inputs, never its grants. A skill the user selected, a Start button and
+a question about a place in the notes are not in the words, so such a request never merges. It
+runs as given after the newer reply. A request that already did some work
+yields: its step ends `waiting` with a `continue` event (`store.commit_step`), the newer
+message is answered, and the request goes on with its tools, its results and that exchange
+in view. The model then continues, adapts or stops. Routing and the work status line say
+that the earlier request continues, so the newer reply does not redo it. The earlier
+request in turn leaves the newer one's scheduled work alone.
 
-Treat downloadable bundles as file effects, including Summary. A reply
-alone cannot authorize a new publication. A numbered path protects an
-automatically generated name. An exact requested name that collides
-requires resolution. A failed prerequisite blocks its consumers. A
-reviewed opposite conclusion skips a conditional task.
+Two things carry over to the earlier request in code. A web limit stated in a newer
+message about current work applies when that request resumes or wakes, and the stricter
+limit wins (`store.later_restriction`). The planner says so with `web_scope`
+`current_work`. A limit for the newer message alone stays with it. A newer message can also
+lift a limit for its own reply: the planner quotes the complete clause that says so. It lifts a
+file exclusion when it names the file and its plan uses it. Work due after a newer
+message waits for the Assistant, which starts it, amends its brief or cancels it. If the
+Assistant only answers in words, a notice asks the user for Run now or Cancel. Only a
+run that the user has just started from its card skips this step.
 
-A visual Assistant can request a page of a selected PDF. Pin the source,
-respect caller scope and the existing image budget, and recheck saved
-references before projecting the page. A successful text read says
-nothing about the reliability of extracted layout.
+The model decides whether new work replaces old work. The code never infers it. With no
+`stop_run`, both go on, and the earlier request applies a new name, language or detail to its
+own files. `stop_run` says that the user wants something else instead, or nothing. The reply
+that calls it then takes over the unwritten files that waited for that run (`take_over`,
+`Hub._waiting_files`), in the same write as the stop. They keep their conditions, the source
+roles and the web limit. The reply also keeps the user's earlier words (`earlier_request`),
+which name the files and can permit a direct save. A file stays with the earlier request
+while other running work of that request is needed for it, and the result of `stop_run` says
+so. `stop_run` also accepts a run that has ended, when its files are still waiting. The plan
+lists the stopped work in `changed`, and the model names what takes its place. Nothing wakes
+up later to do the new work. `stop_run` with `all` ends every request. The reply then
+delivers only the files that its own plan lists.
 
-Each `inputs` entry names a task and an `if_partial` policy.
-`assess_available_evidence` allows a supported subset.
-`require_full_success` needs a successful result. `order_only` waits
-without passing the result. Proof consumers can require a reviewed
-proof, refutation or either conclusion. Normalize local edges before
-comparing the evidence for a correction. `uses` normally names saved runs.
-An input marked `user_required` records a dependency the user imposed
-on the step itself. Keep these in `user_inputs` through a correction and
-for the outstanding branch on handover. A follow-up can withdraw an export
-via `changed_outputs` and still require the work in chat. Only `changed_tasks`
-releases a task prerequisite when the user changes it or drops that work.
-Other scheduling edges may change. A plan may wait for a complete result
-when partial evidence would suffice. Keep the user's minimum separate from
-that scheduling choice. When restoring a reader's question after inspection,
-keep its coverage, locator and source limits together. A revised question's
-exclusive grant never transfers to the original question.
-Compare the sources that reach the subject through readers and the actual
-saved results, not the IDs of intermediate tasks. Ordering transfers no data.
-A question holds its consumers while independent assignments remain eligible.
-A correction can add missing requirements. Preserve independent outputs
-when another destination cannot be bound. Refuse an in-place amendment
-that would change a prerequisite or reuse an authorization for new work.
+One request writes each file. When the plan of the newer message lists a file that an
+unfinished request writes, the row is kept apart (`current_files`). It counts only if the reply
+takes that file over: a condition that the newer message adds then holds too. The Assistant
+records a new name or a withdrawal with `change_file_plan`. The model says which file is meant
+and what the user wants it called. The code cancels the scheduled writer and keeps the
+condition. The same tool lifts a condition (`condition_lifted`), only with the exact sentence of
+the newer message, which the receipt repeats. A plan older than
+version 45 keeps its writers, so its files keep their names. It refuses while a worker is writing the file, and it names the work that was
+waiting for the cancelled writer. Never infer from a name in a message which file it replaces. File exclusions
+are not carried over.
 
-Use `files` for assignments. Only a user restriction on an original calls
-for `exclusive_access` with its exact text. Normalize this and legacy
-`exclusive_readers` to `readers`, a list
-of task IDs and optionally `assistant`. Honor existing reservations during
-corrections. A proof with a reserved source must reach its assigned
-reader without requiring the Assistant to inspect that original.
-Omission allows shared use within the existing selection. `excluded` denies everyone. Check the effective scope again at
-inspection, preparation and tool access. A restricted task may still supply
-its report to an authorized consumer. A request to investigate with sources
-may require a source decision even when external search is disabled.
-An unavailable web lookup holds its consumers. A replacement must respect
-the original scope. Keep page and paper authorizations tied to their sources.
+**Tools after a plan.** Planned work that is running or scheduled takes no tool away: a
+plan can forget a step, and a file still has one writer at a time. A new result gives back the tools
+that repetition or an empty reply had withdrawn (`_answer_now`, `_take_wake`). A single
+standard-reference lookup forbids another lookup, not a proof or an edit
+(`LOOKUP_MODES`). A failed proofreading is not a reply: the Assistant reads the error first.
 
-A live worker can use `report_blocker` to record a finding in the
-saved inbox. Wake its owner without waiting for the worker to finish.
-Give a pending message priority. Recheck the batch at admission so a
-concurrent result joins its report. Return the final result of a reporting
-worker to the Assistant for a decision even if the report arrived earlier.
-Completion alone says nothing about resolution. Pause retains pending
-observations. Stop withdraws them. The uncommitted receipt survives an interruption.
-If the Assistant leaves a due decision open, keep the individual card
-available. Bind Run now to that run and history position. Recheck it
-after a resume. A newer message or observation requires reconsideration.
-The Assistant may act, wait, or use `cancel_run` to retire
-the obsolete method and its unstarted data consumers. Release an unstarted
-document assignment only for an outstanding independent file without a
-user-required input. Keep the target and recheck a replacement at admission.
-An intervening message must be addressed once. A deferred decision remains
-attached to its own run. An ordering-only
-successor can proceed when a retired method stops. A user stop still holds
-the successor for review. Preserve completed
-effects, other consumers of shared inputs and independent work. The
-observation supplies neither evidence of success nor a grant. Recheck
-pending messages under the same lock as dispatch. Stop a worker to end
-its assignment. Pause an investigation to retain its resumable state.
+**An invalid tool call.** It gets one recovery, with the tools and the reason. A reply
+that holds nothing but a tool call written as text is treated the same way. Markup in a
+reply never runs. Argument errors name the field to add or remove.
 
-Check and the Literature survey author can report a blocker to the parent
-in a delegated task. Independent readers cannot. A restricted web reader
-can report that all permitted pages failed. For Python Lab, an outstanding
-blocker prevents an otherwise successful run from satisfying a strict input.
-To resolve it, the worker must identify a successful saved experiment of its
-own with `resolve_blocker`. The worker judges its relevance.
+**A worker's report.** A live worker can use `report_blocker` to record a finding in the
+saved inbox. Wake its owner without waiting for the worker to finish. Recheck the batch
+at admission so that a concurrent result joins its report. A report supplies neither
+evidence of success nor a grant. It holds only the scheduled work that uses the reporting
+run. The Assistant may act, wait, start the held work or retire it with `cancel_run`,
+which stops the obsolete method and its unstarted consumers and keeps completed effects
+and shared inputs. If it answers without deciding, ask once for the call, then leave the
+decision on the run's card. Run now holds for that run until the user writes again. Pause retains
+pending observations. Stop withdraws them. Recheck pending messages under the same lock
+as dispatch.
 
-Validate a Literature author's complete edit selection before applying it.
-Allow one correction in the same consultation and budget. Keep the existing
-partial result if it fails. Check web findings individually and retain their
-source requirements. Only a native report can certify required coverage.
+Check and the Literature survey author can report a blocker to the parent in a delegated
+task. Independent readers cannot. A restricted web reader can report that all permitted
+pages failed. For Python Lab, an outstanding blocker prevents an otherwise successful run
+from satisfying a strict input. To resolve it, the worker must identify a successful saved
+experiment of its own with `resolve_blocker`. The worker judges its relevance.
+
+Use `files` for assignments. A worker the Assistant starts with a list opens those files and
+no other. An empty list restricts nothing: the worker has the attachments and the folder tools.
+Either way it has the results of this request (`worker_context`), unless the user excluded a
+source or the plan isolates its sources. Only a user restriction on an original calls for
+`exclusive_access` with its exact text. Normalize this and legacy `exclusive_readers` to
+`readers`, a list of task IDs and optionally `assistant`. `excluded` denies everyone.
+Omission allows shared use within the existing selection. Check the effective scope again
+at inspection, preparation and tool access. A restricted task may still supply its report
+to an authorized consumer. An unavailable web lookup holds its consumers. Keep page and
+paper authorizations tied to their sources.
+
+A visual Assistant can request a page of a selected PDF. Pin the source, respect caller
+scope and the existing image budget, and recheck saved references before projecting the
+page. A successful text read says nothing about the reliability of extracted layout.
+
+Validate a Literature author's complete edit selection before applying it. Allow one
+correction in the same consultation and budget. Keep the existing partial result if it
+fails. Check web findings individually and retain their source requirements. Only a native
+report can certify required coverage.
 
 Only existing IDs are accepted and a question has no run ID. If an assignment needs
 the answer to a clarification, ask first.
@@ -6130,11 +6174,7 @@ revision that would need confirmation gets feedback in the existing
 correction pass. Preflight still checks every edit. Repeating an
 unconfirmed choice calls for clarification.
 
-The correction pass matches each named file once, before considering
-aliases, rejected targets and unnamed outputs. Task IDs bind a writer
-only within its own draft. A corrected edit can replace an unconfirmed
-path with an explicit target. It cannot consume a target already assigned
-to another edit. A TeX revision and its companion PDF still count as one
+A TeX revision and its companion PDF still count as one
 when the producer and proof requirement agree. When a file still has no
 producer, `mode_calls._handed_back` tells the Assistant which work remains.
 `Orchestrator._delivery_pending` keeps the Assistant's tools available within
@@ -6230,11 +6270,6 @@ The hand-back identifies the creating child and its actual output path.
 `_revision_target` checks the saved digest before accepting that output,
 including a numbered one. A missing proof is offered to the user.
 
-In the decision, every flag comes before `reason`, in the schema, in the
-required fields and in the examples: the instructions end the decision at the
-reason, and a required flag listed after it made the model write blank lines
-until the repetition guard stopped the call.
-
 The rules of background work in the Assistant's instructions are assembled for
 each call from the tools offered in it (`orchestrator.background_policy`): a
 sentence about pause_run, stop_run, resume_run, propose_run, start_run,
@@ -6256,10 +6291,11 @@ return a clarification. A routed Proof that the router flags
 `open_problem` starts directly when `requests_attempt` or acceptance of a
 previous offer establishes that the user wants the attempt. Otherwise the
 reply explains the status and `Hub._open_problem_card`
-adds a proposed Proof card with its cost that the user can start. A malformed routing decision is an operational failure;
-it must never fall back to an unreviewed direct proof. A routing call the provider refused or could not serve
-(`deepinfra.provider_busy`, after `ROUTING_PATIENCE`) is the one exception: the turn answers directly (the Assistant
-can still delegate), the decision is saved with `fallback: provider_busy`, and a resume before the first answer call
+adds a proposed Proof card with its cost that the user can start. A decision that stays unusable after its
+correction grants nothing. The Assistant takes the request with its tools and the limits already read, and its
+instructions still send a nontrivial proof to Proof. Only a Proof run certifies an argument. When the provider refused
+or could not serve the routing call (`deepinfra.provider_busy`, after `ROUTING_PATIENCE`), the turn also answers directly
+(the Assistant can still delegate), the decision is saved with `fallback: provider_busy`, and a resume before the first answer call
 (`main_calls` 0) routes again. Otherwise resume reuses the saved decision and child.
 For general public information the hosted planner can choose an inline
 `web_lookup` or assign an internal `web_research` child. Both use the same

@@ -2,21 +2,54 @@
 
 ## Unreleased
 
-- A simple first message can receive its answer in one model call.
-  A follow-up can change the approach while keeping file destinations,
-  evidence requirements and reader restrictions. Long batches of source
-  lookups can return results progressively.
+- The first plan is easier to change. A second plan can use another method,
+  other tasks or other names. Each file keeps the evidence the user required,
+  and source restrictions still apply. An invalid plan gets one correction,
+  then the Assistant continues with its tools, without public web access for that
+  reply. If you selected a skill yourself, it stops with an error.
 
-- A revised plan can drop optional steps and keep the sources and verdicts
-  required for each file. A follow-up after reading a file preserves pending
-  deliveries. Unrelated work can proceed when a lookup or a question blocks
-  one branch. A file can use both earlier and newly reviewed proofs.
+- A new message no longer ends a request that has already done some work. The
+  Assistant answers the new message first, then finishes the earlier request
+  and takes the new message into account. If you want another claim or method
+  instead, the Assistant stops the old work and delivers its files itself, under
+  the same conditions. A skill that you selected still runs.
+  You can rename or withdraw a file until its writer starts, ask for it even
+  without the verdict it was waiting for, and limit or allow web access while
+  work is running. A change that arrives during a Write-up can be made to it
+  once it is finished. Scheduled work does not start
+  after a new message until the Assistant has checked that you still want it.
 
-- The Assistant records file destinations and conditions alongside its
-  first work plan. It can change writers and keep a required verdict
-  through a correction or an interruption. A withdrawn file stays
-  withdrawn if another message arrives before work starts.
-  The author of a literature review can reopen earlier search results
+- The Assistant asks before it creates or changes a file that you did not ask
+  for, or that you allowed only under a condition it cannot verify. A new file
+  that you name is saved without a second approval, whoever writes it. The
+  Assistant can schedule a document after running work.
+
+- The Assistant can start or replace the writer of a requested file. It can
+  save an unreviewed argument when the user asks, marked as such. A new file
+  whose name is taken gets a number and leaves the existing file untouched.
+  Every requested edit is reported as saved, unchanged or not verified.
+  Work that waits for an incomplete document can start once the document has
+  been completed. When a planned check or search fails, the Assistant can
+  finish the file, workbooks included, with a later result that did the same
+  job, and says so.
+  A file that you ask for without giving its name keeps its condition too.
+  A proof made during the request can be used in any requested file, and
+  looking up a reference first no longer prevents an edit.
+
+- The Assistant keeps its tools while planned work runs, so it can start a step
+  that the first plan forgot. When a new result arrives it can act again, even
+  if its previous reply was empty or repeated an earlier request.
+
+- A quick proof check accepts a result named by its place or content, such as
+  "the second lemma", in LaTeX without printed numbers. A request about "the
+  lemmas" is no longer read as a request for "Lemma S". When a request covers
+  several proofs or files, the Assistant can check them all without asking you
+  to pick one.
+
+- The Assistant can always create or correct a workbook that you ask for, also
+  in a later message. Before, this depended on how the first plan was worded.
+
+- The author of a literature review can reopen earlier search results
   during revision. Independent index searches can overlap background reads.
 
 - Reference checks distinguish a failed lookup from an empty result.
@@ -25,7 +58,9 @@
   verification. The Assistant receives the hosted model identifier.
 
 - The Assistant uses the conversation's reasoning setting when it answers
-  and when it reassesses a result. It can recover from a rejected assignment
+  and when it reassesses a result. With a model that is not hosted DeepSeek,
+  reasoning and answer can use up to half of the context. If the reasoning leaves no room for an
+  answer, it answers once without reasoning. It can recover from a rejected assignment
   without asking the user to debug the plan. Required inputs and source
   restrictions still apply. Researchers can flag obstacles during a search.
   Literature review can correct an invalid set of edits before applying it.

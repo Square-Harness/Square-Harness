@@ -128,6 +128,9 @@ def _handed_back(decision, state):
             'again. Check subsequent results to avoid repeating work. Produce outstanding files with tools or by '
             'delegating, once the results they need exist, and say so if one cannot be done.\n'
             + json.dumps(missing, ensure_ascii=False))
+    if decision.get('fallback') == 'unreadable_decision':
+        left += ('\nThe plan for this message could not be read, so public web access is off for this reply. If the '
+                 'request needs it, say so. The user can send the message again.')
     if decision.get('web_blocked'):
         left += ('\nPublic browsing is unavailable under the current source permissions, including for '
                  'other workers. Use available material. If source text is missing, explain the restriction '
@@ -440,7 +443,7 @@ class ModeOrchestrator(Orchestrator):
         # (The reading that designs a talk is no task of the plan, which _plan_talk took the slides out of.)
         deferred = [] if talk_step(args) == TALK_DESIGN else [
             t for t in route.get('later', ()) if t.get('id') and t['mode'] == mode
-            and (not self._reconsider() or t.get('user_inputs') or t.get('request') == args.get('request')
+            and (not self._reconsider() or t.get('request') == args.get('request')
                  or mode in (*FILE_WORKERS, 'revise', *USER_MODES))]
         roots = route.get('tasks', ())
         def matches(task):
@@ -450,16 +453,9 @@ class ModeOrchestrator(Orchestrator):
                         args.get(k) == task.get(k) for k in (
                             'files', 'format', 'templates', 'output_folder', 'suggested_name', *TASK_OPTIONS))))
         planned = bool(pending and pending.get('web_retry_of')) or any(matches(t) for t in roots)
-        if deferred and mode == 'document' and args.get('output_name'):
-            from .proof_routing import deferred_file
-            if any(deferred_file(d) and not d.get('producer') and d['file'] == args['output_name']
-                   for d in route.get('deliverables', ())):
-                # The schedule is a historical record. A retired writer cannot
-                # reserve a destination the controller has returned to the Assistant.
-                retired = {t['id'] for t, run in zip(route.get('later') or (), self.state.get('later_runs') or ())
-                           if t.get('id') and run in self.state.get('retired_runs', ())}
-                deferred = [t for t in deferred if t['id'] not in retired and
-                            (not t.get('output_name') or t['output_name'] == args['output_name'])]
+        if deferred and mode in (*FILE_WORKERS, 'revise') and route.get('policy_version', 0) >= 45:
+            # A scheduled writer reserves its own file. recovery_output checks who holds a named destination.
+            deferred = [] if args.get('target') or args.get('output_name') else [t for t in deferred if not t.get('output_name')]
         if deferred and not planned and not preflight:
             bound = pending and pending.get('manuscript')
             if self.state.get('later_runs') or not any(
@@ -668,7 +664,11 @@ class ModeOrchestrator(Orchestrator):
         # A failed identification needs new input. A second guess in chat can
         # bypass the checker's refusal and give a verdict on a different proof.
         error = result.get('error')
-        if (whole_turn and single and isinstance(error, dict)
+        # Several results or files in one request need several checks, not an answer from the user. A skill that the
+        # user selected runs once and leaves no tools for more.
+        several = (isinstance(error, dict) and error.get('code') in ('one_result_only', 'ambiguous_source')
+                   and not state.get('required_mode') and not state.get('automatic_source_mode'))
+        if (whole_turn and single and isinstance(error, dict) and not several
                 and error.get('scope') == 'input' and error.get('retryable') is False and error.get('message')):
             if self._cards():
                 # Where a card can be drawn, the Assistant asks what the checker needs, with ask_user alone
@@ -1048,7 +1048,7 @@ class ModeOrchestrator(Orchestrator):
                             pending[key] = True
                     break
         elif (route.get('policy_version', 0) >= 45 and not pending.get('plan_id')
-              and pending['call']['function']['name'] == 'delegate' and 'files' in args):
+              and pending['call']['function']['name'] == 'delegate' and args.get('files')):
             pending['files_explicit'] = True
         if args['mode'] == 'prove' and self._proof_pending():
             args = dict(args, files=self._proof_files(args['files']))
@@ -1199,7 +1199,7 @@ class ModeOrchestrator(Orchestrator):
                     return super()._payload(tools, instruction=recap + ' Apply the follow-up to the unanswered '
                                             'request. Continue outstanding work using available tools.')
                 if self._startable_runs():
-                    record_tools.update(('start_run', 'cancel_run'))
+                    record_tools.update(('start_run', 'cancel_run', 'change_file_plan'))
                     recap += ' Answer the update and start any due work still requested. Never restart completed work.'
                 return super()._payload([t for t in tools if t['function']['name'] in record_tools], instruction=recap)
             if decision.get('route') == 'workers':
@@ -1233,20 +1233,18 @@ class ModeOrchestrator(Orchestrator):
                                     'following question directly.' + (ON_A_CARD if asks else '') + ' Do not guess '
                                     'titles or make claims about '
                                     'network or file access on the basis of a deferred lookup. ' + decision['question'])
-                if decision.get('unresolved_prerequisite'):
-                    instruction += (' A required prerequisite could not be established. Explain what remains '
-                                    'unverified. Do not attempt the conditional work or claim it was done.')
-                elif decision.get('assignment_recovery'):
+                if decision.get('assignment_recovery'):
                     instruction += (' A proposed method failed validation. Continue feasible work from the original '
                                     'request. Keep its conditions. Ask only for information the user must supply.')
-                    if decision.get('blocked_inputs'):
-                        instruction += ' Unavailable assignments: ' + json.dumps(decision['blocked_inputs'], ensure_ascii=False)
+                if decision.get('blocked_inputs'):
+                    instruction += ('\nThese assignments could not start: '
+                                    + json.dumps(decision['blocked_inputs'], ensure_ascii=False))
                 # A sole stopped assignment is ready for an explanation. No replacement search,
                 # even via a different skill. Keep unrelated branches and scheduled starts available.
                 if (len(self.state['children']) == 1 and len(decision.get('tasks') or ()) == 1
                         and decision['tasks'][0]['mode'] in self._budget_stopped_modes()
                         and not any(decision.get(k) for k in ('later', 'question', 'assignment_recovery', 'chat_recap'))
-                        and not self.state.get('due') and not self._delivery_pending()):
+                        and not self.state.get('due') and not self._delivery_pending() and not self._parent_delivery()):
                     return super()._payload([], instruction=instruction)
                 attempts, waiting, unsure = routed_attempts(self.state)
                 can_start = bool(tools) and not self.state.get('force_final')
@@ -1266,6 +1264,15 @@ class ModeOrchestrator(Orchestrator):
                     due = {e.get('run') for e in self.state.get('due') or []}
                     due_runs = [rid for rid in planned if rid in due] if can_start else []
                     later_wait = [rid for rid in planned if rid not in due and not planned[rid].get('needs_consent')]
+                    if stranded := [rid for rid in later_wait if self._stranded(planned[rid])]:
+                        later_wait = [rid for rid in later_wait if rid not in stranded]
+                        instruction += ('\nA required result was not obtained, so these objectives cannot start as planned. '
+                                        + ('Make a better attempt if you see one. A new reviewed proof releases the same '
+                                           'file through inputs. Otherwise say' if any(
+                                               t['function']['name'] == 'delegate' and 'prove' in
+                                               t['function']['parameters']['properties']['mode'].get('enum', ())
+                                               for t in tools) else 'Say') + ' what is missing.\n'
+                                        + json.dumps([planned[rid] for rid in stranded], ensure_ascii=False))
                     startable = []
                     if due_runs:
                         instruction += (
@@ -1320,9 +1327,8 @@ class ModeOrchestrator(Orchestrator):
                                     ' An incomplete web task can be retried with a different approach. Reuse verified material.')
                 if retry:
                     modes_to_start.append(retry['action']['mode'])
-                # While the scheduler owns outstanding work, do not launch a second copy.
-                # After it settles, the normal turn permissions and budgets govern any follow-up.
-                narrowed = ((running or waiting or due_runs or later_wait or decision.get('question'))
+                # Work that the plan forgot can start while the rest runs. A file still has one writer at a time.
+                narrowed = (decision.get('question')
                             and not decision.get('assignment_recovery') and not self._delivery_pending()
                             and not self._reconsider() and not self._parent_delivery())
                 if not narrowed and can_start:
@@ -1607,28 +1613,20 @@ class ModeOrchestrator(Orchestrator):
                             for t in route.get('tasks', ()) if t['mode'] == 'prove'
                             and t.get('id') in input_ids(w)]
             if (proof and proof.get('status') == 'complete' and len(self.state['children']) == 1
+                    and (mode or route.get('policy_version', 0) < 45)  # otherwise the Assistant answers
                     and not any(self._writer_proof_text(proof, expected) for expected in expectations or ['proved'])):
                 result = proof.get('result') or {}
                 if all(self._writer_proof_text(proof, OPPOSITE.get(expected)) for expected in expectations or ['proved']):
                     # The reviewed opposite verdict satisfies the question. A conditional writer is done.
                     return self._worker_reply(proof, result['answer'])
-                reason = ('The earlier review does not identify which conclusion it verified.'
-                          if self._writer_proof_text(proof, 'either') else
-                          'Proof finished with status ' + str(result.get('status') or 'unavailable').replace('_', ' ') +
-                          ' and did not return a proof accepted by its verifier.')
-                route = self.state.get('proof_routing') or {}
-                strict = any(t.get('id') in w.get('requires', ()) for w in route.get('later', ())
-                             for t in route.get('tasks', ()) if t['mode'] == 'prove')
-                held = ''
-                if self.state.get('later_runs'):
-                    held = (' The edit requires a verified proof. You can cancel it or request a new proof.' if strict else
-                            ' You can leave the file unchanged, ask for a new proof, or choose Run now on the '
-                            'edit to include the findings marked as unreviewed.')
-                return self._worker_reply(proof, reason + ' The requested proof was not written. The files are unchanged.'
-                                          + held)
+                return self._worker_reply(proof, 'Proof finished with status '
+                                          + str(result.get('status') or 'unavailable').replace('_', ' ')
+                                          + ' and did not return a proof accepted by its verifier. '
+                                          'The requested proof was not written. The files are unchanged.')
         decision = self.state.get('proof_routing') or {}
         children = self.state['children']
         if (len(children) == 1 and children[0]['action']['mode'] == 'typo_check'
+                and (children[0].get('result') or {}).get('status') != 'error'
                 and (self.state.get('automatic_source_mode') == 'typo_check' or self._sole_review_task(decision))):
             # A typo check the routing chose as the whole turn ("find the typos in this document") is shown as written,
             # as a selected one is: a rewrite by the Assistant changed its tables and dropped their tickboxes. When the
@@ -1792,17 +1790,18 @@ class ModeOrchestrator(Orchestrator):
 
     def _check_destination(self, name, folder=None):
         super()._check_destination(name, folder)
-        from .proof_routing import deferred_file, PROOF_INPUTS, _planner_inputs
+        from .proof_routing import deferred_file
         for item in (self.state.get('proof_routing') or {}).get('deliverables', ()):
             if deferred_file(item) and item['file'] == name:
-                # The reviewed text has its own identity and digest check. Other prerequisites
-                # use the same success test as a scheduled writer, without forwarding their text.
-                other = [e for e in item.get('inputs', ()) if e['if_partial'] not in PROOF_INPUTS]
-                if other:
-                    checks = {'mode': 'document', 'inputs': other}
-                    _planner_inputs(checks)
-                    if 'inputs' in checks or self._ready_inputs(checks) is None:
-                        raise ValueError('A prerequisite for this destination is not ready.')
+                self._check_prerequisites(name)  # A reviewed proof has its own identity and digest check.
+
+    def _stranded(self, task):
+        """A required predecessor ended without the result this task needs."""
+        from .router import evidence_ready
+        children = self._task_results(self.state['proof_routing'])[1]
+        return any((child := children.get(key)) and child['status'] == 'complete' and not evidence_ready(
+            child['action']['mode'], child.get('result'), task.get('proof_outcomes', {}).get(key, 'proved'))
+            for key in task.get('requires', ()))
 
     def _ready_inputs(self, task):
         """Use completed children by routed call or, for scheduled predecessors, by their saved run IDs."""
@@ -1827,7 +1826,7 @@ class ModeOrchestrator(Orchestrator):
                 child = inputs[key] = next((c for c in done.values() if c.get('web_retry_of') == child['id']
                                             and c['action'] == child['action']), child)
             expected = task.get('proof_outcomes', {}).get(key, 'proved')
-            if required and not evidence_ready(mode, child.get('result'), expected):
+            if required and not evidence_ready(mode, child.get('result'), expected) and not self._completed_later(child):
                 return None
         return [inputs[k] for k in keys]
 
@@ -1967,7 +1966,7 @@ class ModeOrchestrator(Orchestrator):
             apply_source_plan(self.agent, state, decision)
             office = getattr(self.agent, 'office', None)
             if office is not None:
-                office.apply_operation(decision.get('office_operation'), files=state.get('files', ()))
+                office.apply_operation(decision.get('office_operation'), files=state.get('files', ()), planned=True)
         restrict(getattr(self.agent.workspace, 'literature', None), self.web_restriction(), state.get('files') or ())
 
     def _complete_routing(self, allow_tools):
@@ -2034,15 +2033,12 @@ class ModeOrchestrator(Orchestrator):
                 with busy_patience(ROUTING_PATIENCE):
                     decision = route_request(self.agent.client, self.agent.model, state['query'], emit=self.emit,
                                              history=state['history'], files=state['files'], ctx=self.agent.ctx,
-                                             allow_answer=not (getattr(self.agent, 'standing_context', '')
-                                                               and not getattr(self.agent, 'empty_standing_context', False)
-                                                               or state.get('notes') or state.get('due')
-                                                               or state['actions'] or state['children']),
                                              current_images=current.get('images'), temperature=self.agent.temperature,
                                              draws_charts=getattr(self.agent, 'draws_charts', False),
                                              question_cards=self._cards(), card_context=current.get('card_context'),
                                              desktop_command=self._desktop(),
                                              source_context=source_context(self.agent, state), prior_roles=prior_roles,
+                                             absent_files=state.get('unavailable_source_files') or (),
                                              prior_review=bool(state.get('review_reference')),
                                              selected_mode=state.get('selected_plan'),
                                              suggested_mode=(state.get('suggested_specialist') or {}).get('mode'),
@@ -2080,6 +2076,8 @@ class ModeOrchestrator(Orchestrator):
                 self._routing_fell_back = True
                 self.emit('notice', 'The model provider was busy while choosing a workflow, so this message is answered '
                                     'directly.')
+            elif decision.get('fallback') == 'unreadable_decision':
+                self.emit('notice', 'The plan for this message could not be read. It is answered without public web access.')
             self._attach_used(decision)
             if decision.get('blocked_inputs'):
                 decision.pop('accepts_offer', None)
@@ -2266,7 +2264,7 @@ class ModeOrchestrator(Orchestrator):
                 # Waiting for a scheduled run is temporary. Its wake may need a new decision.
                 recover = decision.get('assignment_recovery')
                 selected = state.get('selected_plan') or state.get('required_mode')
-                can_adapt = (not selected and not decision.get('unresolved_prerequisite') if recover
+                can_adapt = (not selected if recover or decision.get('blocked_inputs')
                              else decision.get('execution_withheld') or self._parent_delivery())
                 if not (state.get('later_runs') or asks or can_adapt):
                     state['force_final'] = True

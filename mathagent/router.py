@@ -97,9 +97,16 @@ OPPOSITE = {'proved': 'refuted', 'refuted': 'proved'}
 
 
 def accepts_outcome(actual, expected, claim):
-    """A review without an anchored question can support only an unconditional handoff."""
-    return actual in ('proved', 'refuted') and (
-        expected == 'either' or expected == actual and isinstance(claim, str) and bool(claim.strip()))
+    """A required refutation needs the claim it refutes. Proofs accepted before claims were saved stay accepted."""
+    return actual in ('proved', 'refuted') and (expected == 'either' or expected == actual and (
+        actual == 'proved' or isinstance(claim, str) and bool(claim.strip())))
+
+
+def verdict_text(answer, outcome, claim):
+    """One reviewed argument for its consumer: what was decided about which claim, then the argument."""
+    label = f'Reviewed {"refutation" if outcome == "refuted" else "proof"}'
+    return (f'{label} of the claim:\n{claim.strip()}\n\nArgument:\n{answer}' if isinstance(claim, str) and claim.strip()
+            else f'{label}:\n{answer}')
 
 
 def reviewed_proof(result, expected='proved'):

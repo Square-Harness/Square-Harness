@@ -234,17 +234,20 @@ the named paper while other searches stay off. Include the arXiv version
 when the edition matters. If you have disabled online access, or if the
 publisher requires further navigation, attach a readable copy.
 
-On a fresh conversation with no saved context, the Assistant can answer
-a simple question during its first decision. When you send a follow-up
-before work starts, it can change the method while keeping outstanding
-files, their conditions and any limits you placed on sources. During a
-long series of lookups it can work with the first results while the
-remaining sources are retrieved. Only completed checks provide evidence.
+You can send a message while work is running, for example to correct the
+request, rename a file or withdraw part of it. The Assistant answers it
+first, then finishes the earlier request with your change. If you ask for
+another claim or method instead, it stops the work that no longer applies and
+starts the new work at once. Each file keeps its conditions, and the limits
+you placed on sources still apply, until you say otherwise. If it wants to change or create a file that your
+request does not ask for, it asks you first. During a long series of
+lookups it can work with the first results while the remaining sources are
+retrieved. Only completed checks provide evidence.
 
 A nontrivial proof
 request goes to Proof. The decision and its usage are saved with the turn.
-If the plan remains invalid after correction, the work pauses before an
-unchecked proof can be given. You can see which jobs wait for which results
+If the plan remains invalid after correction, the Assistant continues without
+it. An argument was reviewed only if its Proof card says so. You can see which jobs wait for which results
 under [Following agents in a conversation](#following-agents-in-a-conversation).
 
 When the model provider is busy and the routing call cannot get an answer within
@@ -629,7 +632,8 @@ working time, tokens and external requests. Saved jobs retain their original all
 answers cannot change what the harness is allowed to do:
 
 <!-- server -->
-- writing a file needs your approval;
+- an existing file is changed only if you ask for it or approve it. An unrequested new file needs your approval,
+  except for a Write-up, a summary or a figure that the Assistant prepares for your request;
 - research tools can consult online sources. Referees use public bibliographic queries to look up cited papers;
 - generated Python runs in a locked-down sandbox. Unsandboxed Python exists
   only as an opt-in launch option (`--allow-python`): the

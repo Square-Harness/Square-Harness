@@ -1202,11 +1202,12 @@ class Workspace:
     def write_file(self, path, content):
         return self._write_file(path, content, max_bytes=MAX_BYTES)
 
-    def create_file(self, path, content, before_create):
-        """Assistant new_file. Checkpoint the exact approved bytes before exclusive publication."""
+    def create_file(self, path, content, before_create, requested=False):
+        """Assistant new_file. Checkpoint the exact bytes before exclusive publication. `requested`: the user named this
+        new file, so it needs no second approval, as for a Document."""
         if not callable(before_create):
             raise ValueError('A direct save needs a checkpoint before publication.')
-        return self._write_file(path, content, max_bytes=MAX_BYTES, before_create=before_create)
+        return self._write_file(path, content, max_bytes=MAX_BYTES, before_create=before_create, requested=requested)
 
     def verified_creation(self, path, digest):
         """Check the requested path and exact bytes without granting the model a read."""
@@ -1267,7 +1268,7 @@ class Workspace:
             raise ValueError('This source is read-only. Request a separate text file instead.')
         return p
 
-    def _write_file(self, path, content, *, max_bytes, expected=None, before_create=None):
+    def _write_file(self, path, content, *, max_bytes, expected=None, before_create=None, requested=False):
         if not isinstance(content, str) or len(content.encode()) > max_bytes:
             raise ValueError(f'Content must be text, at most {max_bytes} bytes')
         try:
@@ -1276,7 +1277,8 @@ class Workspace:
             raise ValueError('Choose a path without links.') from exc
         if before_create is not None:
             if p != self.root / path or p.exists():
-                raise ValueError('This save needs a new path without links. For an existing file use Revise.')
+                raise ValueError('This save needs a new path without links. To change the existing file use Revise. Document '
+                                 'saves a new file beside it under the next free name.')
             # Approval is for the folder the user saw. A missing subfolder can be
             # created later, but do not follow a replacement of an existing parent.
             anchor = next(folder for folder in p.parents if folder == self.root or folder.exists())
@@ -1307,7 +1309,7 @@ class Workspace:
                 ' (saved as UTF-8; it was not valid UTF-8)' if encoding == FALLBACK else '')
         diff = ''.join(difflib.unified_diff(old.replace('\r\n', '\n').splitlines(True), content.replace('\r\n', '\n').splitlines(True),
                                            fromfile=path + ' (old)', tofile=path + ' (new)'))
-        if not self.approve(f'WRITE {p}{note}\n{diff or "(no textual changes)"}'):
+        if not requested and not self.approve(f'WRITE {p}{note}\n{diff or "(no textual changes)"}'):
             return 'User denied the write. No file changed.'
         if before_create is not None:
             before_create(hashlib.sha256(data).hexdigest())

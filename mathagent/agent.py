@@ -295,8 +295,7 @@ class Agent:
             schemas = [*schemas, self.handoff_schema]
         if self.mode == 'explore':
             from .explore_tasks import ExploreTasks
-            schemas = ExploreTasks.schemas(schemas, compact=getattr(self.workspace, 'compact_background', False),
-                                           deferred=getattr(self.workspace, 'parallel_metadata', False))
+            schemas = ExploreTasks.schemas(schemas, compact=getattr(self.workspace, 'compact_background', False))
         return schemas
 
     def source_fits(self, query, *, tools, minimum=MIN_CALL_OUTPUT, history=()):
@@ -422,7 +421,7 @@ class Agent:
         def tool_contents():
             return {i: m['content'] for i, m in enumerate(messages) if m.get('role') == 'tool'}
 
-        projected, seen_messages = {}, tool_contents()
+        projected, handles, seen_messages = {}, set(), tool_contents()
         review_index = getattr(self.workspace, 'review_index', None)
         author_batches = getattr(self.workspace, 'author_batches', None)
         tool_reasoning = {}
@@ -456,14 +455,18 @@ class Agent:
             if review_index is not None and tools:
                 # Only project delivered results at the phase boundary. Preserve the full
                 # transcript, active background calls and all subsequent verification reads.
+                shortened = dict(projected)
                 review_index.project(messages, seen_messages, projected, author_batches)
+                handles = {i for i in projected if projected[i] != shortened.get(i)}
                 self.optional_leads = review_index.inventory()
                 review_index = None
-            if not tools and author_batches:
-                # The last tool-free request cannot reopen the author's search results.
-                for i, _ in author_batches.values():
+            if not tools and handles:
+                # A request without tools cannot reopen a passage or a search result.
+                for i in handles:
                     projected.pop(i, None)
-                author_batches.clear()
+                handles = set()
+                if author_batches:
+                    author_batches.clear()
             # A context refit is still the same round. Keep outstanding findings exactly once.
             if context_cap is None:
                 pending_notice = []
@@ -612,9 +615,7 @@ class Agent:
             from .backends import RepetitionLoop
             from .deepinfra import DeepInfraRefusal
             try:
-                started = time.monotonic()
                 assistant, calls, thinking, stats = self._generate(payload, emit, buffer_text, replay_private, context)
-                response_seconds = time.monotonic() - started
                 done = stats is not None
                 if done:
                     self.last_stats = stats
@@ -699,12 +700,7 @@ class Agent:
                 if not tools:
                     raise AgentError('Tool budget exceeded; this turn was not saved. Previously approved actions remain applied.')
                 progress = False
-                # Do not spend the last response on a partial batch.
-                left = getattr(self.client, 'remaining_tokens', None) if tasks else None
-                if (round_no + 1 == self.max_rounds or
-                        isinstance(left, (int, float)) and left < self.predict + MIN_CALL_OUTPUT):
-                    response_seconds = None
-                batch = tasks.batch(calls, tools, publish, response_seconds=response_seconds) if tasks else None
+                batch = tasks.batch(calls, tools, publish) if tasks else None
                 for call in calls:
                     fn = call.get('function', {})
                     name = fn.get('name', '')

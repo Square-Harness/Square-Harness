@@ -1207,7 +1207,8 @@ def _write_chat(path, chat):
     # Older schedulers cannot interpret pending conditions or observation events.
     # Refuse the whole snapshot before they can select a step or start a run.
     if chat.get('mode') == 'free' and (inbox(chat) or open_chains(chat) or any(
-            r.get('state') not in runs.FINAL for r in (chat.get('runs') or {}).values())):
+            r.get('state') not in runs.FINAL and (r.get('state') != 'proposed' or r.get('plan_id'))
+            for r in (chat.get('runs') or {}).values())):
         packed = dict(packed, version=packed['version'] + 2)
     full = ChatFull(f'This chat reached the storage limit of a document ({MAX_FILE_BYTES // (1024 * 1024)} MB) '
                     'and cannot be saved any more')
@@ -2279,6 +2280,8 @@ def commit_step(root, chat_id, state, calls, notices, *, commit=True, items=(), 
     state.pop('desktop_calls', None)
     state.pop('desktop_notices', None)
     take_events(chat, taking)
+    if state.pop('yielded', None):
+        push_event(chat, 'continue', chain)
     if state.get('due') and message_pending(chat, chain):
         # A new message can preempt this wake *after* W3 took its due event.
         # Give the same record back to its owner after the message, never a new job.
@@ -3464,17 +3467,12 @@ def start_planned(root, chat_id, run_id, fields, card_fields, *, version=None, l
     if runs.start_blocked(record, chat['runs']):
         raise runs.Refused('dependency', 'This job is waiting for its prerequisites.')
     if fields.get('request') and fields['request'] != planned_action(record).get('request'):
-        # An amendment of a leaf is local. Changing a producer in place would substitute
-        # evidence for every consumer, including direct outputs without a scheduled run.
+        # Amended work must not read a source that the plan gave to the original assignment only.
         task_id = record.get('plan_id')
         state = chain_state(chat, (record.get('origin') or {}).get('chain')) or {}
         route = state.get('proof_routing') or {}
-        from ..proof_routing import file_prerequisites
-        inputs = {edge.get('task') for edge in file_prerequisites(route)}
-        if (any(run_id in r.get('after', ()) for r in chat['runs'].values() if r.get('state') in runs.PLANNED)
-                or task_id and (not route or task_id in inputs or
-                                any(task_id in r.get('readers', ()) for r in route.get('source_roles', ())))):
-            raise runs.Refused('amendment', 'A saved condition or permission depends on this assignment. '
+        if task_id and (not route or any(task_id in r.get('readers', ()) for r in route.get('source_roles', ()))):
+            raise runs.Refused('amendment', 'A saved permission depends on this assignment. '
                                'Use the original request or replace the dependent plan.')
     # A message can arrive after this wake took its events but before this dispatch.
     # Order the same due run behind the message in the same locked write.
@@ -3544,14 +3542,18 @@ def run_change(root, chat_id, run_id, event, *, version=None, kwargs=None, card=
     if push_due:
         if record.get('reason') != 'due' or runs.start_blocked(record, chat['runs']):
             raise runs.Refused('dependency', 'This job is waiting for its prerequisites.')
-        # Run now is an explicit decision about this card at this point in the chat.
-        push_event(chat, 'due', _due_chain(chat, record), run=run_id, run_now_at=len(chat['history']))
+        # Run now is an explicit decision about this card. It stands until the user writes again.
+        push_event(chat, 'due', _due_chain(chat, record), run=run_id, run_now_at=user_messages(chat))
     if expire is not None:
         expire_proposals(chat, _now(), keep=expire)
     _settle_chains(chat)
     _bump(chat)
     _save_chat(root, chat, touch=bool(card))
     return chat, copy.deepcopy(chat['runs'][run_id]), actions
+
+
+def user_messages(chat):
+    return sum(item.get('role') == 'user' for item in chat['transcript'])
 
 
 def starting_runs(chat, pending=None):
@@ -3850,10 +3852,26 @@ def inbox(chat):
     return [event for event in chat.get('inbox') or [] if isinstance(event, dict)]
 
 
+def next_message(chat, chain, *, waiting=()):
+    """The next dispatchable message. It takes precedence over current work."""
+    owner = next((e.get('chain') for e in inbox(chat) if e.get('kind') == 'message' and not e.get('held')
+                  and e.get('chain') != chain and e.get('chain') not in waiting), None)
+    return owner and next((i for i in chat['transcript'] if i.get('role') == 'user' and i.get('chain') == owner),
+                          {'chain': owner})
+
+
 def message_pending(chat, chain, *, waiting=()):
-    """Only a dispatchable message takes precedence over current work."""
-    return any(e.get('kind') == 'message' and not e.get('held')
-               and e.get('chain') != chain and e.get('chain') not in waiting for e in inbox(chat))
+    return bool(next_message(chat, chain, waiting=waiting))
+
+
+def later_restriction(chat, chain, limit=None):
+    """The web limit of a request, `limit`, after the newer messages that change it for the work under way or from now on."""
+    from ..source_tasks import stricter
+    for item in chat['transcript'][chain_user_index(chat, chain) + 1:]:
+        if item.get('role') == 'user' and not item.get('discarded'):
+            limit = (None if item.get('web_scope') == 'release' else stricter(limit, item.get('web_restriction'))
+                     if item.get('web_scope') in ('standing', 'current_work') else limit)
+    return limit
 
 
 def push_event(chat, kind, chain, **fields):
@@ -4022,10 +4040,11 @@ def _set_chain(chat, state):
     ident = (state or {}).get('id')
     # Keep persistent scope changes on the owning request when a completed chain is archived.
     plan = (state or {}).get('proof_routing') or {}
-    if ident and plan.get('web_scope') in ('standing', 'release'):
+    scope = plan.get('web_scope')
+    if ident and scope in ('standing', 'release', 'current_work'):
         index = chain_user_index(chat, ident)
         if index < len(chat.get('transcript', ())) and chat['transcript'][index].get('chain') == ident:
-            chat['transcript'][index].update(web_scope=plan['web_scope'], web_restriction=plan.get('web_restriction'))
+            chat['transcript'][index].update(web_scope=scope, web_restriction=plan.get('web_restriction'))
     chains = _chain_map(chat)
     saved = chain_state(chat, ident)
     if isinstance(state, dict) and isinstance(saved, dict) and saved.get('held') and 'held' not in state:
@@ -4033,6 +4052,10 @@ def _set_chain(chat, state):
     if ident and ident in chains:
         chains[ident] = state  # an older chain still open
     else:
+        if ident and previous.get('id') != ident and chat.get('history'):
+            # A new reply takes over the request that had not started (its own state keeps it). No later one may start it again.
+            for key in [key for key in chat['history'][-1] if key.startswith('unstarted_')]:
+                del chat['history'][-1][key]
         if previous.get('id') and previous['id'] != ident:
             if chain_open(chat, previous):
                 chat.setdefault('chains', {})[previous['id']] = previous

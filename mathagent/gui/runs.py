@@ -147,7 +147,9 @@ def evidence_ready(record, expected='proved'):
     if not isinstance(value, dict):
         value = record.get('result') or {}
         if record.get('skill') == 'prove':
-            return accepts_outcome(value.get('reviewed_outcome'), expected, value.get('reviewed_claim'))
+            if 'reviewed_outcome' not in value:  # Older records kept only that the proof was accepted.
+                return value.get('evidence_ready') is True and expected != 'refuted'
+            return accepts_outcome(value['reviewed_outcome'], expected, value.get('reviewed_claim'))
         if 'evidence_ready' in value:
             # Older Web retries could certify a partial report. Recheck the retained status too.
             return value['evidence_ready'] is True and (
@@ -186,7 +188,8 @@ def proof_inputs(record, records):
     if record.get('skill') in WRITERS:
         for rid in record.get('after') or ():
             other = records.get(rid) or {}
-            if other.get('skill') == 'prove' and rid not in record.get('order_only', ()):
+            if (other.get('skill') == 'prove' and rid not in record.get('order_only', ())
+                    and (not record.get('plan_id') or rid in (record.get('requires') or ()))):
                 yield rid, other, record.get('proof_outcomes', {}).get(rid, 'proved')
 
 
@@ -208,6 +211,8 @@ def condition_false(record, records):
 
 def failed_requirements(record, records):
     """Direct edges that cannot deliver evidence, including tasks already blocked upstream."""
+    # A writer states what was proved. For other work a completed review settles the question either way.
+    default = 'proved' if record.get('skill') in WRITERS else 'either'
     missing = []
     for rid in record.get('after') or ():
         other = records.get(rid)
@@ -217,7 +222,7 @@ def failed_requirements(record, records):
                 missing.append(rid)
         elif other.get('reason') == 'prerequisite_failed' or (
                 required and other.get('state') in FINAL
-                and not evidence_ready(other, record.get('proof_outcomes', {}).get(rid, 'proved'))):
+                and not evidence_ready(other, record.get('proof_outcomes', {}).get(rid, default))):
             missing.append(rid)
     return missing
 
@@ -246,7 +251,7 @@ def bound_proof(record, records, saved=None):
     'text': those proofs (or, when not accepted, what the Proofs returned), 'status': the status of the first one not
     accepted}. A record keeps a Proof's full result only until the conversation has read it; `saved(record)` gives it
     from then on, as the Proof job saved it (without it, such a Proof counts as not accepted: the writer waits)."""
-    from ..router import reviewed_proof
+    from ..router import reviewed_proof, verdict_text
     if not isinstance(record, dict) or record.get('skill') not in WRITERS:
         return None
     proofs = list(proof_inputs(record, records))
@@ -256,8 +261,7 @@ def bound_proof(record, records, saved=None):
     for rid, other, expected in proofs:
         value = proof_value(other, saved)
         text = reviewed_proof(value, expected) if other.get('state') == 'finished' else ''
-        if text and value['outcome'] == 'refuted' and value.get('reviewed_claim'):
-            text = 'Reviewed refutation of the claim:\n' + text
+        text = text and verdict_text(text, value['outcome'], value.get('reviewed_claim'))
         if not text and status is None:
             # What the Proof ended with, as its result says it: the writer and the user are told this, not a guess.
             status = ', '.join(f'{label} {value[key]}' for key, label in (('status', 'status'), ('outcome', 'outcome'),

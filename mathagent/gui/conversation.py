@@ -18,7 +18,7 @@ import threading
 from . import runs as _runs, store
 
 RUN_EVENTS = ('run_end', 'run_paused', 'blocker')
-STARTABLE = ('message', *RUN_EVENTS, 'resume', 'due')
+STARTABLE = ('message', *RUN_EVENTS, 'resume', 'due', 'continue')
 # Chains whose rules need a whole batch of results at once wake once the batch has ended (3.8, Q2).
 # The required skills of Orchestrator._required_worker.
 BATCH_MODES = ('explain', 'quick_review', 'referee', 'detailed_review', 'typo_check', 'literature', 'writeup', 'summarize',
@@ -68,7 +68,7 @@ def startable(chat, *, waiting=()):
         if event.get('kind') == 'resume' and event.get('command_ready') and (
                 store.chain_state(chat, event.get('chain')) or {}).get('held'):
             return False
-        if event.get('kind') in (*RUN_EVENTS, 'due') and store.message_pending(chat, None, waiting=waiting):
+        if event.get('kind') in (*RUN_EVENTS, 'due', 'continue', 'resume') and store.message_pending(chat, None, waiting=waiting):
             return False  # Reconcile the user's latest instructions before acting on queued observations.
         if event.get('kind') in RUN_EVENTS:
             # A report wakes its owner while the assignment is live. Keep it through a pause.
@@ -79,7 +79,7 @@ def startable(chat, *, waiting=()):
             state = store.chain_state(chat, event.get('chain')) or {}
             if state.get('held') or event['kind'] != 'blocker' and _batch_open(chat, event, records):
                 return False
-        if event.get('kind') == 'due':
+        if event.get('kind') in ('due', 'continue'):
             # Held like a run event while its chain is held (Pause all); one with no chain while any chain is held.
             if event.get('chain') is None:
                 return not held_any

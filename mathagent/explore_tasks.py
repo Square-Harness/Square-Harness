@@ -162,7 +162,6 @@ class ExploreTasks:
         self.cancel = TurnCancellation(getattr(workspace, 'cancelled', lambda: False))
         self.pool = ThreadPoolExecutor(thread_name_prefix='explore-check')
         self.records = {}
-        self.delivered = {}
         self.futures = {}
         self.cancellations = {}
         self.lock = threading.RLock()
@@ -199,7 +198,7 @@ class ExploreTasks:
                 library.cancelled = self.original_cancelled
 
     @staticmethod
-    def schemas(original, *, compact=False, deferred=False):
+    def schemas(original, *, compact=False):
         offered = copy.deepcopy(original)
         available = False
         shared = ''
@@ -226,14 +225,9 @@ class ExploreTasks:
                         'claim and this citation would add only context, false. Optional checks run in the '
                         'background and supply evidence only if finished before delivery.')
         if available:
-            options = {'check_id': {'type': 'string'}}
-            if deferred:
-                options['optional'] = {'type': 'boolean', 'description':
-                    'For deferred batch reads only, set true to stop waiting if this lead is no longer needed. '
-                    'Never drop a requested verification.'}
             offered.append(schema('await_background_check', 'Wait for one submitted check when further work depends '
                                   'on it. Completed checks arrive automatically; do not poll.' + shared,
-                                  options, ['check_id']))
+                                  {'check_id': {'type': 'string'}}, ['check_id']))
         return offered
 
     def _parallel_sources(self, library):
@@ -261,7 +255,7 @@ class ExploreTasks:
                         name == 'read_file' and str(arguments.get('path', '')).lower().endswith('.pdf'))
         return self.library_lock if uses_library else nullcontext()
 
-    def batch(self, calls, tools, publish, *, response_seconds=None):
+    def batch(self, calls, tools, publish):
         """Yield one result per call, or None for a barrier the agent must run itself."""
         shelf = getattr(self.workspace, 'discovery', None)
         role = getattr(self.workspace, 'review_role', None)
@@ -277,16 +271,11 @@ class ExploreTasks:
         # These operations use the existing transport gates, atomic cache and locked
         # counters. They never open a new document or change a shared PDF deadline.
         allowed = {'lookup_identifier', 'search_papers', 'search_web'}
-        # A batch made entirely of opens can progress in order, never in parallel.
-        opens = {'open_paper', 'open_url'}
-        if guarded and all(c.get('function', {}).get('name') in opens for c in calls):
-            allowed = opens.copy()
         if not guarded:
             allowed.update(('read_paper', 'search_paper'))
         allowed.intersection_update(t['function']['name'] for t in tools)
 
         def independent(call):
-            nonlocal response_seconds
             fn = call.get('function', {})
             name = fn.get('name')
             if name not in allowed:
@@ -300,8 +289,6 @@ class ExploreTasks:
             if not isinstance(args, dict):
                 return None
             args = dict(args)
-            if 'background' in args or 'required_for_report' in args:
-                response_seconds = None  # Respect explicit scheduling for the entire batch.
             if args.pop('background', False) is not False or args.pop('required_for_report', True) is not True:
                 return None
             if guarded and name == 'search_papers' and args.get('provider', 'arxiv') not in PROVIDERS:
@@ -347,9 +334,7 @@ class ExploreTasks:
                 queues = {}
                 for i, (name, args) in enumerate(items):
                     provider = name
-                    if name in opens:
-                        provider = 'documents'
-                    elif name == 'search_papers':
+                    if name == 'search_papers':
                         provider = args.get('provider', 'arxiv')
                     elif name == 'lookup_identifier':
                         raw = args.get('identifier')
@@ -357,10 +342,7 @@ class ExploreTasks:
                         provider = 'arxiv' if key else 'crossref'
                     queues.setdefault(provider, []).append(i)
                 if len(queues) == 1:
-                    if response_seconds is not None and len(items) == len(calls):
-                        yield from self._serial_reads(items, response_seconds)
-                    else:
-                        yield from (None for _ in items)
+                    yield from (None for _ in items)
                     continue
                 with shelf.retrieving(role) if shelf is not None else nullcontext():
                     # Each queue owns disjoint slots. Drain before releasing the author's
@@ -395,20 +377,6 @@ class ExploreTasks:
             for i, future in enumerate(futures):
                 yield future.result()[i]
 
-    def _serial_reads(self, items, response_seconds):
-        # Once the reader has a result and this queue has taken a whole model
-        # step, overlap the remaining reads with its next decision. Keep each
-        # accepted request required, in order, under the usual turn cancellation.
-        start = time.monotonic()
-        previous = None
-        for i, (name, args) in enumerate(items):
-            elapsed = time.monotonic() - start
-            if not i or elapsed < response_seconds:
-                yield None
-                continue
-            yield self.submit(name, args, True, after=previous, elapsed=elapsed)
-            previous = self.futures[self._check_id(name, args)]
-
     def execute(self, name, raw):
         try:
             args = json.loads(raw) if isinstance(raw, str) else raw
@@ -416,7 +384,7 @@ class ExploreTasks:
                 raise ValueError('Tool arguments must be an object')
             args = dict(args)
             if name == 'await_background_check':
-                return self.await_result(args.get('check_id'), optional=args.get('optional', False))
+                return self.await_result(args.get('check_id'))
             if name in ELIGIBLE:
                 if name == 'check_reference' and 'required_for_report' not in args:
                     raise ValueError('Choose required_for_report for this citation: true if needed by the user '
@@ -441,37 +409,27 @@ class ExploreTasks:
         except (TypeError, ValueError) as exc:
             return f'Tool error: {exc}'
 
-    def _check_id(self, name, args):
+    @staticmethod
+    def _check_id(name, args):
         key = json.dumps([name, args], ensure_ascii=False, sort_keys=True, separators=(',', ':'))
-        ident = 'check-' + hashlib.sha256(key.encode()).hexdigest()[:24]
-        # A retry gets a fresh ID. A late await of the old one must still
-        # resolve to the exact result already delivered in this turn.
-        while ident in self.delivered:
-            ident = 'check-' + hashlib.sha256(ident.encode()).hexdigest()[:24]
-        return ident
+        return 'check-' + hashlib.sha256(key.encode()).hexdigest()[:24]
 
-    def submit(self, name, args, required, *, after=None, elapsed=None):
+    def submit(self, name, args, required):
         ident = self._check_id(name, args)
         with self.lock:
             if ident not in self.records:
                 if self.cancel.is_set():
                     raise KeyboardInterrupt
-                self.records[ident] = {'tool': name, 'required_for_report': required, 'deferred': elapsed is not None}
+                self.records[ident] = {'tool': name, 'required_for_report': required}
                 self.cancellations[ident] = TurnCancellation(self.cancel.is_set)
-                self.futures[ident] = self.pool.submit(copy_context().run, self._run, ident, name, args, after)
-            elif required:
-                self.records[ident].update(required_for_report=True, deferred=False)
-        receipt = {'background_check_id': ident, 'status': 'submitted',
-                   'required_for_report': self.records[ident]['required_for_report'],
-                   'note': 'Pending; this receipt supplies no evidence.'}
-        if elapsed is not None:
-            receipt['batch_elapsed_seconds'] = round(elapsed, 2)
-            receipt['deferred'] = True
-        return json.dumps(receipt)
+                self.futures[ident] = self.pool.submit(copy_context().run, self._run, ident, name, args)
+            elif required and not self.records[ident].get('required_for_report', True):
+                self.records[ident]['required_for_report'] = True
+        return json.dumps({'background_check_id': ident, 'status': 'submitted',
+                           'required_for_report': self.records[ident]['required_for_report'],
+                           'note': 'Pending; this receipt supplies no evidence.'})
 
-    def _run(self, ident, name, args, after):
-        if after is not None:
-            after.result()
+    def _run(self, ident, name, args):
         ctx = active_check.set((self, ident))
         cancel = self.cancellations[ident]
         try:
@@ -493,12 +451,8 @@ class ExploreTasks:
                             row['result'] = shelf.observe(role, name, args, result)
                     return
         except KeyboardInterrupt:
-            if self.records[ident]['deferred']:
-                raise
             result = 'Check interrupted; no completed evidence was returned.'
         except Exception as exc:
-            if self.records[ident]['deferred']:
-                raise
             result = f'Check failed ({type(exc).__name__}): {exc}'
         finally:
             active_check.reset(ctx)
@@ -506,17 +460,9 @@ class ExploreTasks:
             row = self.records[ident]
             row.setdefault('result', result)  # A cancelled optional result is never promoted back into evidence.
 
-    def await_result(self, ident, *, optional=False):
-        if not isinstance(optional, bool):
-            return 'Tool error: optional must be a boolean'
-        if not isinstance(ident, str):
+    def await_result(self, ident):
+        if not isinstance(ident, str) or ident not in self.records:
             return 'Tool error: unknown background check ID'
-        if ident not in self.records:
-            return self.delivered.get(ident, 'Tool error: unknown background check ID')
-        if optional:
-            if not self.records[ident]['deferred']:
-                return 'Tool error: only a deferred batch lead can be made optional'
-            self.records[ident]['required_for_report'] = False
         future = self.futures[ident]
         if not future.done() and not self.records[ident]['required_for_report']:
             return ('Optional check is still running and supplies no evidence yet. Continue with independent work. '
@@ -560,7 +506,6 @@ class ExploreTasks:
                     self.futures[ident].result()
         changed = False
         pending = []
-        delivered = set()
         with self.lock:
             for msg in messages:
                 if msg['role'] != 'tool' or 'background_check_id' not in msg.get('content', ''):
@@ -578,14 +523,8 @@ class ExploreTasks:
                     continue
                 if 'result' in self.records[ident]:
                     msg['content'] = self._evidence(ident)
-                    if self.records[ident].get('deferred'):
-                        self.delivered[ident] = msg['content']
-                        delivered.add(ident)
                     changed = True
                 else:
-                    if data.get('required_for_report') != self.records[ident]['required_for_report']:
-                        data['required_for_report'] = self.records[ident]['required_for_report']
-                        msg['content'] = json.dumps(data)
                     pending.append((msg, ident))
             # New evidence invalidates this draft and may make another ongoing check necessary.
             # Keep it promotable until the actual final answer, or until the last tool-free call.
@@ -598,7 +537,4 @@ class ExploreTasks:
                         future.cancel()
                 for msg, ident in pending:
                     msg['content'] = self._evidence(ident)
-            # Foreground reads must remain retryable after delivery, including failed attempts.
-            for ident in delivered:
-                del self.records[ident], self.futures[ident], self.cancellations[ident]
         return changed

@@ -7940,9 +7940,9 @@ class WriteupRunner(ResearchRunner):
                                  'pages': result.get('pages') or {}, 'page_count': result.get('page_count'),
                                  'references': (result.get('references') or reference_diagnostics(result['log']))
                                  if result['ok'] else {}}
-        if (self._slides() or self._poster()) and result['pdf']:
+        if result['pdf']:
             self.state['compile']['pdf_sha256'] = hashlib.sha256(result['pdf']).hexdigest()
-            if result.get('printed_drawings') is not None:
+            if (self._slides() or self._poster()) and result.get('printed_drawings') is not None:
                 self.state['compile']['printed_drawings'] = result['printed_drawings']
         if self.state.get('conversion_source') and 'unprintable' in result:
             self.state['unprintable'] = result['unprintable']

@@ -122,7 +122,7 @@ SOURCE_SCHEMA = {
                        'exclusive_readers': {'type': 'array', 'minItems': 1, 'items': {'type': 'string'},
                                              'description': 'Only for a user-imposed restriction on who may read the original. Omit for ordinary task assignments.'}}}},
     'prior_source_instruction': {'type': 'string'},
-    'web_scope': {'type': 'string', 'enum': ['turn', 'standing', 'release', 'exception']},
+    'web_scope': {'type': 'string', 'enum': ['turn', 'current_work', 'standing', 'release', 'exception']},
     'web_scope_instruction': {'type': 'string'},
 }
 
@@ -201,6 +201,20 @@ def source_readers(item):
     return item.get('readers', [])
 
 
+def quoted_clause(value, query):
+    """The clause that a decision quotes from the message, or ''."""
+    if not isinstance(value, str) or not any(c.isalnum() for c in value) or value not in query:
+        return ''
+    # A substring from the middle of a clause could silently omit a negation.
+    value, prose = value.strip(), instruction_prose(query)
+    for match in re.finditer(re.escape(value), prose):
+        before, after = prose[:match.start()].rstrip(' \t'), prose[match.end():].lstrip(' \t')
+        boundary = '.,;:!?\n。！？；，'
+        if (not before or before[-1] in boundary) and (not after or after[0] in boundary or value[-1] in boundary):
+            return value
+    return ''
+
+
 def source_flags(decision, source_context, query, files, known_files=()):
     """Validate identities against supplied evidence. A role is never a grant to open an arbitrary path."""
     context = source_context or {}
@@ -223,24 +237,13 @@ def source_flags(decision, source_context, query, files, known_files=()):
         if not isinstance(readers, list) or not all(isinstance(uid, str) and uid.strip() for uid in readers):
             raise ValueError('List only the permitted readers for each restricted source.')
         seen.add(name)
-    prose = instruction_prose(query)
     def evidence(key):
-        value = decision.get(key)
-        if not isinstance(value, str) or not any(c.isalnum() for c in value) or value not in query:
-            return ''
-        # A substring from the middle of a clause could silently omit a negation.
-        value = value.strip()
-        for match in re.finditer(re.escape(value), prose):
-            before, after = prose[:match.start()].rstrip(' \t'), prose[match.end():].lstrip(' \t')
-            boundary = '.,;:!?\n。！？；，'
-            if (not before or before[-1] in boundary) and (not after or after[0] in boundary or value[-1] in boundary):
-                return value
-        return ''
+        return quoted_clause(decision.get(key), query)
     if (files and any(item['role'] != 'excluded' and item['source'] in prior and item['source'] not in files
                       for item in roles) and not evidence('prior_source_instruction')):
         raise ValueError('Quote the current instruction to combine a prior attachment with this selection')
     scope = decision.get('web_scope', 'turn')
-    if scope not in ('turn', 'standing', 'release', 'exception'):
+    if scope not in ('turn', 'current_work', 'standing', 'release', 'exception'):
         raise ValueError('Invalid web scope')
     restriction = decision.get('web_restriction')
     if restriction not in RESTRICTIONS:
@@ -249,6 +252,8 @@ def source_flags(decision, source_context, query, files, known_files=()):
         # Under an inherited standing restriction, a standing scope with no restriction records the choice a release
         # records (from now on, nothing is restricted). It is one: held to the same quoted clause, and saved as one.
         scope = 'release'
+    elif scope == 'current_work' and restriction == 'none' and evidence('web_scope_instruction'):
+        scope = 'exception'  # The quoted clause lifts a limit for this work.
     if scope in ('release', 'exception') and not evidence('web_scope_instruction'):
         scope = 'turn'
     if scope not in ('release', 'exception'):
@@ -335,20 +340,27 @@ def assignment_workspace(workspace, excluded=()):
 
 
 def worker_context(child, action, files):
-    """Preserve prior conversation, never the parent's unrelated tool traces or a sibling's work."""
+    """What a worker knows of the conversation. A list of files limits the files, not the results of this request."""
     context = child['context']
     if action.get('mode') in ('python_lab', 'web_research'):
         return context  # These already have their own restricted input format.
-    exact, isolated = child.get('files_explicit'), child.get('isolate_sources')
-    if not (exact or isolated or child.get('excluded_sources')):
-        return context
+    isolated = child.get('isolate_sources')
     images = [ref for ref in context.get('images', ()) if ref['name'] in files]
+    if not (isolated or child.get('excluded_sources')):
+        return dict(context, files=files, images=images) if child.get('files_explicit') else context
     if isolated:
         return {'query': action['request'], 'history': [], 'messages': [], 'messages_scope': 'current_turn',
                 'files': files, 'images': images}
     history = [{'role': m['role'], 'content': m['content']} for m in context.get('history', ())
                if m.get('role') in ('user', 'assistant') and m.get('content') and not m.get('tool_calls')]
     return dict(context, history=history, messages=[], messages_scope='current_turn', files=files, images=images)
+
+
+def _names_only_outputs(state, decision):
+    """Whether every missing file the message names is one to write, not a source that could not be opened."""
+    missing = set(state.get('unavailable_source_files') or ())
+    return bool(missing) and missing <= {
+        row.get('file') for row in decision.get('deliverables') or () if row.get('kind') == 'new_file'}
 
 
 def apply_source_plan(agent, state, decision, *, inspection=False):
@@ -402,8 +414,9 @@ def apply_source_plan(agent, state, decision, *, inspection=False):
                    for name in [*(task.get('files') or ()), task.get('target')]
                    if isinstance(name, str) and '://' not in name and not images.is_image(name)]
         workspace.pin_files(list(dict.fromkeys([*documents, *planned])), selected_only=True)
-    elif (getattr(workspace, 'standing_selection', False) and decision.get('web_scope') in ('exception', 'release')
-          and getattr(workspace, 'selection_can_expand', False)):
+    elif getattr(workspace, 'selection_can_expand', False) and (
+            decision.get('web_scope') in ('exception', 'release') if getattr(workspace, 'standing_selection', False)
+            else _names_only_outputs(state, decision)):
         workspace.selected_files_only = False
         workspace.readable.update(workspace.selection_can_expand)
         workspace.pin_files(documents)
