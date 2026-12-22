@@ -10,10 +10,10 @@
   the file and says why until it is fixed. A note that cannot be read is listed on the Memory page, where it can be
   deleted, and no longer blocks every new note of its scope. Notes stay paused while the switches cannot be read.
   Instructions and notes saved in an older encoding (Latin-1, Windows-1252) are read.
-- A link to a file in an answer opens the file in the viewer beside the conversation; it opened the start page. A
-  file the answer places as an image (a drawing's PDF) is a link to it instead of disappearing. A footnote and any
-  other link to a place in the same text scroll to it instead of opening a second copy of the application, and a link
-  the interface cannot open is shown as text.
+- A link to a file in an answer, a Markdown file or a notebook opens the file in the viewer beside the conversation;
+  it opened the start page. A file the answer places as an image (a drawing's PDF) is a link to it instead of
+  disappearing. A footnote and any other link to a place in the same text scroll to it instead of opening a second
+  copy of the application, and a link the interface cannot open is shown as text.
 
 - The typo check's rule step no longer proposes the slips its readings correct anyway: a wrong article, a doubled
   word, a sentence starting in lowercase, "(See" in mid-sentence, a paragraph without its period and fourteen English

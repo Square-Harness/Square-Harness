@@ -117,6 +117,13 @@ def _instructions(root):
         return None, str(exc)
 
 
+def _unmirrored(value, problem):
+    """Whether the instructions file is to be written from these settings: a build that does not keep that file (one
+    from before it, or an older one run on the same folder since) saved them. Settings that hold no instructions, or
+    that could not all be used, come from a hand edit or damage: writing from them would erase what the user has."""
+    return value is not None and 'file' not in value and 'instructions' in value and not problem
+
+
 def _load(root, migrate):
     """The settings, the problems, and whether the instructions file exists but cannot be read."""
     base = Path(root) / '.mathagent'
@@ -133,16 +140,15 @@ def _load(root, migrate):
         problems.append({'file': memory.shown(base / _FILE), 'text': (
             f'Your Personalization settings cannot all be read: {problem}. What cannot be read takes its default '
             'until the file is fixed; saving on the Memory page writes it again.')})
-    if value is not None and 'file' not in value and not unread:
-        # Written by a build that does not keep the instructions file (one from before it, or an older one run
-        # on the same folder since): its text is the latest. The file is written from it, and the copy marked
-        # as mirrored, so that from now on the file wins (the user may edit it directly). A file that cannot be
-        # read is never written over here: its problem is said instead.
-        text = value.get('instructions', '')
+    if _unmirrored(value, problem) and not unread:
+        # Its text is the latest. The file is written from it, and the copy marked as mirrored, so that from now
+        # on the file wins (the user may edit it directly). A file that cannot be read is never written over
+        # here: its problem is said instead.
+        text = value['instructions']
         if migrate:
             with _locked(base):
-                (value, _), (current, unread) = _value(base), _instructions(root)
-                if value is not None and 'file' not in value and not unread:
+                (value, problem), (current, unread) = _value(base), _instructions(root)
+                if _unmirrored(value, problem) and not unread:
                     if text != (current or '') and (text or current is not None):
                         memory.write_instructions(root, text)
                     _atomic_write(base / _FILE, json.dumps({**value, 'file': True}, ensure_ascii=False).encode())

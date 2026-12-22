@@ -807,8 +807,10 @@ interface and verify the version in the wheel, CLI, status API and start page.
   it. The
   standing instructions are the file `user/INSTRUCTIONS.md`;
   `personalization.json` keeps the macros and a copy of the text, from which an
-  older installation is migrated on first load. The user may edit these files,
-  the notes and `memory/settings.json` by hand: `memory._text` reads them as any
+  older installation is migrated on first load, unless the copy holds no text or
+  cannot all be read (`_unmirrored`): then neither file is written. The user
+  may edit these files, the notes and `memory/settings.json` by hand:
+  `memory._text` reads them as any
   user text file (`tools.decode_text`) and raises `memory.Unreadable` with the
   path from `.mathagent` and the reason, never the proof ledger's message or an
   absolute path. A file that cannot be read never stops a turn, a list or its own
@@ -4693,9 +4695,9 @@ against its snapshot manifest and reads published files without credentials.
 Links in rendered Markdown go where `links.ts` (`linkTarget`) sends them, and
 nowhere else: a web or mail address opens in a new tab; a path relative to the
 open folder opens in the viewer beside the conversation (`openViewer`,
-`viewerHref`), whose server checks the path as for any file; a Markdown file's
-own links start from its folder (`Markdown`'s `linkBase`); a sandbox run's file
-goes to `/api/artifacts`; `#id` scrolls to that place in the same `.prose` text
+`viewerHref`), whose server checks the path as for any file; the links of a
+Markdown file or a notebook start from its folder (`Markdown`'s `linkBase`);
+a sandbox run's file goes to `/api/artifacts`; `#id` scrolls to that place in the same `.prose` text
 (footnotes) without changing the address. Any other target is shown as its
 text, never as a link to an empty address, which would open the start page. An
 image source that names such a file, but not a run's figure or chart, becomes a

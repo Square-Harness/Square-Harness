@@ -245,8 +245,8 @@ type Props = {
   prepared?: boolean
   /** Task list boxes can be clicked (Markdown notes: the viewer ticks the box in the file). */
   tasks?: boolean
-  /** The folder, relative to the open folder, that the text's relative links start from: a Markdown file's own
-   * folder. By default the open folder, from which answers name files. */
+  /** The folder, relative to the open folder, that the text's relative links start from: a Markdown file's or a
+   * notebook's own folder. By default the open folder, from which answers name files. */
   linkBase?: string
   /** A long text appears from its end (a conversation, read from its end) instead of from its start. */
   fromEnd?: boolean

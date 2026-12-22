@@ -929,7 +929,7 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
               onCellText={editCell} onCellClose={leaveCell}
               onAsk={notesPath ? ask : undefined} asked={asked}
               onDismiss={(id) => updateAsked(path, (list) => list.filter((item) => item.id !== id))} />)}
-        {file?.kind === 'text' && (jupyter && !editing ? <NotebookDocument text={draft} />
+        {file?.kind === 'text' && (jupyter && !editing ? <NotebookDocument text={draft} linkBase={folderOf(file.path)} />
           : <CodeEditor name={file.name} value={draft} onChange={setDraft} lines={lines} errorLines={errorLines}
           onSyncClick={file.pair ? (line) => void toPdf(line) : undefined} overlay={quoteMargin} margin={!!quoteMargin} />)}
         {quoting}
