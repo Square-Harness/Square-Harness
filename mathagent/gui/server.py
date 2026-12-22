@@ -1721,7 +1721,7 @@ def research_pdf(h, body, id):
     download = (h.query.get('download') or [''])[0] == '1'
     name = store.research_tex(h.server.hub.root, id)[0][:-4] + '.pdf' if download else 'writeup.pdf'
     # Native browser PDF preview, including the app's authenticated same-origin work panel.
-    h.send_bytes(200, data, 'application/pdf', [('Content-Disposition', f'{"attachment" if download else "inline"}; filename="{name}"'),
+    h.send_bytes(200, data, 'application/pdf', [('Content-Disposition', f"{'attachment' if download else 'inline'}; filename*=UTF-8''{quote(name)}"),
                                                 ('Cache-Control', 'no-store')], csp=False, frame=not download)
     return Streamed
 
@@ -1729,7 +1729,7 @@ def research_pdf(h, body, id):
 @route('GET', '/api/research/' + UUID + '/tex')
 def research_tex(h, body, id):
     name, data = store.research_tex(h.server.hub.root, id)
-    h.send_bytes(200, data, 'application/x-tex; charset=utf-8', [('Content-Disposition', f'attachment; filename="{name}"'),
+    h.send_bytes(200, data, 'application/x-tex; charset=utf-8', [('Content-Disposition', f"attachment; filename*=UTF-8''{quote(name)}"),
                                                                  ('Cache-Control', 'no-store')])
     return Streamed
 
@@ -1789,7 +1789,7 @@ def research_review_offer(h, body, id):
 @route('GET', '/api/research/' + UUID + '/body')
 def research_body(h, body, id):
     name, data = store.research_body(h.server.hub.root, id)
-    h.send_bytes(200, data, 'application/x-tex; charset=utf-8', [('Content-Disposition', f'attachment; filename="{name}"'),
+    h.send_bytes(200, data, 'application/x-tex; charset=utf-8', [('Content-Disposition', f"attachment; filename*=UTF-8''{quote(name)}"),
                                                                  ('Cache-Control', 'no-store')])
     return Streamed
 
@@ -1797,7 +1797,7 @@ def research_body(h, body, id):
 @route('GET', '/api/research/' + UUID + '/source')
 def research_source(h, body, id):
     name, data = store.research_source(h.server.hub.root, id)
-    h.send_bytes(200, data, 'application/zip', [('Content-Disposition', f'attachment; filename="{name}"'),
+    h.send_bytes(200, data, 'application/zip', [('Content-Disposition', f"attachment; filename*=UTF-8''{quote(name)}"),
                                              ('Cache-Control', 'no-store')])
     return Streamed
 

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- New files keep the names you ask for, whether you write each one, describe a
+  series by its ends ("part00.csv to part19.csv") or gave the name earlier in
+  the conversation. Document dropped the names in the middle of a series in
+  some runs and TikZ always did, saving `document-2.csv` or a name made from
+  the content (bug-reports#50). A write-up or a summary now takes the name you
+  ask for too; it was always named after its title, even when the reply said
+  otherwise. An existing file is still never overwritten: the new one is
+  numbered.
+- A request for several files or figures gives one job to each. A long series
+  could go to a single job, which wrote only the first file, and a selected
+  `@tikz` drew one figure whatever the number asked for.
 - Answers, notes and titles use the interface's font, Atkinson Hyperlegible Next, with its own italic: the Concrete
   Roman they used drew letters at uneven heights at reading size, and its bold read as another typeface.
 - A hand-edited or damaged instructions file, Personalization file, memory switches file or note no longer breaks the

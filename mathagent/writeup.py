@@ -1109,7 +1109,12 @@ def fitting_prefix(text, budget):
 
 
 def download_name(state):
-    """A file name for a write-up kept for download: its title, made safe."""
+    """The file name of a write-up kept for download: the one its request gave (`file_name`), else its title's."""
+    return state.get('file_name') or title_name(state)
+
+
+def title_name(state):
+    """A file name made from the title of a write-up: ASCII letters, digits and dashes."""
     title = (state.get('title') or '').lower()
     stem = re.sub(r'[^a-z0-9]+', '-', re.sub(r'\\[a-zA-Z]+|[$^_{}]', ' ', title)).strip('-')[:60].rstrip('-')
     prefix = 'summary' if state.get('variant') == 'summary' else 'writeup'
@@ -3858,8 +3863,9 @@ class WriteupRunner(ResearchRunner):
               conversation='', variant=None, scoped=False, deliver='folder', style_choice=None, attached_files=None,
               explain_templates=False, experiment_ids=(), reference_records=(), previous_markdown=None, waive_needs=False, ask_review=False,
               append_requested=None, slides_requested=None, poster_requested=None, writeup_operation=None, drawings=(),
-              **budgets):
+              file_name=None, **budgets):
         self._writeup_operation = writeup_operation
+        self._file_name = file_name  # the name asked for a write-up kept for download (download_name)
         # drawings: those the design of a talk or the plan of a poster specifies, which @tikz workers started beside
         # this write-up draw ({'id', 'where', 'draw', 'call', 'child'}: the call that started its worker and the child
         # that draws it, None when that call was refused); the writer places them, the assembly pastes them
@@ -4192,6 +4198,7 @@ class WriteupRunner(ResearchRunner):
                 'writeup_operation': self._writeup_operation,
                 'slides_requested': self._slides_requested, 'poster_requested': self._poster_requested,
                 'drawings': self._drawings,
+                **({'file_name': self._file_name} if self._file_name else {}),
                 'inline_material': bool(self._inline_material),
                 'deliver': self._deliver, 'request_macros': self._request_macros,
                 'request_environments': self._request_environments, 'style_choice': self._style_choice,
@@ -4680,7 +4687,7 @@ class WriteupRunner(ResearchRunner):
         return body
 
     def _bibliography_file(self):
-        return download_name(self.state)[:-len('.tex')] + '-refs.bib'
+        return title_name(self.state)[:-len('.tex')] + '-refs.bib'
 
     def _made_bibliography(self, preamble, body):
         """(before \\documentclass, preamble addition, before \\end{document}) for the bibliography made from the

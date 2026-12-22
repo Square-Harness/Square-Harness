@@ -836,15 +836,15 @@ def _without_note_paths(messages, paths):
     return kept
 
 
-_DELEGATE_MODES = {'output_name': ('document', 'tikz'), 'proof_role': ('prove',)}
+_DELEGATE_MODES = {'output_name': ('document', 'tikz', 'writeup', 'summarize'), 'proof_role': ('prove',)}
 
 
 def _delegate_schema(background=False):
     from .proof_routing import TASK_OPTIONS
     schema = copy.deepcopy(TASK_SCHEMA)
     schema['properties']['output_name'] = {**TASK_OPTIONS['output_name'], 'description':
-        'New Document basename without a directory, including names established in the conversation. '
-        'For TikZ use only a filename from the current user message.'}
+        'Basename of the new file without a directory, including a name established in the conversation. The worker '
+        'writes this one file: delegate each file of a series separately, with its own name.'}
     schema['properties']['proof_role'] = {'type': 'string', 'enum': ['reply', 'input'], 'description':
         'Use reply for a proof or refutation answering the user, input for supporting work.'}
     for key, modes in _DELEGATE_MODES.items():
@@ -2683,13 +2683,18 @@ class Orchestrator:
                 keys.difference_update(('output_folder', 'suggested_name'))
         elif args.get('mode') in ('document', 'revise', 'writeup', 'tikz'):
             keys.difference_update(('proof_source', 'output_name'))
-            if 'output_name' in args and args['mode'] == 'tikz':
-                from .documents import requested_name
-                if not requested_name(self.state['query'], args['output_name']):
-                    raise ValueError('Use the requested TikZ basename or omit output_name.')
         else:
             args.pop('proof_source', None)
             keys.discard('proof_source')
+            if args.get('mode') == 'summarize':
+                keys.discard('output_name')
+        if not planned and args.get('mode') in ('tikz', 'writeup', 'summarize') and 'output_name' in args:
+            from .documents import new_file_name
+            name = args.pop('output_name')
+            if name:
+                args['output_name'] = new_file_name(args['mode'], name)
+                if not args['output_name']:
+                    raise ValueError('Use a single basename without a folder in output_name, or omit it.')
         if args.get('mode') == 'web_research' and type(args.get('continues_web_topic')) is bool:
             keys.discard('continues_web_topic')
         if isinstance(args.get('talk'), str) or talk_step(args):
