@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 import { useCallback, useMemo, useState, type ReactElement } from 'react'
-import { api, LIST_PIPELINE, REVIEW_PIPELINE, type Evidence, type ResearchDetail, type ReviewCoverage } from '../api'
+import { api, LIST_PIPELINE, REVIEW_PIPELINE, type Evidence, type Live, type ResearchDetail, type ReviewCoverage } from '../api'
 import { SkillStats, useLiveSeconds } from '../components/AgentGroup'
 import { Collapse, ErrorNote, Loading, SourceLines, WorkProgressNote, useLoad } from '../components/common'
 import { ResumeMore } from '../components/JobActions'
@@ -14,7 +14,7 @@ import { go, useRouteValue } from '../router'
 import { activeTasks, taskForJob } from '../concurrency'
 import { useApp, useTick } from '../store'
 import { Files, Request } from './ProofView'
-import { ActivityLog, ArtifactViewer, BusyNote, JobErrors, JobFrame, JobLoading, jobSentence, PauseStop, Prompt, ResumeButton, RunningFor, StreamBody, roleInfo, toolLine, useChatHint, useJobControl, useLiveStream, type Embedded } from './shared'
+import { ActivityLog, ArtifactViewer, BusyNote, JobErrors, JobFrame, JobLoading, jobSentence, LiveHead, PauseStop, Prompt, ResumeButton, RunningFor, StreamBody, roleInfo, toolLine, useChatHint, useJobControl, useLiveStream, type Embedded } from './shared'
 import { FIXED_VARIANTS, READINGS_PIPELINE, PIPELINE_STEPS, VARIANT_CAVEATS, VARIANT_NAMES, VARIANT_STEP_NAMES, VARIANT_STEPS, VERDICTS, resumeAdditionalSeconds } from '../review'
 
 const STEPS = ['plan', 'investigate', 'draft', 'review', 'revise', 'done']
@@ -235,7 +235,7 @@ export function Report({ data, flagged, issues, onCite, onChecks, headDownload =
   const bibDownload = data.outputs?.bib && (data.outputs.review || !headDownload)
   return (
     <div className={data.pipeline === REVIEW_PIPELINE ? 'report literature-review' : 'report'}>
-      {!readings && data.running && data.live && <LiveResearch id={data.id} role={data.live.role} file={data.live.file} request={data.calls.find((call) => call.stream === data.live!.file)?.request} pipeline={data.pipeline} owner={data.owner_task} />}
+      {!readings && data.running && data.live && <LiveResearch id={data.id} live={data.live} request={data.calls.find((call) => call.stream === data.live!.file)?.request} pipeline={data.pipeline} owner={data.owner_task} />}
       {state}
       {data.variant === 'quick' && data.verdict && VERDICTS[data.verdict] && (
         <p className={'verdict verdict-' + VERDICTS[data.verdict].variant}>
@@ -277,14 +277,15 @@ function coverageText(coverage: ReviewCoverage, survey = false) {
   return failed.length ? `${kept} Requests failed for ${failed.join(', ')}.` : kept
 }
 
-function LiveResearch({ id, role, file, request, pipeline, owner }: { id: string; role: string; file: string; request?: string; pipeline?: string | null; owner?: ResearchDetail['owner_task'] }) {
+function LiveResearch({ id, live, request, pipeline, owner }: { id: string; live: NonNullable<Live>; request?: string; pipeline?: string | null; owner?: ResearchDetail['owner_task'] }) {
+  const { role, file } = live
   const stream = useLiveStream('research', id, file)
   const app = useApp()
   const task = taskForJob(app.snapshot, 'research', id)?.task || owner
   const ours = !!task
   return (
     <div className="live" id="live">
-      <p className="live-head"><Square variant="running" size={14} /> {role === 'scope' && pipeline === LIST_PIPELINE ? 'Defining the scope of the reading list' : roleInfo(role, pipeline)?.active || role}</p>
+      <LiveHead live={live}>{role === 'scope' && pipeline === LIST_PIPELINE ? 'Defining the scope of the reading list' : roleInfo(role, pipeline)?.active || role}</LiveHead>
       {ours && <ActivityLog items={activeTasks(app.snapshot).find((entry) => entry.task.id === task?.id)?.activity || []} />}
       <Prompt job="research" id={id} name={request} />
       <StreamBody stream={stream} role={role} pipeline={pipeline} live />

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A running time stays in view while the model works, and counts the seconds. In a conversation, the time since the
+  turn began disappeared as soon as the model's thoughts streamed: it now stands beside them ("Thinking 42 s · 3,120
+  characters"), and an earlier step's finished thoughts say "Thought". The card of a skill at work shows its working
+  time, and the step under way on a skill's page shows how long the current model call has run (bug-reports#61).
 - Images are checked when you send, every time: a message with an image from
   your folder that goes past the conversation's eight images, an image attached
   again, or a text-only follow-up in an image conversation with a model that

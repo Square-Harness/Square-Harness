@@ -476,7 +476,8 @@ export type Call = {
   context?: { input_tokens: number; method: string }
 }
 
-export type Live = { file: string; role: string; round?: number } | null
+/** The model call a running job is making; `seconds`: how long it had run when the record was read. */
+export type Live = { file: string; role: string; round?: number; seconds: number } | null
 
 export type ProofListItem = {
   id: string

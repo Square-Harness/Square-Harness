@@ -1078,6 +1078,7 @@ refused with a short message and the buttons redraw to the current state.
   and continues. Its messages carry the Square Harness logo; while it thinks,
   before its answer and between its steps, the logo's small square walks round
   its corners beside the time since the turn began, also while its jobs work.
+  When its thoughts stream, that time stands beside them.
   Each job has a card in the
   conversation and a page of its own showing everything it did.
 - **Search** sits above the conversation list (Ctrl+K, or ⌘K on a Mac). It
@@ -1443,8 +1444,8 @@ the same child job.
 ### Following agents in a conversation
 
 Each skill the assistant delegates shows as a card in the conversation: its
-icon, its name, one status line with its state square and **Open in notebook**
-(and a write-up's document buttons). Cards have no buttons of their own while
+icon, its name, one status line with its state square and, while it works, its
+working time, and **Open in notebook** (and a write-up's document buttons). Cards have no buttons of their own while
 they work: **Pause** (or **Resume**) and **Stop**, on the right of the text box,
 control them with the rest of the conversation's work. A job's card keeps **Cancel** while it waits for a free slot, whoever started
 it. A job that must write a file another job of the conversation is writing
@@ -1467,7 +1468,8 @@ a job of the conversation, or **Resume** when only that job can continue;
 **Download** when finished, none while it works) and a **⋯** button for the others (**Resume with
 more budget…**, **Delete…**, **Pause** while it works); under it, one quiet line
 with the progress in squares (attempt 1 of 5, review round 2 of 3) and the
-working time. A job resumed from its own page (or started with **Start** on its
+working time. While the model works on a step, the step shows how long that model
+call has run. A job resumed from its own page (or started with **Start** on its
 card) runs by itself: its card and its line in the notebook say so, with
 **Pause** on the card and in the head of its page. Then the same five views,
 always in this order, each shown only

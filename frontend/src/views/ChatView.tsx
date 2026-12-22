@@ -1795,7 +1795,7 @@ export function ArtifactView({ artifact, purpose }: { artifact: Artifact; purpos
  * `agentsWorking`: a turn that waits for agents (an investigation's) leaves its thinking to their cards meanwhile; the
  * Assistant's own reply never waits for its jobs and gets false. */
 function LiveTurnView({ live, mode, investigating, agentsWorking, waitingForOutput, running, started }: {
-  live: LiveTurn; mode: ChatMode; investigating: boolean; agentsWorking: boolean; waitingForOutput: boolean; running: boolean; started?: number | null
+  live: LiveTurn; mode: ChatMode; investigating: boolean; agentsWorking: boolean; waitingForOutput: boolean; running: boolean; started: number
 }) {
   const glyph = investigating ? 'investigate' : live.mode ?? mode
   const steps = agentsWorking ? live.steps.filter(step => !('progress' in step && step.progress)) : live.steps
@@ -1803,8 +1803,8 @@ function LiveTurnView({ live, mode, investigating, agentsWorking, waitingForOutp
   const last = steps.at(-1)
   const writing = last?.type === 'call' && !!last.text
   const thinking = running && !agentsWorking && !writing && !commandActivity(live)
-  // The thinking line stands alone when nothing else says what is happening (no visible thoughts streaming).
-  const quiet = thinking && !(last?.type === 'call' && last.thinking)
+  // The time shows beside the thoughts while they stream, and on a line of its own when there are none to show.
+  const thoughts = thinking && last?.type === 'call' && last.thinking ? last : null
   const trace = mode === 'free' && live.chain && globalThis.customElements?.get('square-command-trace')
   return (
     <div className="turn turn-live">
@@ -1815,7 +1815,7 @@ function LiveTurnView({ live, mode, investigating, agentsWorking, waitingForOutp
           {live.kind === 'review' && <p className="review-label">Fresh-context review in progress</p>}
           {steps.map((step, index) => step.type === 'call' ? (!step.thinking && !step.text ? null :
             <div key={index} className="step">
-              <Thinking text={step.thinking} live={!step.text} />
+              <Thinking text={step.thinking} live={step === thoughts} since={step === thoughts ? started : undefined} />
               {step.text && <StreamingMarkdown text={step.text} className="answer" />}
             </div>
           ) : step.type === 'tool' ? (
@@ -1829,7 +1829,7 @@ function LiveTurnView({ live, mode, investigating, agentsWorking, waitingForOutp
           ) : (
             trace && step.command_phase ? null : <p key={index} className="notice">{step.text}</p>
           ))}
-          {quiet && <ThinkingLine word={waitingForOutput && !steps.length ? 'Waiting for the model' : 'Thinking'} since={started} />}
+          {thinking && !thoughts && <ThinkingLine word={waitingForOutput && !steps.length ? 'Waiting for the model' : 'Thinking'} since={started} />}
           {trace && createElement('square-command-trace', { chat: live.chat, turn: live.chain })}
         </div>
       </div>

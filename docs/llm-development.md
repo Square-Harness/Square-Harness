@@ -2654,7 +2654,10 @@ anything works (Pausing… while it pauses), otherwise **Resume** (Resume all), 
 `stop_all`; no label says "all", and Enter still sends while they show. The reply being written is told apart from
 the jobs by its own Task (`concurrency.assistantStep`: a `chat` Task of the conversation with no `run`); its live
 turn shows its thinking, times and tools whatever the jobs do (`LiveTurnView`'s `agentsWorking` is for a job that
-writes into the conversation, such as an investigation). A job page asks `Hub.job_view` (`run` and `conversation_state` in the job GET, `?chat=` as a
+writes into the conversation, such as an investigation). One running time shows per live turn, always the turn's:
+beside the thoughts while they stream, on `ThinkingLine` otherwise. A job's detail gives the age of its current model
+call as `live.seconds` (`store._live_call`, from the file of the call's request, written once just before it is sent);
+`LiveHead` counts on from there, so neither a reload nor a browser clock that is off changes it. A job page asks `Hub.job_view` (`run` and `conversation_state` in the job GET, `?chat=` as a
 hint; `Hub.job_run` finds the conversation): Pause and Stop there are the conversation's; Resume
 (`Hub.resume_job`) is Resume all, and continues an ended job that can go on as a new `page` run
 (`_continue_job`, the only place budget additions apply). A card with a run keeps **Cancel** only while its

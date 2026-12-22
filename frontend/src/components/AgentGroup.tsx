@@ -91,9 +91,16 @@ export function LaneMark({ lane }: { lane: AgentLane }) {
   return <Square variant={lane.status === 'stopped' || lane.status === 'finished' || lane.mode === 'web_research' ? lane.result.variant : agentSquares[lane.status]} size={12} />
 }
 
-/** One skill the assistant delegated: its icon, its name, one status line with its state square, and one way into
- * the notebook (plus the document buttons a write-up has). The figures (time, tokens, attempts) are in the skill's
- * notebook tab. */
+/** How long a worker at work has worked, counting up to the second. */
+function LaneTimer({ lane }: { lane: AgentLane }) {
+  const app = useApp()
+  const seconds = workSeconds(lane, useNow(), [...(app.proofs || []), ...(app.research || [])])
+  return Number.isFinite(seconds) ? <time className="timer">{duration(seconds)}</time> : null
+}
+
+/** One skill the assistant delegated: its icon, its name, one status line with its state square and, while it works,
+ * its working time, and one way into the notebook (plus the document buttons a write-up has). The other figures
+ * (tokens, attempts) are in the skill's notebook tab. */
 function SkillCard({ lane, chatId }: { lane: AgentLane; chatId?: string }) {
   const route = useRoute()
   const shown = notebookShowing(route, lane)
@@ -103,7 +110,7 @@ function SkillCard({ lane, chatId }: { lane: AgentLane; chatId?: string }) {
       <SkillCover mode={lane.mode} />
       <span className="skill-card-text">
         <span className="skill-card-name">{skillName(lane.mode)}<JobModel model={lane.model} /></span>
-        <span className="skill-card-status"><LaneMark lane={lane} /><span>{laneStatus(lane)}</span></span>
+        <span className="skill-card-status"><LaneMark lane={lane} /><span>{laneStatus(lane)}</span>{lane.status === 'running' && <LaneTimer lane={lane} />}</span>
       </span>
       {shown ? <span className="skill-card-shown" role="status">Shown in the notebook</span>
         : <button type="button" className={'btn skill-card-open' + (activeAgent(lane) ? ' btn-primary' : '')} onClick={open}><span className="phone-hidden">Open in notebook</span><span className="phone-only">Open</span></button>}

@@ -332,6 +332,13 @@ def _live_context(call):
     return {}
 
 
+def _live_call(directory, call):
+    """The model call a running job is making: the stream its page follows, and for how long it has run. The call's
+    request is written once, just before it is sent, so that file dates the call."""
+    sent = (directory / 'artifacts' / call['request']).lstat().st_mtime
+    return {'file': call['stream'], 'role': call['role'], 'seconds': round(max(0, time.time() - sent), 1)}
+
+
 def _working_time(state, running):
     used = state['seconds_used']
     checkpoint = state.get('active_checkpoint_wall')
@@ -474,7 +481,7 @@ def proof_detail(root, proof_id, active=None):
         'sources': [{'path': src['path'], 'sha256': src.get('sha256'),
                      'lines': len(src['content'].splitlines())} for src in s['sources']],
         'calls': s['calls'], 'running': running,
-        'live': {'file': call['stream'], 'role': call['role'], 'round': call['round']} if call else None,
+        'live': {**_live_call(directory, call), 'round': call['round']} if call else None,
         'artifacts': _artifacts(directory, _ARTIFACT),
     }
     if s['version'] != 2:
@@ -662,7 +669,7 @@ def research_detail(root, job_id, active=None, *, compact=False):
         'review_context_issues': s.get('review_context_issues', []),
         'manuscript_ranges': s.get('manuscript_ranges', {}), 'calls': s['calls'],
         'report': _read(report) if report.exists() else '', 'running': running,
-        'live': {'file': call['stream'], 'role': call['role']} if call else None,
+        'live': _live_call(directory, call) if call else None,
         'artifacts': _artifacts(directory, _RESEARCH_ARTIFACT),
         **({key: s.get(key) for key in ('outline', 'sections', 'document', 'section_lines', 'compile',
                                         'outputs', 'macros', 'theorems', 'output_name', 'style', 'scoped', 'deliver',

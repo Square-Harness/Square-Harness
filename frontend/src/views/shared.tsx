@@ -2,13 +2,14 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 import { activityCaption } from '../workNotice'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { activeTasks, capacityFull, concurrencyLimits, taskForJob } from '../concurrency'
-import { api, REVIEW_PIPELINE, type Artifact, type ConversationState, type JobRun, type Review, type TaskSummary, type ToolCall } from '../api'
+import { api, REVIEW_PIPELINE, type Artifact, type ConversationState, type JobRun, type Live, type Review, type TaskSummary, type ToolCall } from '../api'
 import { Collapse, ErrorNote, Loading, Modal } from '../components/common'
 import { FileIcon } from '../components/Icons'
 import { StopTurn } from '../components/JobActions'
 import { Inline, Markdown, StreamingMarkdown } from '../components/Markdown'
+import { Timer } from '../components/ModelMark'
 import { taskHref } from '../components/Shell'
 import { issueLook, Square } from '../components/Square'
 import { bytes, count, firstLine } from '../format'
@@ -418,10 +419,11 @@ export function toolLine(call: ToolCall, result?: string): string {
 /** Bookkeeping steps whose result is internal data: the label is enough, no raw body. */
 export const QUIET_TOOLS = new Set(['read_result', 'propose_run', 'start_run', 'schedule_run', 'cancel_run', 'pause_run', 'stop_run', 'resume_run', 'read_guide', 'design_talk', 'start_writeup', 'read_conversation', 'list_index', 'read_index', 'read_experiment', 'inspect_office', 'create_office'])
 
-export function Thinking({ text, live }: { text: string; live?: boolean }) {
+/** The model's thoughts, folded. `since`: when the turn that is thinking them began, for its running time. */
+export function Thinking({ text, live, since }: { text: string; live?: boolean; since?: number }) {
   if (!text) return null
   return (
-    <Collapse className="thinking" summary={<>{live ? 'Thinking' : 'Thought'} <span className="muted">{count(text.length)} characters</span></>}>
+    <Collapse className="thinking" summary={<>{live ? 'Thinking' : 'Thought'} <span className="muted">{since !== undefined && <><Timer since={since} /> · </>}{count(text.length)} characters</span></>}>
       <Markdown className="thinking-text">{text}</Markdown>
     </Collapse>
   )
@@ -550,6 +552,13 @@ function reviewResponse(value: unknown): ReviewDisplayResponse | null {
       && Object.prototype.hasOwnProperty.call(TASK_STATUSES, item.task_status) ? item : null
   }
   return typeof item.verdict === 'string' ? item : null
+}
+
+/** The head of the work under way on a skill's page: what it does and, during a model call, how long that call has
+ * run: `live.seconds` when the job's record was read, and the time since. */
+export function LiveHead({ live, children }: { live: Live; children: ReactNode }) {
+  const since = useMemo(() => live && Date.now() / 1000 - live.seconds, [live])
+  return <p className="live-head"><Square variant="running" size={14} /> {children}{since !== null && <Timer since={since} />}</p>
 }
 
 /** Model output as text: prose is typeset; structured roles show their JSON. */

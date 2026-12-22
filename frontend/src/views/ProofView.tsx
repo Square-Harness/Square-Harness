@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 import { useEffect, useMemo, useState } from 'react'
-import { api, type Call, type Candidate, type Pending, type ProofDetail, type Review } from '../api'
+import { api, type Call, type Candidate, type Live, type Pending, type ProofDetail, type Review } from '../api'
 import { SkillStats, useLiveSeconds } from '../components/AgentGroup'
 import { Collapse, ErrorNote, Loading, SourceLines, useLoad } from '../components/common'
 import { DeleteProof, ResumeMore } from '../components/JobActions'
@@ -14,7 +14,7 @@ import { researchModeName } from '../outputs'
 import { go, useRouteValue } from '../router'
 import { taskForJob } from '../concurrency'
 import { useApp, useTick } from '../store'
-import { ActivityLog, ArtifactViewer, BusyNote, JobErrors, JobFrame, JobLoading, jobSentence, PauseStop, Prompt, ResumeButton, ReviewBody, ROLES, RunningFor, StreamBody, useChatHint, useJobControl, useLiveStream, type Embedded } from './shared'
+import { ActivityLog, ArtifactViewer, BusyNote, JobErrors, JobFrame, JobLoading, jobSentence, LiveHead, PauseStop, Prompt, ResumeButton, ReviewBody, ROLES, RunningFor, StreamBody, useChatHint, useJobControl, useLiveStream, type Embedded } from './shared'
 
 const KINDS: Record<string, string> = {
   initial: 'initial solve', repair: 'repair', continue: 'continuation', retry: 'fresh solve',
@@ -205,7 +205,7 @@ function AttemptStep({ attempt, data, ours, open, onArtifact }: { attempt: Attem
     {written.map((item) => <CandidateEntry key={item.id} id={data.id} candidate={item} calls={calls}
       selected={item.id === data.selected_candidate} onArtifact={onArtifact} />)}
     {reviews.map((item) => <ReviewEntry key={item.id} review={item} data={data} />)}
-    {current && data.running && data.live && data.live.round === index && <LiveCall id={data.id} role={data.live.role} file={data.live.file} request={data.calls.find((call) => call.stream === data.live!.file)?.request} ours={ours} />}
+    {current && data.running && data.live && data.live.round === index && <LiveCall id={data.id} live={data.live} request={data.calls.find((call) => call.stream === data.live!.file)?.request} ours={ours} />}
     {current && !data.running && <p className="muted small">Resuming continues from its last saved checkpoint; saved calls are not repeated.</p>}
     {calls.length > 0 && <Collapse summary={plural(calls.length, 'model call')}><CallList calls={calls} onArtifact={onArtifact} /></Collapse>}
   </StepRow>
@@ -335,12 +335,13 @@ function EvidenceNote({ request }: { request: NonNullable<ProofDetail['evidence_
   return <p className="muted small">{`A ${skill} is running for the ${role}. Its output tokens and working time are counted under Details.`} Question: {request.question}</p>
 }
 
-function LiveCall({ id, role, file, request, ours }: { id: string; role: string; file: string; request?: string; ours: boolean }) {
+function LiveCall({ id, live, request, ours }: { id: string; live: NonNullable<Live>; request?: string; ours: boolean }) {
+  const { role, file } = live
   const stream = useLiveStream('proof', id, file)
   const app = useApp()
   return (
     <div className="live" id="live" aria-live="off">
-      <p className="live-head"><Square variant="running" size={14} /> {ROLES[role]?.active || role}</p>
+      <LiveHead live={live}>{ROLES[role]?.active || role}</LiveHead>
       {ours && <ActivityLog items={taskForJob(app.snapshot, 'proof', id)?.activity || []} />}
       <Prompt job="proof" id={id} name={request} />
       <StreamBody stream={stream} role={role} live />

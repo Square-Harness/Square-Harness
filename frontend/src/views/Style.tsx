@@ -17,7 +17,7 @@ import { ago } from '../format'
 import { go, href } from '../router'
 import { useApp, useTick } from '../store'
 import { Files } from './ProofView'
-import { ActivityLog, ArtifactViewer, BusyNote, JobErrors, JobLoading, jobSentence, PauseButton, ResumeButton, StreamBody, queuedMessage, useAct, useLiveStream } from './shared'
+import { ActivityLog, ArtifactViewer, BusyNote, JobErrors, JobLoading, jobSentence, LiveHead, PauseButton, ResumeButton, StreamBody, queuedMessage, useAct, useLiveStream } from './shared'
 
 const NAME = /^[\w][\w .-]{0,59}$/u
 const DEFAULT_NAME = 'My papers'
@@ -717,7 +717,7 @@ function LiveStyle({ data, ours }: { data: ResearchDetail; ours: boolean }) {
   const app = useApp()
   return (
     <div className="live" id="live">
-      <p className="live-head"><Square variant="running" size={14} /> {stepText(data)}</p>
+      <LiveHead live={data.live}>{stepText(data)}</LiveHead>
       <p className="muted small style-note">You can leave this page: the style is saved when the work ends, and it stays in the list on the left.</p>
       {ours && <ActivityLog items={taskForJob(app.snapshot, 'research', data.id)?.activity || []} />}
       {data.live && (

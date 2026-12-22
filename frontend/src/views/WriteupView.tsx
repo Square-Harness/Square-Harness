@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { api, type ResearchDetail, type WriteupPlan } from '../api'
+import { api, type Live, type ResearchDetail, type WriteupPlan } from '../api'
 import { SkillStats, useLiveSeconds } from '../components/AgentGroup'
 import { Collapse, ErrorNote, WorkProgressNote, useLoad } from '../components/common'
 import { SkillTab, viewOf, type SkillViews, type ViewId } from '../components/SkillTab'
@@ -18,7 +18,7 @@ import { useApp, useTick } from '../store'
 import { Files, Request } from './ProofView'
 import { PdfView, type PdfPoint } from '../components/PdfView'
 import { flaggedCitations, Passage, SourcesTab } from './ResearchView'
-import { ActivityLog, ArtifactViewer, BusyNote, JobErrors, JobFrame, JobLoading, jobSentence, PauseStop, Prompt, ResumeButton, ROLES, RunningFor, StreamBody, Thinking, useChatHint, useJobControl, useLiveStream, type Embedded } from './shared'
+import { ActivityLog, ArtifactViewer, BusyNote, JobErrors, JobFrame, JobLoading, jobSentence, LiveHead, PauseStop, Prompt, ResumeButton, ROLES, RunningFor, StreamBody, Thinking, useChatHint, useJobControl, useLiveStream, type Embedded } from './shared'
 
 const STEPS = ['style', 'outline', 'draft', 'compile', 'review', 'export']
 const CONVERSION_STEPS = ['convert_markdown', 'compile', 'export']
@@ -210,7 +210,7 @@ function DocumentTab({ data, ours, onCite, target, onLine }: { data: ResearchDet
   const errorLines = new Set((data.compile?.errors || []).filter((e) => e.file === 'document.tex' && e.line).map((e) => e.line as number))
   return (
     <div className="document">
-      {data.running && data.live && <LiveWriteup id={data.id} role={data.live.role} file={data.live.file} request={data.calls.find((call) => call.stream === data.live!.file)?.request} ours={ours} owner={data.owner_task} />}
+      {data.running && data.live && <LiveWriteup id={data.id} live={data.live} request={data.calls.find((call) => call.stream === data.live!.file)?.request} ours={ours} owner={data.owner_task} />}
       {data.document ? (
         <>
           <p className="caveat">{data.conversion_source ? 'Converted from the saved Markdown source.' : data.document.includes('% src:')
@@ -235,12 +235,13 @@ function DocumentTab({ data, ours, onCite, target, onLine }: { data: ResearchDet
   )
 }
 
-function LiveWriteup({ id, role, file, request, ours, owner }: { id: string; role: string; file: string; request?: string; ours: boolean; owner?: ResearchDetail['owner_task'] }) {
+function LiveWriteup({ id, live, request, ours, owner }: { id: string; live: NonNullable<Live>; request?: string; ours: boolean; owner?: ResearchDetail['owner_task'] }) {
+  const { role, file } = live
   const stream = useLiveStream('research', id, file)
   const app = useApp()
   return (
     <div className="live" id="live">
-      <p className="live-head"><Square variant="running" size={14} /> {ROLES[role === 'plan' ? 'outline' : role]?.active || role}</p>
+      <LiveHead live={live}>{ROLES[role === 'plan' ? 'outline' : role]?.active || role}</LiveHead>
       {ours && <ActivityLog items={taskForJob(app.snapshot, 'research', id)?.activity || activeTasks(app.snapshot).find((entry) => entry.task.id === owner?.id)?.activity || []} />}
       <Prompt job="research" id={id} name={request} />
       {role === 'plan' ? <StreamBody stream={stream} role="outline" live />

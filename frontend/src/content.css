@@ -154,6 +154,7 @@
 
 .live { margin: 12px 0; padding: 12px 16px 14px; background: var(--sheet); border: 1px solid var(--ink-soft-strong); border-radius: 10px; box-shadow: var(--shadow-sm); }
 .live-head { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; font-size: 14px; font-weight: 700; color: var(--ink); }
+.live-head > .timer { flex: none; margin-inline-start: auto; font-weight: 400; color: var(--text-3); }
 .activity { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; margin: 0 0 10px; padding: 0; list-style: none; font-size: 12px; color: var(--text-3); }
 .stream-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
 .stream-body > *, .live > * { min-width: 0; }
@@ -606,6 +607,7 @@ div.queued-note > span > span { margin-left: 0.3em; }
 .job-model { font-weight: 400; color: var(--text-3); }
 .skill-card-status { display: flex; align-items: center; gap: 8px; font: var(--small); color: var(--text-2); }
 .skill-card-status > .sq { flex: none; }
+.skill-card-status > .timer { color: var(--text-3); }
 .skill-card-open { flex: none; height: 36px; min-height: 36px; font-weight: 600; }
 .skill-card-shown { flex: none; font: 13px/20px var(--font-ui); color: var(--text-3); white-space: nowrap; }
 .skill-card-more { padding: 0 14px 12px 54px; }
@@ -677,7 +679,9 @@ div.queued-note > span > span { margin-left: 0.3em; }
 .agent-lane-cancel .btn { display: inline-flex; align-items: center; gap: 4px; }
 /* The assistant thinking: beside its moving logo, the word for what it does and the time since the turn began. */
 .thinking-line { display: flex; align-items: center; gap: 12px; min-height: 28px; margin: 0; font: 13px/20px var(--font-ui); color: var(--text-2); }
-.thinking-line > time { color: var(--text-3); font-variant-numeric: tabular-nums; }
+.thinking-line > .timer { color: var(--text-3); }
+/* A running time keeps its width while its digits change. */
+.timer { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .model-mark .brand-square { transform-box: view-box; }
 
 /* A grid with no column given sizes its column to its widest unbreakable line, and every paragraph then wraps at
