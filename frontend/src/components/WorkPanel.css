@@ -262,6 +262,7 @@
   .chat-scroll .sheet-inner.chat-inner { padding: 12px 12px 24px; gap: 16px; }
   .chat-scroll .chat-inner .turn { gap: 16px; }
   .chat-inner .entry { gap: 10px; }
+  .chat-inner > square-command-trace { margin-inline-start: 32px; }
   .chat-inner .speaker-model { width: 18px; height: 18px; }
   .message-user { padding-left: 16px; }
   .bubble { padding: 8px 12px; }
@@ -305,6 +306,7 @@
   /* A reply has the whole width: its mark stands above it. */
   .chat-inner .message-model { flex-wrap: wrap; row-gap: 6px; }
   .chat-inner .message-model > .message-body { flex-basis: 100%; }
+  .chat-inner > square-command-trace { margin-inline-start: 0; }
 }
 
 /* A file in a notebook tab: the viewer as it is, filling the tab (it scrolls itself). */

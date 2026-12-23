@@ -82,3 +82,7 @@ export const chatTitle = (title: string) => {
   const clean = title.replace(TITLE_LABEL, '').replace(/^[\s"'`*_]+|[\s"'`*_]+$/g, '')
   return clean && clean !== title.trim() ? clean : title
 }
+
+/** A version of the linked folder's files (desktop app), as its readings name it. */
+export const folderVersion = (value: string) =>
+  ({ working: 'the files on disk', index: 'what is staged', HEAD: 'the last commit' } as Record<string, string>)[value] || value

@@ -12,7 +12,7 @@ import { Inline, Markdown, StreamingMarkdown } from '../components/Markdown'
 import { Timer } from '../components/ModelMark'
 import { taskHref } from '../components/Shell'
 import { issueLook, Square } from '../components/Square'
-import { bytes, count, firstLine } from '../format'
+import { bytes, count, firstLine, folderVersion } from '../format'
 import { href, useRouteValue } from '../router'
 import { applyConversationState, applyRefusal, conversationAction, onStream, useApp } from '../store'
 import { workerName } from '../modeCalls'
@@ -321,18 +321,43 @@ export function useLiveStream(job: 'proof' | 'research', id: string, file: strin
   return value
 }
 
-/** The fields of a tool result saved as JSON (a receipt), or an empty object. */
-function receiptOf(result?: string): Record<string, unknown> {
-  if (!result) return {}
-  try {
-    const value = JSON.parse(result)
-    return value && typeof value === 'object' ? value as Record<string, unknown> : {}
-  } catch { return {} }
+/** The fields of a tool result saved as JSON (a receipt). A result saved as plain text is the `output` of its receipt. */
+function receiptOf(result?: unknown): Record<string, unknown> {
+  let value = result
+  if (typeof result === 'string') try { value = JSON.parse(result) } catch { value = result && { output: result } }
+  return value && typeof value === 'object' ? value as Record<string, unknown> : {}
 }
 
+/** Why a step did not do what its line says, in the harness's own words: an action it refused, or a reading or a
+ * program that failed (tools.py, execute). */
+function failure(receipt: Record<string, unknown>): string {
+  for (const error of [receipt.error, receiptOf(receipt.output).error]) if (error) {
+    const reason = typeof error === 'object' ? (error as Record<string, unknown>).message : error
+    return typeof reason === 'string' && reason || 'No reason was recorded.'
+  }
+  const text = [receipt.source_excerpt, receipt.output].find((value) => typeof value === 'string' && value.startsWith(TOOL_ERROR))
+  return typeof text === 'string' ? text.slice(TOOL_ERROR.length) : ''
+}
+const TOOL_ERROR = 'Tool error: ', PYTHON_DECLINED = 'User denied Python execution.'
+
+/** A computation in the sandbox, and how one ended that gave no full result (numerics/session.py). */
+const computation = (receipt: Record<string, unknown>) => (receipt.sandbox_result ?? receipt) as Record<string, unknown>
+const COMPUTATION_ENDS: Record<string, string> = {
+  error: 'Failed', timeout: 'Stopped at its time limit', memory: 'Stopped at its memory limit', output_limit: 'Stopped: it printed too much',
+  syntax_error: 'Failed', budget_exhausted: 'No run left', cancelled: 'Stopped', not_saved: 'Not saved',
+}
+const NEVER_RAN = new Set(['syntax_error', 'budget_exhausted', 'cancelled', 'refused', 'invalid_arguments', 'sandbox_unavailable', 'invalid_action'])
+
+/** How a command of the desktop app ended, as saved. */
+export const commandEnd = (job: Record<string, unknown>) => job.status === 'unknown' ? 'Unknown · Check before retrying'
+  : job.status === 'blocked' ? 'Blocked' : job.status === 'finished' ? 'Finished' : job.status === 'failed' ? 'Failed'
+  : job.status === 'denied' ? 'Denied' : job.status === 'cancelled' ? 'Stopped'
+  : job.status === 'running' && job.background ? 'Started in background · Final status unavailable' : 'No final status'
+
 /** A tool call as one short line, in words: never a tool's own name or a run's id. Empty for a step that another
- * line already reports (a change of a note has its own line with Undo). `result`: the saved tool result, read for
- * the run tools and work updates (their skill is in the receipt, not in the call). */
+ * line already reports (a change of a note has its own line with Undo), and for one set aside for the user's newer
+ * message: it did not take place, and the Assistant decides again. `result`: the saved tool result, read for the run
+ * tools and work updates (their skill is in the receipt, not in the call). */
 export function toolLine(call: ToolCall, result?: string): string {
   const fn = call.function || { name: '?', arguments: {} }
   let args: Record<string, unknown> = {}
@@ -340,8 +365,10 @@ export function toolLine(call: ToolCall, result?: string): string {
     try { args = JSON.parse(fn.arguments) } catch { args = {} }
   } else args = fn.arguments || {}
   const receipt = receiptOf(result)
+  if (setAside(result)) return ''
   const line = stepLine(fn.name, args, receipt, call.id || '')
-  return receipt.error && line ? line + ' · Failed' : line
+  const end = fn.name === 'execute_python' && COMPUTATION_ENDS[String(computation(receipt).status)] || (failure(receipt) ? 'Failed' : '')
+  return line && end ? `${line} · ${end}` : line
 }
 
 /** The end of the id of a work update: a run's result or pause, or a due start. */
@@ -350,12 +377,40 @@ const UPDATE = /_(update|due)_\d+$/
 export const isResult = (call: ToolCall, result?: string) => call.function?.name === 'read_result' && UPDATE.exec(call.id || '')?.[1] === 'update'
   && receiptOf(result).status !== 'paused'
 
+/** A step set aside for the user's newer message: it did not take place (orchestrator.py, _skipped_result). */
+export const setAside = (result?: string) => receiptOf(result).reason === 'new_message'
+/** The file a write_file step saved, as a card's outputs. */
+export function savedFile(result?: string) {
+  const receipt = receiptOf(result)
+  const document = receipt.status === 'complete' && (receipt.outputs as Record<string, unknown> | undefined)?.document
+  return typeof document === 'string' ? { document } : null
+}
+
+/** A reading of the linked folder (desktop app). */
+function repositoryLine(args: Record<string, unknown>): string {
+  const field = (key: string) => typeof args[key] === 'string' ? args[key] as string : ''
+  const place = field('directory') || 'the linked folder'
+  switch (field('operation')) {
+    case 'read': return 'Read ' + field('path')
+    case 'list': return 'Listed the files of ' + place
+    case 'search': return `Searched ${place} for “${field('text')}”`
+    case 'status': return 'Looked at what changed in the linked folder'
+    case 'compare': return `Compared ${folderVersion(field('base'))} with ${folderVersion(field('head'))}`
+    case 'history': return 'Read the history of ' + field('path')
+    case 'blame': return 'Read who last changed the lines of ' + field('path')
+    default: return 'Looked at the linked folder'
+  }
+}
+
 function stepLine(name: string, args: Record<string, unknown>, receipt: Record<string, unknown>, id: string): string {
   const field = (value: unknown) => typeof value === 'string' ? value : ''
   const worker = (mode: unknown) => field(mode) ? workerName(field(mode)) : 'work'
   // A work update (a run's result, pause or due start, recorded by the controller) or a run tool of the Assistant.
   const update = UPDATE.exec(id)
   if (name === 'read_result' && update) {
+    // What a worker at work reports (report_blocker), or a start: refused, its own notice says so.
+    if (receipt.status === 'blocked') return `The ${worker(receipt.skill)} reported a problem`
+    if (receipt.status === 'not_started') return ''
     if (update[1] === 'due') return `The scheduled ${worker(receipt.skill)} is due`
     if (receipt.status === 'paused') return `The ${worker(receipt.mode)} paused`
     return `Result of the ${worker(receipt.mode)}`
@@ -370,7 +425,11 @@ function stepLine(name: string, args: Record<string, unknown>, receipt: Record<s
   if (name === 'resume_run') return all ? 'Resumed the paused work' : 'Resumed a worker'
   if (name === 'delegate') return `Started the ${worker(args.mode)}` + (field(args.effort) ? ` · ${field(args.effort)} effort` : '')
   if (name === 'run_shell') return 'Desktop command · ' + field(args.command)
-  if (name === 'shell_status') return 'Checked a desktop command'
+  if (name === 'shell_status') {
+    const job = receiptOf(receipt.output)
+    return 'Checked a desktop command' + (job.status === 'running' ? ' · Still running' : job.status ? ' · ' + commandEnd(job) : '')
+  }
+  if (name === 'inspect_repository') return repositoryLine(args)
   if (name === 'github_read') {
     const labels: Record<string, string> = {
       list_issues: 'List issues', list_prs: 'List pull requests', view_issue: 'View issue', view_pr: 'View pull request',
@@ -389,15 +448,26 @@ function stepLine(name: string, args: Record<string, unknown>, receipt: Record<s
     case 'list_index': return 'Looked through the findings of this project'
     case 'read_index': return 'Read a saved finding'
     case 'read_experiment': return 'Read a saved computation'
-    case 'execute_python': return 'Ran a computation' + (text('purpose') ? ': ' + short(text('purpose')) : '')
-    case 'run_python': return 'Ran Python on this computer'
+    case 'execute_python': return (NEVER_RAN.has(String(computation(receipt).status)) ? 'Tried' : 'Ran') + ' a computation'
+      + (text('purpose') ? ': ' + short(text('purpose')) : '')
+    case 'run_python': return receipt.output === PYTHON_DECLINED ? 'Did not run Python on this computer: you declined it'
+      : 'Ran Python on this computer'
     case 'read_skill_reference': return 'Read how to compute in the sandbox'
     case 'read_guide': return 'Read the Square Harness guide'
     case 'design_talk': return 'Started the design of the talk'
     case 'start_writeup': return 'Started the planned write-up'
     case 'change_file_plan': return 'Noted what your message changes for the file'
+    case 'propose_changes': return 'Proposed edits' + (text('description') ? ': ' + short(text('description')) : '')
+    case 'update_plan': return 'Updated its list of steps'
+    case 'present_plan': return 'Proposed a plan'
+    case 'report_code_findings': return 'Reported the findings of a review'
     case 'read_file': return 'Read ' + (text('path') || 'a file')
-    case 'write_file': return 'Prepared ' + (short(text('path')) || 'a file') + ' for your approval'
+    case 'write_file': {
+      const file = short(text('path')) || 'a file'
+      return receipt.status === 'complete' ? 'Saved ' + file : receipt.status === 'denied' ? `Did not save ${file}: you declined it`
+        : receipt.status === 'incomplete' ? `Could not check that ${file} was saved` : receipt.error ? 'Save ' + file
+        : 'Prepared ' + file + ' for your approval'
+    }
     case 'replace_text': return 'Prepared a change to ' + (short(text('path')) || 'a file') + ' for your approval'
     case 'file_changes': return 'Compared ' + (short(text('path')) || 'a file') + ' with the version saved here'
     case 'inspect_office': return 'Read ' + (short(text('path')) || 'an earlier office file')
@@ -407,9 +477,9 @@ function stepLine(name: string, args: Record<string, unknown>, receipt: Record<s
     case 'web_lookup': return 'Looked it up on the web: “' + short(text('request')) + '”'
     case 'memory':
       // A change of a note has its own line, with Undo; reading another project's notes or an earlier conversation
-      // too, with a way to open it.
+      // too, with a way to open it. A change that was refused has only this one.
       if (text('command') === 'search') return 'Searched the memory for “' + short(text('query'), 60) + '”'
-      return text('command') === 'view' ? 'Looked in the memory' : ''
+      return text('command') === 'view' ? 'Looked in the memory' : receipt.error ? 'Change a note' : ''
     case 'open_url': return 'Opened ' + short(text('url'))
     case 'read_page': case 'search_page': return 'Read a web page'
     case 'read_references': return 'Read the references of a web page'
@@ -433,28 +503,40 @@ function stepLine(name: string, args: Record<string, unknown>, receipt: Record<s
   return words.charAt(0).toUpperCase() + words.slice(1)
 }
 
-/** What a step found, when it reads as text: the answer of a web lookup (Markdown), or what a computation or a desktop
- * command printed. Other results are the harness's own data; their line says enough. */
+/** What a step found, when it reads as text: the answer of a web lookup (Markdown), what a program printed, or why the
+ * step failed. Other results are the harness's own data; their line says enough. */
 export function stepFound(call: ToolCall, result?: string): { markdown?: string; output?: string } | null {
   const receipt = receiptOf(result)
   const name = call.function?.name
   if (name === 'web_lookup' && typeof receipt.answer === 'string' && receipt.answer.trim()) return { markdown: receipt.answer }
-  const sandbox = receipt.sandbox_result as Record<string, unknown> | undefined
-  const printed = name === 'execute_python' ? sandbox?.stdout : name === 'run_python' ? receipt.stdout
-    : name === 'run_shell' ? (receipt.output as Record<string, unknown> | undefined)?.output : undefined
-  return typeof printed === 'string' && printed.trim() ? { output: printed } : null
+  const shown = (...parts: unknown[]) => {
+    const output = parts.map((part) => typeof part === 'string' ? part.trimEnd() : '').filter(Boolean).join('\n\n')
+    return output ? { output } : null
+  }
+  if (name === 'execute_python') {
+    const run = computation(receipt), error = receiptOf(run.error)
+    const why = [error.type, error.message].filter(Boolean).join(': ') || run.message || receipt.error
+    return shown(why, run.stdout, run.result === undefined ? '' : JSON.stringify(run.result, null, 2)) || shown(run.stderr)
+  }
+  const why = failure(receipt)
+  if (why) return shown(why)
+  if (name === 'shell_status') {
+    const job = receiptOf(receipt.output)
+    return shown(typeof job.exit_code === 'number' ? 'Exit code ' + job.exit_code : '', job.output || job.message)
+  }
+  // In a conversation of an earlier version, whether the file was written is only in the text of its result.
+  const told = name === 'run_python' || (name === 'write_file' || name === 'replace_text') && !receipt.status
+  return told && receipt.output !== PYTHON_DECLINED ? shown(receipt.output) : null
 }
 
 /** Bookkeeping steps whose result is internal data: the label is enough, no raw body. */
 export const QUIET_TOOLS = new Set(['read_result', 'propose_run', 'start_run', 'schedule_run', 'cancel_run', 'pause_run', 'stop_run', 'resume_run', 'read_guide', 'design_talk', 'start_writeup', 'change_file_plan', 'read_conversation', 'list_index', 'read_index', 'read_experiment', 'inspect_office', 'create_office'])
 
-/** The model's reasoning, folded: a brain, its running time (`since`: when the turn began), its length, and its first line
- * in grey to say what it is about. */
+/** The model's reasoning, folded: a brain, its running time (`since`: when the turn began) and its length. */
 export function Thinking({ text, live, since }: { text: string; live?: boolean; since?: number }) {
   if (!text) return null
   return (
-    <Collapse className="thinking" summary={<><BrainIcon size={15} /><span>{live ? 'Thinking' : 'Thought'} <span className="muted">{since !== undefined && <><Timer since={since} /> · </>}{count(text.length)} characters</span></span>
-      <Inline className="thinking-lead">{text.trimStart().split('\n', 1)[0]}</Inline></>}>
+    <Collapse className="thinking" summary={<><BrainIcon size={15} /><span>{live ? 'Thinking' : 'Thought'} <span className="muted">{since !== undefined && <><Timer since={since} /> · </>}{count(text.length)} characters</span></span></>}>
       <Markdown className="thinking-text">{text}</Markdown>
     </Collapse>
   )

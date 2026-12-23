@@ -304,7 +304,8 @@ let preferredModel: string | null = null
 let modelScope = ''
 // A launcher-selected starting model takes precedence over any choice from an earlier process.
 function modelStorage(status: Status) {
-  return status.defaults.api_profile === 'mistral' ? MODEL_KEY + ':' + status.instance : MODEL_KEY
+  const profile = status.defaults.api_profile
+  return profile === 'mistral' || profile === 'compatible' ? MODEL_KEY + ':' + status.instance : MODEL_KEY
 }
 
 function modelState(status: Status) {

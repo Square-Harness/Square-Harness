@@ -1,0 +1,42 @@
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors */
+
+/* What the Assistant shows of its own work on a desktop: its steps, a plan it proposes, the findings of a review. */
+.code-card {
+  margin: 10px 0; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--sheet); box-shadow: var(--shadow-sm);
+  font: var(--ui); color: var(--text); overflow-wrap: anywhere; container-type: inline-size;
+}
+.code-card > header, .code-card summary { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 8px 14px; }
+.code-card summary { cursor: pointer; list-style: none; }
+.code-card summary::-webkit-details-marker { display: none; }
+.code-card summary::after {
+  content: '›'; flex: none; width: 14px; font-size: 18px; line-height: 1; color: var(--text-3); text-align: center; transition: transform 0.15s ease;
+}
+.code-card[open] > summary::after, .code-finding[open] > summary::after { transform: rotate(90deg); }
+.code-card summary:hover strong { color: var(--ink); }
+.code-card strong { flex: 1; min-width: 0; font-weight: 600; }
+.code-card b { margin-right: 4px; font-weight: 600; }
+.code-card :is(strong, p, li, .code-lists) code { padding: 0.06em 0.32em; font-size: 0.9em; background: var(--code-bg); border-radius: 4px; }
+.code-note { flex: none; font: var(--small); color: var(--text-2); font-variant-numeric: tabular-nums; }
+.code-squares { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; max-width: 45%; }
+.code-lists { display: flex; flex-direction: column; gap: 12px; padding: 2px 14px 14px; }
+.code-plan { margin: 0; padding: 0 14px 6px; list-style: none; counter-reset: step; }
+.code-plan > li { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 12px; padding: 7px 0; border-top: 1px solid var(--line); counter-increment: step; }
+.code-plan > li::before {
+  content: counter(step); display: grid; place-items: center; width: 22px; height: 22px; border: 1.5px solid var(--line-strong);
+  border-radius: 4px; background: var(--paper); color: var(--text-2); font: var(--small); font-weight: 600;
+}
+.code-card footer { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 14px; padding: 8px 14px 10px; border-top: 1px solid var(--line); }
+.code-card footer p { flex: 1 1 260px; margin: 0; color: var(--text-2); }
+.code-card footer .copy-btn { margin-inline-start: auto; }
+.code-finding { border-top: 1px solid var(--line); }
+.code-finding[open] { padding-bottom: 12px; }
+.code-finding > :is(p, code, span) { display: block; margin: 5px 14px 0 36px; }
+.code-finding > p { color: var(--text-2); }
+.code-finding > code { font: 13px/18px var(--font-mono); color: var(--text-3); }
+.code-read { font: var(--small); color: var(--text-2); overflow-wrap: anywhere; }
+@container (max-width: 440px) {
+  .code-squares { display: none; }
+  .code-finding > :is(p, code, span) { margin-left: 14px; }
+}
+@media (prefers-reduced-motion: reduce) { .code-card summary::after { transition: none; } }

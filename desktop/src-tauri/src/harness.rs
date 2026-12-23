@@ -40,13 +40,18 @@ pub enum Event {
     Stopped,
 }
 
+pub enum Catalog {
+    Mistral(String, Vec<serde_json::Value>),
+    Compatible(crate::compatible::Profile),
+}
+
 pub struct Launch {
     pub commands: Option<std::os::unix::net::UnixStream>,
     pub workspace: PathBuf,
     pub path_env: Arc<OnceLock<String>>,
     pub ssl_cert_file: Option<PathBuf>,
     pub provider: Provider,
-    pub catalog: Option<(String, Vec<serde_json::Value>)>,
+    pub catalog: Option<Catalog>,
     pub api_key: Option<String>,
     /// Port to pass to `--gui-port` (`None` uses `PREFERRED_PORT`; `Some(0)` picks any free port).
     pub port: Option<u16>,
@@ -173,8 +178,8 @@ impl Harness {
             .stderr(Stdio::piped());
         contract.scrub_environment(&mut command);
         let _catalog = match (launch.provider, launch.catalog) {
-            (Provider::Mistral, Some((model, models))) => {
-                let file = match RuntimeFile::catalog(&self.paths, &models) {
+            (Provider::Mistral, Some(Catalog::Mistral(model, models))) => {
+                let file = match RuntimeFile::catalog(&self.paths, launch.provider, &models) {
                     Ok(file) => file,
                     Err(error) => {
                         return Event::Failed(format!("Cannot write the model catalog: {error}"))
@@ -182,6 +187,17 @@ impl Harness {
                 };
                 command.arg(format!("--model={model}"));
                 command.env("MISTRAL_CATALOG_FILE", file.path());
+                Some(file)
+            }
+            (Provider::Compatible, Some(Catalog::Compatible(profile))) => {
+                let file = match RuntimeFile::catalog(&self.paths, launch.provider, &profile) {
+                    Ok(file) => file,
+                    Err(error) => {
+                        return Event::Failed(format!("Cannot write the model profile: {error}"))
+                    }
+                };
+                command.arg(format!("--model={}", profile.model));
+                command.env("SQUARE_COMPATIBLE_FILE", file.path());
                 Some(file)
             }
             (Provider::OpenRouter, None) => None,

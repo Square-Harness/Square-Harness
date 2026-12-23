@@ -190,9 +190,6 @@
 .json-live { max-height: 300px; margin: 4px 0; overflow: auto; white-space: pre-wrap; word-break: break-word; font: 12px/16px var(--font-mono); color: var(--text-2); }
 .thinking > summary { display: flex; min-width: 0; color: var(--text-3); }
 .thinking > summary > svg { flex: none; }
-/* Its first line, until it is opened: one line, cut where it ends. */
-.thinking-lead { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: italic 400 14px/20px var(--font-text); color: var(--text-3); }
-.thinking[open] .thinking-lead { display: none; }
 .thinking-text.prose { font-size: 14px; color: var(--text-2); }
 .tool-list { margin: 6px 0 0; padding: 0; list-style: none; }
 .tool-line { font: var(--small); color: var(--text-2); overflow-wrap: anywhere; }
@@ -268,8 +265,17 @@
 .claim-links .detail-label { margin: 0 4px 0 0; }
 
 /* Reports and citations */
+.source-passage {
+  display: block; margin: .65rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: .6rem;
+  background: var(--sheet); color: var(--ink); font: 14px/1.5 var(--font-ui); overflow-wrap: anywhere;
+}
+.source-passage small { display: block; opacity: .76; margin-block: .2rem .55rem; }
+:is(.prose, .code-finding, .code-read) .source-passage code {
+  display: block; overflow: auto; max-height: 45vh; padding: .75rem; white-space: pre; font: 13px/1.55 var(--font-mono);
+}
 .report-text.prose { font-size: 17px; }
-.prose .document-cite {
+:is(.prose, .code-finding, .code-read) .document-cite {
+  padding: 0; background: none; border: 0; cursor: pointer; text-align: start;
   font: 500 0.88em/1.4 var(--font-ui); color: var(--ink);
   text-decoration: underline; text-underline-offset: 0.17em; overflow-wrap: anywhere;
 }
@@ -373,6 +379,8 @@
 .step + .step { margin-top: 6px; }
 .interim.prose { font-size: 17px; color: var(--text-2); }
 .notice { margin: 6px 0; font: var(--small); color: var(--text-3); }
+/* What becomes of several files is said one line each. */
+.chat-inner .notice { white-space: pre-line; }
 /* A turn the person stopped is not an error: said in the secondary colour, as any notice. */
 .notice-discarded { color: var(--text-2); }
 .notice-history { font-style: italic; }
@@ -398,11 +406,11 @@
 .review-note { margin: 10px 0; padding: 6px 0 6px 14px; border-left: 2px solid var(--red); }
 .review-label { margin: 0 0 2px; font: 700 12px/16px var(--font-ui); color: var(--red); }
 .tool-step { margin: 4px 0; }
-.command-record > summary { display: grid; grid-template-columns: 14px minmax(0, max-content) minmax(0, 1fr) auto auto; align-items: center; column-gap: 9px; min-width: 0; font: var(--small); }
+.command-record > summary, .command-line { display: grid; grid-template-columns: 14px minmax(0, max-content) minmax(0, 1fr) auto auto; align-items: center; column-gap: 9px; min-width: 0; font: var(--small); }
 .command-record > summary::before { display: none; }
-.command-record .command-purpose { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text); }
-.command-record .command-code { overflow: hidden; white-space: pre; text-overflow: ellipsis; font: 13px/18px var(--font-mono); color: var(--text-3); }
-.command-record > summary .muted { white-space: nowrap; }
+.command-purpose { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text); }
+.command-code { overflow: hidden; white-space: pre; text-overflow: ellipsis; font: 13px/18px var(--font-mono); color: var(--text-3); }
+:is(.command-record > summary, .command-line) > .muted { white-space: nowrap; }
 .command-record .command-time { color: var(--text-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .command-record .notice { overflow-wrap: anywhere; }
 /* Sandbox figures: plots keep their white background in both themes. */
@@ -598,6 +606,8 @@ div.queued-note > span > span { margin-left: 0.3em; }
 .chat-inner .entry > :not(.in-margin) { flex: 1; min-width: 0; }
 .chat-inner .in-margin { flex: none; width: 20px; padding: 0; text-align: left; }
 .chat-inner .in-margin:empty { display: none; }
+/* A desktop command or edit whose reply is not saved yet: under the replies, on their column (their mark and its gap). */
+.chat-inner > square-command-trace { margin-inline-start: 38px; }
 .chat-inner .speaker-model {
   width: 20px; height: 20px; margin: 4px 0 0; border-radius: 4px; box-shadow: none; font-size: 12px;
 }
@@ -682,6 +692,18 @@ div.queued-note > span > span { margin-left: 0.3em; }
 .composer-top .attach-chevron { transform: rotate(90deg); color: var(--text-2); }
 .composer-top :is(.workspace-open, .composer-chip, .attach-menu > .btn):hover { border-color: var(--line-strong); background: var(--sheet); }
 .composer-top :is(.workspace-open, .composer-chip, .attach-menu > .btn) > svg { color: var(--text-2); }
+/* The native folder and command controls share this row with the chat tools. */
+.desktop-tools { flex-wrap: wrap; gap: 6px; }
+.desktop-tools :is(.composer-chip, .attach-menu > .btn) {
+  padding-inline: 8px; border-color: transparent; background: transparent; color: var(--text-2);
+}
+.desktop-tools .composer-chip select { max-width: 100px; }
+.desktop-tools .composer-long-label { display: none; }
+.desktop-tools .attach-menu > .btn { padding-inline: 6px; }
+@container chat (max-width: 620px) {
+  .desktop-tools { position: relative; }
+  .desktop-tools .attach-menu { position: static; }
+}
 .composer-attached { display: flex; flex-wrap: wrap; gap: 6px; }
 .composer-field { display: flex; align-items: stretch; gap: 8px; }
 .composer textarea {
@@ -708,6 +730,16 @@ div.queued-note > span > span { margin-left: 0.3em; }
 .composer-send { height: 34px; min-height: 34px; padding: 0 10px; font-weight: 600; }
 .composer-send-tall { flex: 1; height: auto; min-height: 72px; }
 .composer-send-tall:not(.btn-primary) { white-space: normal; text-align: center; }
+/* Leave room for the command and its decision in a short desktop window.
+   The field can still scroll, and closing the card restores the full draft. */
+@media (max-height: 640px) {
+  .chat:not(.chat-start) > square-commands:is([configuring], [reviewing]) { flex-shrink: 1; }
+  .chat:not(.chat-start) > square-commands:is([configuring], [reviewing]) + .composer { padding-block: 6px; }
+  .chat:not(.chat-start) > square-commands:is([configuring], [reviewing]) + .composer .composer-box { gap: 6px; }
+  .chat:not(.chat-start) > square-commands:is([configuring], [reviewing]) + .composer textarea {
+    min-height: 44px; max-height: 10vh; padding-block: 6px;
+  }
+}
 .composer .queued-note, .composer .error-note, .composer .busy-note, .composer > p { margin-top: 8px; }
 /* Which message a card or reply answers, when it is not the message above it. */
 .for-message { margin: 10px 0 2px; font: 12px/18px var(--font-ui); color: var(--text-2); }

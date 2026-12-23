@@ -2,8 +2,8 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 import { useContext, useEffect, useId, useMemo, useState, type ReactNode } from 'react'
-import { api, type Activity, type AgentStatus, type Chat, type ThinkingLevel, type WebSource } from '../api'
-import { activeAgent, agentLabels, agentSquares, deriveAgents, findLane, liveAgents, skillName, stamp, type AgentLane } from '../agents'
+import { api, type Activity, type Chat, type ThinkingLevel, type WebSource } from '../api'
+import { activeAgent, agentLabels, agentSquares, deriveAgents, findLane, heldBack, liveAgents, skillName, stamp, type AgentLane } from '../agents'
 import { count, duration, elapsed, plural } from '../format'
 import { focusPage, pageSection, setPageSection } from '../panels'
 import { fileTabKey, openNotebookPage, openResult, openWorkPanel, pageKey, useRoute, type Route } from '../router'
@@ -33,9 +33,9 @@ import '../agentGroups.css'
 
 export { SkillCover }
 
-export function AgentSquares({ agents }: { agents: { id: string; mode: string; status: AgentStatus; result?: { variant: Variant; label: string } }[] }) {
-  // Pauses and web reports with limitations have a more specific mark than their run state.
-  const look = (agent: (typeof agents)[number]) => agent.result && (agent.result.variant === 'paused' || agent.mode === 'web_research')
+export function AgentSquares({ agents }: { agents: AgentLane[] }) {
+  // Pauses, web reports with limitations and files held back have a more specific mark than their run state.
+  const look = (agent: AgentLane) => agent.result.variant === 'paused' || agent.mode === 'web_research' || heldBack(agent)
     ? agent.result : { variant: agentSquares[agent.status], label: agentLabels[agent.status] }
   return <span className="agent-squares">{agents.slice(0, 8).map(agent =>
     <Square key={agent.id} variant={look(agent).variant} size={12} label={skillName(agent.mode) + ' · ' + look(agent).label} />
@@ -93,7 +93,7 @@ export function LaneAttempts({ lane }: { lane: AgentLane }) {
 }
 
 export function LaneMark({ lane }: { lane: AgentLane }) {
-  return <Square variant={lane.status === 'stopped' || lane.status === 'finished' || lane.mode === 'web_research' ? lane.result.variant : agentSquares[lane.status]} size={12} />
+  return <Square variant={lane.status === 'stopped' || lane.status === 'finished' || lane.mode === 'web_research' || heldBack(lane) ? lane.result.variant : agentSquares[lane.status]} size={12} />
 }
 
 /** A card's steps, one small square each, while the work is open. Not for a worker that chooses its steps as it goes:
@@ -123,8 +123,8 @@ function SkillCard({ lane, chatId }: { lane: AgentLane; chatId?: string }) {
   const route = useRoute()
   const shown = notebookShowing(route, lane)
   const writeup = writeupJob(lane)
-  // A changed file's says how to put it back: its buttons do that.
-  const limit = lane.state === 'done' && lane.mode !== 'revise' ? limitOf(lane) : undefined
+  // A changed file's says how to put it back: its buttons do that. None while the job's list still says it runs.
+  const limit = lane.state === 'done' && lane.result.variant !== 'running' && lane.mode !== 'revise' ? limitOf(lane) : undefined
   return <><section className={'skill-card' + (activeAgent(lane) ? ' skill-card-active' : '')} aria-label={skillName(lane.mode) + ' activity'}>
     <div className="skill-card-row">
       <SkillCover mode={lane.mode} />
@@ -344,9 +344,8 @@ function EarlyAnswer({ chat, lane }: { chat: string; lane: AgentLane }) {
 /** "2 literature checks": a batch of one skill, named by its count. */
 function skillCount(mode: string, n: number) {
   const name = skillName(mode)
-  const lower = /^[A-Z][a-z]/.test(name) && !name.startsWith('Python') ? name.charAt(0).toLowerCase() + name.slice(1) : name
-  const many = /research$/.test(lower) ? lower + ' tasks' : /[^aeiou]y$/.test(lower) ? lower.slice(0, -1) + 'ies' : lower + 's'
-  return n + ' ' + many
+  const lower = name.startsWith('TikZ') || name.startsWith('Python') ? name : name.toLowerCase()
+  return n + ' ' + (lower.endsWith('ch') ? lower + 'es' : /[^aeiou]y$/.test(lower) ? lower.slice(0, -1) + 'ies' : lower + 's')
 }
 
 function batchTitle(lanes: AgentLane[]) {
@@ -587,7 +586,7 @@ function laneSentence(lane: AgentLane, saved: boolean) {
       : lane.using ? lane.step : lane.steps.now
     // A pause nobody asked for says why.
     case 'paused': return reason === 'retryable_error' ? lane.step : neverBegan(lane) ? 'Paused before it started. Resume starts it.' : pausedAt(at, reason)
-    case 'stopped': return neverBegan(lane) && reason !== 'retired' ? 'Stopped before it started.' : stoppedAt(at, saved, reason)
+    case 'stopped': return heldBack(lane) ? lane.step + '.' : neverBegan(lane) && reason !== 'retired' ? 'Stopped before it started.' : stoppedAt(at, saved, reason)
     case 'failed': return sandboxFailed(lane) ? lane.steps.now : stoppedAt(at, saved)
     case 'done': return lane.webDetails ? lane.result.label : lane.steps.now
   }
@@ -694,7 +693,7 @@ function LaneTab({ lane, chat: conversation, events }: { lane: AgentLane; chat: 
       {!open && saved?.answer && <DownloadText text={saved.answer} name={checkId ? 'literature-check.md' : 'answer.md'}
         title={checkId ? 'Download the full report, with the record of its search (.md)' : 'Download the answer (.md)'} />}
       {lane.notebook && !activeAgent(lane) && <NotebookAction lane={lane} primary={!open} />}
-      {(state === 'failed' || state === 'stopped') && lane.run?.reason !== 'retired' && lane.card_index !== null && <AskAgainButton chat={chat} card={lane.card_index} />}
+      {(state === 'failed' || state === 'stopped') && lane.run?.reason !== 'retired' && !heldBack(lane) && lane.card_index !== null && <AskAgainButton chat={chat} card={lane.card_index} />}
     </>}
     notes={<>
       {state === 'stopped' && lane.error?.code === 'worker_budget_exhausted' && <p className="sk-limit">{workNotice(lane.error.message || '')}</p>}

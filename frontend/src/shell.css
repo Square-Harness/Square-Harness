@@ -462,6 +462,7 @@ body:has(.session-reconnect) > .modal-scrim:not(:has(.session-reconnect)) { visi
 .modal-body p { margin: 0 0 12px; line-height: 1.5; }
 .modal-body .field, .modal-body .field-grid { margin-bottom: 16px; }
 .modal-lede { font: 17px/28px var(--font-text); color: var(--text-2); }
+.modal-exact { white-space: pre-wrap; overflow-wrap: anywhere; }
 .modal-actions {
   position: sticky; bottom: -22px; z-index: 2; display: flex; align-items: center; justify-content: flex-end; gap: 10px; flex-wrap: wrap;
   margin: 22px calc(-1 * var(--modal-pad)) -22px;

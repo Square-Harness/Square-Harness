@@ -1463,7 +1463,10 @@ def run_worker(host, parent, budget, action, child, save):
                 result['source_coverage'] = coverage
             elif legacy_packet:
                 result['source_excerpt'] = legacy_packet
-            outcome = ('Worker finished.' if complete else 'Numerical results saved.' if result['status'] == 'partial'
+            outcome = ('Worker finished.' if complete
+                       # Its interpretation is there (recorded_measurements); what it reported stands in the way of the rest.
+                       else 'The problem it reported is still open.' if child.get('calculation_blocked') and 'recorded_measurements' in result
+                       else 'Numerical results saved.' if result['status'] == 'partial'
                        else result['warnings'][-1])
             if experiment and (warning := reading.get('warning')):
                 result['warnings'].append(warning)

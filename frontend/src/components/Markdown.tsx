@@ -17,13 +17,14 @@ import rehypeKatex from 'rehype-katex'
 import 'katex/dist/katex.min.css'
 // Copying a selection that contains typeset mathematics puts its LaTeX source, between $ or $$, in plain text.
 import 'katex/contrib/copy-tex'
-import { GFM, LONG_TEXT, normalizeMath, remarkCitations, remarkDocumentLines, remarkPaperLinks, snippet, splitBlocks, splitSections, type PaperLinks, type Section } from '../mathtext'
+import { GFM, LONG_TEXT, normalizeMath, remarkCitations, remarkDocumentLines, remarkPaperLinks, remarkRepositoryLinks, snippet, splitBlocks, splitSections, type PaperLinks, type Section } from '../mathtext'
 import type { PluggableList } from 'unified'
 import { experimentChart, experimentImage } from '../artifacts'
 import { ChartBlock, RunChart, chartFence, hasChartImage } from './Chart'
 import { EmailDraft, emailFence } from './EmailDraft'
 import { api, REFRESH_CITATIONS, type DocumentCitation } from '../api'
 import { citationChat, citationTarget, openViewer, useRoute, viewerHref, type ViewerTarget } from '../router'
+import { folderVersion } from '../format'
 import { fileName, linkTarget } from '../links'
 import { CopyButton, useLoad } from './common'
 import { CreateFile } from './BlockFile'
@@ -38,9 +39,12 @@ export { MathMacrosProvider } from './MathMacros'
 
 // -- rendering ---------------------------------------------------------------------
 
+export const sourceLink = (url: string) => globalThis.customElements?.get('square-commands') && /^#square-source-([0-9a-f]{32})$/.exec(url)?.[1]
+
 /** Image sources drawn in the text: a figure or a chart a sandbox run saved. Other sources and link targets are kept
  * when links.ts can send them somewhere (MarkdownLink); '' otherwise, and a link's text is shown alone. */
 const safeUrl = (base: string) => (url: string, key: string) =>
+  (key === 'href' && sourceLink(url) && url) ||
   (key === 'src' && (experimentImage(url) || experimentChart(url))) || (linkTarget(url, base).kind === 'text' ? '' : url)
 
 type AnchorProps = ComponentProps<'a'>
@@ -76,6 +80,35 @@ function FileLink({ path, title, children, ...props }: AnchorProps & { path: str
     event.stopPropagation()
     openViewer(target)
   }}>{children}</a>
+}
+
+export function SourceLink({ token, label }: { token: string; label: ReactNode }) {
+  const chat = citationChat(useRoute())
+  return <SourcePassage key={JSON.stringify([chat, token])} chat={chat} token={token} label={label} />
+}
+
+// Switching conversations must also close the previous passage and discard its text.
+function SourcePassage({ chat, token, label }: { chat: ReturnType<typeof citationChat>; token: string; label: ReactNode }) {
+  const [open, setOpen] = useState(false)
+  const [excerpt, setExcerpt] = useState<Awaited<ReturnType<typeof api.repositoryPassage>>>()
+  const [error, setError] = useState(false)
+  useEffect(() => {
+    if (!chat || !open) return
+    let active = true
+    api.repositoryPassage(chat, token).then(data => { if (active) setExcerpt(data) })
+      .catch(() => { if (active) setError(true) })
+    return () => { active = false }
+  }, [chat, token, open])
+  return <span>
+    <button type="button" className="document-cite" aria-expanded={open} onClick={() => {
+      setExcerpt(undefined); setError(false); setOpen(!open)
+    }}><FileIcon size={13} />{label}</button>
+    {open && <span className="source-passage" role="status">
+      {!chat || error ? 'This version is unavailable. Ask Square to inspect it again.' : !excerpt ? 'Opening version…' :
+        <><strong>{excerpt.path} · {excerpt.first_line}–{excerpt.last_line}</strong>
+          <small title={'Version ' + excerpt.digest}>As read in {folderVersion(excerpt.view)}</small><code>{excerpt.text}</code></>}
+    </span>}
+  </span>
 }
 
 const inlineText = ({ children }: { children?: ReactNode }) => <>{children}</>
@@ -341,7 +374,11 @@ export const Markdown = memo(function Markdown({ children, className, onCite, fl
   const macros = useContext(MathMacros)
   const katex = useMemo(() => ({ ...KATEX, macros: { ...macros }, ...(quiet ? { errorColor: 'currentColor' } : {}) }), [macros, quiet])
   const components = useMemo<Components>(() => ({
-    a: unlinked ? inlineText : ({ node: _node, href, children: label, ...props }) => <MarkdownLink {...props} href={href} base={linkBase}>{label}</MarkdownLink>,
+    a: unlinked ? inlineText : ({ node: _node, href, children: label, ...props }) => {
+      const token = href && sourceLink(href)
+      return token ? <SourceLink token={token} label={label} />
+        : <MarkdownLink {...props} href={href} base={linkBase}>{label}</MarkdownLink>
+    },
     // A figure or a chart a sandbox run saved, placed in the text where it supports the argument.
     img: ({ src, alt }) => {
       // An image with no source is a slip of the writer, not something the reader should be told about.
@@ -420,6 +457,7 @@ export const Markdown = memo(function Markdown({ children, className, onCite, fl
   const plugins = useMemo<PluggableList>(() => {
     const list: PluggableList = [[remarkGfm, GFM], remarkMath]
     if (!inline && !quiet) list.push(remarkDocumentLines)
+    if (!inline && !quiet && globalThis.customElements?.get('square-commands')) list.push(remarkRepositoryLinks)
     if (onCite) list.push(remarkCitations)
     if (papers?.size) list.push([remarkPaperLinks, papers])
     return list

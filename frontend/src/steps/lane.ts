@@ -7,7 +7,7 @@ import type { Agent, TranscriptItem } from '../api'
 import { plural } from '../format'
 import { stepsAt, type Step, type WorkerSteps } from '../workerSteps'
 
-/** `partial`: it kept a result it could not finish. */
+/** `partial`: it kept a result it could not finish, or a problem it reported is still open (OPEN_PROBLEM). */
 type Lane = Pick<Agent, 'mode' | 'status' | 'stage' | 'tools' | 'timeline'> & { error?: Agent['error']; outcome?: string; outputs?: TranscriptItem['outputs'] | null; partial?: boolean; run?: Agent['run'] }
 
 // A kind of tool work: its step, the sentence while it is under way, and what one call of it counts as. A call is
@@ -161,6 +161,9 @@ function workingSteps(lane: Lane): WorkerSteps {
   }
 }
 
+/** The closing sentence of a calculation that explained its results but not all it was asked (workers.py). */
+const OPEN_PROBLEM = 'The problem it reported is still open.'
+
 /** How finished work ended, with the lines its saved files prove. */
 function finishedSteps(lane: Lane): WorkerSteps {
   const { mode, outputs } = lane
@@ -192,7 +195,7 @@ function finishedSteps(lane: Lane): WorkerSteps {
       if (!lane.tools && !('execute_python' in toolsOf(lane))) return { steps: [], now: lab ? 'The answer is ready.' : 'The test is finished.' }
       if (!('execute_python' in toolsOf(lane))) return { steps: [{ title: lab ? 'Run it' : 'Try examples', line: 'No code was run', kind: 'skipped' }], now: 'It answered without running any code.' }
       const ran = lines(undefined, lane.tools?.execute_python ? plural(lane.tools.execute_python, 'run') : undefined)
-      if (lab && lane.partial) return { steps: [...ran.slice(0, 2), { title: 'Read the results', line: 'Not finished', kind: 'skipped' }],
+      if (lab && lane.partial && lane.outcome !== OPEN_PROBLEM) return { steps: [...ran.slice(0, 2), { title: 'Read the results', line: 'Not finished', kind: 'skipped' }],
         now: 'The calculation ran and its results are saved. Their explanation is not finished.' }
       return { steps: ran, now: lab ? 'The results are ready.' : 'The test is finished.' }
     }

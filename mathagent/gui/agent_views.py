@@ -90,7 +90,21 @@ def stopped_view(child):
     return view
 
 
-def _lane(child, card, index, turn, batch, parent_status=None, run=None):
+def _asked(action, card, run, chain):
+    """What the worker was asked. The earlier results attached to its request are its material, not the question."""
+    saved, given = (run or {}).get('request') or '', action.get('request') or card.get('request') or ''
+    # Planned work can start in other words than its record's (a delegation that takes a due run).
+    request = saved if saved and given.startswith(saved) else given or saved
+    route = (chain or {}).get('proof_routing') or {}
+    for task in (*(route.get('tasks') or ()), *(route.get('later') or ())):
+        # What the saved request holds after the question. A request changed at the start keeps it (_start_planned_child).
+        attached = (task.get('request') or '')[len(task['input_request']):] if task.get('input_request') else ''
+        if attached and request.endswith(attached):
+            return request[:-len(attached)]
+    return card.get('agent_asked') or request
+
+
+def _lane(child, card, index, turn, batch, parent_status=None, run=None, chain=None):
     from ..orchestrator import web_report_fields
     action = child.get('action') or {}
     result = child.get('result') or {}
@@ -99,14 +113,13 @@ def _lane(child, card, index, turn, batch, parent_status=None, run=None):
         error = {'code': card['error_code'], 'message': card.get('error') or ''}
     native = result.get('status') or card.get('native_status')
     mode = action.get('mode') or card.get('mode') or 'explore'
-    objective = action.get('request') or card.get('request') or ''
     status = _status(card, child, parent_status, error, native, run)
     using = child.get('using')
     timeline, usage = child.get('agent_timeline') or card.get('agent_timeline') or [], _usage(child, card)
     return {'id': child.get('id') or card.get('child_id') or f'card-{index}',
             'turn_id': child.get('turn_id') or card.get('turn_id') or turn,
             'batch_id': child.get('batch_id') or card.get('batch_id') or batch,
-            'card_index': index, 'mode': mode, 'objective': objective,
+            'card_index': index, 'mode': mode, 'objective': _asked(action, card, run, chain),
             'effort': action.get('effort') or card.get('effort') or '',
             'status': status,
             # The skill working for this worker right now (a Proof's reference check): never a saved outcome.
@@ -203,6 +216,7 @@ def agents(chat, *, current_only=False, states=None):
                 if isinstance(child, dict)]
     owners = [owner[id(child)] for chain in states for child in chain.get('children') or [] if isinstance(child, dict)]
     chain_of = {child.get('id'): chain for child, chain in zip(children, owners)}
+    chains = {chain.get('id'): chain for chain in states}
     state = states[0] if states else {}
     indexed = {child['card_index']: child for child in children if type(child.get('card_index')) is int}
     # Saved run records: a card with `run` takes its state from it, a child from the run of that child. Records
@@ -235,7 +249,8 @@ def agents(chat, *, current_only=False, states=None):
                     card = {**receipts[index], **card}
                 run = by_id.get(card.get('run')) if card.get('run') else by_child.get(child.get('id'))
                 lane = _lane(child, card, index, chain.get('id') if child else f'legacy-{start}',
-                             legacy.get(index, f'legacy-{start}'), chain.get('status') if child else 'set_aside', run)
+                             legacy.get(index, f'legacy-{start}'), chain.get('status') if child else 'set_aside', run,
+                             chain or chains.get((run or {}).get('for')))
                 if not child and run is None and lane['status'] in ('running', 'waiting'):
                     lane['status'] = 'stopped'
                 lanes.append(lane)
@@ -247,7 +262,7 @@ def agents(chat, *, current_only=False, states=None):
         chain = chain_of.get(child.get('id'), state)
         card = items[idx] if type(idx) is int and 0 <= idx < len(items) and items[idx].get('role') == 'route' else {}
         lane = _lane(child, card, idx if card else None, chain.get('id'), child.get('batch_id') or chain.get('id'), chain.get('status'),
-                     by_id.get(card.get('run')) if card.get('run') else by_child.get(child.get('id')))
+                     by_id.get(card.get('run')) if card.get('run') else by_child.get(child.get('id')), chain)
         lanes.append(lane)
         seen.add(lane['id'])
     # Scheduled work with a card (stage 3, 7.4): a lane that says what it waits for. No lane for proposals, nor for
@@ -258,7 +273,8 @@ def agents(chat, *, current_only=False, states=None):
         if record.get('state') != 'scheduled' or rid not in cards:
             continue
         index = cards[rid]
-        lane = _lane({}, items[index], index, record.get('for') or f'scheduled-{rid}', f'scheduled-{rid}', None, record)
+        lane = _lane({}, items[index], index, record.get('for') or f'scheduled-{rid}', f'scheduled-{rid}', None, record,
+                     chains.get(record.get('for')))
         if lane['id'] not in seen:
             lanes.append(lane)
             seen.add(lane['id'])
@@ -294,3 +310,6 @@ def archive_turn(chat, previous):
                 agent_usage=lane['usage'], agent_allowance=lane['allowance'], agent_error=lane['error'],
                 agent_progress=lane['progress'], agent_timeline=lane['timeline'], agent_tools=lane['tools'],
                 agent_status=lane['status'])
+            # Planned work of another message can still start with a changed request.
+            if lane['turn_id'] == previous['id']:
+                chat['transcript'][index]['agent_asked'] = lane['objective']

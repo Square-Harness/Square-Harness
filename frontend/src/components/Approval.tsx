@@ -50,7 +50,7 @@ export function ApprovalDialog() {
     }
   }
   const title = approval.kind === 'write' ? 'Approve this file change?' : approval.kind === 'python' ? 'Run this Python code?'
-    : approval.kind === 'sandbox' ? 'Give this run more sandbox resources?' : 'Confirm this action?'
+    : approval.kind === 'sandbox' ? 'Give this run more sandbox resources?' : head
   return (
     <Modal key={approval.id} title={title} icon={approval.kind === 'python' || approval.kind === 'sandbox' ? <FlaskIcon /> : approval.kind === 'write' ? <PencilIcon /> : <CheckIcon />} tone="caution" onClose={busy ? undefined : () => { void decide(false) }} wide>
       <p>Requested by {target ? <a href={href(mode, target)}>{titleText}</a> : titleText}.</p>
@@ -72,7 +72,7 @@ export function ApprovalDialog() {
           <pre className="code-block">{body}</pre>
         </>
       )}
-      {approval.kind === 'confirm' && <pre className="code-block">{approval.preview}</pre>}
+      {approval.kind === 'confirm' && <p className="modal-exact">{body.trim()}</p>}
       <ErrorNote>{error}</ErrorNote>
       <div className="modal-actions">
         <button type="button" className="btn" disabled={busy} onClick={() => decide(false)}>Deny</button>

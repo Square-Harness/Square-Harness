@@ -3,7 +3,7 @@
 
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type HTMLAttributes, type KeyboardEvent, type ReactNode } from 'react'
 import { Square } from './Square'
-import { agentLabels, findLane, skillName, workerNumber } from '../agents'
+import { agentLabels, findLane, heldBack, skillName, workerNumber } from '../agents'
 import type { Chat } from '../api'
 import { FOCUS_PAGE, MAX_NOTEBOOK_TABS, notebookPages, pageSection, rememberNotebookPages, rememberWorkPanel, setNotebookExpanded, setPageSection, SHOW_CONVERSATION, useNotebookExpanded, workPreferences } from '../panels'
 import { closeFile, fileTabKey, forgetShown, href, leaveFile, openFileTab, openNotebookPage, openWorkPanel, pageKey, parsePage, reopenWorkPanel, setViewerKept, TABS_GONE, useRoute, WORK_TABS, type NotebookPage, type ViewerTarget, type WorkTab } from '../router'
@@ -361,7 +361,7 @@ export function WorkPanel({ chat, fresh }: { chat: Chat; fresh: boolean }) {
     previous.current = new Map(lanes.map(lane => [lane.id, lane.status]))
     if (!before) return
     const changes = lanes.filter(lane => before.get(lane.id) !== lane.status)
-    if (changes.length) announce(changes.map(lane => skillName(lane.mode) + ': ' + agentLabels[lane.status].toLowerCase() + '.').join(' '))
+    if (changes.length) announce(changes.map(lane => skillName(lane.mode) + ': ' + (heldBack(lane) ? 'not saved' : agentLabels[lane.status].toLowerCase()) + '.').join(' '))
   }, [chat.agents])
   useEffect(() => {
     const first = !initialized.current

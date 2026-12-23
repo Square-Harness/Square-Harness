@@ -156,9 +156,9 @@ function Conclusion({ reviewed, missing, subject, progress }: { reviewed: Findin
 
 function reviewLine(reviews: string[], subject: string) {
   return reviews.length > 1 ? `The saved proof reviews disagree on the ${subject}.`
-    : reviews[0] === 'model-reviewed refutation' ? `Proof returned a model-reviewed refutation of the ${subject}.`
-    : reviews[0] === 'model-reviewed proof' ? `Proof returned a model-reviewed argument for the ${subject}.`
-    : `No model-reviewed proof or refutation of the ${subject} yet.`
+    : reviews[0] === 'model-reviewed refutation' ? `A Proof refutes the ${subject}, and a second reader found no gap in it.`
+    : reviews[0] === 'model-reviewed proof' ? `A Proof proves the ${subject}, and a second reader found no gap in it.`
+    : `No proof or refutation of the ${subject} that a second reader accepted yet.`
 }
 
 function FindingLinks({ steps, chat, covered }: { steps: ReadingStep[]; chat: string; covered?: string[] }) {

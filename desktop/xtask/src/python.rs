@@ -248,7 +248,8 @@ from matplotlib import pyplot
 from importlib.metadata import distribution
 for package in ('pypdf','openpyxl','python-docx','xlsxwriter','defusedxml'):
     assert distribution(package).version
-import square_desktop, github_read
+import square_desktop, github_read, square_compatible, square_inspection, square_git, square_files
+import square_changes, square_journal, square_review, square_events
 assert github_read.schema()['function']['name'] == 'github_read'
 assert files('mathagent').joinpath('desktop_launch.json').is_file()
 from mathagent.desktop_launch import load as load_desktop_launch
@@ -309,8 +310,15 @@ pub fn build(desktop: &Path, target: &str) -> Result<()> {
                 "--no-build-isolation",
                 "--no-index",
                 "--no-deps",
-                "--wheel-dir",
+                // Reusing the checkout's build/lib can resurrect older hashed
+                // frontend chunks after a rebuild or a branch switch.
+                "--config-settings=--global-option=build",
             ])
+            .arg(format!(
+                "--config-settings=--global-option=--build-base={}",
+                stage.path().join("project-build").display()
+            ))
+            .arg("--wheel-dir")
             .arg(&output)
             .arg(repo),
     )?;
@@ -338,7 +346,18 @@ pub fn build(desktop: &Path, target: &str) -> Result<()> {
     ]))?;
     prune(&runtime)?;
     // The command capability belongs to the desktop bundle, outside the server wheel.
-    for module in ["square_desktop.py", "github_read.py"] {
+    for module in [
+        "square_desktop.py",
+        "github_read.py",
+        "square_compatible.py",
+        "square_inspection.py",
+        "square_git.py",
+        "square_files.py",
+        "square_changes.py",
+        "square_journal.py",
+        "square_review.py",
+        "square_events.py",
+    ] {
         fs::copy(
             desktop.join("runtime").join(module),
             runtime.join(LIB).join("site-packages").join(module),

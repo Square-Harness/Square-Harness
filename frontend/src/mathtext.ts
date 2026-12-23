@@ -377,6 +377,16 @@ function walk(node: MdNode, split: (node: MdNode) => MdNode[], includeInlineCode
 
 export const remarkCitations = () => (tree: MdNode) => walk(tree, splitCitations)
 
+// Some answers include a local passage handle as plain text. Leave code,
+// math and existing links intact. Opening the link still checks the chat.
+export const remarkRepositoryLinks = () => (tree: MdNode) => walk(tree, node => {
+  const text = node.value || ''
+  if (!text.includes('#square-source-')) return [node]
+  return text.split(/(#square-source-[0-9a-f]{32}\b)/).map((part, i) => i % 2
+    ? { type: 'link', url: part, children: [{ type: 'text', value: 'Source' }] }
+    : { type: 'text', value: part })
+})
+
 // Saved answers can cite a paper in prose, in brackets, or as a single inline code span.
 // The id is the literature store's document id; its line numbers belong to that specific text.
 const DOCUMENT_LINES = /(?<![\w/-])(doc-[0-9a-f]{24}):L([1-9]\d*)(?:[-–]L?([1-9]\d*))?(?![\w/–-])/g

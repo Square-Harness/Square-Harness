@@ -3,12 +3,17 @@
 
 //! The isolated desktop Python child may propose work and observe its own jobs.
 //! The private socket protocol deliberately has no way to approve a proposal.
+mod bindings;
+mod changes;
+mod checks;
 mod permissions;
 use crate::{automatic, github_reads::Login, host_process};
+use bindings::{Binding, Selection};
+use checks::{Activity, Evidence};
 pub use permissions::Mode;
 pub(crate) use permissions::ReadAccess;
 use permissions::{Permissions, Recipient};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -19,7 +24,14 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+fn now_ms() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -46,6 +58,7 @@ struct Proposal {
     call_id: String,
     #[serde(default)]
     workspace: PathBuf,
+    binding: String,
     #[serde(default)]
     eligible: bool,
     #[serde(default)]
@@ -57,9 +70,15 @@ struct Proposal {
     workdir: PathBuf,
     background: bool,
     output_bytes: usize,
+    #[serde(default)]
+    check: bool,
+    #[serde(default)]
+    inputs: Vec<String>,
+    #[serde(default)]
+    observed_inputs: Vec<String>,
 }
 
-#[derive(Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
+#[derive(Clone, Hash, PartialEq, Eq, serde::Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Folder {
     path: PathBuf,
@@ -125,15 +144,25 @@ struct Job {
     chat: String,
     model: String,
     proposal: Proposal,
+    root: Folder,
+    folder_revision: String,
+    epoch: String,
     folder: Folder,
+    revoked: Arc<AtomicBool>,
     cancel: Arc<AtomicBool>,
+    released: bool,
     status: &'static str,
     output: VecDeque<u8>,
-    truncated: bool,
+    omitted_bytes: u64,
     exit_code: Option<i32>,
     started: Option<Instant>,
+    started_at_ms: Option<u128>,
+    ended_at_ms: Option<u128>,
     elapsed_ms: Option<u128>,
+    evidence: Evidence,
+    tracked_changes: Vec<String>,
     automatic: bool,
+    is_clone: bool,
     full: bool,
     policy_reason: String,
     worker_active: bool,
@@ -149,7 +178,7 @@ impl Job {
         // Bound display/model history only. The child keeps running and both pipes keep draining.
         let limit = self.proposal.output_bytes;
         let excess = (self.output.len() + data.len()).saturating_sub(limit);
-        self.truncated |= excess > 0;
+        self.omitted_bytes = self.omitted_bytes.saturating_add(excess as u64);
         self.output.drain(..excess.min(self.output.len()));
         self.output
             .extend(&data[data.len().saturating_sub(limit)..]);
@@ -164,18 +193,60 @@ impl Job {
         let elapsed_ms = self
             .elapsed_ms
             .or_else(|| self.started.map(|t| t.elapsed().as_millis()));
-        json!({"id":self.id, "status":self.status, "workdir":self.folder.path,
+        let mut view = json!({"id":self.id, "status":self.status, "workdir":self.folder.path,
                "call_id":self.proposal.call_id, "turn_id":self.proposal.turn_id,
+               "folder_revision":self.folder_revision, "check":self.proposal.check,
+               "started_at_ms":self.started_at_ms, "ended_at_ms":self.ended_at_ms,
+               "stop_requested":self.cancel.load(Ordering::Acquire),
                "elapsed_ms":elapsed_ms, "automatic": self.automatic, "full":self.full, "policy_reason":self.policy_reason,
                "exit_code":self.exit_code, "background":self.proposal.background,
-               "output":output, "truncated":self.truncated})
+               "output":output, "truncated":self.omitted_bytes > 0, "omitted_bytes":self.omitted_bytes});
+        if self.proposal.check {
+            view["evidence"] = self
+                .evidence
+                .view(self.started.is_some(), self.revoked.load(Ordering::Acquire));
+        }
+        view
+    }
+
+    fn refresh(job: &SharedJob, terminal_only: bool) {
+        let (mut evidence, root, folder, revoked) = {
+            let j = job.lock().unwrap();
+            if !j.proposal.check || j.started.is_none() || terminal_only && j.active() {
+                return;
+            }
+            (
+                j.evidence.clone(),
+                j.root.clone(),
+                j.folder.clone(),
+                j.revoked.clone(),
+            )
+        };
+        // Never block a Stop request or output draining on file I/O.
+        evidence.refresh(&root, &folder, &revoked, true);
+        job.lock().unwrap().evidence.merge(evidence);
+    }
+
+    fn finish(&mut self, status: &'static str) {
+        self.status = status;
+        self.worker_active = false;
+        self.ended_at_ms = Some(now_ms());
+        self.elapsed_ms = self.started.map(|t| t.elapsed().as_millis());
+    }
+
+    fn revoke(&mut self) {
+        self.revoked.store(true, Ordering::Release);
+        if self.started.is_none() {
+            self.stop();
+        }
     }
 
     fn stop(&mut self) {
         if matches!(self.status, "pending" | "running") {
             self.cancel.store(true, Ordering::Release);
-            self.status = "cancelled";
-            self.elapsed_ms = self.started.map(|t| t.elapsed().as_millis());
+            if self.status == "pending" {
+                self.finish("cancelled");
+            }
         }
     }
 }
@@ -192,8 +263,94 @@ pub struct CommandProfile<'a> {
 // in the transcript. A matching POST can consume this entry exactly once.
 struct Submission {
     id: String,
+    binding: String,
+    epoch: String,
     digest: [u8; 32],
     sources: Vec<String>,
+    inspection: Option<Inspection>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Inspection {
+    intent: String,
+    targets: Vec<Target>,
+    approved: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    review_token: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Target {
+    path: String,
+    kind: String,
+}
+
+impl Target {
+    fn root() -> Self {
+        Self {
+            path: String::new(),
+            kind: "tree".into(),
+        }
+    }
+
+    fn valid(&self) -> bool {
+        matches!(self.kind.as_str(), "file" | "tree")
+            && visible(&self.path, false)
+            && !self.path.contains('\\')
+            && !(self.path.as_bytes()[0].is_ascii_alphabetic()
+                && self.path.as_bytes().get(1) == Some(&b':'))
+            && self
+                .path
+                .split('/')
+                .all(|part| !matches!(part, "" | "." | ".."))
+    }
+}
+
+impl Inspection {
+    // The card signs this scope with the message. An empty selection never
+    // means the whole folder. Only a single explicit root can mean that.
+    fn for_turn(message: &Value, scope: &Binding, mode: Mode) -> Result<Option<Self>, String> {
+        let Some(value) = message.get("desktop_inspection") else {
+            return Ok((scope.linked && mode != Mode::Ask).then(|| Self {
+                intent: "ordinary".into(),
+                targets: vec![Target::root()],
+                approved: true,
+                review_token: None,
+            }));
+        };
+        let invalid = "Review the Code selection in the linked folder.";
+        let selection: Self = serde_json::from_value(value.clone()).map_err(|_| invalid)?;
+        let root =
+            matches!(selection.targets.as_slice(), [t] if t.path.is_empty() && t.kind == "tree");
+        if !scope.linked
+            || !selection.approved
+            || selection.review_token.as_ref().is_some_and(|token| {
+                selection.intent != "review"
+                    || token.len() != 32
+                    || !token.bytes().all(|b| b.is_ascii_hexdigit())
+                    || selection.targets.iter().any(|target| target.kind != "file")
+            })
+            || !matches!(
+                selection.intent.as_str(),
+                "inspect" | "review" | "plan" | "edit" | "edit_only"
+            )
+            || (!root
+                && (matches!(selection.intent.as_str(), "edit" | "edit_only")
+                    || selection.targets.is_empty()
+                    || !selection.targets.iter().all(Target::valid)))
+        {
+            return Err(invalid.into());
+        }
+        Ok(Some(selection))
+    }
+}
+
+struct Turn {
+    sources: Vec<String>,
+    inspection: Option<Inspection>,
+    epoch: String,
 }
 
 fn message_digest(message: &Value) -> Result<[u8; 32], String> {
@@ -206,19 +363,33 @@ struct Session {
     closed: bool,
     base: Option<Folder>,
     root: Option<Folder>,
+    // The global root owns Square storage. Per-chat folders own command
+    // locations only. Command mode belongs to the desktop profile.
+    bindings: HashMap<String, Binding>,
+    deleted: HashSet<String>,
     permissions: Permissions,
+    mode_epoch: String,
+    selections: HashMap<String, Selection>,
+    pinned: HashMap<(String, String), String>,
     profile: PathBuf,
     path_env: String,
     epoch: String,
     recipient: Recipient,
     // These are ephemeral admission records, never read from saved conversations.
     gestures: HashSet<[u8; 16]>,
+    change_cards: changes::Cards,
     pending: HashMap<String, Submission>,
-    turns: HashMap<(String, String), Vec<String>>,
+    turns: HashMap<(String, String), Turn>,
+    // Restrictions outlive revocation of a grant. A delayed proposal must
+    // never turn a read-only turn into a manual command approval.
+    no_commands: HashSet<(String, String)>,
+    paused: HashSet<(String, String)>,
+    stopped: HashSet<(String, String)>,
     helper: PathBuf,
     ready: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     python: PathBuf,
     jobs: Vec<SharedJob>,
+    last_check_refresh: HashMap<String, Instant>,
     workers: Vec<std::thread::JoinHandle<()>>,
 }
 
@@ -234,35 +405,62 @@ fn new_epoch() -> Result<String, String> {
 }
 
 impl Session {
+    fn check_access(&self, key: &(String, String), scope: &Binding, epoch: &str) -> bool {
+        scope.linked
+            && !scope.disconnected
+            && self.pinned.get(key) == Some(&scope.id)
+            && self.turns.get(key).filter(|t| t.epoch == epoch)
+                .and_then(|t| t.inspection.as_ref()).is_some_and(|i| {
+                    i.approved && matches!(i.intent.as_str(), "ordinary" | "edit")
+                        && matches!(i.targets.as_slice(), [t] if t.path.is_empty() && t.kind == "tree")
+                })
+    }
+
     fn clear_turns(&mut self) {
         self.gestures.clear();
         self.pending.clear();
         self.turns.clear();
     }
 
-    fn login_changed(&self) -> bool {
-        matches!(&self.permissions, Permissions::Auto(home, login) if login != &Login::current(&home.path))
+    fn permissions_for(&self, scope: &Binding) -> &Permissions {
+        if scope.can_elevate {
+            &self.permissions
+        } else {
+            &Permissions::Ask
+        }
     }
 
-    fn plan(&self, chat: &str, proposal: &Proposal, folder: &Folder) -> Result<Execution, String> {
-        let scope = match &self.permissions {
+    fn login_changed(permissions: &Permissions) -> bool {
+        matches!(permissions, Permissions::Auto(home, login, _) if login != &Login::current(&home.path))
+    }
+
+    fn plan(
+        &self,
+        chat: &str,
+        proposal: &Proposal,
+        folder: &Folder,
+        binding: &Binding,
+    ) -> Result<Execution, String> {
+        let root = &binding.root;
+        let permissions = self.permissions_for(binding);
+        let scope = match permissions {
             Permissions::Ask => {
                 return Err(
                     "This request arrived in Ask mode. Mode changes apply to new messages.".into(),
                 )
             }
-            Permissions::Auto(home, login) => Some((home, *login)),
+            Permissions::Auto(home, login, _) => Some((home, *login)),
             Permissions::Full => None,
         };
-        let root = self.root.as_ref().ok_or("Choose a workspace first.")?;
         if !proposal.eligible || proposal.review_reason.is_some() {
             return Err(proposal.review_reason.clone().unwrap_or_else(|| {
                 "This turn has a limited scope or was resumed. Review the command before running it.".into()
             }));
         }
-        let sources = self
+        let turn = self
             .turns
             .get(&(chat.to_string(), proposal.turn_id.clone()))
+            .filter(|t| t.epoch == self.epoch(binding))
             .ok_or("This request has no active automatic permission from the desktop composer.")?;
         if proposal.workspace != root.path {
             return Err("The request belongs to a different workspace.".into());
@@ -291,7 +489,7 @@ impl Session {
                 Path::new("")
             },
             &self.python,
-            sources,
+            &turn.sources,
             login,
         )?;
         if proposal.offline_only && !matches!(plan, automatic::Plan::Inspect(_)) {
@@ -300,7 +498,7 @@ impl Session {
                     .into(),
             );
         }
-        if matches!(plan, automatic::Plan::Github(_)) && self.login_changed() {
+        if matches!(plan, automatic::Plan::Github(_)) && Self::login_changed(permissions) {
             return Err("Your GitHub CLI configuration changed. Review this command or renew Auto for future requests.".into());
         }
         Ok(Execution::Restricted(plan))
@@ -326,7 +524,8 @@ impl Commands {
         let base = Folder::resolve(workspace)?;
         let recipient = Recipient::new(profile.provider, profile.api_key);
         let session = Session {
-            permissions: Permissions::restore(&profile.path, &base, &recipient),
+            permissions: Permissions::restore(&profile.path),
+            mode_epoch: new_epoch()?,
             profile: profile.path,
             recipient,
             path_env,
@@ -362,30 +561,53 @@ impl Commands {
             return Err("Stop desktop commands or wait for them before changing folders.".into());
         }
         session.epoch = new_epoch()?;
-        session.permissions = Permissions::restore(&session.profile, &root, &session.recipient);
+        session.bindings.clear();
+        // Pins reference the discarded session IDs. A returning turn must
+        // still match its durable folder revision and has no fresh grant.
+        session.pinned.clear();
+        session.deleted.clear();
+        session.selections.clear();
         session.clear_turns();
         session.jobs.clear();
+        session.last_check_refresh.clear();
         session.root = Some(root);
         drop(session);
         self.changed();
         Ok(())
     }
 
-    pub fn mode(&self, mode: Mode, workspace: &Path, epoch: &str) -> Result<(), String> {
+    pub fn mode(
+        &self,
+        chat: &str,
+        mode: Mode,
+        workspace: &Path,
+        epoch: &str,
+        allow_edits: bool,
+    ) -> Result<(), String> {
         let mut s = self.inner.lock().unwrap();
-        let root = s.root.as_ref().ok_or("Choose a workspace first.")?;
-        if s.closed || s.epoch != epoch || root.path != workspace {
-            return Err("The workspace changed. Review the current folder.".into());
+        let scope = s.context(chat)?;
+        let root = &scope.root;
+        if s.epoch(&scope) != epoch || root.path != workspace {
+            return Err(
+                "The folder or desktop permissions changed. Check the current setting.".into(),
+            );
         }
-        let next_epoch = new_epoch()?;
-        let updated = Permissions::change(&s.profile, root, mode, &s.recipient);
-        if updated.is_err() && s.permissions.mode() != Mode::Ask {
-            // A failed change must not leave Full running behind the dialog.
-            s.permissions = Permissions::default();
+        if mode != Mode::Ask && !scope.can_elevate {
+            return Err(
+                "Connect a provider with a key and choose an eligible folder first.".into(),
+            );
         }
-        s.epoch = next_epoch;
+        s.mode_epoch = new_epoch()?;
+        // Never carry an automatic grant across a mode change, in any
+        // conversation. Already launched processes keep running.
+        s.permissions = Permissions::Ask;
         s.clear_turns();
-        let result = updated.map(|permissions| s.permissions = permissions);
+        s.selections.clear();
+        for job in &s.jobs {
+            job.lock().unwrap().revoke();
+        }
+        let result = Permissions::change(&s.profile, mode, allow_edits)
+            .map(|permissions| s.permissions = permissions);
         drop(s);
         self.changed();
         result
@@ -399,7 +621,8 @@ impl Commands {
         message: &Value,
     ) -> Result<String, String> {
         let mut s = self.inner.lock().unwrap();
-        if s.closed || s.permissions.mode() == Mode::Ask || s.epoch != epoch || chat.is_empty() {
+        let scope = s.context(&chat)?;
+        if scope.disconnected || s.epoch(&scope) != epoch || chat.is_empty() {
             return Err("No current desktop grant for this turn.".into());
         }
         // A replay of signed IPC must not mint another receipt. A new
@@ -407,14 +630,36 @@ impl Commands {
         if !s.gestures.insert(gesture) {
             return Err("This composer gesture has already been used.".into());
         }
-        let text = message["content"].as_str().ok_or("Missing message.")?;
+        let (sources, inspection) = if let Some(answers) = message.get("answers") {
+            // The server checks the exact open question. Never turn model-authored
+            // option labels into clone sources or attach a folder inspection.
+            let allowed =
+                |key: &String| matches!(key.as_str(), "answers" | "model" | "reasoning_effort");
+            if !answers.is_object()
+                || !message
+                    .as_object()
+                    .is_some_and(|obj| obj.keys().all(allowed))
+            {
+                return Err("Send the answers on their own.".into());
+            }
+            (Vec::new(), None)
+        } else {
+            let text = message["content"].as_str().ok_or("Missing message.")?;
+            (
+                automatic::clone_sources(text),
+                Inspection::for_turn(message, &scope, s.permissions_for(&scope).mode())?,
+            )
+        };
         let id = new_epoch()?;
         s.pending.insert(
             chat,
             Submission {
                 id: id.clone(),
+                binding: scope.id,
+                epoch: epoch.to_owned(),
                 digest: message_digest(message)?,
-                sources: automatic::clone_sources(text),
+                sources,
+                inspection,
             },
         );
         Ok(id)
@@ -439,12 +684,41 @@ impl Commands {
         if pending.digest != message_digest(&req.submission.ok_or("Missing submission.")?)? {
             return Err("Desktop submission changed.".into());
         }
-        s.turns.insert((req.chat, turn), pending.sources);
-        Ok(json!({"id": req.id}))
+        let scope = s.context(&req.chat)?;
+        let key = (req.chat, turn);
+        if s.turns.contains_key(&key) || s.no_commands.contains(&key) {
+            return Err("This desktop turn has already been admitted.".into());
+        }
+        let pinned = s.pinned.entry(key.clone()).or_insert(pending.binding);
+        if scope.disconnected || *pinned != scope.id || s.epoch(&scope) != pending.epoch {
+            return Err(
+                "The active folder or permissions changed since this message was sent.".into(),
+            );
+        }
+        if pending
+            .inspection
+            .as_ref()
+            .is_some_and(|i| !matches!(i.intent.as_str(), "ordinary" | "edit"))
+        {
+            s.no_commands.insert(key.clone());
+        }
+        s.turns.insert(
+            key,
+            Turn {
+                sources: pending.sources,
+                inspection: pending.inspection,
+                epoch: pending.epoch,
+            },
+        );
+        Ok(json!({"id": req.id, "revision": scope.revision}))
     }
 
-    pub fn list(&self, chat: &str) -> Value {
-        let session = self.inner.lock().unwrap();
+    pub fn list(&self, chat: &str) -> Result<Value, String> {
+        self.refresh_checks(chat);
+        let mut session = self.inner.lock().unwrap();
+        let scope = session.context(chat)?;
+        let permissions = session.permissions_for(&scope);
+        let epoch = session.epoch(&scope);
         let jobs = session
             .jobs
             .iter()
@@ -455,9 +729,27 @@ impl Commands {
                     return None;
                 }
                 let mut view = j.view(false);
+                // These observations belong to the trusted local card only.
+                // Never attach them to model results, review snapshots or polls.
+                if (j.proposal.check || !j.tracked_changes.is_empty())
+                    && j.epoch == epoch
+                    && j.proposal.binding == scope.id
+                    && !j.revoked.load(Ordering::Acquire)
+                    && session.check_access(
+                        &(j.chat.clone(), j.proposal.turn_id.clone()),
+                        &scope,
+                        &epoch,
+                    )
+                {
+                    view["current_turn"] = json!(true);
+                    view["tracked_changes"] = json!(j.tracked_changes);
+                }
                 view["command"] = json!(j.proposal.command);
                 view["reason"] = json!(j.proposal.reason);
                 view["model"] = json!(j.model);
+                if j.is_clone && j.status == "finished" {
+                    view["cloned"] = json!(true);
+                }
                 view["chat"] = json!(j.chat);
                 // The chat title is presentation only. The stable ID controls access.
                 if visible(&j.proposal.title, false) {
@@ -466,17 +758,26 @@ impl Commands {
                 Some(view)
             })
             .collect::<Vec<_>>();
-        json!({"workspace": session.root.as_ref().map(|r| &r.path), "mode":session.permissions.mode(),
-               "provider":session.recipient.provider, "login_changed": session.login_changed(),
-               "epoch":session.epoch, "jobs":jobs})
+        Ok(
+            json!({"workspace": scope.root.path, "storage": session.root.as_ref().map(|r| &r.path),
+               "linked":scope.linked, "disconnected":scope.disconnected,
+               "branch":scope.branch(), "can_elevate": scope.can_elevate,
+               "mode":permissions.mode(), "provider":session.recipient.provider,
+               "inactive_choice":permissions.mode() == Mode::Ask
+                   && Permissions::has_record(&session.profile),
+               "allow_edits":permissions.edits(),
+               "change_version":session.change_cards.version(&scope, chat),
+               "login_changed": Session::login_changed(permissions), "epoch":epoch, "jobs":jobs}),
+        )
     }
 
     pub fn output(&self, chat: &str, id: &str) -> Result<Value, String> {
         let job = self.get(id)?;
-        let mut j = job.lock().unwrap();
-        if j.chat != chat {
+        if job.lock().unwrap().chat != chat {
             return Err("Return to the original conversation.".into());
         }
+        Job::refresh(&job, false);
+        let mut j = job.lock().unwrap();
         Ok(j.view(true))
     }
 
@@ -506,6 +807,12 @@ impl Commands {
             return Err("This command is no longer waiting for approval.".into());
         }
         if let Some(folder) = folder {
+            if j.folder != folder {
+                // An approval may choose a different execution directory. It
+                // cannot transfer source evidence to that other location.
+                j.proposal.inputs.clear();
+                j.proposal.observed_inputs.clear();
+            }
             j.folder = folder;
         }
         Ok(j.folder.path.clone())
@@ -527,9 +834,15 @@ impl Commands {
     ) -> Result<(), String> {
         let job = self.get(id)?;
         let mut session = self.inner.lock().unwrap();
+        let chat = job.lock().unwrap().chat.clone();
+        let scope = session.context(&chat)?;
         {
             let mut j = job.lock().unwrap();
             if session.closed
+                || scope.disconnected
+                || scope.id != j.proposal.binding
+                || j.epoch != session.epoch(&scope)
+                || j.revoked.load(Ordering::Acquire)
                 || j.automatic
                 || j.status != "pending"
                 || j.folder.path != workdir
@@ -538,7 +851,7 @@ impl Commands {
                 return Err("The request changed or was already decided.".into());
             }
             if !approve {
-                j.status = "denied";
+                j.finish("denied");
                 drop(j);
                 drop(session);
                 self.changed();
@@ -557,24 +870,31 @@ impl Commands {
         job: &SharedJob,
         execution: Execution,
     ) -> Result<(), String> {
-        let (script, folder, cancel) = {
+        let (script, folder, root, workdir, paths, observed, cancel, revoked) = {
             let mut j = job.lock().unwrap();
             if j.status != "pending" || session.closed {
                 return Err("This request is no longer pending.".into());
             }
             let folder = match j.folder.open() {
                 Ok(f) => f,
-                Err(e) if j.automatic => {
-                    j.status = "failed";
+                Err(e) => {
+                    j.finish("failed");
                     j.append(e.as_bytes());
                     return Ok(());
                 }
-                Err(e) => return Err(e),
             };
-            j.started = Some(Instant::now());
             j.status = "running";
             j.worker_active = true;
-            (j.proposal.command.clone(), folder, j.cancel.clone())
+            (
+                j.proposal.command.clone(),
+                folder,
+                j.root.clone(),
+                j.folder.clone(),
+                std::mem::take(&mut j.proposal.inputs),
+                std::mem::take(&mut j.proposal.observed_inputs),
+                j.cancel.clone(),
+                j.revoked.clone(),
+            )
         };
         let worker = job.clone();
         let notify = self.notify.clone();
@@ -582,29 +902,72 @@ impl Commands {
         let launch = std::thread::Builder::new()
             .name("desktop-command".into())
             .spawn(move || {
+                // Never hash a source file while holding the session lock.
+                // A pause/stop or grant change can still prevent dispatch.
+                let interrupted =
+                    || cancel.load(Ordering::Acquire) || revoked.load(Ordering::Acquire);
+                let activity = Activity::capture(&root, observed, interrupted);
+                let mut evidence = if paths.is_empty() {
+                    Evidence::default()
+                } else {
+                    Evidence::capture(&root, &paths, interrupted)
+                };
+                let ready = {
+                    let mut j = worker.lock().unwrap();
+                    if cancel.load(Ordering::Acquire) || revoked.load(Ordering::Acquire) {
+                        Err("Command cancelled.".to_owned())
+                    } else {
+                        root.open().and_then(|_| workdir.open()).map(|_| {
+                            j.started = Some(Instant::now());
+                            j.started_at_ms = Some(now_ms());
+                            j.evidence = evidence.clone();
+                        })
+                    }
+                };
                 let emit = |_: &str, data: &[u8]| worker.lock().unwrap().append(data);
-                let result = match execution {
+                let started = ready.is_ok();
+                let result = ready.and_then(|_| match execution {
                     Execution::Host(path) => {
                         host_process::run(&script, &folder, &path, &cancel, emit)
                     }
                     Execution::Restricted(plan) => plan.run(folder, &cancel, emit),
+                });
+                let ended = Instant::now();
+                let ended_at_ms = now_ms();
+                evidence.refresh(&root, &workdir, &revoked, false);
+                // Freeze the interval here. Later polling can invalidate a
+                // check but cannot attribute later edits to this command.
+                let tracked = if !started {
+                    Vec::new()
+                } else if paths.is_empty() {
+                    activity.finish(&root, &workdir, &revoked)
+                } else {
+                    evidence.changed_paths()
                 };
                 let mut j = worker.lock().unwrap();
-                j.worker_active = false;
-                if j.status == "cancelled" {
-                    return;
-                }
-                j.elapsed_ms = j.started.map(|t| t.elapsed().as_millis());
+                j.tracked_changes = tracked;
+                j.evidence.merge(evidence);
                 match result {
                     Ok(code) => {
                         j.exit_code = Some(code);
-                        j.status = if code == 0 { "finished" } else { "failed" };
+                        j.finish(if code == 0 { "finished" } else { "failed" });
+                    }
+                    Err(message)
+                        if cancel.load(Ordering::Acquire)
+                            && matches!(
+                                message.as_str(),
+                                "Command cancelled." | "Clone cancelled."
+                            ) =>
+                    {
+                        j.finish("cancelled");
                     }
                     Err(message) => {
-                        j.status = "failed";
+                        j.finish("failed");
                         j.append(message.as_bytes());
                     }
                 }
+                j.ended_at_ms = Some(ended_at_ms);
+                j.elapsed_ms = j.started.map(|t| ended.duration_since(t).as_millis());
                 drop(j);
                 if let Some(f) = notify {
                     f();
@@ -614,17 +977,166 @@ impl Commands {
             Ok(worker) => session.workers.push(worker),
             Err(e) => {
                 let mut j = job.lock().unwrap();
-                j.status = "failed";
-                j.worker_active = false;
+                j.finish("failed");
                 j.append(e.to_string().as_bytes());
             }
         }
         Ok(())
     }
 
+    // Keep historical metadata checks at the idle card refresh cadence,
+    // even while another job is streaming. Explicit queries are immediate.
+    fn refresh_checks(&self, chat: &str) {
+        let mut s = self.inner.lock().unwrap();
+        let busy = s.jobs.iter().any(|job| {
+            let j = job.lock().unwrap();
+            j.chat == chat && j.worker_active
+        });
+        if busy
+            && s.last_check_refresh
+                .get(chat)
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(10))
+        {
+            return;
+        }
+        s.last_check_refresh.insert(chat.to_owned(), Instant::now());
+        let jobs = s.jobs.clone();
+        drop(s);
+        for job in jobs {
+            if job.lock().unwrap().chat == chat {
+                Job::refresh(&job, true);
+            }
+        }
+    }
+
+    fn checks(&self, req: Request) -> Result<Value, String> {
+        let turn = req.turn.ok_or("Missing source turn.")?;
+        let mut s = self.inner.lock().unwrap();
+        let scope = s.context(&req.chat)?;
+        let epoch = s.epoch(&scope);
+        if !s.check_access(&(req.chat.clone(), turn.clone()), &scope, &epoch) {
+            return Err("The original check grant is no longer available.".into());
+        }
+        let candidates = s.jobs.clone();
+        drop(s);
+        let mut jobs = Vec::new();
+        for job in candidates {
+            let j = job.lock().unwrap();
+            if j.proposal.check
+                && j.chat == req.chat
+                && j.model == req.model
+                && j.proposal.turn_id == turn
+                && j.proposal.binding == scope.id
+                && j.epoch == epoch
+                && !j.revoked.load(Ordering::Acquire)
+            {
+                drop(j);
+                Job::refresh(&job, false);
+                let mut j = job.lock().unwrap();
+                let mut view = j.view(false);
+                let object = view.as_object_mut().unwrap();
+                object.remove("workdir");
+                object.remove("output");
+                view["command"] = json!(j.proposal.command);
+                view["reason"] = json!(j.proposal.reason);
+                jobs.push(view);
+            }
+        }
+        let mut s = self.inner.lock().unwrap();
+        let current = s.context(&req.chat)?;
+        if current.disconnected || s.epoch(&current) != epoch {
+            return Err("The linked folder or permissions changed.".into());
+        }
+        Ok(json!({"id": req.id, "jobs": jobs}))
+    }
+
+    fn control_turn(&self, req: Request) -> Result<Value, String> {
+        let key = (req.chat, req.turn.ok_or("Missing turn.")?);
+        let mut s = self.inner.lock().unwrap();
+        if s.closed || key.0.is_empty() || key.1.is_empty() {
+            return Err("Missing conversation or turn.".into());
+        }
+        let stopping = req.action == "stop_turn";
+        if stopping {
+            s.stopped.insert(key.clone());
+            s.paused.remove(&key);
+        } else if s.stopped.contains(&key) {
+            return Err("This turn was stopped.".into());
+        } else if req.action == "resume_turn" {
+            s.paused.remove(&key);
+            return Ok(json!({"id":req.id, "jobs":[]}));
+        } else {
+            s.paused.insert(key.clone());
+        }
+        let mut jobs = Vec::new();
+        for job in &s.jobs {
+            let mut j = job.lock().unwrap();
+            if j.chat != key.0 || j.proposal.turn_id != key.1 || !j.active() || j.released {
+                continue;
+            }
+            if stopping || j.started.is_none() {
+                j.stop();
+            }
+            jobs.push(json!({"id":j.id, "status":j.status,
+                             "stop_requested":j.cancel.load(Ordering::Acquire)}));
+        }
+        drop(s);
+        self.changed();
+        Ok(json!({"id":req.id, "jobs":jobs}))
+    }
+
     fn handle(&self, req: Request) -> Result<Value, String> {
+        if req.action == "turn_jobs" {
+            // Pause and Stop need progress even after an authority change.
+            // Never disclose command text, outputs or source paths here.
+            let turn = req.turn.ok_or("Missing source turn.")?;
+            let mut jobs = Vec::new();
+            for job in &self.inner.lock().unwrap().jobs {
+                let j = job.lock().unwrap();
+                if j.chat == req.chat && j.model == req.model && j.proposal.turn_id == turn {
+                    jobs.push(json!({"id":j.id, "status":j.status,
+                                     "exit_code":j.exit_code, "released":j.released,
+                                     "stop_requested":j.cancel.load(Ordering::Acquire)}));
+                }
+            }
+            return Ok(json!({"id":req.id, "jobs":jobs}));
+        }
+        if matches!(
+            req.action.as_str(),
+            "pause_turn" | "resume_turn" | "stop_turn"
+        ) {
+            return self.control_turn(req);
+        }
+        if req.action == "checks" {
+            return self.checks(req);
+        }
+        if matches!(
+            req.action.as_str(),
+            "change_scope" | "change_event" | "change_card"
+        ) {
+            return self.change_request(req);
+        }
         if req.action == "admit" {
             return self.admit(req);
+        }
+        if req.action == "binding" {
+            let mut s = self.inner.lock().unwrap();
+            let turn = req.turn.ok_or("Missing turn.")?;
+            let scope = s.pin(&req.chat, turn.clone())?;
+            let inspection = s
+                .turns
+                .get(&(req.chat, turn))
+                .filter(|t| scope.linked && t.epoch == s.epoch(&scope))
+                .and_then(|t| t.inspection.as_ref());
+            return Ok(
+                json!({"id": req.id, "binding": scope.id, "revision": scope.revision,
+                       "identity":scope.root.identity, "inspection":inspection,
+                       "linked": scope.linked, "root": scope.root.path}),
+            );
+        }
+        if req.action == "forget" {
+            self.inner.lock().unwrap().forget(&req.chat)?;
+            return Ok(json!({"id": req.id}));
         }
         if req.action == "busy" {
             let session = self.inner.lock().unwrap();
@@ -639,7 +1151,7 @@ impl Commands {
             return Ok(json!({"id":req.id}));
         }
         if req.action == "propose" {
-            let p = req.proposal.ok_or("Missing command.")?;
+            let mut p = req.proposal.ok_or("Missing command.")?;
             if !visible(&p.command, true)
                 || !visible(&p.reason, false)
                 || !visible(&req.model, false)
@@ -651,17 +1163,55 @@ impl Commands {
                     "Use a visible command, a single-line reason and a valid request ID.".into(),
                 );
             }
-            let folder = Folder::resolve(&p.workdir)?;
             let mut session = self.inner.lock().unwrap();
-            if session.closed || session.jobs.iter().any(|j| j.lock().unwrap().id == req.id) {
-                return Err("Closed session or duplicate command request.".into());
+            let key = (req.chat.clone(), p.turn_id.clone());
+            if session.closed
+                || session.jobs.iter().any(|j| {
+                    let j = j.lock().unwrap();
+                    j.id == req.id
+                        || (!p.call_id.is_empty()
+                            && j.chat == req.chat
+                            && j.proposal.turn_id == p.turn_id
+                            && j.proposal.call_id == p.call_id)
+                })
+            {
+                return Ok(json!({"id": req.id, "status": "unknown",
+                    "message": "Closed session or duplicate command request. Check the original job before retrying."}));
             }
-            let decision = session.plan(&req.chat, &p, &folder);
+            if session.stopped.contains(&key) || session.paused.contains(&key) {
+                return Err("This turn is paused or stopped. Nothing was run.".into());
+            }
+            let scope = session.pin(&req.chat, p.turn_id.clone())?;
+            if session
+                .no_commands
+                .contains(&(req.chat.clone(), p.turn_id.clone()))
+            {
+                return Err(
+                    "Commands are off for this Code request. Send a new message to run commands."
+                        .into(),
+                );
+            }
+            if p.binding != scope.id || p.workspace != scope.root.path {
+                return Err("The linked folder changed. Send a new message.".into());
+            }
+            let folder = Folder::resolve(&p.workdir)?;
+            let epoch = session.epoch(&scope);
+            if p.check {
+                if !session.check_access(&key, &scope, &epoch) {
+                    return Err("No active linked-folder permission for this check.".into());
+                }
+                if !folder.path.starts_with(&scope.root.path) {
+                    p.inputs.clear();
+                }
+            } else if !p.inputs.is_empty() {
+                return Err("Only a scoped check can include source inputs.".into());
+            }
+            let decision = session.plan(&req.chat, &p, &folder, &scope);
             let (plan, policy_reason) = match decision {
                 Ok(execution) => {
                     let why = match &execution {
                         Execution::Host(_) => {
-                            "Full access for this session. Runs with your account's permissions."
+                            "Desktop-wide Full access. Runs with your account's permissions."
                         }
                         Execution::Restricted(plan) => plan.scope_note(),
                     };
@@ -669,47 +1219,120 @@ impl Commands {
                 }
                 Err(reason) => (None, reason),
             };
+            if p.check
+                || !p.eligible
+                || p.review_reason.is_some()
+                || matches!(&plan, Some(Execution::Restricted(_)))
+                || !folder.path.starts_with(&scope.root.path)
+                || !session.check_access(&key, &scope, &epoch)
+            {
+                p.observed_inputs.clear();
+            }
             let job = Arc::new(Mutex::new(Job {
                 id: req.id,
                 chat: req.chat,
                 model: req.model,
                 proposal: p,
                 folder,
+                root: scope.root,
+                folder_revision: scope.revision,
+                epoch,
                 cancel: Arc::new(AtomicBool::new(false)),
+                revoked: Arc::new(AtomicBool::new(false)),
+                released: false,
                 status: "pending",
                 output: VecDeque::new(),
-                truncated: false,
+                omitted_bytes: 0,
+                evidence: Evidence::default(),
+                tracked_changes: Vec::new(),
                 exit_code: None,
                 automatic: plan.is_some(),
+                is_clone: matches!(
+                    &plan,
+                    Some(Execution::Restricted(automatic::Plan::Clone { .. }))
+                ),
                 full: matches!(&plan, Some(Execution::Host(_))),
                 policy_reason,
                 worker_active: false,
                 started: None,
+                started_at_ms: None,
+                ended_at_ms: None,
                 elapsed_ms: None,
             }));
             session.jobs.push(job.clone());
             if let Some(plan) = plan {
                 self.launch(&mut session, &job, plan)?;
             }
+            let view = job.lock().unwrap().view(true);
             drop(session);
             self.changed();
-            return Ok(job.lock().unwrap().view(true));
+            return Ok(view);
         }
-        let job = self.get(&req.id)?;
-        let mut j = job.lock().unwrap();
-        if j.chat != req.chat || j.model != req.model {
-            return Err("This job belongs to another conversation or model.".into());
-        }
-        match req.action.as_str() {
-            "cancel" => {
-                j.stop();
-                self.changed();
+        let unknown = || json!({"id":req.id, "status":"unknown"});
+        let job = match self.get(&req.id) {
+            Ok(job) => job,
+            Err(_) if matches!(req.action.as_str(), "poll" | "status") => return Ok(unknown()),
+            Err(e) => return Err(e),
+        };
+        let checking = {
+            let j = job.lock().unwrap();
+            if j.chat != req.chat || j.model != req.model {
+                return Err("This job belongs to another conversation or model.".into());
             }
+            j.proposal.check
+        };
+        if checking || req.action == "release" {
+            let mut s = self.inner.lock().unwrap();
+            let scope = s.context(&req.chat)?;
+            let epoch = s.epoch(&scope);
+            let key = (req.chat.clone(), req.turn.clone().unwrap_or_default());
+            let mut j = job.lock().unwrap();
+            if j.epoch != epoch
+                || (checking && !s.check_access(&key, &scope, &epoch))
+                || j.revoked.load(Ordering::Acquire)
+            {
+                return Ok(unknown());
+            }
+            if req.action == "release" {
+                // Linearize the handoff against Pause and Stop under the
+                // same session → job lock order as control_turn. A process
+                // that already ended has a receipt and needs no handoff.
+                if !j.proposal.background || key.1 != j.proposal.turn_id {
+                    return Err("This is not a background job of this turn.".into());
+                }
+                if !j.active() {
+                    return Ok(j.view(true));
+                }
+                if s.paused.contains(&key)
+                    || s.stopped.contains(&key)
+                    || j.started.is_none()
+                    || j.cancel.load(Ordering::Acquire)
+                {
+                    return Err("This job cannot continue in the background.".into());
+                }
+                j.released = true;
+                return Ok(j.view(false));
+            }
+        }
+        if checking && matches!(req.action.as_str(), "status" | "poll") {
+            Job::refresh(&job, req.action == "poll");
+        }
+        let mut j = job.lock().unwrap();
+        match req.action.as_str() {
+            "cancel" => j.stop(),
             "status" | "poll" => (),
             _ => return Err("Unknown desktop operation.".into()),
         }
         let include = req.action == "status" || !matches!(j.status, "pending" | "running");
-        Ok(j.view(include))
+        if j.proposal.check && j.revoked.load(Ordering::Acquire) {
+            return Ok(unknown());
+        }
+        let view = j.view(include);
+        drop(j);
+        if req.action == "cancel" {
+            self.changed();
+        }
+        Ok(view)
     }
 
     /// The caller passes a socket endpoint as stdin exclusively to its isolated Python child.
@@ -745,7 +1368,9 @@ impl Commands {
         session.closed = true;
         session.clear_turns();
         for job in session.jobs.drain(..) {
-            job.lock().unwrap().stop();
+            let mut j = job.lock().unwrap();
+            j.revoke();
+            j.stop();
         }
         let workers = std::mem::take(&mut session.workers);
         drop(session);

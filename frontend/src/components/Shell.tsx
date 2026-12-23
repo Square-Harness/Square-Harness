@@ -232,7 +232,7 @@ function ChatSearch({ value, onChange, reveal }: { value: string; onChange: (val
           && ![...document.querySelectorAll('[role="dialog"][aria-modal="true"]')].some((dialog) => !dialog.contains(input.current))) {
         event.preventDefault()
         const field = input.current
-        const seen = field?.checkVisibility({ visibilityProperty: true }) && field.getBoundingClientRect().right > 0
+        const seen = !!field && getComputedStyle(field).visibility === 'visible' && [...field.getClientRects()].some((box) => box.right > 0)
         if (!seen) { show.current(); focusSoon('.side-search-input') }
         field?.focus()
         field?.select()
@@ -656,6 +656,7 @@ function WorkspacePanel({ about, account }: { about: boolean; account: Account |
     : !installed ? (ollama ? 'Model is not installed' : 'Model is not served') : 'Model ready'
   const modelHint = offline ? 'Check that square-harness --gui is still running; this page reconnects by itself.'
     : status.defaults.api_profile === 'mistral' ? 'Check your Mistral connection and refresh the list of models.'
+    : status.defaults.api_profile === 'compatible' ? 'Check the endpoint and test this model in desktop setup.'
     : !reachable ? (ollama ? 'Start ollama serve, then reload.' : 'Start the model server, then reload.')
     : ollama ? `Run ollama pull ${status.model}.` : `Serve ${status.model}, or restart with --model.`
   // A conversation that is only answering (no specialist yet) holds no place.

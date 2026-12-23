@@ -27,7 +27,9 @@
     "MISTRAL_API_KEY",
     "MISTRAL_API_KEY_FILE",
     "MISTRAL_ALLOW_LOOPBACK",
-    "MISTRAL_CATALOG_FILE"
+    "MISTRAL_CATALOG_FILE",
+    "SQUARE_COMPATIBLE_FILE",
+    "SQUARE_COMPATIBLE_KEY_FILE"
   ],
   "hosted_environment": [
     "SQUARE_OPENAI_THINKING_FRACTION",
@@ -50,5 +52,19 @@
     "--assistant-concurrency",
     "5"
   ],
-  "mistral_key_file_env": "MISTRAL_API_KEY_FILE"
+  "mistral_key_file_env": "MISTRAL_API_KEY_FILE",
+  "compatible_arguments": [
+    "--gui",
+    "--no-browser",
+    "--gui-host",
+    "127.0.0.1",
+    "--backend",
+    "openai",
+    "--api-profile",
+    "compatible",
+    "--allow-remote-model",
+    "--assistant-concurrency",
+    "5"
+  ],
+  "compatible_key_file_env": "SQUARE_COMPATIBLE_KEY_FILE"
 }

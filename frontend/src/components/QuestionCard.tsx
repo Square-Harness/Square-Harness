@@ -73,6 +73,7 @@ export function QuestionCard({ draft, reply, questions, returned, onSend }: {
     change({ ...answer, choices: chosen ? answer.choices.filter((choice) => choice !== option)
       : single ? [option] : [...answer.choices, option].sort((a, b) => a - b) })
   }
+  const response = { reply, items: answers.map((item) => ({ choices: item.choices, text: item.text.trim() })) }
   const next = () => { setAt(at + 1); setReached((far) => Math.max(far, at + 1)) }
   // An option's letter picks it while the card has the focus outside its text field.
   const keys = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -83,7 +84,7 @@ export function QuestionCard({ draft, reply, questions, returned, onSend }: {
   const send = () => {
     setSending(true)
     setError('')
-    void onSend({ reply, items: answers.map((item) => ({ choices: item.choices, text: item.text.trim() })) }).then((failure) => {
+    void onSend(response).then((failure) => {
       // Once saved, the conversation closes this card; it stays as sent until then.
       if (failure === null) saveDraftAnswers(draft, null)
       else { setError(failure); setSending(false) }
@@ -131,7 +132,8 @@ export function QuestionCard({ draft, reply, questions, returned, onSend }: {
           <button type="button" className="btn" disabled={at === 0 || sending} onClick={() => setAt(at - 1)}>Previous</button>
           <button type="button" className={last ? 'btn' : 'btn btn-primary'} disabled={last} onClick={next}>Next question</button>
         </>}
-        {last && <button type="button" className="btn btn-primary question-send-button" disabled={sending || !done} onClick={send}>Send answers</button>}
+        {last && <button type="button" className="btn btn-primary question-send-button" disabled={sending || !done} onClick={send}
+          data-square-answers={'squareDesktopAnswer' in window ? JSON.stringify(response) : undefined}>Send answers</button>}
         {error && <ErrorNote>{error}</ErrorNote>}
       </div>
     </div>

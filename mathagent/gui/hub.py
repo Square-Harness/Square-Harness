@@ -16,6 +16,7 @@ import collections
 from contextlib import ExitStack, contextmanager
 import copy
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -159,7 +160,8 @@ class _ChatWorkerHost:
             if self.cancel.wait(.5):
                 raise KeyboardInterrupt
         if name := store.newer_condition(store.load_chat(self.root, self.chat_id), child):
-            raise ValueError(f'{name} was not saved. A newer message makes it wait for a verdict that no reviewed proof has.')
+            raise WorkerInputError(f'{name} was not saved. A newer message makes it wait for a verdict that no reviewed proof has.',
+                                   code='condition_pending')
 
     def save_writeup(self, job_id, name=None):
         """Put a finished Write-up into the folder under the name that the user gave, and return its receipt. Without a name:
@@ -612,7 +614,7 @@ class ChatCapture:
         steps = self.task.live['steps']
 
         def mutate():
-            if kind in ('start', 'progress'):
+            if kind in ('start', 'progress', 'code'):
                 # Only one transient phase is current. Empty progress explicitly ends it.
                 steps[:] = [step for step in steps if not step.get('progress')]
             if kind == 'start':
@@ -630,6 +632,8 @@ class ChatCapture:
                 if step is not None:
                     step['thinking'] += data.get('thinking', '')
                     step['text'] += data.get('text', '')
+            elif kind == 'code':
+                steps.append({'type': 'code', **data})
             elif kind in ('tool', 'result', 'notice'):
                 steps.append({'type': kind, 'text': data['text']})
         self.hub.bus.publish('chat', mutate=mutate, chat=self.chat_id, task=self.task.id, kind=kind, **data)
@@ -644,11 +648,15 @@ class ChatCapture:
         # The launcher reports this transition after the job exists, including on resume.
         self._flush()
         text = {'pending': 'Review the command in this conversation…',
+                'changes': 'Review the proposed edits in Changes…',
                 'running': 'Running the command…', None: ''}[phase]
         self._publish('progress', text=text, command_phase=phase)
 
     def emit(self, kind, value):
-        if kind == 'start':
+        if kind == 'code':
+            self._flush()
+            self._publish(kind, code_event=value)
+        elif kind == 'start':
             self._flush()
             self.calls.append({'thinking': '', 'stats': {}})
             self._publish('start')
@@ -693,6 +701,9 @@ class Hub:
         if 'SH_DEEPINFRA_QUOTA_FILE' in os.environ and (native or getattr(args, 'allow_python', False)):
             raise ValueError('Hosted instances cannot enable the desktop runtime or unsandboxed Python.')
         self.desktop_command = desktop_command
+        # A saved job ID is a receipt, never authority to control another process.
+        # Keep the originating model through Pause and detached waits only in this Hub.
+        self._desktop_turns = {}
         self.args = args
         # Programmatic GUI callers may bypass the CLI. Never infer their sandbox from the environment.
         self.sandbox = PythonSandbox.from_args(args, backend='local' if native else 'docker')
@@ -730,6 +741,10 @@ class Hub:
         provider = HOSTED_PROFILES.get(getattr(args, 'api_profile', None))
         self.thinking = thinking.load(self.base) if provider and not provider.provider_reasoning else None
         self._catalog = SUPPORTED_MODELS if provider is OpenRouter else None
+        self._desktop_client = None
+        if getattr(args, 'desktop_runtime', False) and hasattr(provider, 'desktop_catalog'):
+            self._catalog = provider.desktop_catalog
+            self._desktop_client = type('DesktopClient', (Interruptible, provider), {})
         if provider is Mistral:
             try:
                 self._mistral = Mistral.start_session(args.host)
@@ -752,6 +767,7 @@ class Hub:
         if getattr(self.args, 'api_profile', None) == 'openrouter':
             return openrouter_choices()
         return [{'id': key, 'name': key, 'image_support': choice.image_support,
+                 **(self._desktop_client.model_info if self._desktop_client else {}),
                  'note': f'{choice.context_tokens:,} context tokens' + (' · Images' if choice.image_support else ''),
                  'reasoning_efforts': []} for key, choice in (self._catalog or {}).items()]
 
@@ -1000,6 +1016,11 @@ class Hub:
             chat = store.load_chat(self.root, task.target)
         except (OSError, ValueError, store.NotFound):
             return
+        if self.desktop_command is not None:
+            chain = store.chain_state(chat, task.chain)
+            if not task.killed and (not chain or chain.get('status') in store.CLOSED_CHAIN):
+                with self._lock:
+                    self._desktop_turns.pop((task.target, task.chain), None)
         taken = set(getattr(task, 'events', ()) or ())
         pending = [event for event in store.inbox(chat) if event['id'] in taken]
         if not pending:
@@ -1466,6 +1487,8 @@ class Hub:
         if task.kind == 'run':  # an old task endpoint on a run's carrier: the run pauses (its record first)
             self.runs.control_handle(task, kill=False)
             return task
+        if task.kind == 'chat':
+            self._command_control(task.target, getattr(task, 'chain', None), 'pause')
         self._publish_task(task)
         self._live_change(task)
         return task
@@ -1497,6 +1520,8 @@ class Hub:
         if task.kind == 'run':
             self.runs.control_handle(task, kill=True)
             return task
+        if task.kind == 'chat':
+            self._command_control(task.target, getattr(task, 'chain', None), 'stop')
         self._publish_task(task)
         self._live_change(task)
         return task
@@ -2101,9 +2126,11 @@ class Hub:
                     and r.get('state') == 'waiting' else None)
                    for rid, r in seen.items() if r.get('state') in ('waiting', 'running')]
         held = {chain['id']: {'held': True} for chain in store.open_chains(chat)}
+        notices = [{'role': 'notice', 'content': self.COMMAND_PAUSE_NOTICE, 'chain': chain, 'time': store._now()}
+                   for chain, job in self.loop.commands(chat_id).items() if job.submitting]
         _, applied, _ = store.apply_runs(self.root, chat_id, changes, live=self.runs.live_check, chains=held,
-                                         hold=step)
-        self._stop_command_waits(chat_id)
+                                         hold=step, items=notices)
+        self._stop_command_waits(chat_id, pause=True)
         live = self.loop.step_task(chat_id) if step else None
         if live is not None and live.state in ('starting', 'running'):
             try:
@@ -2267,7 +2294,7 @@ class Hub:
             items=[{'role': 'notice', 'discarded': True, 'time': store._now(), 'content': self.STOP_NOTICE,
                     'chain': ident} for ident in [*(c['id'] for c in closing), *held]], discard=held,
             release=queued)
-        self._stop_command_waits(chat_id)
+        self._stop_command_waits(chat_id, closing=ids)
         for chain in investigations:
             self._stop_investigation(chat_id, chain)
         if live and not keep_step:
@@ -2471,6 +2498,9 @@ class Hub:
                          'started_at': datetime.fromtimestamp(step.started, timezone.utc).isoformat()
                          if live and getattr(step, 'started', None) else None},
                 'waiting_message': live and any(e.get('kind') == 'message' and not e.get('held') for e in pending),
+                # The messages whose turn has not come. One handed over to a newer message has no reply of its own, so
+                # the transcript alone does not say it.
+                'queued_messages': [e['chain'] for e in pending if e.get('kind') == 'message' and e.get('chain')],
                 'chains': listed_chains, 'turn': turn, 'runs': listed,
                 'finished_runs': len(records) - len(open_runs),
                 'inbox': {'pending': sum(e.get('chain') not in held and not e.get('held') for e in pending),
@@ -2550,6 +2580,13 @@ class Hub:
         and the downloads of its write-ups; its jobs stay."""
         self._erase_kept(self.root, chat['transcript'])  # its lines were the only way to the texts kept for an Undo
         store.delete_chat(self.root, chat['id'])
+        if self.desktop_command is not None:
+            self._desktop_turns = {key: model for key, model in self._desktop_turns.items() if key[0] != chat['id']}
+            try:
+                self.desktop_command.forget(chat['id'])
+            except (OSError, ValueError):
+                # Deletion already succeeded. Never retry it or touch the linked files.
+                print('Desktop: could not clear a deleted conversation’s folder link.', file=sys.stderr)
         for item in chat['transcript']:
             if item.get('role') == 'route':
                 downloads = list(item.get('previous_downloads') or [])
@@ -2667,6 +2704,7 @@ class Hub:
                     lock = switching.enter_context(folder_lock(target))
                 if target != self.root and self.desktop_command is not None:
                     self.desktop_command.set_workspace(target)
+                    self._desktop_turns.clear()
                 # The background review resumes with the next turn in the folder being left.
                 self._review_queue.clear()
                 self._cancel_review()
@@ -2859,7 +2897,9 @@ class Hub:
             workspace.lab_unavailable = not self.sandbox.enabled or (self.sandbox.automatic and numerics is None)
         workspace.cancelled = library.cancelled = task.cancel.is_set
         client_class = INTERRUPTIBLE[args.backend]
-        if args.backend == 'openai':
+        if self._desktop_client:
+            client_class = self._desktop_client
+        elif args.backend == 'openai':
             profile = resolve_api_profile(getattr(args, 'api_profile', None))
             client_class = {'default': InterruptibleOpenAI, 'mlx': InterruptibleMLX,
                             'deepinfra': InterruptibleDeepInfra, 'openrouter': InterruptibleOpenRouter,
@@ -3062,12 +3102,18 @@ class Hub:
         raise Busy(f'A conversation is running this {noun} ({one_line(title or "untitled", 60)}). '
                    f'Pause that conversation, or wait for it, before resuming the {noun} here.')
 
+    def _saved_session_model(self, model):
+        if not isinstance(model, str) or model not in self._catalog:
+            label = 'Mistral model' if self.args.api_profile == 'mistral' else 'model'
+            raise ProviderChanged(f'The saved {label} is unavailable. Reconnect its account to resume.')
+        return model
+
     def _saved_job_model(self, state):
         settings = state.get('settings') or {}
         if self._catalog is not None and settings.get('api_profile') == self.args.api_profile:
             model = settings.get('model')
-            if self.args.api_profile == 'mistral' and (not isinstance(model, str) or model not in self._catalog):
-                raise ProviderChanged('The saved Mistral model is unavailable. Reconnect its account to resume.')
+            if self.args.api_profile == 'mistral' or self._desktop_client:
+                return self._saved_session_model(model)
             return model
         return None
 
@@ -3844,6 +3890,8 @@ class Hub:
             if not history or history[-1].get('role') != 'assistant':
                 raise ValueError('Ask a question and receive an answer first')
             chain = history[-1].get('chain')
+            if chain in store.desktop_private_chains(session):
+                raise ValueError('This answer uses private folder evidence. Choose Focus next message in the folder menu.')
             user = next((m for m in reversed(history) if m['role'] == 'user' and m.get('chain') == chain), None)
             if user is None:
                 raise ValueError('The preceding answer has no matching user request.')
@@ -3949,7 +3997,17 @@ class Hub:
             content = questions.given(chat['transcript'][answers['reply']]['questions'], answers['items'])
         if not isinstance(content, str) or not content.strip():
             raise ValueError('Write a nonempty message.')
+        if self.desktop_command is not None and desktop_submission and (files or upload_ids or quotes):
+            selection = desktop_submission.get('desktop_inspection')
+            if isinstance(selection, dict) and selection.get('review_token'):
+                raise ValueError('A snapshot review uses the selected changes and your question. '
+                                 'Remove the attachments or quotes, or send them in a separate message.')
         reply_quotes.check_replies(chat.get('transcript') or [], quotes)
+        if self.desktop_command is not None and (quotes or answers):
+            protected = store.desktop_private_chains(chat)
+            for entry in [*(quotes or ()), *([answers] if answers else [])]:
+                if 'reply' in entry and chat['transcript'][entry['reply']].get('chain') in protected:
+                    raise ValueError('This answer uses private folder evidence. Choose Focus next message in the folder menu.')
         model = self.selected_model(model)
         reasoning_effort = self._reasoning_effort(reasoning_effort)
         self._notes_request(chat, notes_anchor, required_mode)
@@ -3984,11 +4042,23 @@ class Hub:
             task.live = {'chat': chat_id, 'kind': 'message', 'user': '', 'steps': [], 'mode': 'free'}
             if self.desktop_command is not None:
                 task.live['chain'] = chain_id
-                # Verify the exact composer submission with the native session before the
-                # first step can run. Neither the receipt nor this marker survives on disk.
-                if (desktop_submission and answers is None and not (starts or notes_anchor or required_mode or button)
-                        and self.desktop_command.admit(chat_id, chain_id, desktop_submission)):
+                # Pin the folder even for a queued message without a signed receipt. Only
+                # a verified composer gesture can grant automatic access to this turn.
+                eligible = not (starts or notes_anchor or required_mode or button)
+                admitted, revision = self.desktop_command.admit(
+                    chat_id, chain_id, desktop_submission if eligible else None)
+                if desktop_submission and 'desktop_inspection' in desktop_submission:
+                    if not admitted:
+                        raise ValueError('The linked folder or Code permission changed. Review it and send again.')
+                    # This marker can only restrict a turn. Native scope never comes from disk.
+                    item['desktop_intent'] = desktop_submission['desktop_inspection']['intent']
+                # This value can veto a stale turn after restart. It contains
+                # neither a path nor any authority to choose a folder.
+                item['desktop_folder_revision'] = revision
+                task.desktop_owner = chain_id
+                if admitted:
                     task.desktop_turn = chain_id
+                    task.desktop_intent_text = content
             task.chain = chain_id
             with self._lock:
                 self._message_tasks[chain_id] = task
@@ -4005,7 +4075,8 @@ class Hub:
                         # Uploaded images already have this transaction. Freeze existing images outside the hub lock.
                         admission.enter_context(images.snapshot_transaction())
                     frozen = images.snapshot(self.root, image_paths) if image_paths else []
-                    during_step = self.loop.step_task(chat_id) is not None
+                    step = self.loop.step_task(chat_id)
+                    during_step = step is not None
                     # A card or schedule supplies job inputs, never a new user attachment.
                     item.update(files=accepted, attached_files=[] if starts else accepted,
                                 queued_images=frozen, during_step=during_step,
@@ -4134,12 +4205,96 @@ class Hub:
         if step is not None and step.chain != chain and hasattr(step, 'desktop_followup'):
             step.desktop_followup.set()
 
-    def _stop_command_waits(self, chat_id):
-        """Under the control lock. Only live submissions own cancellation, never IDs read from a chat."""
+    @staticmethod
+    def _wait_fingerprint(state, user):
+        # Compare the exact checkpoint handed to the store, not another
+        # snapshot taken after elapsed time or the shared budget has changed.
+        return hashlib.sha256(json.dumps([state, user], sort_keys=True).encode()).digest()
+
+    COMMAND_PAUSE_NOTICE = ('Work paused. Commands already running can continue. Check their status in this '
+                            'chat. Stop requests cancellation. Background jobs have separate controls.')
+
+    def _command_control(self, chat_id, chain, action):
+        """Only live bindings own controls. Resume lifts a dispatch hold, never a permission check."""
+        if self.desktop_command is None:
+            return
+        with self._lock:
+            if (chat_id, chain) not in self._desktop_turns:
+                return
+            if action == 'stop':
+                self._desktop_turns.pop((chat_id, chain))
+        try:
+            getattr(self.desktop_command, action + '_turn')(chat_id, chain)
+        except (OSError, ValueError):
+            # Keep the Assistant control even if the command connection was lost.
+            if action == 'stop':
+                try:
+                    store.append_items(self.root, chat_id, [{'role': 'notice', 'chain': chain, 'time': store._now(),
+                        'content': 'Cannot confirm command cancellation. Check the process before running it again.'}])
+                except (OSError, ValueError, store.NotFound):
+                    pass
+
+    def _stop_command_waits(self, chat_id, *, pause=False, closing=()):
+        """Detach watchers. A paused process still belongs to the turn even after the watcher leaves."""
         self.loop.clear_command_resumes(chat_id)
+        turns = set(closing)
         for chain, job in self.loop.commands(chat_id).items():
             if self.loop.release(chat_id, chain, job):
-                job.cancel()
+                job.closed.set()
+                turns.add(chain)
+        for chain in turns:
+            self._command_control(chat_id, chain, 'pause' if pause else 'stop')
+
+    def _command_jobs(self, chat_id, chain, recipient=None):
+        with self._lock:
+            model = self._desktop_turns.get((chat_id, chain))
+        if model and (recipient is None or model == recipient):
+            try:
+                return self.desktop_command.turn_status(chat_id, chain, model)
+            except (OSError, ValueError):
+                pass
+        return []
+
+    def _resume_private_command(self, chat_id, chain, ids):
+        """A private source grant ends with the live step. Reconcile receipts locally, without a model."""
+        with self._control_lock(chat_id):
+            chat = store.load_chat(self.root, chat_id)
+            state = store.chain_state(chat, chain) or {}
+            if (not state.get('desktop_private') or state.get('status') in store.CLOSED_CHAIN
+                    or not set(ids).issubset(e['id'] for e in store.inbox(chat))):
+                return
+            if state.get('held'):
+                store.hold_events(self.root, chat_id, chain,
+                                  [e['id'] for e in store.inbox(chat) if e['id'] in ids and e['kind'] == 'resume'], [])
+                return
+            expected = {p['desktop_job_id'] for p in state.get('pending_calls', ())
+                        if isinstance(p, dict) and isinstance(p.get('desktop_job_id'), str) and not p.get('result')}
+            jobs = self._command_jobs(chat_id, chain)
+            missing = expected.difference(job['id'] for job in jobs)
+            statuses = []
+            active = bool(missing or not jobs)
+            for job in jobs:
+                status = job['status']
+                code = job.get('exit_code')
+                if job.get('released'):
+                    status += ' in the background'
+                elif status not in ('denied', 'blocked', 'finished', 'cancelled', 'failed'):
+                    active = True
+                statuses.append(f'{status} (exit code {code})' if type(code) is int else status)
+            if missing or not jobs:
+                statuses.append('unknown')
+            notice = ('Command status at Resume: ' + ', '.join(statuses) + '. Private folder access expired. '
+                      'Choose Focus next message in the folder menu and send a new request to continue. No command was repeated.')
+            if active:
+                notice += ' Check the command in this chat. Resume checks status again.'
+            fields = {'held': True} if active else {'held': None, 'status': 'stopped'}
+            store.apply_runs(self.root, chat_id, [], live=self.runs.live_check, chains={chain: fields}, take=ids,
+                             items=[{'role': 'notice', 'chain': chain, 'time': store._now(), 'content': notice}])
+            if not active:
+                with self._lock:
+                    self._desktop_turns.pop((chat_id, chain), None)
+        self.bus.publish('chat_saved', chat=chat_id)
+        self._publish_runs(chat_id)
 
     def _watch_command(self, task, job):
         """Observe outside the model slot. Only the original chain can consume the tool receipt."""
@@ -4235,6 +4390,8 @@ class Hub:
             return None
         if state.get('pending_commit'):
             return self._retry_commit(chat_id, chain_id, events)
+        if self.desktop_command is not None and state.get('desktop_private') and state.get('desktop_command_started'):
+            return self._resume_private_command(chat_id, chain_id, ids)
         if state.get('investigation') or store.investigation_run(chat, chain_id):
             # An investigation is a run, not a step (5.10): its events leave the inbox; a `resume` event (the old
             # resume route) resumes it as Resume all does. Only the events are written: its carrier may be saving it.
@@ -4460,6 +4617,8 @@ class Hub:
         saved = (store.chain_state(chat, chain_id) if resume and chain_id else chat.get('assistant_state')) or {}
         resumable = ('interrupted', 'running', 'incomplete') + (('waiting',) if wake else ())
         if resume:
+            if saved.get('desktop_private'):
+                raise ProviderChanged('This turn used private folder evidence. Choose Focus next message in the folder menu and send a fresh request.')
             if saved.get('status') not in resumable:
                 raise ValueError('This Assistant turn is not paused or recoverable.')
             current_transport = assistant_transport(self.args)
@@ -4470,10 +4629,8 @@ class Hub:
             if current_transport['api_profile'] == 'openrouter':
                 # Before the picker this profile served a single model, even in migrated chats.
                 model = saved.get('model', LEGACY_OPENROUTER_MODEL)
-            elif current_transport['api_profile'] == 'mistral':
-                model = saved.get('model')
-                if not isinstance(model, str) or model not in self._catalog:
-                    raise ProviderChanged('The saved Mistral model is unavailable. Reconnect its account to resume.')
+            elif current_transport['api_profile'] == 'mistral' or self._desktop_client:
+                model = self._saved_session_model(saved.get('model'))
             if saved.get('images') and not self.image_support(model):
                 raise ProviderChanged(images.UNSUPPORTED)
             content, files = saved['query'], saved.get('files', ())
@@ -4538,7 +4695,9 @@ class Hub:
         selected_mode = required_mode or (saved.get('required_mode') if resume else None)
         investigating = carrier is not None or (not resume and selected_mode == 'investigate')
         compile_job = saved.get('compile_job') if resume else None
-        commands = not answering and selected_mode in (None, 'writeup')
+        code = (self.desktop_command is not None and chain_id and not required_mode and user_at < len(chat['transcript'])
+                and chat['transcript'][user_at].get('desktop_intent'))
+        commands = not code and not answering and selected_mode in (None, 'writeup')
         if commands and not resume and not (files or upload_ids or queued_images):
             remove_package = package_removal_target(content)
             if compile_followup_request(content) or remove_package:
@@ -4571,7 +4730,7 @@ class Hub:
                 current = admission_chat()
                 files = admission.enter_context(self._publish_uploads(current, files, upload_ids, model))
             attached_files = list(files) if not resume else []
-            selected = ([name for name in files if not is_project_notebook(name)] if resume else
+            selected = ([name for name in files if not is_project_notebook(name)] if resume or code else
                         [] if review_reference or previous_markdown or previous_experiments or compile_job else
                         self._turn_sources(files))
             # Files named in a request saved before attachments alone made up its files, missing when it was sent.
@@ -4651,6 +4810,8 @@ class Hub:
                 task.step_kind = 'wake' if wake else 'resume' if resume else 'first'
                 if self.desktop_command is not None:
                     task.desktop_followup = threading.Event()
+                    if task.step_kind == 'resume':
+                        task.command_wait = self.loop.command_resume(chat_id, chain_id, task.events)
                 self._register(task)
                 if not investigating:
                     self.runs.register_step(task)
@@ -4691,6 +4852,13 @@ class Hub:
                 # Cancel won during admission. Never turn a withdrawn start into an ordinary skill request.
                 return {'status': 'cancelled'}
             previous = store.chain_state(fresh, chain_id) if resume else None
+            wait = getattr(task, 'command_wait', None)
+            if wait is not None:
+                task.command_wait = None
+                at = store.chain_user_index(fresh, chain_id)
+                if (not previous or at >= len(fresh['transcript'])
+                        or wait.fingerprint != self._wait_fingerprint(previous, fresh['transcript'][at])):
+                    wait = None
             if previous:
                 previous = copy.deepcopy(previous)
                 for key in ('history', 'messages'):
@@ -4701,9 +4869,10 @@ class Hub:
                     previous['source_scope'] = limit or 'none'
             source_request = previous['query'] if previous else query
             if (not resume and project_snapshot and project_snapshot.get('notes', '').strip()
-                    and not any(item.get('role') == 'assistant' for item in fresh.get('transcript') or ())):
+                    and not any(item.get('role') == 'assistant' or (item.get('memory') or {}).get('project') == project_snapshot['id']
+                                for item in fresh.get('transcript') or ())):
                 # Every reply in a project is given the project's notes (projects.context): the first reply of the
-                # conversation says so once, with a way to read them.
+                # conversation says so once, with a way to read them. A first message handed over to a newer one said it.
                 store.append_items(root, chat_id, [{'role': 'notice', 'time': store._now(),
                                                     'content': f'Read the notes of the project “{project_snapshot["name"]}”',
                                                     'memory': {'action': 'read', 'scope': 'project', 'name': memory.OWN['project'],
@@ -5082,6 +5251,7 @@ class Hub:
                         store.save_assistant(root, chat_id, state, taking=taking, ending=ending)
                         taking.clear()
                     self.bus.publish('chat_saved', chat=chat_id)
+                    return state
 
             concurrency = getattr(self.args, 'assistant_concurrency', 2) if self.args.backend == 'openai' else 1
             configured, initial_seconds, adaptive, investigation_seconds = self._assistant_limits(
@@ -5106,6 +5276,8 @@ class Hub:
             def capture_main(kind, value):
                 if kind == 'tool':
                     name = str(value).split(' ', 1)[0]
+                    if self.desktop_command is not None and name in ('update_plan', 'present_plan', 'report_code_findings'):
+                        return
                     message = ('Starting the requested task…' if name in ('delegate', 'start_run', 'design_talk',
                                                                             'start_writeup') else
                                'Proposing work…' if name == 'propose_run' else
@@ -5114,9 +5286,13 @@ class Hub:
                                'Pausing work…' if name == 'pause_run' else
                                'Stopping work…' if name == 'stop_run' else
                                'Resuming work…' if name == 'resume_run' else
-                               'Waiting for your approval to save a file…' if name == 'write_file' else
+                               'Noting what your message changes for the file…' if name == 'change_file_plan' else
+                               ('Waiting for your approval to save a file…' if runtime.desktop else 'Saving a file…')
+                               if name == 'write_file' else
                                'Preparing the command…' if name in ('run_shell', 'github_read') else
                                'Checking a desktop command…' if name == 'shell_status' else
+                               'Inspecting the linked folder…' if name == 'inspect_repository' else
+                               'Preparing changes…' if name == 'propose_changes' else
                                'Reading the selected Office file…' if name == 'inspect_office' else
                                'Reading the Square Harness guide…' if name == 'read_guide' else
                                'Preparing questions…' if name == 'ask_user' else
@@ -5180,11 +5356,45 @@ class Hub:
                     parent.desktop_command = self.desktop_command.bind(
                         chat_id, f'{self.args.api_profile} · {task.model or self.args.model}', task.cancel,
                         capture.command_progress, title=fresh.get('title'), turn_id=chain_id,
+                        folder_revision=user_item.get('desktop_folder_revision', 'workspace'),
                         fresh=(step_kind == 'first' and not button and bool(chain_id)
                                and getattr(task, 'desktop_turn', None) == chain_id))
-                    parent.desktop_command.followup = task.desktop_followup
-                    parent.desktop_command.observed_jobs = frozenset(
-                        job.id for owner, job in self.loop.commands(chat_id).items() if owner != chain_id)
+                    command = parent.desktop_command
+                    command.followup = task.desktop_followup
+                    command.interactive_changes = True
+                    command.paused = lambda: task.cancel.is_set() and not task.killed and not self._closing
+
+                    def on_submit():
+                        with self._lock:
+                            if not task.killed:
+                                self._desktop_turns[chat_id, chain_id] = command.model
+
+                    command.on_submit = on_submit
+                    if command.binding and getattr(task, 'desktop_owner', None) == chain_id:
+                        on_submit()
+                        if command.fresh:
+                            command.user_intent = task.desktop_intent_text
+                    elif step_kind == 'resume':
+                        # Only an in-memory wait can carry the original submission
+                        # through a side question. Poll its exact job before continuing.
+                        with self._lock:
+                            if (previous and not previous.get('held') and not previous.get('desktop_private')
+                                    and self._desktop_turns.get((chat_id, chain_id)) == command.model):
+                                command.command_wait = wait
+                        with self._control_lock(chat_id):
+                            if not task.cancel.is_set():
+                                self._command_control(chat_id, chain_id, 'resume')
+
+                    def recipient():
+                        route = getattr(main.client, 'routing_for', None)
+                        return (assistant_transport(main.client), main.model,
+                                copy.deepcopy(route(main.model)) if route else None)
+
+                    command.configure_inspection(main.workspace, user_item.get('desktop_intent'), recipient)
+                    command.prepare_dialogue(fresh, user_at, main.model, main.client)
+                    command.observed_jobs = frozenset(
+                        job.id for owner, job in self.loop.commands(chat_id).items() if owner != chain_id
+                    ).union(info['job_id'] for info in (main.current_work or ()) if info.get('job_id'))
                     if any((e.get('kind') == 'message' or e.get('command_ready'))
                            and e.get('chain') != chain_id and not e.get('held')
                            for e in store.inbox(fresh)):
@@ -5223,11 +5433,11 @@ class Hub:
                     return settings
 
                 def message_planned():
-                    # A selected skill, a Start button or a notes request runs as given. It neither takes over another
-                    # request nor joins one.
+                    # A selected skill, a Start button, notes or a scoped Code request runs as given.
+                    # It neither takes over another request nor joins one.
                     item = store.next_message(store.load_chat(self.root, chat_id), chain_id, waiting=self.loop.commands(chat_id))
                     return not any(message.get(k) for message in (item or {}, user_item)
-                                   for k in ('required_mode', 'starts', 'notes_anchor', 'button'))
+                                   for k in ('required_mode', 'starts', 'notes_anchor', 'button', 'desktop_intent'))
 
                 def file_state(name, run):
                     """saved: another request wrote it; open: a run or another request will; cancelled; none."""
@@ -5283,8 +5493,10 @@ class Hub:
                                                    updates=(wake_inputs or {}).get('updates') or ())
             checkpoint_lock = parent._state_lock
             # More messages may have arrived since file selection. The controller adds this request once.
-            context = fresh if resume else store.turn_material(fresh, user_at)
-            history = store.image_history(context)
+            context = (fresh if resume and not store.desktop_private_chains(fresh)
+                       else store.turn_material(fresh, len(fresh['transcript']) if resume else user_at))
+            visible = getattr(getattr(parent, 'desktop_command', None), 'visible_history', None)
+            history = store.image_history(context, visible(context.get('history', [])) if visible else None)
             if not history:
                 # Legacy chats remain useful, without the old character-capped summaries.
                 history = [{'role': i['role'], 'content': i.get('content', ''),
@@ -5292,9 +5504,13 @@ class Hub:
                            for i in context['transcript'] if i.get('role') in ('user', 'assistant') and not i.get('discarded')]
 
             def paused():
+                if getattr(parent, 'desktop_command', None) is not None and parent.state:
+                    parent.state.update(desktop_calls=capture.calls, desktop_notices=capture.notices)
                 checkpoint()
                 if not task.killed:  # Hub._run closes a stopped investigation with its report.
                     notice = 'Investigation paused.' if parent.state.get('investigation') else self.PAUSE_NOTICE
+                    if self.desktop_command is not None and (parent.state or {}).get('desktop_command_started'):
+                        notice = self.COMMAND_PAUSE_NOTICE
                     store.append_items(root, chat_id, [{'role': 'notice', 'content': notice,
                                                         'time': store._now(), 'chain': chain_id}])
                 self.bus.publish('chat_saved', chat=chat_id)
@@ -5320,11 +5536,17 @@ class Hub:
                 job, = deferred.args
                 with self._control_lock(chat_id):
                     if self._closing or task.cancel.is_set():
-                        job.cancel()
+                        if self._closing or task.killed:
+                            job.cancel()
+                        else:
+                            job.closed.set()
+                        paused()
                         raise KeyboardInterrupt
                     try:
                         parent.state.update(desktop_calls=capture.calls, desktop_notices=capture.notices)
-                        checkpoint()
+                        wait_state = checkpoint()
+                        wait_user = {**user_item, **store.plan_annotations(wait_state)}
+                        job.fingerprint = self._wait_fingerprint(wait_state, wait_user)
                         self.loop.observe(chat_id, chain_id, job)
                         threading.Thread(target=self._watch_command, args=(task, job),
                                          name='square-command-wait', daemon=True).start()
@@ -5668,14 +5890,23 @@ class Hub:
         return {'status': 'started', 'run': handle.run_id}
 
     def _command_status(self, chat, model, observed=None):
+        if self.desktop_command is None:
+            return
         destination = assistant_transport(self.args)
+        recipient = f'{self.args.api_profile} · {model or self.args.model}'
         if observed is None:
             observed = self.loop.commands(chat['id'])
         for chain, job in observed.items():
             state = store.chain_state(chat, chain) or {}
-            if (not job.closed.is_set() and job.model == f'{self.args.api_profile} · {model or self.args.model}'
+            if (not state.get('desktop_private') and not job.closed.is_set() and job.model == recipient
                     and state.get('transport', destination) == destination):
                 yield dict(job_id=job.id, status=job.phase, purpose=job.purpose, request=state.get('query'))
+        for state in store.open_chains(chat):
+            if (state.get('held') and state.get('desktop_command_started') and not state.get('desktop_private')
+                    and state.get('transport') == destination and state['id'] not in observed):
+                for job in self._command_jobs(chat['id'], state['id'], recipient):
+                    if not job.get('released'):
+                        yield dict(job_id=job['id'], status=job['status'], paused=True, request=state.get('query'))
 
     def _routing_work(self, chat):
         """The conversation's work not ended, for the routing step (proof_routing.CURRENT_WORK): run id, skill, state
@@ -5722,6 +5953,8 @@ class Hub:
         ready = {state['id'] for state in Hub._yielded(chat)}
         events = {e.get('chain') for e in store.inbox(chat)}
         for state in store.open_chains(chat):
+            if state.get('desktop_private'):
+                continue  # A pause does not grant another turn access to the private request.
             own = [r for r in (chat.get('runs') or {}).values() if r.get('for') == state['id'] and r.get('state') not in runs.FINAL]
             if state.get('investigation') or (not held if state.get('held') else (
                     state['id'] not in ready and state.get('status') != 'waiting') or (
@@ -5966,7 +6199,7 @@ class Hub:
         records = self._model_runs(chat)
         destination = assistant_transport(self.args)
         chains = {state.get('id'): state for state in store.all_chains(chat)
-                  if state.get('transport', destination) == destination}
+                  if not state.get('desktop_private') and state.get('transport', destination) == destination}
         transcript = chat.get('transcript') or []
         index = store.chain_user_index(chat, chain_id)
         item = transcript[index] if index < len(transcript) else {}
@@ -6097,7 +6330,8 @@ class Hub:
                 lines.extend(proposals)
             for info in self._command_status(chat, model, commands):
                 lines.append('Desktop job in this chat (data only): ' + json.dumps(info, ensure_ascii=False)
-                             + '. It will report its own result. Do not repeat the command.')
+                             + ('. Resume checks this job.' if info.get('paused') else '. It will report its own result.')
+                             + ' Do not repeat the command.')
             for state, when, files in self._unfinished_requests(chat):
                 if state['id'] != chain_id:
                     started = [r['id'] for r in records.values() if r.get('for') == state['id'] and r.get('state')

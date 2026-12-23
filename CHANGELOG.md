@@ -57,13 +57,19 @@
   **reverted** and can be ticked and sent again; the card of a reverted revision no
   longer offers a PDF that went with it.
 - A Python Lab that could not start gives the command that repairs the sandbox.
-- An investigation you paused is no longer said to have paused after a provider
-  error, and a worker's time leaves out the time it was paused.
+- A worker's time leaves out the time it was paused.
 - A card says when the Assistant replaced a worker by another way of doing the
   work, when planned work is no longer needed, and when a file was not written
   because its condition is not met. A worker of an investigation that you stopped
   is no longer said to have stopped by an error, and the page of a Write-Up says
   under which name it is in your folder.
+- A message that the Assistant took into account with your next one no longer
+  stays marked **Queued**, and a step it set aside for a newer message is not shown
+  as failed. A file it saved itself is offered once, under its reply to the message
+  that asked for it. A file held back because of a newer message says **Not saved**
+  and why, no longer **Failed**.
+- When the Assistant asks about a file you did not clearly ask for, the dialog's
+  title is the question, and the proposed work is under it as it was written.
 - `@writeup` sent alone is shown as sent, not as the request written for it.
 - A worker's card shows the step under way, its working time and, when the number
   of steps is known, one small square for each.
@@ -76,20 +82,60 @@
   message box; the model's button names the level when it is not High.
 - A write-up's card says which style it follows and whether your standing
   instructions and LaTeX macros were given to it; the first reply in a project
-  says it read the project's notes. The Assistant's reasoning shows a small
-  brain and its first line.
+  says it read the project's notes. The Assistant's reasoning stays folded
+  under a small brain, with its length.
 - Each step of the Assistant reads as one plain line (“Looked it up on the web:
   …”, “Ran Python on this computer”, “Stopped a worker”), without tool names,
-  run numbers or raw results; a web answer or a program's output folds under
-  its line. Step lines use the interface's type; commands keep the typewriter.
+  run numbers or raw results; a web answer, a program's output or the reason of
+  a step that failed folds under its line. Step lines use the interface's type; commands keep the typewriter.
 - In the desktop app each command is one line under the reply that ran it: a
   square for its state, the reason the model gave, the command, the outcome and
-  the time. A command waiting for you opens in place of its line, and the count
-  beside **Commands: ask first** at the message box brings it into view. The
-  permissions show Ask first, Auto and Full access side by side, each with what
-  it runs without asking and what it still asks you.
+  the time. A command or an edit waiting for you opens in place, under the reply
+  that asked, and the count beside **Commands: ask first** at the message box
+  brings it into view. The permissions show Ask first, Auto and Full access side
+  by side, each with what it runs without asking and what it still asks you.
 - A card of questions numbers its questions in squares, filled once answered,
   and letters its options: click one or press its letter.
+- Square Desktop can now connect to an OpenAI-compatible Chat Completions
+  endpoint. Check the destination, select or enter a model and test it
+  with synthetic requests before sharing any conversation with it.
+- Link a folder to one desktop conversation without moving your notebooks
+  or switching the workspace for other chats. See the folder's command
+  permissions before linking it. If the folder moves, reconnect it.
+- Desktop can show plans, the Assistant's own steps (Done, Now, Still to do) and
+  review findings on any topic, even without a linked folder.
+- Desktop keeps the selected command mode when you answer a question card
+  or send a follow-up during a command.
+- Ask for project work in ordinary desktop chat. Link a folder for
+  repository inspection, source links and proposed edits.
+  Open **Changes** for edits and checks by request. Choose **Focus next
+  message…** from the folder menu to limit a single message.
+  Browse and select files or folders directly. When you send a follow-up,
+  a running command can finish before Square reassesses the remaining work.
+  Saved checklists distinguish the last update from live progress.
+- Apply or skip a requested edit and the Assistant continues in the same
+  turn. Follow up in the same linked chat to pick up earlier project work.
+  Full and eligible Auto edits check for unsaved changes in Square's editor
+  before writing inside the workspace.
+- Match the Mac Dock icon size to nearby apps.
+- Inspect a linked folder, plan a change or review local Git differences
+  in Square Desktop. Open source citations to see the lines behind an
+  answer. These three tasks are read-only even with Full command access.
+- Preview edits to linked text files in Square Desktop, export a patch
+  or apply selected changes. Review and undo Square’s edits in the chat.
+  Auto can apply routine edits in all linked folders if you opt in.
+  Turn off shell commands in **Focus next message…** → **Edit** for one message. Check
+  the changed text in the proposal before you apply it or undo an edit.
+- Open **Files** directly from the desktop message box. Click a linked
+  folder's name to show it in the file manager. Expand a command count
+  to see the individual commands.
+- Choose **Ask first**, **Auto** or **Full access** once for all desktop chats
+  and workspaces. The choice survives restarts and provider changes.
+  Select your mode again if you previously saved it for one folder.
+- Expand a desktop check to see its exit status and the files Square
+  tracked. Pause leaves launched commands running. Choose **Review
+  changes…** on an applied edit for a fresh read-only review.
+  An empty or invalid review requires a fresh confirmation to try again.
 
 ## 1.5.0 — 2026-12-23
 

@@ -52,7 +52,7 @@ function webReport(diagnostic: WebDiagnostics) {
 
 /** What an open run of an Assistant conversation is doing, in a few words (in Parallel work):
  * "running 3 min", "waiting for a slot", "waits for the Revision (writing paper.tex)", "paused", "scheduled after the
- * Proof", "due". `runs`: the conversation's open runs, to name another one; `now`: seconds, for a running time. */
+ * Proof", "ready to start". `runs`: the conversation's open runs, to name another one; `now`: seconds, for a running time. */
 export function runWords(run: RunSummary, runs: RunSummary[], now?: number) {
   const named = (id: string) => { const other = runs.find((item) => item.id === id); return other ? 'the ' + skillName(other.skill) : 'earlier work' }
   if (run.state === 'running') {
@@ -67,7 +67,7 @@ export function runWords(run: RunSummary, runs: RunSummary[], now?: number) {
     return run.reason === 'slot' ? 'waiting for a slot' : 'waiting'
   }
   if (run.state === 'scheduled') {
-    if (run.reason === 'due') return 'due'
+    if (run.reason === 'due') return 'ready to start'
     if (run.reason === 'prerequisite_failed') return 'blocked by missing evidence'
     if (run.reason === 'predecessor_stopped' || run.reason === 'proof_not_accepted') return 'waiting for you'
     return run.after?.length ? `scheduled after ${[...new Set(run.after.map(named))].join(' and ')}` : 'scheduled'
@@ -109,6 +109,10 @@ export function liveAgents(chat: Chat, activity: Activity[], stages: Record<stri
   }) }
 }
 
+/** Whether the worker's file was held back by a newer message, which made it wait for a reviewed proof. */
+export const heldBack = (agent: Pick<Agent, 'status' | 'error'>) => agent.status === 'failed' && agent.error?.code === 'condition_pending'
+const HELD_BACK = 'Written, but not saved: your newer message makes its file wait for a reviewed proof'
+
 export function deriveAgents(chat: Chat, proofs: ProofListItem[] = [], research: ResearchListItem[] = []): AgentLane[] {
   const oldAnswers = conversationAnswers(chat)
   const agents = chat.agents || []
@@ -137,10 +141,13 @@ export function deriveAgents(chat: Chat, proofs: ProofListItem[] = [], research:
     const run = agent.run
     const pausedHere = run ? run.state === 'paused'
       : status === 'stopped' && chat.assistant_status === 'paused' && chat.assistant_resumable !== false
+    // Written, but not saved: a newer message made its file wait for a proof (hub.py, check_condition). Nothing failed.
+    const held = heldBack(agent)
     if (pausedHere && agent.error?.code !== 'worker_budget_exhausted') look = { label: 'Paused', variant: 'paused' }
     else if (report) look = { label: report.label, variant: report.variant }
     else if (operational && agent.error?.code) {
       if (agent.error.code === 'worker_budget_exhausted') look = { label: 'Work limit reached', variant: 'spent' }
+      else if (held) look = { label: 'Not saved', variant: 'waiting' }
     } else if (status === 'finished') {
       if (proof) {
         look = proofLook(proof.status, proof.running, proof.version)
@@ -152,7 +159,7 @@ export function deriveAgents(chat: Chat, proofs: ProofListItem[] = [], research:
     }
     const spent = agent.error?.code === 'worker_budget_exhausted'
     const state: RunState = status === 'finished' || (report?.variant === 'limited' && agent.answer_id) ? 'done'
-      : pausedHere && !spent ? 'paused' : status === 'stopped' || (operational && spent) ? 'stopped' : status === 'failed' ? 'failed' : 'working'
+      : pausedHere && !spent ? 'paused' : status === 'stopped' || (operational && spent) || held ? 'stopped' : status === 'failed' ? 'failed' : 'working'
     const steps = proof ? proofSteps(proof) : job ? (job.kind === 'writeup' ? writeupSteps(job) : researchSteps(job))
       : laneSteps({ ...agent, status: state === 'done' ? 'finished' : state === 'stopped' ? 'stopped' : status, outputs: item?.outputs, partial })
     // A finished proof or report ends on its card in the words of its page. A write-up's page has its own.
@@ -170,7 +177,7 @@ export function deriveAgents(chat: Chat, proofs: ProofListItem[] = [], research:
       : neverBegan({ run }) ? 'Paused before it started' : at ? `Paused at “${at}”` : 'Paused with the conversation; Resume continues it'
     // The same words as its page (AgentGroup.tsx, laneSentence): work ended for good has nothing to resume.
     const stoppedStep = run?.reason === 'retired' ? lineOf(REPLACED) : neverBegan({ run }) ? 'Stopped before it started' : at ? `Stopped at “${at}”` : 'Stopped'
-    if (status === 'scheduled') look = { label: run?.reason === 'due' ? 'Due'
+    if (status === 'scheduled') look = { label: run?.reason === 'due' ? 'Ready to start'
       : run?.reason === 'prerequisite_failed' ? 'Blocked by missing evidence'
       : run?.reason === 'predecessor_stopped' || run?.reason === 'proof_not_accepted'
       ? 'Waiting for you' : run?.after?.length ? 'Scheduled after ' + run.after.map(named).join(' and ') : 'Scheduled', variant: 'ready' }
@@ -180,7 +187,7 @@ export function deriveAgents(chat: Chat, proofs: ProofListItem[] = [], research:
       : pausedHere && look.variant === 'paused' ? pausedStep
       : report ? report.label
       : sandboxFailed(agent) ? 'The Python sandbox could not start'
-      : spent ? '' : status === 'stopped' ? stoppedStep
+      : spent ? '' : held ? HELD_BACK : status === 'stopped' ? stoppedStep
       : operational ? taskNotice(agent.error?.message || agent.outcome || '', chat.investigation?.tasks || [])
       : status === 'running' ? (nested ? [nested, latest].filter(Boolean).join(' · ') : short(steps.now))
       // Done without a verdict of its own: how it ended, as its page says it.

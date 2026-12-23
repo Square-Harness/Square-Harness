@@ -3,6 +3,7 @@
 
 """Durable explicit calls, source selection and bounded hosted-model proof routing."""
 import copy
+from functools import partial
 import json
 from pathlib import Path
 
@@ -1672,6 +1673,14 @@ class ModeOrchestrator(Orchestrator):
         return super()._document_answer()
 
     def _complete_pending(self, allow_tools=True):
+        # A signed read-only or edits-only selection cannot start a workflow.
+        # Handoffs and scheduled workers can bypass the Assistant's own tool menu.
+        if self._restricted_selection():
+            self.state['proof_routing'] = {
+                'status': 'complete', 'route': 'direct', 'tasks': [], 'web_restriction': 'no_web',
+                'reason': 'Restricted desktop selection.',
+                **({'execution_withheld': True} if self._execution_withheld() else {})}
+            return super()._complete_pending(allow_tools=allow_tools)
         handoff = self._complete_routing(allow_tools)
         if handoff is None and allow_tools and not self.state['force_final'] and self._action_room():
             later = (self.state.get('proof_routing') or {}).get('later', [])
@@ -1753,7 +1762,7 @@ class ModeOrchestrator(Orchestrator):
     def _task_action(task, decision):
         return {'mode': task['mode'], 'request': task['request'], 'files': list(task.get('files', [])),
                 'effort': 'high' if task['mode'] == 'literature' else decision.get('effort') or 'high',
-                'reason': 'Planned with the request.',
+                'reason': 'It is part of what you asked for.',
                 **{key: task[key] for key in ('target', 'format', 'templates', 'continues_web_topic', 'execution_grant',
                                               'talk', 'suggested_name', *TASK_OPTIONS) if task.get(key)},
                 **({'output_folder': task['output_folder']} if 'output_folder' in task else {})}
@@ -2049,7 +2058,7 @@ class ModeOrchestrator(Orchestrator):
             prior_roles = decision.get('source_roles', ())
             state['proof_routing'] = {'status': 'running', 'source_roles': prior_roles}
             self._save()
-            self.emit('progress', 'Selecting the appropriate workflow…')
+            self.emit('progress', 'Reading your request…')
             # The previous reply offered the Proof of a famous open problem (the hub passes the offer still open as
             # agent.proof_offer_open; kept in the state for a resume): routing says whether this request accepts it.
             offer = state.setdefault('proof_offer', getattr(self.agent, 'proof_offer_open', None))
@@ -2060,13 +2069,14 @@ class ModeOrchestrator(Orchestrator):
                 office = getattr(self.agent, 'office', None)
                 # Routing has a fallback (the answer call, which can still delegate), so it waits only briefly
                 # for a busy provider; the answer call then waits the full patience, visibly.
-                with busy_patience(ROUTING_PATIENCE):
-                    decision = route_request(self.agent.client, self.agent.model, state['query'], emit=self.emit,
-                                             history=state['history'], files=state['files'], ctx=self.agent.ctx,
+                with busy_patience(ROUTING_PATIENCE), self._inspection_guard(routing=True):
+                    desktop = self._desktop()
+                    plan_route = partial(route_request, self.agent.client, self.agent.model, state['query'], emit=self.emit,
+                                             history=self._dialogue_history(state['history']), files=state['files'], ctx=self.agent.ctx,
                                              current_images=current.get('images'), temperature=self.agent.temperature,
                                              draws_charts=getattr(self.agent, 'draws_charts', False),
                                              question_cards=self._cards(), card_context=current.get('card_context'),
-                                             desktop_command=self._desktop(),
+                                             desktop_command=desktop,
                                              source_context=source_context(self.agent, state), prior_roles=prior_roles,
                                              prior_review=bool(state.get('review_reference')),
                                              selected_mode=state.get('selected_plan'),
@@ -2095,6 +2105,18 @@ class ModeOrchestrator(Orchestrator):
                                                  'other_projects': self.agent.memory.other_names(),
                                                  'earlier_conversations': self.agent.memory.conversations is not None}
                                                 if getattr(self.agent, 'memory', None) is not None else {}))
+                    dialogue = getattr(desktop, 'dialogue', None)
+                    if dialogue and dialogue.goals:
+                        # A planner can paraphrase the private objective anywhere
+                        # in a decision. Only a local Assistant may use that plan.
+                        candidate = plan_route(linked_requests=dialogue.goals, inspect=None)
+                        if dialogue.activate(candidate):
+                            state['desktop_private'] = True
+                            decision = candidate
+                        else:
+                            decision = plan_route()
+                    else:
+                        decision = plan_route()
             except AgentError as exc:
                 state['proof_routing'].update(status='error', error=str(exc))
                 self._save()
@@ -2103,10 +2125,11 @@ class ModeOrchestrator(Orchestrator):
                 self.emit('progress', '')
             if decision.get('fallback') == 'provider_busy':
                 self._routing_fell_back = True
-                self.emit('notice', 'The model provider was busy while choosing a workflow, so this message is answered '
-                                    'directly.')
+                self.emit('notice', 'The model provider was busy, so the Assistant answers this message directly. '
+                                    'It can still start work for you.')
             elif decision.get('fallback') == 'unreadable_decision':
-                self.emit('notice', 'The plan for this message could not be read. It is answered without public web access.')
+                self.emit('notice', 'An internal step failed, so this message is answered without public web access. '
+                                    'Send it again if the answer needs the web.')
             self._attach_used(decision)
             if decision.get('blocked_inputs'):
                 decision.pop('accepts_offer', None)
