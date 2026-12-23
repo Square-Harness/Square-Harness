@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "bind_host": "127.0.0.1",
   "ready_prefix": "Open: http://",
   "harness_arguments": [
@@ -15,7 +15,7 @@
     "--assistant-concurrency",
     "5"
   ],
-  "key_file_env": "OPENROUTER_API_KEY_FILE",
+  "key_fd_env": "OPENROUTER_API_KEY_FD",
   "credential_environment": [
     "DEEPINFRA_API_KEY",
     "DEEPINFRA_API_KEY_FILE",
@@ -23,9 +23,11 @@
     "SH_DEEPINFRA_SERVICE_TIER",
     "OPENROUTER_API_KEY",
     "OPENROUTER_API_KEY_FILE",
+    "OPENROUTER_API_KEY_FD",
     "OPENROUTER_ALLOW_LOOPBACK",
     "MISTRAL_API_KEY",
     "MISTRAL_API_KEY_FILE",
+    "MISTRAL_API_KEY_FD",
     "MISTRAL_ALLOW_LOOPBACK",
     "MISTRAL_CATALOG_FILE"
   ],
@@ -50,5 +52,5 @@
     "--assistant-concurrency",
     "5"
   ],
-  "mistral_key_file_env": "MISTRAL_API_KEY_FILE"
+  "mistral_key_fd_env": "MISTRAL_API_KEY_FD"
 }

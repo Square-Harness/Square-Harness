@@ -4,7 +4,7 @@
 //! Shared desktop launch contract (`mathagent/desktop_launch.json`).
 //!
 //! The installed Python package ships `desktop_launch.json`, which defines the loopback bind,
-//! readiness prefix, provider arguments, key-file variables, scrubbed environment
+//! readiness prefix, provider arguments, credential descriptor variables, scrubbed environment
 //! variables and desktop-only feature switches.
 use crate::settings::{AccountInfo, Paths, Provider};
 use serde::Deserialize;
@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 const HELPER_TIMEOUT: Duration = Duration::from_secs(45);
 
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -26,9 +26,9 @@ pub struct LaunchContract {
     pub bind_host: String,
     pub ready_prefix: String,
     pub harness_arguments: Vec<String>,
-    pub key_file_env: String,
+    pub key_fd_env: String,
     pub mistral_arguments: Vec<String>,
-    pub mistral_key_file_env: String,
+    pub mistral_key_fd_env: String,
     pub credential_environment: Vec<String>,
     pub hosted_environment: Vec<String>,
     pub desktop_environment: BTreeMap<String, String>,
@@ -62,7 +62,7 @@ impl LaunchContract {
             let name = provider.id();
             if args.iter().any(String::is_empty)
                 || !args.windows(2).any(|pair| pair == ["--api-profile", name])
-                || env != format!("{}_API_KEY_FILE", name.to_ascii_uppercase())
+                || env != format!("{}_API_KEY_FD", name.to_ascii_uppercase())
                 || !contract.credential_environment.iter().any(|key| key == env)
             {
                 return Err(format!("Invalid {name} profile in desktop_launch.json."));
@@ -73,8 +73,8 @@ impl LaunchContract {
 
     pub fn profile(&self, provider: Provider) -> (&[String], &str) {
         match provider {
-            Provider::OpenRouter => (&self.harness_arguments, &self.key_file_env),
-            Provider::Mistral => (&self.mistral_arguments, &self.mistral_key_file_env),
+            Provider::OpenRouter => (&self.harness_arguments, &self.key_fd_env),
+            Provider::Mistral => (&self.mistral_arguments, &self.mistral_key_fd_env),
         }
     }
 
@@ -235,10 +235,10 @@ mod tests {
         let path =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mathagent/desktop_launch.json");
         let contract = LaunchContract::load(&path).expect("valid desktop_launch.json");
-        assert_eq!(contract.schema_version, 1);
+        assert_eq!(contract.schema_version, 2);
         assert_eq!(contract.bind_host, "127.0.0.1");
         assert_eq!(contract.ready_prefix, "Open: http://");
-        assert_eq!(contract.key_file_env, "OPENROUTER_API_KEY_FILE");
+        assert_eq!(contract.key_fd_env, "OPENROUTER_API_KEY_FD");
         assert_eq!(
             contract.harness_arguments,
             vec![
@@ -264,8 +264,8 @@ mod tests {
             "bind_host": "127.0.0.1",
             "ready_prefix": "Open: http://",
             "harness_arguments": ["--gui"],
-            "key_file_env": "OPENROUTER_API_KEY_FILE",
-            "credential_environment": ["OPENROUTER_API_KEY_FILE"],
+            "key_fd_env": "OPENROUTER_API_KEY_FD",
+            "credential_environment": ["OPENROUTER_API_KEY_FD"],
             "hosted_environment": [],
             "desktop_environment": {}
         }"#;

@@ -773,8 +773,7 @@ missing, install `libfuse2` (`libfuse2t64` on Ubuntu 24.04), or run it with
 Choose **API key storage** for each provider. **System keychain** is the
 default. If it is unavailable, unlock it or choose **Until I quit Square**
 or **Private file (unencrypted)**. A private file is readable by your
-account (mode 0600). All three choices use a temporary private file while
-the harness runs. To revoke a key, delete it with its provider.
+account (mode 0600). Square passes the key directly to its running backend in memory. To revoke a key, delete it with its provider.
 A build named **Square Harness Preview** keeps separate settings, keys and
 a separate default work folder. You can try onboarding there while keeping
 the regular app connected.
@@ -917,6 +916,44 @@ Completion sends no automatic reply. After restarting, a saved record may
 show only that the job started. The standalone web server and terminal
 have no desktop command tools. Python Lab retains its own sandbox and limits.
 
+**Dictation.** On a Mac with Apple silicon and on Linux, you can dictate a
+message instead of typing it. Click the microphone at the end of the message
+field, or press ⌘D (Ctrl+D on Linux), and speak French, English or another
+language the model knows. While it records, the microphone turns ink blue
+and bars beside it follow the volume it hears. Your words appear at the
+cursor as you say them, in light grey italics, about half a second behind
+your voice; the field scrolls with them. Press Space, Enter, ⌘D or the
+microphone again to stop: the last words come in, the text turns plain and
+is not sent, so you can correct it first. Space also types a space after
+it, so you can go on typing.
+Escape removes the dictated words and leaves your draft as it was. What you
+typed or pasted meanwhile stays.
+
+You can correct the message without stopping. Click anywhere in it and type:
+the next words still arrive where the dictation was, shown by an ink bar.
+Space then types a space; Enter, ⌘D or the microphone still stops. What you
+correct in the dictated text stays grey with the rest until you stop, and
+stays in the message if you press Escape. If you send the message while you
+speak, the next words begin the next one.
+
+- **The first click** records nothing. It asks which speech model to use. If
+  Square Harness finds the Nemotron model on your computer, it offers to use
+  it where it is. Otherwise it offers to download it once (680 MB, the same
+  space on disk). **Change folder** picks where it goes; **Use an existing
+  model…** picks a copy you already have. Nothing is downloaded until you
+  click.
+- **Your voice stays on your computer.** It is transcribed there, even
+  offline, kept in memory only and never saved or sent to your model
+  provider. The first dictation asks for access to the microphone.
+- **Settings** are under **Personalization**, or a right-click on the
+  microphone: the model in use and its folder, **Show in Finder**, **Change
+  model** and **Forget this model**. Forgetting offers **Stop using this
+  model**, which keeps its files, or **Delete current model**, only for a copy
+  Square Harness downloaded itself. A copy you chose elsewhere is never
+  deleted.
+- Dictation is not available on Intel Macs. On Linux it needs PortAudio
+  (`libportaudio2`), which the `.deb` installs.
+
 **The Workspace menu.**
 
 - **Change Folder…** switches to another work folder, keeping your connection.
@@ -961,7 +998,8 @@ open in your browser. Linked workspace attachments open in the app.
 
 **Uninstalling.** Delete the app (on a Mac, from Applications; on Linux, with
 your software manager or by deleting the AppImage). Your work folder stays. To
-also remove the saved key, the app's LaTeX and the settings, use **Model Provider… → Forget key** for each saved provider first, then
+also remove the saved key, the app's LaTeX, the dictation model it downloaded
+(unless you chose another folder for it) and the settings, use **Model Provider… → Forget key** for each saved provider first, then
 delete `~/Library/Application Support/org.squareharness.desktop` (macOS) or
 `~/.local/share/org.squareharness.desktop` (Linux).
 

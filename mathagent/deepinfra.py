@@ -544,11 +544,21 @@ def _retry_delay(header, attempt=0):
     return seconds if seconds <= LONGEST_RETRY_AFTER else None
 
 
+# Populated only by the bundled desktop entry point before starting workers.
+_desktop_keys = {}
+
+
+def set_desktop_key(key_env, raw, display):
+    _desktop_keys[key_env] = read_api_key(key_env=key_env, display=display, pasted=raw)
+
+
 def read_api_key(key_file_env='DEEPINFRA_API_KEY_FILE', key_env='DEEPINFRA_API_KEY', display='DeepInfra', *, pasted=None):
     """Validate a pasted key, an owned private file (no symlinks), or an environment key."""
     path = os.environ.get(key_file_env)
     if pasted is not None:
         key = pasted.strip() if isinstance(pasted, str) else ''
+    elif key_env in _desktop_keys:
+        return _desktop_keys[key_env]
     elif path:
         try:
             descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)

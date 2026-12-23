@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { useState } from 'react'
+import { createElement, useState } from 'react'
 import { applyTheme, INKS, readInk, readTheme, resolvedTheme, type Ink, type Theme } from '../store'
 import { Modal, Toggle } from './common'
 import { applyBackdrop, backgroundOf, EDGE_CHOICES, FigureMark, isFigure, PaperPreview, readBackdrop, StillMark, UNDER_CHOICES, type Backdrop, type BackgroundChoice, type EdgeChoice, type Place, type Thinking, type UnderChoice } from './Figures'
@@ -134,6 +134,8 @@ export function PersonalizationSettings({ onClose }: { onClose: () => void }) {
   return (
     <Modal title="Personalization" icon={<SlidersIcon />} onClose={onClose}>
       <Appearance look={look} onChoose={chooseLook} />
+      {/* Only the desktop shell defines this element: the model used for dictation, its folder, change or install. */}
+      {globalThis.customElements?.get('square-dictation-settings') && createElement('square-dictation-settings')}
       <div className="modal-actions">
         <span className="action-start field-hint">Your instructions and LaTeX macros are under Memory.</span>
         <button type="button" className="btn btn-primary" onClick={onClose}>Done</button>

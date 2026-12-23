@@ -43,6 +43,7 @@
     },
     "macOS": {
       "signingIdentity": "-",
+      "entitlements": "Entitlements.plist",
       "minimumSystemVersion": "14.0",
       "dmg": {
         "background": "../dmg/background.tiff",
@@ -65,7 +66,8 @@
         "section": "science",
         "priority": "optional",
         "depends": [
-          "perl"
+          "perl",
+          "libportaudio2"
         ]
       },
       "appimage": {

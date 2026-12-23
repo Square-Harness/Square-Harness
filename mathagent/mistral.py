@@ -13,7 +13,7 @@ from http.client import HTTPException
 from types import MappingProxyType
 
 from .agent import AgentError
-from .deepinfra import DeepInfra
+from .deepinfra import DeepInfra, _desktop_keys
 from .model_limits import MODEL_OUTPUT_TOKENS, _within_context
 
 # The account catalog can omit output limits. A 1M context does not imply 384K of output:
@@ -147,7 +147,7 @@ class Mistral(DeepInfra):
     @classmethod
     def start_session(cls, host):
         """One immutable snapshot per GUI session. Saved work can be opened offline without a key."""
-        if os.environ.get(cls.key_env) or os.environ.get(cls.key_file_env):
+        if cls.key_env in _desktop_keys or os.environ.get(cls.key_env) or os.environ.get(cls.key_file_env):
             client = cls(host, timeout=30)
             return Session(client.catalog, client._credential())
         path = os.environ.get('MISTRAL_CATALOG_FILE')
@@ -157,7 +157,7 @@ class Mistral(DeepInfra):
         return hashlib.sha256(self._api_key.encode()).digest()
 
     def use_session(self, session):
-        # A worker rereads the runtime key file. Never carry an old selection across an account change.
+        # Check the credential used by this worker. Never carry an old selection across an account change.
         if self._credential() != session.credential:
             raise AgentError('Mistral credentials changed. Reconnect Mistral to refresh the model list.')
         self._catalog = session.catalog

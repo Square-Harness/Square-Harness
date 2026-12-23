@@ -10,6 +10,7 @@ import { ScrollThumb } from '../components/ScrollThumb'
 import { CloseIcon, EnterIcon, FileIcon, MenuIcon, PauseIcon, PlayIcon, StopIcon } from '../components/Icons'
 import { EFFORTS, effortLimits, isLevel, type EffortKind } from '../effort'
 import { Glyph, type Cover } from '../components/Glyph'
+import { flushSync } from 'react-dom'
 import { ModeMessage } from '../components/ModeMessage'
 import { BlockFileChat } from '../components/BlockFile'
 import { QUOTE_SEND, openFileQuote, QuoteChips, QuotedPassages, ReplySelection, type QuoteSend } from '../components/ReplyQuote'
@@ -19,7 +20,7 @@ import { PaneFigure } from '../components/Figures'
 import { ProjectSelector } from '../components/Projects'
 import { ReasoningMenu } from '../components/ReasoningMenu'
 import { ImageGallery, isImagePath, PinnedImages } from '../components/ImageAttachments'
-import { callName, callPayload, NOTES_EXCLUDED, typedCall, validCall, type ModeCall } from '../modeCalls'
+import { callName, callPayload, NOTES_EXCLUDED, typedCall, updateCall, validCall, type ModeCall } from '../modeCalls'
 import { ProjectHero, ProjectLists, SkillShowcase, StartHero } from './StartPage'
 import { clampPanel, NOTEBOOK_BESIDE, useWide } from '../components/PanelResize'
 import { workPreferences } from '../panels'
@@ -68,6 +69,167 @@ let carriedDraft: { destination: string | null; draft: string; attachments: stri
  * meanwhile hears how it ended, so that it neither offers the sent text again nor loses a failed message. */
 type Settled = { chat: string | null; sent: string; error?: string; attachments?: string[]; staged?: Map<string, string> }
 const SETTLED = 'square-message-settled'
+/** Desktop dictation (<square-dictation>, desktop/src-tauri/src/dictation.js) being written into a draft: the draft as
+ * the dictation last left it, where its words are in it (`range`, empty before the first word) and the draft around
+ * them. Words go to the end of `range`, wherever the user's own caret is. */
+type Piece = { before: string; after: string; shown: string; range: [number, number] }
+/** A recording, per conversation. The element sends everything said since the start; `taken` of it is in the draft as
+ * the user left it (they edited those words), `piece` holds the rest. All of it is grey, corrections included, from
+ * `start` to the end of the piece. `written`: the parts of the draft the dictation wrote, spaces included, in order:
+ * Escape removes these and nothing the user typed or pasted. The model writes words in parts:
+ * after such an edit, `glued` lets the next part join its word, or `corrected` leaves it out, the user having changed
+ * that very word. Kept outside the view: when the conversation is closed while recording, the final text
+ * goes into its saved draft. */
+type Dictating = { said: string; taken: number; glued: boolean; corrected: boolean; piece: Piece; start: number; written: [number, number][] }
+const dictating = new Map<string, Dictating>()
+const emptyPiece = (draft: string, at: number): Piece => ({ before: draft.slice(0, at), after: draft.slice(at), shown: draft, range: [at, at] })
+const newDictation = (draft: string, at: number): Dictating => ({ said: '', taken: 0, glued: false, corrected: false, piece: emptyPiece(draft, at), start: at, written: [] })
+const greyRange = ({ start, piece }: Dictating): [number, number] => [start, piece.range[1]]
+/** The parts of a text left once `from`..`to` of it is replaced by `length` characters that are not of those parts. */
+function cutOut(parts: [number, number][], from: number, to: number, length: number) {
+  const move = length - (to - from), left: [number, number][] = []
+  for (const [start, end] of parts) {
+    if (start < from) left.push([start, Math.min(end, from)])
+    if (end > to) left.push([Math.max(start, to) + move, end + move])
+  }
+  // Two parts that now touch are one: what stood between them is gone.
+  return left.reduce<[number, number][]>((all, [start, end]) => {
+    if (all.length && all[all.length - 1][1] === start) all[all.length - 1][1] = end
+    else all.push([start, end])
+    return all
+  }, [])
+}
+/** The draft without what the dictation wrote, and where a place in it goes. Words the user put between the dictated
+ * ones stay apart from their neighbours. */
+function withoutWritten(draft: string, written: [number, number][]) {
+  let kept = '', last = 0
+  const cuts: { from: number; to: number; at: number }[] = []
+  for (const [start, end] of written) {
+    kept += draft.slice(last, start)
+    const apart = written.length > 1 && /\s/.test(draft.slice(start, end)) && /\S$/.test(kept) && /^\S/.test(draft.slice(end))
+    if (apart) kept += ' '
+    cuts.push({ from: start, to: end, at: kept.length })
+    last = end
+  }
+  const place = (at: number) => {
+    const cut = cuts.filter(({ from }) => from <= at).pop()
+    return cut ? cut.at + Math.max(0, at - cut.to) : at
+  }
+  return { draft: kept + draft.slice(last), place }
+}
+/** A recording ended after its conversation was closed, its words now in the saved draft: a view of it shows them. */
+const DICTATED = 'square-dictated'
+/** The word at this place of the text, in any language. Built when needed: a browser without it still runs the interface. */
+const wordAt = (text: string, at: number) => Intl.Segmenter ? new Intl.Segmenter(undefined, { granularity: 'word' }).segment(text).containing(at) : undefined
+/** Leave out the rest of a word the user corrected before the model had finished it. */
+function skipCorrected(session: Dictating, said: string) {
+  if (!session.corrected || said.length <= session.taken) return
+  const word = wordAt(said, session.taken)
+  if (word && word.index < session.taken) session.taken = word.index + word.segment.length
+  session.corrected = session.taken === said.length
+}
+/** The draft once `said` is written into it: where the words are and where a caret following them goes, after them, or
+ * after the space that follows them when `space` (the key that stopped dictation). A space keeps them apart from the
+ * words around them. */
+function withSaid({ taken, glued, piece: { before, after } }: Dictating, said: string, space = false) {
+  const rest = said.slice(taken), text = rest.trim(), at = before.length
+  if (!text) return { draft: before + (space ? ' ' : '') + after, range: [at, at] as [number, number], caret: at + (space ? 1 : 0) }
+  const joined = glued && rest.trimStart() === rest
+  const left = before && before.trimEnd() === before && !joined ? ' ' : ''
+  const right = (space || after) && after.trimStart() === after ? ' ' : ''
+  const start = at + left.length, end = start + text.length
+  return { draft: before + left + text + right + after, range: [start, end] as [number, number], caret: space ? end + 1 : end }
+}
+/** The text selected in the message field when an edit replaced it. */
+type Selected = { text: string; from: number; to: number }
+/** Bring a recording up to a draft the user has changed. An edit beside the model's words moves them; an edit of them, or
+ * typing right after them, makes them the user's. The next words still go where the last ones ended.
+ * `caret`, where the edit ended, and `replaced`, the text selected before it, tell apart edits that leave the same text. */
+function followEdit(session: Dictating, now: string, caret = 0, replaced?: Selected | null) {
+  const { before, after, shown, range: [start, end] } = session.piece
+  if (shown === now) return
+  const [first, last] = replaced?.text === shown ? [replaced.from, replaced.to] : [shown.length, 0]
+  let kept = 0, from = 0
+  while (kept < Math.min(shown.length - last, now.length - caret) && shown[shown.length - 1 - kept] === now[now.length - 1 - kept]) kept++
+  while (from < Math.min(first, Math.min(shown.length, now.length) - kept) && shown[from] === now[from]) from++
+  const to = shown.length - kept, move = now.length - shown.length
+  session.written = cutOut(session.written, from, to, to - from + move)
+  // Typed against the first of those words, it is part of that word.
+  const joined = to === start && end > start && !!now.slice(0, start + move).trim() && !/\s/.test(now[start + move - 1])
+  // What replaces words said together with text before them, or all that was said, is the user's own text, as what
+  // they type before those words.
+  if (to < session.start || (to === session.start && !(joined && from === to))) session.start += move
+  else if (from < session.start || (from === session.start && to >= end)) session.start = to + move
+  if (to <= start && !joined) {
+    // Typed after the last word, unless it goes on with the correction of that word.
+    if (start === end && from === to && to === start && !session.corrected) session.glued = false
+    session.piece = { before: now.slice(0, (to <= before.length ? before.length : start) + move), after, shown: now, range: [start + move, end + move] }
+  } else if (from > end || (from === end && to > from)) {
+    const rest = shown.length - after.length
+    session.piece = { before, after: now.slice(from >= rest ? rest : end), shown: now, range: [start, end] }
+  } else {
+    session.glued = from < end
+    session.corrected = from < end && to > start && to > (wordAt(shown.slice(0, end), end - 1)?.index ?? end)
+    session.taken = session.said.length
+    session.piece = emptyPiece(now, to <= end ? end + move : now.length - kept)
+  }
+}
+globalThis.document?.addEventListener('dictation', (event) => {
+  const { chat, text } = (event as CustomEvent<{ chat: string; text: string }>).detail
+  if (event.target !== document) return
+  const saved = loadDraft(chat), session = dictating.get(chat) || newDictation(saved, saved.length)
+  dictating.delete(chat)
+  followEdit(session, saved) // edited or sent meanwhile
+  skipCorrected(session, text)
+  const next = withSaid(session, text).draft
+  if (next !== saved) saveDraft(chat, next)
+  window.dispatchEvent(new CustomEvent(DICTATED, { detail: chat }))
+})
+/** Scroll the field to keep the words being dictated in view, as typing does. */
+function showSaid(box: HTMLTextAreaElement) {
+  const words = box.closest('.composer-field')?.querySelector<HTMLElement>('.dictation-ghost span')
+  if (!words) return
+  const bottom = words.offsetTop + words.offsetHeight + parseFloat(getComputedStyle(box).paddingBottom)
+  if (bottom > box.scrollTop + box.clientHeight) box.scrollTop = bottom - box.clientHeight
+}
+/** The message field's text drawn again over it, the words being dictated in light grey italics, and a mark where the
+ * next ones go. A textarea cannot style part of its text: its own text is transparent meanwhile, its selection stays.
+ * `data-dictating` holds the mark's position, which the microphone reads: with the caret there, Space and Enter stop
+ * the dictation and the mark looks like that caret; with the caret elsewhere, they type as usual. Placed in the field's
+ * box and kept on the textarea at each frame, so it follows resizing and scrolling. */
+function DictationGhost({ draft, grey }: { draft: string; grey: [number, number] }) {
+  const ghost = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const div = ghost.current, box = div?.parentElement?.querySelector('textarea')
+    if (!div || !box) return
+    box.dataset.dictating = String(grey[1])
+    div.scrollTop = box.scrollTop
+  }, [draft, grey])
+  useLayoutEffect(() => {
+    const div = ghost.current, holder = div?.parentElement, box = holder?.querySelector('textarea')
+    if (!div || !holder || !box) return
+    let frame = 0
+    const follow = () => {
+      const style = getComputedStyle(box), at = box.getBoundingClientRect(), origin = holder.getBoundingClientRect()
+      for (const name of ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'fontStretch', 'letterSpacing', 'wordSpacing',
+        'lineHeight', 'tabSize', 'textIndent', 'whiteSpace', 'overflowWrap', 'wordBreak', 'paddingTop', 'paddingRight',
+        'paddingBottom', 'paddingLeft'] as const) div.style[name] = style[name]
+      div.style.left = at.left - origin.left - holder.clientLeft + box.clientLeft + 'px'
+      div.style.top = at.top - origin.top - holder.clientTop + box.clientTop + 'px'
+      div.style.width = box.clientWidth + 'px'
+      div.style.height = box.clientHeight + 'px'
+      const mark = Number(box.dataset.dictating)
+      box.toggleAttribute('data-dictating-elsewhere', document.activeElement === box && (box.selectionStart !== mark || box.selectionEnd !== mark))
+      div.scrollTop = box.scrollTop
+      frame = requestAnimationFrame(follow)
+    }
+    follow()
+    return () => { cancelAnimationFrame(frame); delete box.dataset.dictating; box.removeAttribute('data-dictating-elsewhere') }
+  }, [])
+  return <div ref={ghost} className="dictation-ghost" aria-hidden="true">
+    {draft.slice(0, grey[0])}<span>{draft.slice(grey[0], grey[1])}</span><i className="dictation-caret" />{draft.slice(grey[1])}{'\n'}
+  </div>
+}
 /** What remains of a draft once `sent` has gone: the text typed while it was being sent. */
 const unsent = (now: string, sent: string) => (now.startsWith(sent) ? now.slice(sent.length).trimStart() : now)
 
@@ -203,6 +365,134 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   const [draft, setDraft] = useState(() => kept?.draft || loadDraft(id))
   useEffect(() => { saveDraft(id, draft) }, [id, draft])
   const [selectedCall, setSelectedCall] = useState<ModeCall | null>(() => mode === 'free' ? typedCall(draft, true) : null)
+  // Desktop dictation: the words being said go into the draft where the caret was when it started, in light grey until
+  // the recording stops. `grey` is where they are. The user can move the caret and edit meanwhile: corrections of what
+  // was said are grey too.
+  const dictation = globalThis.customElements?.get('square-dictation')
+  const [grey, setGrey] = useState<[number, number] | null>(null)
+  // The draft now, including a change made since the last render: words can arrive faster than renders.
+  const draftNow = useRef(draft)
+  draftNow.current = draft
+  /** The conversation the recording began in: a first message sent meanwhile gives this view another id. */
+  const recording = useRef(id || '')
+  /** Set while the user composes a character (a dead key, an input method) or selects with the mouse, which a new text
+   * would break: the words that come meanwhile wait here. */
+  const holding = useRef<{ said?: string } | null>(null)
+  const holdMouse = () => {
+    holding.current ||= {}
+    // A drag of selected text ends without a mouseup; so may a click whose button is released elsewhere.
+    const ends = ['mouseup', 'dragend', 'blur', 'mousemove']
+    const end = (event: Event) => {
+      if (event.type === 'mousemove' && (event as MouseEvent).buttons) return
+      for (const type of ends) window.removeEventListener(type, end, true)
+      setTimeout(release)
+    }
+    for (const type of ends) window.addEventListener(type, end, true)
+  }
+  const release = () => {
+    const said = holding.current?.said
+    holding.current = null
+    if (said !== undefined && dictating.has(recording.current)) writeSaid(said, false)
+  }
+  const field = () => composer.current?.querySelector('textarea') || null
+  /** The user's last edit of the field: the text selected before it, and the draft it left. */
+  const replaced = useRef<Selected | null>(null), typed = useRef<string | null>(null)
+  /** Follow what changed the draft since the dictation last wrote it. The caret tells where only an edit of the user's
+   * ended, not a change by the page (a message sent or recalled). */
+  const follow = (session: Dictating, now: string) => typed.current === now
+    ? followEdit(session, now, field()?.selectionEnd, replaced.current) : followEdit(session, now)
+  useEffect(() => {
+    const form = composer.current
+    if (!dictation || !form) return
+    const before = (event: Event) => {
+      const { target } = event
+      if (!(target instanceof HTMLTextAreaElement)) return
+      const { value: text, selectionStart: from, selectionEnd: to } = target
+      // An undo leaves the selection it finds.
+      const kind = (event as InputEvent).inputType
+      replaced.current = from < to && kind !== 'historyUndo' && kind !== 'historyRedo' ? { text, from, to } : null
+    }
+    const after = ({ target }: Event) => { if (target instanceof HTMLTextAreaElement) typed.current = target.value }
+    form.addEventListener('beforeinput', before)
+    form.addEventListener('input', after)
+    return () => { form.removeEventListener('beforeinput', before); form.removeEventListener('input', after) }
+  }, [dictation])
+  /** The draft as the dictation leaves it, drawn at once: words come faster than React may choose to render. The user's
+   * caret stays where it is in the text, or `follow`s the words. */
+  const showDictated = (mark: number, next: { draft: string; caret: number }, grey: [number, number] | null, place?: (at: number) => number) => {
+    const box = field(), now = draftNow.current, focused = !!box && document.activeElement === box
+    const from = box?.selectionStart ?? 0, to = box?.selectionEnd ?? 0, direction = box?.selectionDirection, top = box?.scrollTop ?? 0
+    const follow = !focused || (from === mark && to === mark)
+    const at = place || ((at: number) => at <= mark ? Math.min(at, next.caret) : next.draft.length - (now.length - at))
+    draftNow.current = next.draft
+    flushSync(() => {
+      setDraft(next.draft)
+      setSelectedCall((call) => updateCall(now, next.draft, call))
+      setGrey(grey)
+    })
+    if (!box) return
+    if (!grey && !focused) box.focus()
+    if (document.activeElement === box) box.setSelectionRange(follow ? next.caret : at(from), follow ? next.caret : at(to), direction)
+    if (follow) showSaid(box)
+    else box.scrollTop = top
+  }
+  /** What was said into the draft, where the last words ended. `last` when the recording has stopped: the text is plain. */
+  const writeSaid = (said: string, last: boolean, space = false) => {
+    if (holding.current && !last) { holding.current.said = said; return }
+    if (last) holding.current = null
+    const chat = recording.current, box = field(), now = draftNow.current
+    const session = dictating.get(chat) || newDictation(now, box ? box.selectionStart : now.length)
+    follow(session, now)
+    session.said = said
+    skipCorrected(session, said)
+    const piece = session.piece, next = withSaid(session, said, last && space)
+    if (last) dictating.delete(chat)
+    else {
+      dictating.set(chat, session)
+      session.piece = { ...piece, shown: next.draft, range: next.range }
+      if (session.start === piece.range[0]) session.start = next.range[0]
+      const from = piece.before.length, to = next.draft.length - piece.after.length
+      const others = cutOut(session.written, from, now.length - piece.after.length, to - from)
+      // Joined to a part it touches, so that a part ends only where the user's own text begins.
+      session.written = to > from ? cutOut([...others, [from, to] as [number, number]].sort((a, b) => a[0] - b[0]), 0, 0, 0) : others
+    }
+    showDictated(piece.range[1], next, last ? null : greyRange(session))
+  }
+  /** Escape: what the dictation wrote goes; what the user typed or pasted stays, corrections included. */
+  const dropSaid = () => {
+    const session = dictating.get(recording.current)
+    dictating.delete(recording.current)
+    holding.current = null
+    if (!session) return setGrey(null)
+    follow(session, draftNow.current)
+    if (!session.written.length) return setGrey(null)
+    const { draft, place } = withoutWritten(draftNow.current, session.written)
+    showDictated(session.piece.range[1], { draft, caret: place(session.piece.range[1]) }, null, place)
+  }
+  /** The box's text is being sent while its dictation goes on: the next words go after that text, which leaves the box,
+   * and Escape no longer takes back the words sent. */
+  const dictateAfterSent = () => {
+    const session = dictating.get(recording.current), now = draftNow.current
+    if (!session) return
+    follow(session, now)
+    Object.assign(session, { ...newDictation(now, now.length), said: session.said, taken: session.said.length })
+    setGrey(greyRange(session))
+  }
+  useLayoutEffect(() => {
+    const session = dictating.get(recording.current)
+    if (!session || session.piece.shown === draft) return
+    follow(session, draft)
+    setGrey(greyRange(session))
+  }, [draft, id])
+  useEffect(() => {
+    const written = (event: Event) => {
+      const chat = (event as CustomEvent<string>).detail
+      if (chat === recording.current) setGrey(null) // this view stayed, only its message field left the page
+      if (chat === (id || '')) setDraft(loadDraft(id))
+    }
+    window.addEventListener(DICTATED, written)
+    return () => window.removeEventListener(DICTATED, written)
+  }, [id])
   const [attachments, setAttachments] = useState<string[]>(kept?.attachments || [])
   // Passages of replies, and of files in the viewer beside the conversation, quoted in the next message (Reply,
   // components/ReplyQuote.tsx, FileQuote.tsx), shared with the viewer (quoteDrafts.ts); the quote whose chip was
@@ -596,6 +886,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       return upload ? [upload] : []
     })
     inFlight.current = new Set(uploads)
+    if (fromBox) dictateAfterSent()
     setSending(true)
     setSendError('')
     setBusyError(false)
@@ -895,7 +1186,9 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
         <PinnedImages key="pinned" paths={attachments} pending={staged.current} onRemove={sending ? undefined : detach} />
         {hasImages && app.status?.image_support === false && <p key="images" className="error-note">This model cannot read images. Remove the images or use a vision-capable model.</p>}
         {/* While work runs, Enter still sends a message, but nothing is drawn for it: the field ends at Pause and Stop. */}
-        <div key="field" className={'composer-field' + (!start && keyed ? ' composer-field-keyed' : '')} ref={fieldBox}>
+        <div key="field" className={'composer-field' + (!start && keyed ? ' composer-field-keyed' : '') + (dictation ? ' composer-field-dictation' : '')} ref={fieldBox}
+          onCompositionStart={() => { holding.current ||= {} }} onCompositionEnd={() => setTimeout(release)}
+          onMouseDown={holdMouse}>
           {free ? <ModeMessage value={draft} onChange={setDraft} call={selectedCall} onCall={setSelectedCall}
             placeholder={start ? startProject ? 'Start a conversation in this project. It reads the notes and files below.' : 'Describe what you want to do, or drag and drop files here.'
               : free && (conversation?.busy || conversation?.step?.live) ? 'You can still chat with Square Harness while a process is running.' : undefined}
@@ -934,6 +1227,23 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
             </button>
           )}
           </div>}
+          {grey && <DictationGhost key="ghost" draft={draft} grey={grey} />}
+          {/* Only the desktop shell defines this element; it records and transcribes, the text is written here. */}
+          {dictation && createElement('square-dictation', {
+            key: 'dictation', chat: id || '',
+            ondictationstart: () => {
+              const box = field(), session = newDictation(draftNow.current, box?.selectionStart ?? draftNow.current.length)
+              // Text selected beforehand stays: left selected, the next key would replace it.
+              box?.setSelectionRange(box.selectionStart, box.selectionStart)
+              holding.current = null
+              recording.current = id || ''
+              dictating.set(recording.current, session)
+              setGrey(session.piece.range)
+            },
+            ondictationpartial: (event: CustomEvent<{ text: string }>) => writeSaid(event.detail.text, false),
+            ondictation: (event: CustomEvent<{ text: string; space?: boolean }>) => writeSaid(event.detail.text, true, !!event.detail.space),
+            ondictationcancel: () => dropSaid(),
+          })}
         </div>
         {start && chips}
         </div>

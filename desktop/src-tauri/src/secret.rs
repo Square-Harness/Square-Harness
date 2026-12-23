@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 //! Provider-specific credential storage (OS keychain, explicit private file or session) and runtime
-//! key and catalog file lifecycle for the bundled harness child.
+//! catalog file lifecycle and legacy key file cleanup for the bundled harness child.
 use crate::settings::{private_dir, write_private, Paths, Provider, Settings, StorageKind};
 use std::fs;
 use std::io::Read;
@@ -19,15 +19,6 @@ pub struct RuntimeFile {
 }
 
 impl RuntimeFile {
-    pub fn key(paths: &Paths, provider: Provider, key: &str) -> std::io::Result<Self> {
-        Self::create(
-            paths,
-            provider,
-            "key",
-            format!("{}\n", key.trim()).as_bytes(),
-        )
-    }
-
     pub fn catalog(paths: &Paths, models: &[serde_json::Value]) -> std::io::Result<Self> {
         let data = serde_json::to_vec(models).map_err(std::io::Error::other)?;
         Self::create(paths, Provider::Mistral, "json", &data)
@@ -367,72 +358,33 @@ mod platform {
 #[cfg(target_os = "macos")]
 mod platform {
     use crate::settings::{application_id, Provider};
-    use std::io::Write;
-    use std::process::{Command, Stdio};
+    use security_framework::passwords::{
+        delete_generic_password, get_generic_password, set_generic_password,
+    };
+
+    // Keep the service and account identifiers so existing items can still be opened.
+    const ITEM_NOT_FOUND: i32 = -25300;
 
     pub fn store(provider: Provider, key: &str) -> Result<(), String> {
-        // Use `security -i` on stdin so the key never appears in process argv.
-        let mut child = Command::new("/usr/bin/security")
-            .arg("-i")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        let escaped = key.replace('\\', "\\\\").replace('"', "\\\"");
-        let account = provider.id();
-        let service = application_id();
-        let cmd =
-            format!("add-generic-password -U -s \"{service}\" -a \"{account}\" -w \"{escaped}\"\n");
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(cmd.as_bytes()).map_err(|e| e.to_string())?;
-        }
-        let out = child.wait_with_output().map_err(|e| e.to_string())?;
-        if out.status.success() {
-            Ok(())
-        } else {
-            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
-        }
+        set_generic_password(application_id(), provider.id(), key.as_bytes())
+            .map_err(|error| error.to_string())
     }
 
     pub fn load(provider: Provider) -> Result<Option<String>, String> {
-        let out = Command::new("/usr/bin/security")
-            .args([
-                "find-generic-password",
-                "-s",
-                application_id(),
-                "-a",
-                provider.id(),
-                "-w",
-            ])
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| e.to_string())?;
-        if out.status.success() {
-            let trimmed = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            Ok((!trimmed.is_empty()).then_some(trimmed))
-        } else {
-            Ok(None)
+        match get_generic_password(application_id(), provider.id()) {
+            Ok(bytes) => String::from_utf8(bytes)
+                .map(|key| Some(key.trim().to_owned()).filter(|key| !key.is_empty()))
+                .map_err(|_| "Invalid saved credential.".into()),
+            Err(error) if error.code() == ITEM_NOT_FOUND => Ok(None),
+            Err(error) => Err(error.to_string()),
         }
     }
 
     pub fn delete(provider: Provider) -> Result<(), String> {
-        let out = Command::new("/usr/bin/security")
-            .args([
-                "delete-generic-password",
-                "-s",
-                application_id(),
-                "-a",
-                provider.id(),
-            ])
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| e.to_string())?;
-        // macOS security returns the low byte of errSecItemNotFound (-25300).
-        if out.status.success() || out.status.code() == Some(44) {
-            Ok(())
-        } else {
-            Err("Cannot remove the saved key from Keychain.".into())
+        match delete_generic_password(application_id(), provider.id()) {
+            Ok(()) => Ok(()),
+            Err(error) if error.code() == ITEM_NOT_FOUND => Ok(()),
+            Err(error) => Err(error.to_string()),
         }
     }
 }
@@ -531,13 +483,11 @@ mod tests {
     }
 
     #[test]
-    fn runtime_key_file_is_private_and_cleaned_up_on_drop_and_stale() {
+    fn runtime_catalog_is_private_and_legacy_stale_keys_are_removed() {
         let dir = TempDir::new().unwrap();
         let paths = test_paths(&dir);
-        let provider = Provider::OpenRouter;
         let created_path = {
-            let rt =
-                RuntimeFile::key(&paths, provider, "sk-or-v1-runtime0000000000000000").unwrap();
+            let rt = RuntimeFile::catalog(&paths, &[]).unwrap();
             let mode = fs::metadata(rt.path()).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
             rt.path().to_path_buf()

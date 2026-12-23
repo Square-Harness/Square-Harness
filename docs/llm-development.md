@@ -2847,8 +2847,8 @@ documented together when releasing these features.
 | Frontend | `frontend/src` | `store.ts` (state from one SSE stream), `api.ts` (types mirror `gui/store.py`), `router.ts`, `modes.ts`, `modeCalls.ts`, `effort.ts`, `views/`, `components/` |
 | Benchmarks | `benchmark.py`, `lemmabench.py` | See [Benchmarks](#benchmarks) |
 | Desktop packaging | `desktop/xtask/`, `desktop/Cargo.lock`, `desktop/locks/` | From `desktop/`, `cargo xtask python <target>` bundles pinned Python, numerical and Office dependencies. `cargo xtask notices` stages licences. `cargo xtask version` maps the package version to tags and updates. `cargo xtask package <target>` produces checksummed installers. `cargo xtask check` checks the relocated interpreter without runtime pip. |
-| Desktop launcher | `desktop/src-tauri/`, `desktop/pages/`, `desktop/runtime/square_desktop.py` | On macOS and Linux, Rust reads the installed `mathagent/desktop_launch.json`, starts the private child, redacts the log and stops orphaned harnesses. External links open in the browser. The main chat gets one restricted IPC command for [inline approvals](#desktop-launch-and-direct-mistral-access). The server launcher has its own configuration. |
-| Desktop accounts | `mathagent/desktop_launch.py`, `desktop/src-tauri/src/openrouter.rs` | OpenRouter uses PKCE S256 and state on a random loopback port or a pasted key. The helper exchanges JSON on stdin and stdout and respects `SSL_CERT_FILE`. Keep keys in Keychain, Secret Service or a private file. The child receives a per-launch mode-0600 key file via `OPENROUTER_API_KEY_FILE` or `MISTRAL_API_KEY_FILE`. |
+| Desktop launcher | `desktop/src-tauri/`, `desktop/pages/`, `desktop/runtime/square_desktop.py` | On macOS and Linux, Rust reads the installed `mathagent/desktop_launch.json`, starts the private child, redacts the log and stops orphaned harnesses. External links open in the browser. The main chat gets restricted IPC commands for [inline approvals](#desktop-launch-and-direct-mistral-access) and [dictation](#desktop-dictation). The server launcher has its own configuration. |
+| Desktop accounts | `mathagent/desktop_launch.py`, `desktop/src-tauri/src/openrouter.rs` | OpenRouter uses PKCE S256 and state on a random loopback port or a pasted key. The helper exchanges JSON on stdin and stdout and respects `SSL_CERT_FILE`. Keep keys in Keychain, Secret Service or a private file. The bundled child reads the session key once from an inherited socket and closes it before starting workers. |
 | Desktop LaTeX | `desktop/src-tauri/src/tex.rs` | Verify the platform-specific TinyTeX archive digest and paths, install packages, recover interrupted swaps and compile in place before writing `.square-ready`. Managed TeX sets `SQUARE_TEX_AUTOINSTALL=1` and prepends its binary folder to PATH. The Linux package depends on Perl. Network installer checks are ignored by default. |
 | Desktop releases | `.github/workflows/desktop.yml`, `desktop/src-tauri/src/updates.rs` | Build Apple silicon disk images and Linux x64 Debian packages and AppImages. Intel Mac test builds are manual. Run `cargo test --workspace --locked` and the installed app’s offline `--self-test`. The latter runs before window startup with command access disabled. [Check inline approvals in the installed app](../desktop/release/HUMAN-TESTS.md#both-platforms-before-shipping). |
 | Desktop updates | `desktop/xtask/`, `tauri-plugin-updater` | For AppImage and Mac builds, configure `SQH_UPDATER_PUBKEY`, `SQH_UPDATER_ENDPOINT` and `TAURI_SIGNING_PRIVATE_KEY` at packaging. `cargo xtask feed <version> <base-url> [notes]` verifies signatures before writing `dist/latest-desktop.json`. Install after the harness stops. Builds without the key offer Releases. Update Debian installs through the package. |
@@ -5565,8 +5565,11 @@ are present. System LaTeX does not get automatic package installation.
 
 For OAuth and pasted keys, use the system credential store by default.
 Do not fall back to plaintext on failure. The user can explicitly select
-a private unencrypted file or keep a key only until quit. All three use a
-temporary private file for the child. Strip hosted feedback settings from
+a private unencrypted file or keep a key only until quit. The launcher uses a separate unnamed socket pair for a connected launch.
+Only its bundled child inherits the read endpoint. The desktop entry point removes
+the descriptor variable, consumes the key and closes the socket before starting
+workers. The key stays in process memory. On macOS the app calls Security.framework
+directly for Keychain operations. Strip hosted feedback settings from
 launcher children. Desktop reports stay local with trace inclusion off by
 default. Scrub provider secrets and command receipts from diagnostic exports.
 Free text, screenshots and assistant replies still need human review.
@@ -5576,7 +5579,7 @@ The Mistral profile pins the endpoint to `https://api.mistral.ai/v1`.
 catalog and passes only eligible model IDs and capabilities back to the
 launcher. A validated account has a separate secret slot. For each launch
 Rust supplies a temporary private `MISTRAL_CATALOG_FILE`, the chosen
-`--model` and, for connected launches, `MISTRAL_API_KEY_FILE`. The app
+`--model` and, for connected launches, `MISTRAL_API_KEY_FD`. The app
 can read saved work without a key. The Mistral picker uses the catalog for
 this session. Reconnect or refresh to see account changes. Test an actual
 stream, tool loop, structured response, image where supported, cancellation
@@ -5607,6 +5610,100 @@ Only enable release uploads for qualified targets via the repository variable
 `["macOS-Apple-silicon", "Linux-x86_64"]`. Leaving it unset disables
 release uploads. The release job also requires build and sandbox checks.
 Never reuse an earlier release tag for a changed package.
+
+### Desktop dictation
+
+The desktop chat has a microphone in the composer. Speech is transcribed on
+the computer, while the user speaks, by Nemotron 3.5 ASR Streaming 0.6B
+(NVIDIA, OpenMDW-1.1; INT8 conversion with a 560 ms chunk for sherpa-onnx,
+by the k2-fsa project), language detected automatically. A streaming
+transducer only appends to its text, so the page can show it as it comes.
+Parakeet TDT 0.6B V3 (INT8 ONNX by istupakov, CC BY 4.0, through onnx-asr),
+which transcribes at the stop, stays as a second engine without a place in
+the interface: `"engine": "parakeet"` in the worker's `settings.json`. Each
+engine keeps its own settings file. The web interface has no dictation yet.
+
+- `desktop/src-tauri/src/dictation.js` defines `square-dictation`: the
+  button, the first-click and settings dialogs, the states. ⌘D (Ctrl+D on
+  Linux) starts and stops; while recording, Space or Enter stops instead of
+  typing or sending (Space's space is typed after the final text; the key
+  is swallowed until it is released, and a held key never clicks through
+  the microphone or its dialogs), and Escape cancels, unless it closes the
+  field's `@` menu. With the caret elsewhere in the message field (`data-dictating`
+  holds where the next words go), Space is typed; Enter still stops. Only trusted clicks and keys act: the
+  elements have no public method that does, the DOM functions they use are
+  captured before the page loads, and each request is signed (HMAC) and
+  counted, so another script of the page can neither make one nor send one
+  again. The script computes the signature itself: a `CryptoKey` reaches a
+  promise, which a replaced `Promise.prototype.constructor` can read. For the
+  same reason, what a button does never goes through an array iterator. It polls the worker's `level` once per frame for the volume and
+  the text so far, and gives the page text only: `dictationstart`,
+  `dictationpartial` with `{chat, text}` whenever the text grows, then
+  `dictation` with the final `{chat, text, space}`, or `dictationcancel`. `text` is
+  everything said since the start.
+  The same script defines `square-dictation-settings`, which
+  `Personalization.tsx` places: the model in use and its folder in full,
+  Show in Finder, change folder, change model, install, and Forget (stop
+  using it, or delete it: only a copy Square installed, only its files). The microphone's tooltip
+  names the model once the worker has answered; right-click opens the same
+  settings as a dialog.
+- `ChatView.tsx` places the element in the composer field and writes the
+  text as it grows, in light grey italics (`DictationGhost`:
+  the field's text drawn again over it with a caret of its own, the
+  textarea's text and caret transparent while `data-dictating` is set; the
+  field scrolls to keep the last words in view, unless the user edits
+  elsewhere). The words go where the caret was at the start, not where it is
+  now: `followEdit` moves that place with the user's edits, and after an
+  edit of the dictated words the next ones are appended without rewriting
+  them (`dictating` keeps, per conversation, how much of what was said is
+  already in the draft). The whole dictation stays grey, corrections
+  included. Words wait while a character is being
+  composed (a dead key, an input method) or
+  the mouse selects. A word the user corrects before the model has finished
+  it does not get its remaining characters (`skipCorrected`). The stop makes the text plain; Escape removes what the
+  dictation wrote (`written`, followed through every edit) and keeps what the
+  user typed or pasted, corrections included. When the message is sent while
+  dictating, the next words go after the sent text (`dictateAfterSent`). If the
+  conversation was closed meanwhile, the final event goes to the document
+  and replaces the grey words in that conversation's saved draft. The
+  element ends a recording when its conversation changes.
+- `dictation.rs` checks the window, the chat origin, the signature and the
+  request's count, opens the
+  native folder pickers and runs requests one at a time off the async
+  runtime. A cancel during a long request (download, loading,
+  transcription) kills the worker; the app's exit does too. A request that a
+  later cancel has overtaken is refused, so the microphone never opens after
+  Escape.
+- `desktop/runtime/dictation.py`, copied into the bundle by `xtask`, owns
+  the microphone (PortAudio through sounddevice, 16 kHz mono, in memory
+  only) and the model. With Nemotron, a thread decodes the microphone's
+  blocks as they come; the stop feeds one second of silence so the last
+  words come out, then returns the final text. It answers one JSON line per request on a private
+  copy of stdout, so a library that prints cannot desynchronise it.
+
+The model is never downloaded without the user's click. It is looked for
+where it was chosen, in Square's data folder (or the folder chosen for the
+install) and in the Hugging Face download cache, never across the disk. Every
+file is checked by size and SHA-256 before first use; later loads skip the
+digest while size and modification times are unchanged. An external model
+is used in place and never moved or deleted. A download goes to a new hidden
+folder beside the target (`tempfile.mkdtemp`), recorded in the worker's
+settings before the first byte, then checked and renamed. The next attempt
+cleans an interrupted download through that record, if the recorded folder
+has the name `mkdtemp` gives it. Every cleanup (failed download, interrupted
+one, **Delete current model**) goes through `discard`: it removes only the
+model's own files, then the folder if it is empty, and never deletes
+recursively. **Delete current model** requires the record of a finished Square
+download; a copy without it, even in Square's own folder, can only be
+forgotten. There is no recording time limit: the user
+stops or cancels, and leaving the conversation stops the recording.
+
+ONNX Runtime has no Intel macOS wheel, so the Intel build says dictation is
+unavailable. On Linux, sounddevice needs the system PortAudio
+(`libportaudio2`, a dependency of the deb package). macOS asks for
+microphone access with the text in `desktop/src-tauri/Info.plist`; under
+the hardened runtime it also requires the entitlement in
+`desktop/src-tauri/Entitlements.plist`, a file that must hold no XML comment.
 
 ### Hosted provider profiles (DeepInfra, OpenRouter, Mistral)
 
