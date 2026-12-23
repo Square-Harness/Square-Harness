@@ -2,12 +2,12 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { api, type MemoryChange, type MemoryNote, type MemoryProposal, type MemoryRef, type MemoryType, type Personalization } from '../api'
+import { api, type MemoryChange, type MemoryNote, type MemoryProposal, type MemoryRef, type MemoryType, type Personalization, type PreferenceProblem } from '../api'
 import { href } from '../router'
 import { useApp, useTick } from '../store'
 import { ErrorNote, Loading, Modal, Toggle, useLoad } from './common'
 import { Glyph } from './Glyph'
-import { ChevronIcon, NotesIcon, TrashIcon, UndoIcon } from './Icons'
+import { ChevronIcon, CloseIcon, NotesIcon, TrashIcon, UndoIcon } from './Icons'
 
 const TYPES: { id: MemoryType; name: string }[] = [
   { id: 'user', name: 'About you' },
@@ -80,6 +80,7 @@ function Notes({ notes, scope, project, open, onOpen, onDone, beforeMove }: {
   return <ul className="memory-notes">
     {notes.map((note) => {
       const target = { scope, project, name: note.name + '.md' }
+      if (note.problem) return <li key={note.name}><UnreadableNote target={target} problem={note.problem} /></li>
       const shown = !!open && open.scope === scope && open.project === project && open.name === target.name
       const facts = [TYPES.find((type) => type.id === note.type)?.name, note.modified.slice(0, 10), AUTHORS[note.by],
         note.sources && note.by !== 'import' ? 'sources read' : ''].filter(Boolean)
@@ -92,6 +93,58 @@ function Notes({ notes, scope, project, open, onOpen, onDone, beforeMove }: {
       </li>
     })}
   </ul>
+}
+
+/** A note whose file cannot be read (edited by hand, damaged): the Assistant does not see it, and it can be deleted. */
+function UnreadableNote({ target, problem }: { target: MemoryRef; problem: string }) {
+  const [failure, setFailure] = useState('')
+  const [busy, setBusy] = useState(false)
+  const remove = () => {
+    if (!window.confirm(`Delete ${target.name}? It cannot be read, and it cannot be put back.`)) return
+    setBusy(true)
+    setFailure('')
+    api.memoryDelete({ ...target, revision: '' }).catch((reason) => { setFailure(message(reason)); setBusy(false) })
+  }
+  return <div className="memory-note memory-note-unreadable">
+    <span className="memory-note-text">{target.name}</span>
+    <span className="field-hint">This file {problem}: the Assistant does not see it. Fix the file, or delete the note.</span>
+    <ErrorNote>{failure}</ErrorNote>
+    <button type="button" className="btn btn-quiet btn-small" disabled={busy} onClick={remove}><TrashIcon size={14} /> Delete</button>
+  </div>
+}
+
+/** What of the user's preferences cannot be read (the server's Hub.preference_problems). Asked again at each change
+ * made here, and when the user comes back to the page: a file saved by hand in another editor is seen then. */
+function useProblems(): PreferenceProblem[] {
+  const tick = useTick('memory') + useTick('personalization')
+  const { data, reload } = useLoad(api.memoryProblems, [], tick)
+  useEffect(() => {
+    const back = () => { if (document.visibilityState === 'visible') reload() }
+    window.addEventListener('focus', back)
+    document.addEventListener('visibilitychange', back)
+    return () => { window.removeEventListener('focus', back); document.removeEventListener('visibilitychange', back) }
+  }, [reload])
+  return data?.problems || []
+}
+
+/** A line above every page while a preference file cannot be read, until it is fixed (or the user dismisses it). */
+export function PreferenceWarning() {
+  const problems = useProblems()
+  const [memory, setMemory] = useState(false)
+  const [dismissed, setDismissed] = useState('')
+  const key = problems.map((problem) => problem.text).join('\n')
+  return <>
+    {problems.length > 0 && key !== dismissed && (
+      <div className="connection connection-notice preference-warning" role="alert">
+        <span>{problems[0].text}{problems.length > 1 && ` ${problems.length - 1} more on the Memory page.`}</span>
+        <span className="preference-warning-actions">
+          <button type="button" className="btn btn-small" onClick={() => setMemory(true)}>Open Memory</button>
+          <button type="button" className="icon-btn" aria-label="Dismiss" onClick={() => setDismissed(key)}><CloseIcon size={14} /></button>
+        </span>
+      </div>
+    )}
+    {memory && <MemorySettings onClose={() => setMemory(false)} />}
+  </>
 }
 
 const counted = (count: number) => count === 0 ? 'No notes' : count === 1 ? '1 note' : `${count} notes`
@@ -275,9 +328,11 @@ export function MemorySettings({ onClose, initial = null }: { onClose: () => voi
   const [opened, setOpened] = useState<string[]>([initial?.scope === 'project' && initial.project ? initial.project : 'user'])
   const flip = (key: string) => setOpened((keys) => keys.includes(key) ? keys.filter((item) => item !== key) : [...keys, key])
   const [notebook, setNotebook] = useState<string | null>(null)
+  const problems = useProblems()
   return (
     <Modal title="Memory" icon={<NotesIcon />} wide onClose={leave}>
       <ErrorNote>{error || failure || own.error || own.saveError}</ErrorNote>
+      {problems.map((problem) => <ErrorNote key={problem.file}>{problem.text}</ErrorNote>)}
       <div className="memory-page">
         <section className="memory-part">
           <header className="memory-part-head">

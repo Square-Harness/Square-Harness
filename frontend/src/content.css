@@ -63,6 +63,7 @@
 
 /* Typeset writing */
 .prose { font-family: var(--font-text); font-size: 17px; line-height: 1.6; color: var(--text); overflow-wrap: break-word; }
+.prose a[role="link"] { cursor: pointer; }
 .prose > :first-child { margin-top: 0; }
 .prose > :last-child { margin-bottom: 0; }
 .prose p, .prose ul, .prose ol, .prose dl { margin: 0 0 0.75em; }

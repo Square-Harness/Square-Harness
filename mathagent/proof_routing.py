@@ -354,9 +354,9 @@ The attachment_references are AVAILABLE local sources. You see their
 names to assign work; the workers can read the actual documents. For each task, put only
 the attachments it needs in files, using the exact supplied paths. For unrelated tasks files=[].
 workspace_files lists the user's open folder, files uploaded in earlier conversations included
-(path · kind · size · date · title when known). A document the user mentions without attaching
-it (by title, author, subject, "the paper I sent") is usually one of them: put its exact path in
-the files of each task that needs it, as for an attachment. When the names do not identify it,
+(path · kind · size · date · title when known). A file the user mentions without attaching
+it (by its name, title, author, subject, "the paper I sent") is usually one of them: put its exact path in
+the files of each task that needs it, as for an attachment; a worker given an image sees the picture. When the names do not identify it,
 you may look before deciding: return distinct, necessary read or search requests under inspect; {"tool":"search_text","pattern":"Navier"} searches the files' text, PDFs included, and
 {"tool":"read_file","path":"papers/x.pdf"} returns its first lines. You then get short excerpts
 and decide. Inspect to identify a task's files. When troubleshooting explicitly calls for online
@@ -606,13 +606,30 @@ def _paper_grant(decision, candidates):
     return []
 
 
-def resolve_source_scope(agent, query, files=None, *, grants=None):
-    """Direct jobs have no planner. Resolve once from human instructions, before enabling retrieval."""
+def _file_scope(schema, material, folder):
+    if not folder:
+        return schema
+    material.update(folder)
+    material['request_files'] = (
+        'In files, return the exact paths, from workspace_files or earlier_attachments, of the files besides the '
+        'attached_files that the user wants read for this request: the documents and pictures it speaks of, by name, '
+        'title, author or description ("the file I sent", "my drawing of the domain"). A request that speaks of a '
+        'topic, not of a file, has none, even when listed files treat that topic. A file it says to leave out or not '
+        'to use is never returned. Return [] when there is none. web_restriction is a separate question: naming a '
+        'file does not restrict the sources.')
+    return {**schema, 'properties': {**schema['properties'], 'files': {'type': 'array', 'items': {'type': 'string'}}},
+            'required': [*schema['required'], 'files']}
+
+
+def resolve_source_scope(agent, query, files=None, *, grants=None, folder=None, take=None):
+    """Direct jobs have no planner. Resolve once from human instructions, before enabling retrieval.
+
+    `folder` is what a planner would see of the user's files (their listing and the earlier attachments). The same call
+    then also reads which of them the request is about: `take` receives them and returns the files of the request."""
     library = getattr(agent.workspace, 'literature', None)
-    if library is None:
-        return 'given_sources_only'
     level = getattr(library, 'restriction', None)
-    if level not in RESTRICTIONS and query and getattr(library, 'network_available', library.online):
+    undecided = library is not None and level not in RESTRICTIONS and getattr(library, 'network_available', library.online)
+    if query and (undecided or folder):
         policy = ("Classify the user's source restrictions in any language. Return the requested source permissions. "
                   "Use given_sources_only for use of supplied material alone, no_web when outside lookup "
                   "is declined but cached material is allowed, none if the user permits or does not restrict "
@@ -622,13 +639,18 @@ def resolve_source_scope(agent, query, files=None, *, grants=None):
                   'required': ['web_restriction'], 'additionalProperties': False}
         material = {'current_user_message': query}
         candidates = paper_candidates(query) if grants is not None and not getattr(agent, 'standing_restriction', None) else []
-        schema = _paper_scope(schema, material, candidates)
+        schema = _file_scope(_paper_scope(schema, material, candidates), material, folder)
         from .deepinfra import busy_patience
         with busy_patience(ROUTING_PATIENCE):
             decision = _permission(agent.client, agent.model, agent.ctx, agent.temperature, policy, schema, material)
-        level = (decision or {}).get('web_restriction')
+        if undecided:
+            level = (decision or {}).get('web_restriction')
         if candidates:
             grants.extend(_paper_grant(decision or {}, candidates))
+        if folder and decision and isinstance(decision['files'], list):
+            files = take([name for name in decision['files'] if isinstance(name, str)])
+    if library is None:
+        return 'given_sources_only'
     level = stricter(level if level in RESTRICTIONS else 'given_sources_only',
                      getattr(agent, 'standing_restriction', None))
     restrict(library, level, files)
@@ -1621,8 +1643,9 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
         # original query, including the user's unquoted free text and only the labels they selected.
         material['current_user_request'] = card_context
         material['card_of_questions'] = (
-            'The questions and options are the Assistant\'s words. Only the user\'s selections and own words '
-            'can request work or grant permission. For a test or interview, route direct to continue it. '
+            'When the request shows a card of questions, its questions and options are the Assistant\'s words. '
+            'Only the user\'s selections and own words can request work or grant permission. '
+            'For a test or interview, route direct to continue it. '
             'For a clarification, plan the earlier request with the answers, respecting any change of mind.')
     if isinstance(office_context, dict):
         material['office_capabilities'] = office_context

@@ -11,6 +11,51 @@
   transcribed on the computer, offline, by NVIDIA's Nemotron 3.5 ASR Streaming model (680 MB, downloaded once when you agree)
   or by a copy you already have. Personalization shows the model in use and its folder, and lets you
   change, install or delete it (Square only deletes a copy it installed). Not available on Intel Macs.
+- Answers, notes and titles use the interface's font, Atkinson Hyperlegible Next, with its own italic: the Concrete
+  Roman they used drew letters at uneven heights at reading size, and its bold read as another typeface.
+- A hand-edited or damaged instructions file, Personalization file, memory switches file or note no longer breaks the
+  application, whose conversation list, conversations, messages and Memory page all stopped with "Cannot read proof
+  file …" or a bare JSON error. Conversations go on without what cannot be read, and a line above every page names
+  the file and says why until it is fixed. A note that cannot be read is listed on the Memory page, where it can be
+  deleted, and no longer blocks every new note of its scope. Notes stay paused while the switches cannot be read.
+  Instructions and notes saved in an older encoding (Latin-1, Windows-1252) are read.
+- A link to a file in an answer, a Markdown file or a notebook opens the file in the viewer beside the conversation;
+  it opened the start page. A file the answer places as an image (a drawing's PDF) is a link to it instead of
+  disappearing. A footnote scrolls to its place instead of opening a second copy of the application, and a link the
+  interface cannot open, or one inside a conversation's row in a list, is shown as text.
+
+- Images are checked when you send, every time: a message with an image from
+  your folder that goes past the conversation's eight images, an image attached
+  again, or a text-only follow-up in an image conversation with a model that
+  does not read images is now refused at once, and your text stays in the
+  message box. Such a message was accepted, then thrown away when its reply
+  started, and an image attached again could leave a reply that failed at every
+  Resume. A thumbnail of an image from your folder now follows the file when a
+  program rewrites it, so the picture you see is the one that is sent. When one
+  of the images you attach cannot be used, the others keep their thumbnails and
+  the message names the file.
+- A file name written in a message no longer attaches that file. The files of
+  a message are the ones you attach; a file you only name is found by the
+  Assistant in your folder and given to the work that needs it, as a file you
+  describe by its title already was. A message that names an image such as
+  `one.png` ("not needed here") is no longer refused by a model that does not
+  read images, and the image is no longer sent with it or counted in the
+  conversation's eight images. Asking to rename or create a file no longer
+  limits the reply to the files the message names. Attaching a file whose
+  name is already taken in the folder no longer asks you to rewrite your
+  message: the Assistant is told that `notes-2.tex` is the `notes.tex` you
+  attached, so it works on your copy and not on the older file. An image of
+  the folder that the Assistant gives to a job is copied then, as an
+  attachment is. A skill you select yourself (`@explain`, `@tikz`,
+  `@investigate`, `@prove`, `@literature`, `@python_lab`) is given the
+  documents and images your message speaks of too, also when you ask it to use
+  only them, and not the ones you tell it to leave out.
+- A phone photo that keeps more data after the picture, such as the short
+  video of a Motion Photo or a maker's trailer, can now be attached: it was
+  refused as an incomplete JPEG. What follows the end of an image is ignored,
+  as image viewers do, for PNG and WebP too: it is neither sent to the model
+  nor included in a shared conversation. An image that is cut short is still
+  refused.
 - In a conversation, LaTeX's tie reads as a space, as in the PDF
   (`Lemma~\ref{lem:a}` shows "Lemma lem:a"). Two ties in one paragraph no
   longer strike out the text between them, which made a cross-reference look
@@ -27,6 +72,21 @@
   bibliography, the end of the document and your own notation stay as they
   are, the title can be corrected but not removed, and a change it makes to
   the title is reported. An answer that is not the whole document is refused.
+- The AMS classes now put a write-up's title and running heads in capitals by
+  whole characters. A title with a typographic apostrophe or a dash typed as
+  such ("Le théorème d’Arzelà–Ascoli") compiles; it stopped the compile with an
+  error about a character the document does not have. A title with a symbol
+  LaTeX cannot print as text, such as a raw ∞, is now repaired: the error names
+  the symbol, and the repair is shown the line where it is written instead of
+  the first paragraph, where LaTeX prints the title (bug-reports#53).
+- When the repair of the whole write-up clears the error it was given and LaTeX
+  then stops on another (a title with two problems), the whole document is
+  repaired a second time instead of ending with no PDF.
+- A standard command such as `\Z`, or one of your personal or style macros,
+  used in a write-up's title and nowhere else is now defined: it no longer stops
+  the compile with an undefined command. An undefined command inside a
+  heading, a macro argument or the title is now named correctly, so its usual
+  definition is supplied and the repair is told which command it is.
 - The write-up's writer now writes the title itself in LaTeX, with a short
   form for the running heads or the slide footline when the document class
   prints one. The plan's plain-text short title is no longer pasted into the
