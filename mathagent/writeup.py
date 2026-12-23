@@ -15,6 +15,7 @@ decide whether it is ready to go into a paper or a draft; no model gives that ve
 the mathematics: the user writes up results they have checked, and the document is theirs to read.
 """
 from .reporting import usage_footer
+import atexit
 import copy
 from difflib import SequenceMatcher
 from functools import cache
@@ -34,6 +35,7 @@ import signal
 import stat
 import subprocess
 import tempfile
+import threading
 import time
 import unicodedata
 import zlib
@@ -1189,18 +1191,18 @@ def template_vocabulary(sources):
     return macros, theorems, definitions
 
 
-def _compile_files(tex, files, assets):
+def _compile_files(tex, files, assets, main='document.tex', codec='utf-8'):
     """The exact safe files used by both the compiler and the downloadable source bundle."""
     contents = {}
     for name, content in files:
         base = Path(name).name
-        if base and not base.startswith('.') and base != 'document.tex':
+        if base and not base.startswith('.') and base != main:
             contents[base] = content.encode('utf-8')
     for name, data in assets:
         parts = Path(name).parts
         if parts and not Path(name).is_absolute() and not any(p in ('', '.', '..') or p.startswith('.') for p in parts):
             contents[str(Path(*parts))] = data
-    contents['document.tex'] = tex.encode('utf-8')
+    contents[main] = tex.encode(codec)
     return contents
 
 
@@ -1398,36 +1400,236 @@ def _compiler_text(path):
             previous, piece = piece, following
 
 
-def _recorded_inputs(folder, contents):
-    """Intersect the last TeX pass's recorder with the scratch files we supplied."""
-    used = set()
+def _recorded_inputs(folder, contents, main='document.tex', search=None):
+    """Intersect the last TeX pass's recorder with the scratch files we supplied. With `search` (texfiles.expose),
+    also the files read there or through `../`, named from the source's folder, and without those the build wrote
+    itself (chapter.aux): the user's own copy does not matter."""
+    used, written = set(), set()
+    spelled = {_spelled(name): name for name in contents} if search is not None else {}
     try:
-        with Path(folder, 'document.fls').open(encoding='utf-8', errors='replace') as stream:
+        with Path(folder, main).with_suffix('.fls').open(encoding='utf-8', errors='replace') as stream:
             for line in stream:
+                if search is not None and line.startswith('OUTPUT '):
+                    written.add(os.path.normpath(line[7:].rstrip('\r\n')))
                 if not line.startswith('INPUT '):
                     continue
                 path = Path(line[6:].rstrip('\r\n'))
                 if path.is_relative_to(folder):
                     path = path.relative_to(folder)
+                name = os.path.normpath(path)
                 if str(path) in contents:
                     used.add(str(path))
+                elif search is not None and path.is_relative_to(search):
+                    used.add(str(path.relative_to(search)))
+                elif search is not None and name in contents or name.startswith('..' + os.sep):
+                    used.add(name)
+                elif (same := spelled.get(_spelled(name))) and _same_file(Path(folder, name), Path(folder, same)):
+                    used.add(same)  # \input{Chapter} opened chapter.tex: this disk ignores case
     except OSError:
         return None
-    return used if 'document.tex' in used else None
+    return used - written if main in used else None
 
 
-def compile_latex(tex, files=(), timeout=60, assets=(), cancel=None, synctex=False):
+def _spelled(name):
+    """A name as a disk that ignores case and Unicode forms compares it."""
+    return unicodedata.normalize('NFC', name).casefold()
+
+
+def _same_file(one, other):
+    try:
+        return os.path.samefile(one, other)
+    except OSError:
+        return False
+
+
+def _read_in_place(folder, main, search, contents):
+    """The names, from the source's folder, of what TeX, BibTeX and Biber read in the user's folders: through the
+    search folder or a ../ (texfiles.expose)."""
+    names = set(_bibliography_names(folder, contents))
+    try:
+        with Path(folder, main).with_suffix('.fls').open(encoding='utf-8', errors='replace') as stream:
+            names.update(line[6:].rstrip('\r\n') for line in stream if line.startswith('INPUT '))
+    except OSError:
+        pass
+    inside = f'{search}/'
+    return {name.removeprefix(inside) for name in names
+            if name.startswith(inside) or not os.path.isabs(name) and '..' in Path(name).parts}
+
+
+_COMPILERS, _COMPILERS_LOCK, _LEAVING = set(), threading.Lock(), threading.Event()
+
+
+@atexit.register
+def _stop_compilers():
+    """A compiler runs in its own session: without this, it outlives the harness, and nothing stops it any more."""
+    with _COMPILERS_LOCK:
+        _LEAVING.set()
+        for pid in _COMPILERS:
+            try:
+                os.killpg(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):  # macOS says the second of one that has just ended
+                pass
+
+
+def _written(folder, contents, *suffixes):
+    """The files of these kinds the build wrote, without the ones of an earlier build that came with the sources."""
+    for path in Path(folder).rglob('*'):
+        if path.suffix in suffixes and path.is_file() and contents.get(path.relative_to(folder).as_posix()) != path.read_bytes():
+            yield path
+
+
+def _bibliography_names(folder, contents):
+    """The files BibTeX and Biber say they read, as they name them: TeX's recorder does not see them. Every log is
+    read: a document can have several bibliographies."""
+    return {path for log in _written(folder, contents, '.blg') for _, piece, _ in _compiler_text(log)
+            for path in re.findall(r"^(?:Database file #\d+: |The style file: |.*INFO - Found (?:BibTeX data source|BibLaTeXML data file) ')(.+?)'?$", piece, re.M)}
+
+
+def _bibliography_files(folder, search, source, contents):
+    """Those files, named from the source's folder."""
+    named = {os.path.normpath(path.removeprefix(f'{search}/')) for path in _bibliography_names(folder, contents)}
+    return {name for name in named if name in contents or not os.path.isabs(name) and Path(source, name).is_file()}
+
+
+_TEX_TREES = {}  # the distribution's own folders, by kpsewhich program
+
+
+def _outside_inputs(top, folder, main, contents, exe, env, deadline):
+    """The files a build read by an absolute path or in the user's own TeX tree (TEXMFHOME, TEXMFLOCAL), without those
+    of the TeX distribution and of the scratch folder."""
+    try:
+        with Path(folder, main).with_suffix('.fls').open(encoding='utf-8', errors='replace') as stream:
+            names = {line[6:].rstrip('\r\n') for line in stream if line.startswith('INPUT ')}
+    except OSError:
+        names = set()
+    cited = _bibliography_names(folder, contents)
+    finder = shutil.which('kpsewhich', path=os.path.dirname(exe) + os.pathsep + env.get('PATH', os.defpath))
+
+    def ask(*arguments):
+        try:
+            return subprocess.run([finder, *arguments], cwd=folder, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                                  timeout=max(0.1, deadline - time.monotonic())).stdout.decode('utf-8', 'replace').splitlines()
+        except (OSError, subprocess.TimeoutExpired):
+            return []
+    trees = _TEX_TREES.get(finder, ())
+    if finder and not trees:
+        trees = tuple(os.path.realpath(tree) for tree in ask('--expand-var', '\n'.join(
+            f'${tree}' for tree in ('TEXMFDIST', 'TEXMFSYSVAR', 'TEXMFSYSCONFIG', 'TEXMFVAR', 'TEXMFCONFIG')))
+            if os.path.isabs(tree))
+        _TEX_TREES[finder] = trees
+    if finder and cited:
+        names.update(ask(*sorted(cited)))  # BibTeX says a name, not where it found it
+    # A link of the search folder leads to a file already named from the source's folder.
+    return {name for name in names | cited if os.path.isabs(name) and os.path.isfile(name)
+            and os.path.basename(name) != 'texmf.cnf'  # TeX's own settings, beside its folders
+            and not any(Path(place).is_relative_to(tree) for place in (name, os.path.realpath(name))
+                        for tree in (top, os.path.realpath(top), *trees))}
+
+
+def _missing_bibliographies(folder, contents, exe, env, deadline):
+    """The bibliographies the document asks for that are nowhere: latexmk then runs neither BibTeX nor Biber."""
+    if any(_written(folder, contents, '.blg')):
+        return []
+    named = dict.fromkeys(name.strip() for path in _written(folder, contents, '.aux', '.bcf')
+                          for _, piece, _ in _compiler_text(path)
+                          for names in re.findall(r'^\\bibdata\{(.*)\}$|<bcf:datasource type="file"[^>]*>([^<]*)<', piece, re.M)
+                          for name in ''.join(names).split(','))
+    finder = shutil.which('kpsewhich', path=os.path.dirname(exe) + os.pathsep + env.get('PATH', os.defpath))
+    if not finder or not any(named):
+        return []
+    missing = []
+    for name in named:
+        name = name if name.endswith('.bib') or not name else name + '.bib'
+        try:  # it prints the files found and says nothing of the others: ask for each alone
+            if name and subprocess.run([finder, name], cwd=folder, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                                       timeout=max(0.1, deadline - time.monotonic())).returncode:
+                missing.append({'file': None, 'line': None, 'message': f'The bibliography {name} was not found'})
+        except (OSError, subprocess.TimeoutExpired):
+            break
+    return missing
+
+
+_BESIDE = re.compile(rb'(?<![.\w])\./([^\\{}#%,\s"\]]+)')
+_WORD = re.compile(rb'[^\\{}#%,\s"\]]+')
+
+
+def _copy_beside(contents, search, folder, check):
+    r"""Copy what the sources name with ./ : TeX looks for such a name only where it runs, never in its search paths.
+    A folder (\graphicspath{{./figures/}}) stands for its files that the sources name. A name built by a command
+    (./fig\number), or the rest of the folder, stands for all that starts the same way, within the bytes an ordinary
+    build copies (revisions.assets). Returns the names of the copies."""
+    from .revisions import ASSET_BYTES
+    spelled = _spelled
+    named = tuple({spelled(os.fsdecode(name)) for path, data in contents.items()
+                   if Path(path).suffix.lower() in texfiles.SOURCES for name in _BESIDE.findall(data)})
+    # The words of the sources: \includegraphics{plot} says which file of \graphicspath{{./figures/}} is needed.
+    words = {spelled(os.fsdecode(word)) for path, data in contents.items()
+             if named and Path(path).suffix.lower() in texfiles.SOURCES for word in _WORD.findall(data)}
+    asked = lambda name: any(name.startswith(n) and name[len(n):] in words for n in named)
+    exact, others = [], []
+    # The search folder has none of the user's own links: following those it has reads the user's folders.
+    for current, folders, names in os.walk(search, followlinks=True) if named else ():
+        check()
+        here = Path(current).relative_to(search)
+        leads = lambda name: any((spelled((here / name).as_posix()) + '/').startswith(n)
+                                 or n.startswith(spelled((here / name).as_posix()) + '/') for n in named)
+        folders[:] = sorted(name for name in folders if not name.startswith('.') and leads(name))
+        for target in (here / name for name in sorted(names) if not name.startswith('.')):
+            whole = spelled(target.as_posix())
+            if target.as_posix() not in contents and whole.startswith(named):
+                (exact if any(name in named or asked(name) for name in (whole, spelled(target.with_suffix('').as_posix())))
+                 else others).append(target)
+    copied, left, wanted = set(), ASSET_BYTES, set(others)
+    for target in (*exact, *others):
+        check()
+        place = Path(folder, target)
+        try:
+            size = Path(search, target).stat().st_size
+            if target in wanted:
+                if size > left:
+                    continue  # LaTeX says so if the document needs it
+                left -= size
+            place.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(Path(search, target), place)
+            copied.add(target.as_posix())
+        except OSError:  # the same; it must not read half a file
+            place.unlink(missing_ok=True)
+    return copied
+
+
+def _bibliography_errors(path):
+    """The errors in the log of BibTeX ("message---line 7 of file refs.bib") or Biber ("ERROR - message")."""
+    found, before = [], ''
+    for line in (line for _, piece, _ in _compiler_text(path) for line in piece.splitlines()):
+        message, mark, place = line.partition('---')
+        where = re.fullmatch(r'line (\d+) of file (.+)', place)
+        if mark and (where or place.startswith('while reading file ')):
+            inside = where and not where[2].endswith('.aux')
+            found.append({'file': where[2] if inside else None, 'line': int(where[1]) if inside else None,
+                          'message': 'BibTeX: ' + (message or before).strip()[:300]})
+        elif 'ERROR - ' in line:
+            found.append({'file': None, 'line': None, 'message': 'Biber: ' + line.split('ERROR - ', 1)[1].strip()[:300]})
+        before = line
+    return found
+
+
+def compile_latex(tex, files=(), timeout=60, assets=(), cancel=None, synctex=False, *,
+                  folder=None, base=None, name='document', codec='utf-8'):
     """Compile with latexmk in a scratch folder: no shell escape, paranoid file access.
 
     `files` are template texts, written under their base names; `assets` are (relative path, bytes)
     pairs such as figures, written at that path so that \\includegraphics{figures/x} finds them.
+    With `folder`, the source's own, TeX also finds there every file `assets` leaves out (texfiles.expose, `base`), and
+    a bibliography error is a warning ('warnings'), as in a TeX editor: the PDF is kept. `name` is the document's name
+    in the scratch folder (revisions.job_name), `codec` the encoding `tex` is written in.
     With `synctex`, the result also has the SyncTeX data ('synctex', a file-backed gzip map) of a successful compile.
     In the desktop app's own TinyTeX (texlive.py), a package the log says is missing is installed
     and the compile starts again in a new scratch folder, within the same `timeout`."""
     deadline = time.monotonic() + max(0.1, timeout)
     tried, installed, notes = set(), [], []
     while True:
-        result = _compile_once(tex, files, max(0.1, deadline - time.monotonic()), assets, cancel, synctex)
+        result = _compile_once(tex, files, max(0.1, deadline - time.monotonic()), assets, cancel, synctex,
+                               folder, base, name, codec)
         bibliography_log = result.pop('bibliography_log', '')
         if result['ok'] or not result['available']:
             break
@@ -1446,27 +1648,62 @@ def compile_latex(tex, files=(), timeout=60, assets=(), cancel=None, synctex=Fal
     return result
 
 
-def _compile_once(tex, files, timeout, assets, cancel, synctex):
+def _compile_once(tex, files, timeout, assets, cancel, synctex, source=None, base=None, name='document',
+                  codec='utf-8'):
     """One latexmk run of compile_latex in a new scratch folder."""
     exe = texlive.compiler()
     if exe is None:
         return {'available': False, 'ok': False, 'errors': [], 'log': '', 'pdf': None}
     with tempfile.TemporaryDirectory(prefix='square-writeup-', dir=texfiles.scratch()) as folder:
-        contents = _compile_files(tex, files, assets)
-        for name, data in contents.items():
-            target = Path(folder, name)
+        top = folder
+        main, started, search, beside = name + '.tex', time.time_ns(), None, set()
+        contents = _compile_files(tex, files, assets, main, codec)
+        deadline = time.monotonic() + max(0.1, timeout)
+
+        def check():
+            if cancel is not None and cancel.is_set():
+                raise KeyboardInterrupt
+            if time.monotonic() > deadline:
+                raise TimeoutError
+        if source is not None:
+            try:
+                folder, search = texfiles.expose(folder, source, base, check)
+                beside = _copy_beside(contents, search, folder, check)
+            except TimeoutError:
+                return {'available': True, 'ok': False, 'log': '', 'pdf': None, 'main': main, 'warnings': [], 'errors': [
+                    {'file': None, 'line': None, 'message': "The source's folder holds too many files to be read in the "
+                     'time allowed. Move the document to a folder of its own.'}]}
+        for path, data in contents.items():
+            target = Path(folder, path)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
         env = dict(os.environ, TMPDIR=folder, openin_any='p', openout_any='p', shell_escape='f', max_print_line='1000')
+        if search is not None:
+            # Sources, bibliographies, then fonts and index styles: what a TeX editor finds in the folder it runs in.
+            for variable in ('TEXINPUTS', 'BIBINPUTS', 'BSTINPUTS', 'TFMFONTS', 'VFFONTS', 'T1FONTS', 'TTFONTS',
+                             'OPENTYPEFONTS', 'ENCFONTS', 'TEXFONTMAPS', 'INDEXSTYLE'):
+                env[variable] = f'.:{search}:' + env.get(variable, '')
+        # A biber.conf of the project can send Biber's output anywhere, over a user's file: only the user's own is read.
+        own, settings = os.path.expanduser('~/.biber.conf'), '--noconf'
+        if os.path.isfile(own):
+            env['SQUARE_BIBER_CONF'], settings = own, '--configfile="$SQUARE_BIBER_CONF"'
         # -norc: a user's latexmkrc may move document.log (for example $aux_dir), and the log is read below.
         command = [exe, '-norc', '-pdf', '-recorder', '-interaction=nonstopmode', '-halt-on-error', '-file-line-error',
-                   '-no-shell-escape', *(['-synctex=1'] if synctex else []), 'document.tex']
+                   '-no-shell-escape', *(['-synctex=1'] if synctex else []),
+                   '-e', f"$biber = 'biber {settings} %O %S';",
+                   # -f goes on after a bibliography error, as a TeX editor does. An error of LaTeX itself is final:
+                   # another run would take as long to say the same.
+                   *(['-f', '-e', "$pdflatex = 'internal square_latex pdflatex %O %S'; "
+                      'sub square_latex { system(@_) and exit 12; return 0; }'] if search is not None else []), main]
         timed_out = False
         # What the compiler prints is also in document.log, which is read below: it goes nowhere else.
-        process = subprocess.Popen(command, cwd=folder, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT,
-                                   stdin=subprocess.DEVNULL, start_new_session=True)
+        with _COMPILERS_LOCK:
+            if _LEAVING.is_set():
+                raise KeyboardInterrupt
+            process = subprocess.Popen(command, cwd=folder, env=env, stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+            _COMPILERS.add(process.pid)
         try:
-            deadline = time.monotonic() + max(0.1, timeout)
             while process.poll() is None:
                 if cancel is not None and cancel.is_set():
                     raise KeyboardInterrupt
@@ -1479,16 +1716,23 @@ def _compile_once(tex, files, timeout, assets, cancel, synctex):
                 except subprocess.TimeoutExpired:
                     pass
         finally:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            with _COMPILERS_LOCK:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                _COMPILERS.discard(process.pid)
             process.wait()
-        log_path, pdf_path = Path(folder, 'document.log'), Path(folder, 'document.pdf')
+        # Before anything it says or shows is used: neither its log nor its PDF may carry such a file.
+        if search is not None and (name_read := texfiles.refused(_read_in_place(folder, main, search, contents), source, base)):
+            return {'available': True, 'ok': False, 'log': '', 'pdf': None, 'main': main, 'warnings': [], 'errors': [
+                {'file': None, 'line': None, 'message': f'The document reads {name_read}, which is hidden, behind a symbolic '
+                 'link or outside the folder the interface was started on. Copy it to a visible folder there.'}]}
+        log_path, pdf_path = Path(folder, name + '.log'), Path(folder, name + '.pdf')
         # The page of each label (\newlabel{key}{{number}{page}...}): how long each section runs. The first 500
         # labels are returned, each with the page of its last definition.
         pages = {}
-        for previous, piece, _ in _compiler_text(Path(folder, 'document.aux')):
+        for previous, piece, _ in _compiler_text(Path(folder, name + '.aux')):
             for m in re.finditer(r'\\newlabel\{([^{}]*)\}\{\{[^{}]*\}\{(\d+)\}', previous + piece):
                 if m.group(1) in pages or len(pages) < 500:
                     pages[m.group(1)] = int(m.group(2))
@@ -1511,30 +1755,45 @@ def _compile_once(tex, files, timeout, assets, cancel, synctex):
             hyperref = hyperref or any(m.end() < len(window) or last
                                        for m in re.finditer(r'[/(]hyperref\.sty\b', window))
             if page_count is None:
-                written = re.search(r'Output written on document\.pdf \((\d+) pages?', window)
+                written = re.search(r'Output written on ' + re.escape(name) + r'\.pdf \((\d+) pages?', window)
                 page_count = int(written.group(1)) if written else None
             log = (log + piece)[-60000:]
-        produced = process.returncode == 0 and not timed_out and pdf_path.exists()
+        if search is not None:
+            log = log.replace(f'{search}/', '')  # the files read in place, named from the source's folder
+        # The last pass wrote its pages: only a tool beside LaTeX (BibTeX, an index) can have failed.
+        written = process.returncode == 0 or search is not None and page_count is not None and process.returncode > 0
+        produced = written and not timed_out and pdf_path.exists()
+        warnings = [] if process.returncode == 0 or search is None else [
+            error for path in sorted(_written(folder, contents, '.blg')) for error in _bibliography_errors(path)]
+        # A .bbl beside the source does without the .bib files, unless it lacks a reference.
+        if produced and search is not None and (name + '.bbl' not in contents or reference_diagnostics(log)['citations']):
+            warnings += _missing_bibliographies(folder, contents, exe, env, deadline)
         too_large = produced and pdf_path.stat().st_size >= PDF_LIMIT
         pdf = pdf_path.read_bytes() if produced and not too_large else None
         bibliography_log = ''
         if not produced and texlive.tlmgr() is not None:
-            for _, piece, _ in _compiler_text(Path(folder, 'document.blg')):
+            for _, piece, _ in _compiler_text(Path(folder, name + '.blg')):
                 bibliography_log = (bibliography_log + piece)[-20000:]
-        sync_path = Path(folder, 'document.synctex.gz')
+        sync_path = Path(folder, name + '.synctex.gz')
         sync = texfiles.PinnedFile(sync_path) if synctex and pdf is not None and sync_path.is_file() else None
         # A large PDF can still have a deliverable source ZIP. SyncTeX is optional.
-        used = _recorded_inputs(folder, contents) if produced else None
+        used = _recorded_inputs(folder, {*contents, *beside}, main, search) if produced else None
         figures = None if used is None else {
-            n: hashlib.sha256(contents[n]).hexdigest() for n in used if Path(n).suffix.lower() in GRAPHIC_SUFFIXES}
-        if sync:
+            n: hashlib.sha256(contents[n]).hexdigest() for n in used if n in contents and Path(n).suffix.lower() in GRAPHIC_SUFFIXES}
+        inputs = {}
+        if synctex and pdf is not None:
             # BibTeX opens some files outside TeX's recorder. When it is missing, track
             # every input for SyncTeX invalidation, never for publishing graphics.
+            read = (used or set()) | (_bibliography_files(folder, search, source, contents) if source is not None else set())
             inputs = {name: (figures or {}).get(name) or hashlib.sha256(data).hexdigest()
-                      for name, data in contents.items() if name != 'document.tex'
-                      and (used is None or name in used or Path(name).suffix in ('.bib', '.bst'))}
+                      for name, data in contents.items() if name != main
+                      and (used is None or name in read or source is None and Path(name).suffix in ('.bib', '.bst'))}
+            if source is not None:
+                inputs.update((file, _unchanged_digest(Path(source, file), started)) for file in read - set(contents))
+            inputs.update((file, _unchanged_digest(Path(file), started))
+                          for file in _outside_inputs(top, folder, main, contents, exe, env, deadline))
     errors = [{'file': name, 'line': int(line), 'message': message.strip()[:300]}
-              for name, line, message in texcheck.file_line_errors(log)]
+              for name, line, message in texcheck.file_line_errors(log, parents=source is not None)]
     if not errors:
         errors = [{'file': None, 'line': None, 'message': line[2:].strip()[:300]}
                   for line in log.splitlines() if line.startswith('! ')]
@@ -1547,14 +1806,29 @@ def _compile_once(tex, files, timeout, assets, cancel, synctex):
                           f'The compiled PDF must be smaller than {PDF_LIMIT // 1_000_000} MB. '
                           'Reduce the image sizes or compile the source ZIP locally.'})
     if not errors and pdf is None:
-        errors = [{'file': None, 'line': None, 'message': 'LaTeX produced no PDF; see the log'}]
+        errors = warnings or [{'file': None, 'line': None, 'message': 'LaTeX produced no PDF; see the log'}]
     return {'available': True, 'ok': pdf is not None, 'errors': errors[:20], 'log': log, 'pdf': pdf,
             'pdf_too_large': too_large, 'figure_inputs': figures, 'printed_drawings': sorted(printed) if expected else None,
             'bibliography_log': bibliography_log,
             'references': reference_diagnostics(log) if pdf else {}, 'hyperref': hyperref,
             **({'unprintable': list(substitutions)} if conversion else {}),
-            'pages': pages, 'page_count': page_count,
-            **({'synctex': sync, 'input_digests': inputs if sync else {}} if synctex else {})}
+            'pages': pages, 'page_count': page_count, 'main': main, 'warnings': warnings[:20],
+            **({'synctex': sync, 'input_digests': inputs} if synctex else {})}
+
+
+def _unchanged_digest(path, started):
+    """The digest of a file TeX read in place, or '' (which matches no file) when it changed since `started`."""
+    try:
+        info = path.stat()
+        if info.st_ctime_ns >= started:  # not the date of the content, which can be any
+            return ''
+        with path.open('rb') as stream:
+            digest = hashlib.sha256()
+            while piece := stream.read(shutil.COPY_BUFSIZE):
+                digest.update(piece)
+            return digest.hexdigest()
+    except OSError:
+        return ''
 
 
 # -- the outline: what kind of document, what the material holds, what is missing --------------

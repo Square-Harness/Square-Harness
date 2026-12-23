@@ -1763,9 +1763,29 @@ interface and verify the version in the wheel, CLI, status API and start page.
     `merged_pdf_sha`. A conflicting PDF stays in place, and the saved
     source revision reports that warning.
     The scratch compile receives the job-name files beside the source
-    (`revisions.job_files`: `.bbl`, `.ind`, `.gls`). A build that leaves keys
+    (`revisions.job_files`: `.bbl`, `.ind`, `.gls`, `.bib`). A build that leaves keys
     undefined which the existing PDF resolves never replaces that PDF, in a
-    revision or in `texsync.forward`. A file with mixed line endings keeps each
+    revision; the viewer's own Compile (`texsync._build`) always replaces it and says what is missing.
+    When the source or an input changes during the build, the PDF of the version read is still published: its record
+    keeps the digests that were compiled (so the next compile rebuilds) and the current source as `saved_sha`.
+    With `folder`, `compile_latex` reads the source's folder in place (`texfiles.expose`): TeX runs in a scratch
+    folder that holds copies (`revisions.assets`) and never a link to a user's file, because TeX writes there; the
+    rest is found through `TEXINPUTS` in a folder of links. `../` answers up to `base`, through one link for each
+    neighbour, never a walk of the workspace. A link opens the real folder, whose own `..`, hidden files and links
+    TeX can reach: `texfiles.refused` checks the names TeX, BibTeX and Biber recorded, and such a build gives neither
+    PDF nor log.
+    The `.bib` files that BibTeX and Biber read, the copies made for `./` names, and the files read by an absolute path
+    or in the user's own TeX tree (`writeup._outside_inputs`, not the TeX distribution) count as inputs of the PDF.
+    Files the sources name in a `./` folder are copied whatever their size; the rest of that folder within
+    `ASSET_BYTES`. The `./` names are looked for only in the UTF-8 LaTeX sources (`texfiles.SOURCES`) copied from the
+    source's folder: one written in a shared `../preamble.tex` works only while its files are among the copies
+    (`ASSET_FILES`, `ASSET_BYTES`). A named pipe read through `../` holds the build until its time limit. Since TeX Live 2026 `openin_any` has no effect: TeX can read any absolute path the process can.
+    Biber runs with `--noconf`, or with the user's own `~/.biber.conf`: a project's `biber.conf` could send its output
+    over a user's file. latexmk runs with `-f` to go on after a bibliography error, and stops when pdflatex fails.
+    Compile owns a PDF whose digest it recorded, whatever happened to the source since; a revision and the switch from
+    the PDF still need the recorded source too (`texsync._linked`).
+    The scratch document is `document.tex` unless a file beside the source has that name (`revisions.job_name`);
+    results and records carry it as `main`. SyncTeX records live at the interface root. A file with mixed line endings keeps each
     line's own ending (`revisions.mixed_endings`), and a legacy-encoded LaTeX
     file is saved in the encoding its new text declares (`saved_codec`).
     For a standalone LaTeX file, with poppler installed and a model whose

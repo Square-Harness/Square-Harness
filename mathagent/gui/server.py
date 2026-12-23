@@ -1398,7 +1398,7 @@ def files_view(h, body):
     result = store.view_file(hub.base, path, sheet=(h.query.get('sheet') or [None])[0],
                              offset=_offset(h), column_offset=_offset(h, 'column_offset'),
                              publication=hub.uploads.publication)
-    pair = (texsync.pair_of(hub.base, hub.root, path, digest=result.get('sha256'))
+    pair = (texsync.pair_of(hub.base, path, digest=result.get('sha256'))
             if result.get('kind') in ('text', 'pdf') else None)
     compilable = result.get('kind') == 'text' and texsync.target_pdf(hub.base, path) is not None
     if compilable and not pair:
@@ -1414,7 +1414,7 @@ def files_sync_forward(h, body):
     """From a line of a LaTeX source to its place in the PDF beside it; the saved source is compiled first (with
     SyncTeX) when needed, unless the viewer holds unsaved changes."""
     hub = h.server.hub
-    result = texsync.forward(hub.base, hub.root, body.get('path'), body.get('line'),
+    result = texsync.forward(hub.base, body.get('path'), body.get('line'),
                              unsaved=body.get('unsaved') is True, rebuild=body.get('rebuild') is True,
                              confirmed_sha=body.get('pdf_sha'))
     if result['compiled']:
@@ -1427,7 +1427,7 @@ def files_compile(h, body):
     """Compile a saved LaTeX source into the PDF of the same name beside it (created when there is none); a PDF not
     built here is replaced only with `rebuild`."""
     hub = h.server.hub
-    result = texsync.compile_source(hub.base, hub.root, body.get('path'), rebuild=body.get('rebuild') is True,
+    result = texsync.compile_source(hub.base, body.get('path'), rebuild=body.get('rebuild') is True,
                                     confirmed_sha=body.get('pdf_sha'), copy=body.get('copy') is True)
     if result['compiled']:
         hub.bus.publish('files', path=result['pdf'])
@@ -1438,7 +1438,7 @@ def files_compile(h, body):
 def files_sync_inverse(h, body):
     """From a point of a page of a PDF to the line of its LaTeX source there."""
     hub = h.server.hub
-    return texsync.inverse(hub.base, hub.root, body.get('path'), body.get('page'), body.get('x'), body.get('y'),
+    return texsync.inverse(hub.base, body.get('path'), body.get('page'), body.get('x'), body.get('y'),
                            body.get('fraction', 0))
 
 
@@ -1510,7 +1510,7 @@ def files_raw(h, body):
 def files_save(h, body):
     """Save the viewer's edit of a text file; refused if the file changed since the viewer read it."""
     path = body.get('path')
-    result = store.save_text(h.server.hub.base, path, body.get('content'), body.get('sha256'), root=h.server.hub.root)
+    result = store.save_text(h.server.hub.base, path, body.get('content'), body.get('sha256'))
     h.server.hub.bus.publish('files', path=path)
     return result
 

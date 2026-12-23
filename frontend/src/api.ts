@@ -981,7 +981,8 @@ export type FileCompile = { pdf: string; tex?: string; ok: boolean; compiled: bo
  * or an estimate (`fraction` of the document); `compiled` when the source was compiled first. */
 export type ForwardSync = { pdf: string; pdf_sha?: string; ok: boolean; compiled: boolean; needs_rebuild: boolean; note: string; page?: number; x?: number; y?: number
   h?: number; v?: number; W?: number; H?: number; fraction?: number }
-export type InverseSync = { tex: string; line: number; approximate: boolean }
+/** `generated`: the suffix of the file LaTeX wrote itself that this part of the PDF comes from (a table of contents). */
+export type InverseSync = { tex: string; line: number; approximate: boolean; generated?: string }
 export type WorkspaceFolder = { name: string; path: string; project: boolean; items: number }
 export type FolderFiles = { path: string; crumbs: { name: string; path: string }[]; folders: WorkspaceFolder[]; files: WorkspaceFile[]; truncated: boolean }
 export type ProjectFile = { path: string; name: string; size: number; updated_at: string }
