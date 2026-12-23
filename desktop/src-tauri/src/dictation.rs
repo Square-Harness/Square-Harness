@@ -5,7 +5,10 @@
 //! `<square-dictation>` element of `dictation.js`. The worker answers one JSON line per
 //! request. Requests run one at a time, off the async runtime; a cancel that arrives
 //! during a long request (download, loading, transcription) stops the worker instead.
+use ring::hmac;
+use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::{BTreeSet, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::Mutex;
@@ -24,24 +27,73 @@ impl Drop for Worker {
     }
 }
 
+/// What the script signs: the action, a number its page drew when it loaded, and its place in that page's requests.
+#[derive(Deserialize)]
+struct Request {
+    action: String,
+    page: u64,
+    count: u64,
+}
+
+/// The requests already received from the last page: all those up to `floor`, and the later ones that overtook
+/// another.
+#[derive(Default)]
+struct Received {
+    page: u64,
+    /// The pages before it: none of their requests is taken any more.
+    left: HashSet<u64>,
+    floor: u64,
+    later: BTreeSet<u64>,
+    /// The last cancel: an older request it overtook must not open the microphone or download.
+    cancelled: u64,
+}
+
+impl Received {
+    /// False for a request received before: a copy of it, sent again by another script of the page.
+    fn accept(&mut self, page: u64, count: u64) -> bool {
+        if self.left.contains(&page) {
+            return false;
+        }
+        if page != self.page {
+            let mut left = std::mem::take(&mut self.left);
+            left.insert(self.page);
+            *self = Self {
+                page,
+                left,
+                ..Self::default()
+            };
+        }
+        if count <= self.floor || !self.later.insert(count) {
+            return false;
+        }
+        while self.later.remove(&(self.floor + 1)) {
+            self.floor += 1;
+        }
+        true
+    }
+}
+
 pub struct Dictation {
-    token: [u8; 32],
+    verification_key: hmac::Key,
+    received: Mutex<Received>,
     /// Held for the whole of one request.
     pipes: Mutex<Option<(ChildStdin, BufReader<ChildStdout>)>>,
     /// Locked only briefly, so that a cancel can stop a busy worker.
     worker: Mutex<Option<Worker>>,
 }
 
-/// The script keeps the token in its closure: other scripts of the page cannot call the worker.
+/// The script keeps the signing key in its closure: another script of the page can see its requests, but neither
+/// make one nor send one again.
 pub fn initialize(app: &tauri::AppHandle<Wry>) -> Result<String, String> {
-    let mut token = [0; 32];
-    getrandom::fill(&mut token).map_err(|e| e.to_string())?;
+    let mut secret = [0u8; 32];
+    getrandom::fill(&mut secret).map_err(|e| e.to_string())?;
     app.manage(Dictation {
-        token,
+        verification_key: hmac::Key::new(hmac::HMAC_SHA256, &secret),
+        received: Mutex::default(),
         pipes: Mutex::new(None),
         worker: Mutex::new(None),
     });
-    Ok(include_str!("dictation.js").replace("[/*TOKEN*/]", &json!(token).to_string()))
+    Ok(include_str!("dictation.js").replace("[/*KEY*/]", &json!(secret).to_string()))
 }
 
 /// Stop the worker with the app or the page (reload, restarted harness): a download in progress ends and the microphone closes.
@@ -54,25 +106,44 @@ pub fn shutdown(app: &tauri::AppHandle<Wry>) {
 #[tauri::command]
 pub async fn dictate(
     window: WebviewWindow<Wry>,
-    token: [u8; 32],
-    action: String,
+    payload: String,
+    tag: Vec<u8>,
 ) -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(move || run(&window, token, &action))
+    let state = window.try_state::<Dictation>().ok_or(UNAVAILABLE)?;
+    hmac::verify(&state.verification_key, payload.as_bytes(), &tag).map_err(|_| UNAVAILABLE)?;
+    let request: Request = serde_json::from_str(&payload).map_err(|_| UNAVAILABLE)?;
+    if !state
+        .received
+        .lock()
+        .unwrap()
+        .accept(request.page, request.count)
+    {
+        return Err(UNAVAILABLE.into());
+    }
+    tauri::async_runtime::spawn_blocking(move || run(&window, &request))
         .await
         .map_err(|e| e.to_string())?
 }
 
-fn run(window: &WebviewWindow<Wry>, token: [u8; 32], action: &str) -> Result<Value, String> {
+fn run(window: &WebviewWindow<Wry>, signed: &Request) -> Result<Value, String> {
+    let action = signed.action.as_str();
     let state = window.try_state::<Dictation>().ok_or(UNAVAILABLE)?;
     let launcher = window.state::<crate::Launcher>();
     let url = window.url().map_err(|e| e.to_string())?;
     let chat = url.path() == "/" && launcher.origin.read().unwrap().as_ref() == Some(&url.origin());
-    if window.label() != "main" || token != state.token || !chat {
+    if window.label() != "main" || !chat {
         return Err(UNAVAILABLE.into());
     }
-    if action == "cancel" && state.pipes.try_lock().is_err() {
-        state.worker.lock().unwrap().take();
-        return Ok(Value::Null);
+    if action == "cancel" {
+        let mut received = state.received.lock().unwrap();
+        if received.page == signed.page {
+            received.cancelled = received.cancelled.max(signed.count);
+        }
+        drop(received);
+        if state.pipes.try_lock().is_err() {
+            state.worker.lock().unwrap().take();
+            return Ok(Value::Null);
+        }
     }
     let mut request = json!({ "action": action });
     if action == "folder" || action == "destination" {
@@ -96,7 +167,7 @@ fn run(window: &WebviewWindow<Wry>, token: [u8; 32], action: &str) -> Result<Val
     }
     if action == "reveal" {
         // Only the folder of the model in use, as the worker reports it; never a path from the page.
-        let info = exchange(&state, &launcher.paths, &json!({ "action": "status" }))?;
+        let info = exchange(&state, &launcher.paths, &json!({ "action": "status" }), signed)?;
         let folder = info["found"]
             .as_str()
             .filter(|_| info["configured"] == true)
@@ -107,7 +178,7 @@ fn run(window: &WebviewWindow<Wry>, token: [u8; 32], action: &str) -> Result<Val
             .map(|_| Value::Null)
             .map_err(|e| e.to_string());
     }
-    exchange(&state, &launcher.paths, &request)
+    exchange(&state, &launcher.paths, &request, signed)
 }
 
 /// One request to the worker, started if needed. Held for the whole request.
@@ -115,8 +186,18 @@ fn exchange(
     state: &Dictation,
     paths: &crate::settings::Paths,
     request: &Value,
+    signed: &Request,
 ) -> Result<Value, String> {
+    // Read once the worker is this request's: a cancel either is seen here or finds the worker to stop.
+    let overtaken = || {
+        let received = state.received.lock().unwrap();
+        signed.action != "status"
+            && (signed.page != received.page || signed.count < received.cancelled)
+    };
     let mut pipes = state.pipes.lock().unwrap();
+    if overtaken() {
+        return Err("Dictation stopped.".into());
+    }
     if state.worker.lock().unwrap().is_none() {
         *pipes = None; // stopped since the last request
     }
@@ -137,6 +218,9 @@ fn exchange(
         );
         *state.worker.lock().unwrap() = Some(Worker(child));
         *pipes = Some(io);
+        if overtaken() {
+            return Err("Dictation stopped.".into());
+        }
     }
     let (stdin, stdout) = pipes.as_mut().unwrap();
     let mut line = String::new();

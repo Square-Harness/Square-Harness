@@ -7,21 +7,89 @@
 // when Space stopped it: the page types the space after the text), or
 // `dictationcancel` on Escape. `text` is everything said since the start: the model only appends.
 // The page writes it where the caret was at the start, and the user can edit the rest meanwhile. If the element left the page meanwhile (another conversation
-// was opened), the final event goes to the document. Only trusted clicks and keys act, and the token stays
-// in this closure, so a script of the page cannot open the microphone.
+// was opened), the final event goes to the document. Only trusted clicks and keys act: the elements
+// have no public method that does, and each request is signed with a key kept in this closure and counts once, so a
+// script of the page cannot open the microphone.
 // <square-dictation-settings>: the same settings as a section of Personalization (model in use,
 // its folder, change, install, forget).
 ;(() => {
   if (window !== window.top || location.protocol !== 'http:' ||
       location.hostname !== '127.0.0.1' || location.pathname !== '/') return
   const invoke = window.__TAURI_INTERNALS__.invoke
-  const token = [/*TOKEN*/]
+  // Another script of the page may replace any built-in later. The key is therefore used by plain arithmetic only,
+  // never through a promise or a method, which such a script could make its own; and no list holding what a button
+  // does is spread, destructured or iterated, which would hand it to a replaced iterator.
+  const Bytes = Uint8Array, Words = Uint32Array
+  const codeAt = Function.call.bind(String.prototype.charCodeAt)
+  const array = Array.from.bind(Array)
+  // The constants of SHA-256: the first 32 bits of the fractional parts of the cube roots of the first 64 primes, and
+  // of the square roots of the first 8.
+  const ROUND = new Words(64), START = new Words(8)
+  for (let n = 2, found = 0; found < 64; n++) {
+    let prime = true
+    for (let d = 2; d * d <= n; d++) if (n % d === 0) prime = false
+    if (!prime) continue
+    const bits = (root) => (root - Math.floor(root)) * 2 ** 32
+    if (found < 8) START[found] = bits(Math.sqrt(n))
+    ROUND[found++] = bits(Math.cbrt(n))
+  }
+  const turn = (word, by) => (word >>> by) | (word << (32 - by))
+  function sha256(data, length) {
+    const size = ((length + 72) >> 6) << 6, padded = new Bytes(size)
+    for (let i = 0; i < length; i++) padded[i] = data[i]
+    padded[length] = 0x80
+    for (let i = 0; i < 4; i++) padded[size - 1 - i] = (length * 8) >>> (8 * i)
+    const hash = new Words(8), w = new Words(64), v = new Words(8), out = new Bytes(32)
+    for (let i = 0; i < 8; i++) hash[i] = START[i]
+    for (let at = 0; at < size; at += 64) {
+      for (let i = 0; i < 16; i++) {
+        const j = at + 4 * i
+        w[i] = (padded[j] << 24) | (padded[j + 1] << 16) | (padded[j + 2] << 8) | padded[j + 3]
+      }
+      for (let i = 16; i < 64; i++) {
+        const a = w[i - 15], b = w[i - 2]
+        w[i] = w[i - 16] + (turn(a, 7) ^ turn(a, 18) ^ (a >>> 3)) + w[i - 7] + (turn(b, 17) ^ turn(b, 19) ^ (b >>> 10))
+      }
+      for (let i = 0; i < 8; i++) v[i] = hash[i]
+      for (let i = 0; i < 64; i++) {
+        const one = v[7] + (turn(v[4], 6) ^ turn(v[4], 11) ^ turn(v[4], 25)) + ((v[4] & v[5]) ^ (~v[4] & v[6])) + ROUND[i] + w[i]
+        const two = (turn(v[0], 2) ^ turn(v[0], 13) ^ turn(v[0], 22)) + ((v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]))
+        for (let k = 7; k > 0; k--) v[k] = v[k - 1]
+        v[4] += one
+        v[0] = one + two
+      }
+      for (let i = 0; i < 8; i++) hash[i] += v[i]
+    }
+    for (let i = 0; i < 32; i++) out[i] = hash[i >> 2] >>> (24 - 8 * (i & 3))
+    return out
+  }
+  const KEY = new Bytes([/*KEY*/]) // shorter than one block of SHA-256
+  /** HMAC-SHA-256 of an ASCII text. */
+  function sign(text) {
+    const inner = new Bytes(64 + text.length), outer = new Bytes(96)
+    for (let i = 0; i < 64; i++) {
+      const byte = i < KEY.length ? KEY[i] : 0
+      inner[i] = byte ^ 0x36
+      outer[i] = byte ^ 0x5c
+    }
+    for (let i = 0; i < text.length; i++) inner[64 + i] = codeAt(text, i)
+    const digest = sha256(inner, inner.length)
+    for (let i = 0; i < 32; i++) outer[64 + i] = digest[i]
+    return array(sha256(outer, 96))
+  }
+  const attach = Function.call.bind(Element.prototype.attachShadow)
+  const listenTo = Function.call.bind(EventTarget.prototype.addEventListener)
+  const create = document.createElement.bind(document)
+  const drawn = crypto.getRandomValues(new Words(2))
+  const page = drawn[0] * 2 ** 21 + (drawn[1] >>> 11) // this page load: 53 random bits
+  let count = 0 // the launcher takes each request once, and none that a later cancel has overtaken
   let model = '' // the model's name, once the worker has given it
   const call = async (action) => {
-    const reply = await invoke('dictate', { token, action })
+    const payload = `{"action":"${action}","page":${page},"count":${++count}}`
+    const reply = await invoke('dictate', { payload, tag: sign(payload) })
     if (reply?.name && reply.name !== model) {
       model = reply.name
-      for (const each of elements) each.render()
+      for (const each of elements) mic.render(each)
     }
     return reply
   }
@@ -85,8 +153,8 @@
   function set(next, element = owner) {
     phase = next
     owner = next === 'idle' ? null : element
-    for (const each of elements) each.render()
-    for (const each of panels) next === 'idle' ? void each.refresh() : each.render()
+    for (const each of elements) mic.render(each)
+    for (const each of panels) next === 'idle' ? void panel.refresh(each) : panel.render(each)
   }
 
   function abort() {
@@ -119,7 +187,7 @@
       // Decibels, from a quiet room (about -55 dB) to loud speech (about -10 dB), onto 0..1; rises at once, falls slowly.
       const loud = Math.min(1, Math.max(0, (20 * Math.log10(Math.max(level, 1e-6)) + 55) / 45))
       shown = Math.max(loud, shown * 0.8)
-      element.meter(shown)
+      mic.meter(element, shown)
       await new Promise(requestAnimationFrame)
     }
   }
@@ -130,7 +198,7 @@
     const begun = phase === 'recording' || phase === 'decoding'
     set('idle')
     if (begun) deliver(element, { chat: recorded, text: said, space: false })
-    element.alert('Dictation unavailable', String(error))
+    alert(element, 'Dictation unavailable', String(error))
   }
 
   // The final text, to the page's composer, or to the document once the element has left it.
@@ -148,7 +216,7 @@
       if (id !== generation) return
       if (info.unavailable || !info.configured) {
         set('idle')
-        return element.isConnected ? element.setup(info) : undefined
+        return element.isConnected ? setup(element, info) : undefined
       }
     } catch (error) {
       return fail(id, element, error)
@@ -164,8 +232,8 @@
       const ready = await call(action)
       if (id !== generation) return
       set('idle')
-      if (!ready?.ready) return element.isConnected && element.setup(ready || await call('status'))
-      if (!record) return element.alert(`${ready.name} is ready`, ['Click the microphone to dictate.'], [settingsAction(element)])
+      if (!ready?.ready) return element.isConnected && setup(element, ready || await call('status'))
+      if (!record) return alert(element, `${ready.name} is ready`, ['Click the microphone to dictate.'], [settingsAction(element)])
       if (!document.hasFocus() || !element.isConnected || element.chat !== chat) return
       set('loading', element)
       await call('record')
@@ -191,7 +259,7 @@
       const spoken = !!(text || said)
       deliver(element, { chat, text, space: space && spoken }) // without words too: the page ends its display
       if (!spoken && element.isConnected) {
-        element.alert('No speech detected', ['Your draft is unchanged.',
+        alert(element, 'No speech detected', ['Your draft is unchanged.',
           'If you spoke, check that Square Harness may use the microphone in the system settings.'],
         [settingsAction(element)])
       }
@@ -212,23 +280,29 @@
 
   async function apply(element, action) {
     try {
-      element.setup(await call(action))
+      setup(element, await call(action))
     } catch (error) {
-      element.alert('Dictation unavailable', String(error))
+      alert(element, 'Dictation unavailable', String(error))
     }
   }
 
-  const settingsAction = (element) => ['Settings…', () => element.settings?.()]
-  const node = (tag, text = '', className = '') => Object.assign(document.createElement(tag), { textContent: text, className })
+  const settingsAction = (element) => ['Settings…', () => mic.is(element) && mic.settings(element)]
+  // What these functions ask of an element, a microphone or a settings section: set by the classes below, whose own
+  // methods are private.
+  let mic, panel
+  const setup = (element, info) => (mic.is(element) ? mic : panel).setup(element, info)
+  const alert = (element, title, lines, actions) => (mic.is(element) ? mic : panel).alert(element, title, lines, actions)
+  const node = (tag, text = '', className = '') => Object.assign(create(tag), { textContent: text, className })
   const code = (path) => node('code', path)
 
   // [label, act, primary, tip, disabled] -> a button that runs `act` on a trusted click only.
-  function button([label, act, primary, tip, disabled], className, done) {
-    const element = node('button', label, className + (primary ? ' primary' : ''))
+  function button(action, className, done) {
+    const act = action[1], primary = action[2], tip = action[3], disabled = action[4]
+    const element = node('button', action[0], className + (primary ? ' primary' : ''))
     element.type = 'button'
     if (tip) element.title = tip
     element.disabled = !!disabled
-    element.addEventListener('click', (event) => {
+    listenTo(element, 'click', (event) => {
       if (!event.isTrusted) return
       done?.()
       act?.()
@@ -237,11 +311,11 @@
   }
 
   // One dialog for the microphones and the settings, in a closed shadow root of its own.
-  let box
+  let box, boxHost
   function show(title, lines, actions = [], close = actions.length ? 'Cancel' : 'Close') {
     if (!box?.isConnected) {
-      const host = document.createElement('div')
-      const root = host.attachShadow({ mode: 'closed' })
+      const host = boxHost = create('div')
+      const root = attach(host, { mode: 'closed' })
       root.innerHTML = `<style>${DIALOG_STYLE}</style><dialog aria-labelledby="title"></dialog>`
       document.body.append(host)
       box = root.querySelector('dialog')
@@ -249,7 +323,8 @@
     const heading = node('h2', title)
     heading.id = 'title'
     const row = node('div', '', 'actions')
-    for (const action of [...actions, [close]]) row.append(button(action, '', () => box.close()))
+    for (let i = 0; i < actions.length; i++) row.append(button(actions[i], '', () => box.close()))
+    row.append(button([close], '', () => box.close()))
     box.replaceChildren(heading, ...lines.map((line) => typeof line === 'string' ? node('p', line) : line), row)
     if (!box.open) box.showModal()
     row.querySelector('button:not(:disabled)').focus()
@@ -266,10 +341,22 @@
 
   class SquareDictation extends HTMLElement {
     #chat = ''
-    #root = this.attachShadow({ mode: 'closed' })
+    #root = attach(this, { mode: 'closed' })
     #button
     #path
     #bars
+
+    static {
+      mic = {
+        is: (element) => #bars in element,
+        toggle: (element) => element.#toggle(),
+        render: (element) => element.#render(),
+        meter: (element, level) => element.#meter(level),
+        alert: (element, title, lines, actions) => element.#alert(title, lines, actions),
+        setup: (element, info) => element.#setup(info),
+        settings: (element) => element.#settings(),
+      }
+    }
 
     constructor() {
       super()
@@ -279,10 +366,10 @@
       this.#button = this.#root.querySelector('.mic')
       this.#path = this.#root.querySelector('path')
       this.#bars = [...this.#root.querySelectorAll('.level i')]
-      this.#button.addEventListener('click', (event) => { if (event.isTrusted) this.toggle() })
-      this.#button.addEventListener('contextmenu', (event) => {
+      listenTo(this.#button, 'click', (event) => { if (event.isTrusted) this.#toggle() })
+      listenTo(this.#button, 'contextmenu', (event) => {
         event.preventDefault()
-        if (event.isTrusted && phase === 'idle') void this.settings()
+        if (event.isTrusted && phase === 'idle') void this.#settings()
       })
     }
 
@@ -298,7 +385,7 @@
 
     connectedCallback() {
       elements.add(this)
-      this.render()
+      this.#render()
     }
 
     disconnectedCallback() {
@@ -308,12 +395,12 @@
       if (phase === 'recording') void stop()
     }
 
-    toggle() {
+    #toggle() {
       if (phase === 'idle') void start(this)
       else if (phase === 'recording' && owner === this) void stop()
     }
 
-    render() {
+    #render() {
       const state = owner === this ? phase : 'idle'
       const label = state !== 'idle' ? LABELS[state] : owner ? LABELS[phase]
         : `Dictate${model ? ' with ' + model : ''} (${shortcut}) · Settings: right-click, or Personalization`
@@ -325,19 +412,19 @@
       this.#path.setAttribute('d', ICONS[state === 'loading' || state === 'decoding' ? 'busy' : state])
       // The page widens the field's margin for the wider button.
       this.toggleAttribute('recording', state === 'recording')
-      if (state !== 'recording') this.meter(0)
+      if (state !== 'recording') this.#meter(0)
     }
 
-    meter(level) {
+    #meter(level) {
       this.#bars.forEach((bar, index) => { bar.style.transform = `scaleY(${0.15 + 0.85 * level * BARS[index]})` })
     }
 
-    alert(title, lines, actions = []) {
+    #alert(title, lines, actions = []) {
       if (this.isConnected) show(title, typeof lines === 'string' ? [lines] : lines, actions, 'Close')
     }
 
     // The first click, before any model is in use (plan: "Premier clic sur le micro").
-    setup(info) {
+    #setup(info) {
       if (info.unavailable) {
         return show('Dictation unavailable', [`This version cannot transcribe on this computer: ${info.unavailable}`])
       }
@@ -360,16 +447,16 @@
         ['Use an existing model…', () => prepare(this, 'folder')]])
     }
 
-    async settings() {
+    async #settings() {
       try {
         const info = await call('status')
-        if (info.unavailable || !info.configured) return this.setup(info)
+        if (info.unavailable || !info.configured) return this.#setup(info)
         show('Dictation', [folder(`Dictation uses ${info.name} from`, info.found),
           'These settings are also under Personalization.', credit(info)],
         [[CHANGE_MODEL[0], () => prepare(this, 'folder', false), false, CHANGE_MODEL[1]],
           ['Forget this model', () => forget(this, info)]])
       } catch (error) {
-        this.alert('Dictation unavailable', String(error))
+        this.#alert('Dictation unavailable', String(error))
       }
     }
   }
@@ -380,39 +467,48 @@
     #info = null
     #note = ''
 
+    static {
+      panel = {
+        refresh: (element) => element.#refresh(),
+        render: (element) => element.#render(),
+        alert: (element, title, lines, actions) => element.#alert(title, lines, actions),
+        setup: (element, info) => element.#setup(info),
+      }
+    }
+
     get chat() { return '' }
 
     connectedCallback() {
       panels.add(this)
-      void this.refresh()
+      void this.#refresh()
     }
 
     disconnectedCallback() { panels.delete(this) }
 
-    async refresh(note = '') {
+    async #refresh(note = '') {
       this.#note = note
-      this.render()
+      this.#render()
       try {
         this.#info = await call('status')
       } catch (error) {
         this.#note = String(error)
       }
-      this.render()
+      this.#render()
     }
 
-    setup(info) {
+    #setup(info) {
       this.#info = info
-      this.render()
+      this.#render()
     }
 
-    alert(title, lines) { void this.refresh([title, ...[lines].flat()].join('. ')) }
+    #alert(title, lines) { void this.#refresh([title, ...[lines].flat()].join('. ')) }
 
-    render() {
+    #render() {
       const info = this.#info
       const size = info && megabytes(info.size)
       const parts = []
       let actions = []
-      if (phase === 'loading' && !(owner instanceof SquareDictation)) {
+      if (phase === 'loading' && !mic.is(owner)) {
         parts.push(node('p', 'Preparing the model. A download can take a few minutes.', 'field-hint'))
         actions = [['Cancel', abort]]
       } else if (!info) {
@@ -441,9 +537,16 @@
       }
       if (this.#note) parts.push(node('p', this.#note, 'field-hint'))
       const row = node('div', '', 'dictation-actions')
-      for (const [label, act, primary, tip] of actions) {
-        const run = () => Promise.resolve().then(act).catch((error) => this.refresh(String(error)))
-        row.append(button([label, run, false, tip, phase !== 'idle' && act !== abort],
+      for (let i = 0; i < actions.length; i++) {
+        const act = actions[i][1], primary = actions[i][2]
+        const run = async () => {
+          try {
+            await act()
+          } catch (error) {
+            void this.#refresh(String(error))
+          }
+        }
+        row.append(button([actions[i][0], run, false, actions[i][3], phase !== 'idle' && act !== abort],
           'btn btn-small ' + (primary ? 'btn-primary' : 'btn-quiet')))
       }
       const group = node('fieldset', '', 'appearance-group')
@@ -461,30 +564,39 @@
   const editing = ({ target }) => target instanceof HTMLTextAreaElement && target.dataset.dictating !== undefined &&
     (target.selectionStart !== target.selectionEnd || target.selectionEnd !== Number(target.dataset.dictating))
 
-  // A Space that stopped the dictation must not also reach the page on its keyup: a focused button would
-  // click and start recording again.
-  let spaceTaken = false
+  // The key that stopped the dictation, until it is released: neither its repeats, once the text is there, nor a Space's
+  // keyup may reach the page, where they would send the message, type spaces or click a focused button.
+  let held = ''
   window.addEventListener('keyup', (event) => {
-    if (event.code !== 'Space' || !spaceTaken) return
-    spaceTaken = false
+    if (!held || event.code !== held) return
+    held = ''
     event.preventDefault()
     event.stopPropagation()
   }, true)
   window.addEventListener('keydown', (event) => {
     if (!event.isTrusted || event.isComposing) return
+    if (!event.repeat && event.code === held) held = '' // released where this window could not see it, pressed again
+    // Nor does holding a key click through the microphone and the dialogs it opens: one press, one button.
+    const pressed = event.key === 'Enter' || event.code === 'Space'
+    if (event.repeat && (event.code === held || pressed && (mic.is(event.target) || event.target === boxHost))) {
+      event.preventDefault()
+      event.stopPropagation()
+      return
+    }
     const bare = !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey
     // While recording, Space or Enter stops instead of typing or sending (the page then types Space's space
-    // after the text; it stays a space where the user is editing); while transcribing they wait. A held
-    // key repeats: the repeats are swallowed too.
+    // after the text; it stays a space where the user is editing); while transcribing they wait.
     if ((event.key === 'Enter' || event.code === 'Space' && !editing(event)) && bare && (phase === 'recording' || phase === 'decoding')) {
       event.preventDefault()
       event.stopPropagation()
-      if (event.code === 'Space') spaceTaken = true
+      held = event.code
       if (phase === 'recording' && !event.repeat) void stop(event.code === 'Space')
       return
     }
     if (event.repeat) return
-    if (event.key === 'Escape' && phase !== 'idle' && owner instanceof SquareDictation) {
+    // Escape first closes the page's own menu over the message field (@ skills), as without dictation.
+    if (event.key === 'Escape' && event.target instanceof HTMLTextAreaElement && event.target.getAttribute('aria-expanded') === 'true') return
+    if (event.key === 'Escape' && phase !== 'idle' && mic.is(owner)) {
       event.preventDefault()
       event.stopPropagation()
       return abort()
@@ -493,10 +605,10 @@
     const command = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
     if (!command || event.shiftKey || event.altKey || event.code !== 'KeyD') return
     const element = phase === 'idle' ? [...elements].find((each) => each.getClientRects().length) : owner
-    if (!(element instanceof SquareDictation)) return
+    if (!element || !mic.is(element)) return
     event.preventDefault()
     event.stopPropagation()
-    element.toggle()
+    mic.toggle(element)
   }, true)
   window.addEventListener('pagehide', abort)
 })()

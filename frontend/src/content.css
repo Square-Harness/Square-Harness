@@ -683,8 +683,9 @@ div.queued-note > span > span { margin-left: 0.3em; }
 .dictation-ghost { position: absolute; z-index: 1; box-sizing: border-box; margin: 0; overflow: hidden; pointer-events: none;
   color: var(--text); }
 /* Every letter must stand exactly over the field's own, where clicks and the caret go: slanted, not the italic face,
-   whose letters have other widths. Letters this face lacks (Cyrillic) still come from an italic one, a little off. */
-.dictation-ghost span { color: color-mix(in srgb, var(--text) 42%, transparent); font-family: 'Prose Tilde', 'Square Concrete Upright', var(--font-text);
+   whose letters have other widths ('Atkinson Upright', theme.css, has no italic face). Letters that font lacks
+   (Cyrillic) still come from an italic one, a little off. */
+.dictation-ghost span { color: color-mix(in srgb, var(--text) 42%, transparent); font-family: 'Atkinson Upright', var(--font-text);
   font-style: italic; font-synthesis: style; }
 .dictation-caret { display: none; width: 0; margin-right: -1px; border-right: 1px solid var(--text); animation: dictation-caret 1s step-end infinite; }
 .composer-field:focus-within .dictation-caret { display: inline; }

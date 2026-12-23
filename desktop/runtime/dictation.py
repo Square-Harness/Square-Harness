@@ -323,14 +323,12 @@ class Worker:
             import sounddevice
             self.peak = 0.0
             self.session = Whole(self.model) if self.spec is PARAKEET else Live(self.model)
-            stream = sounddevice.InputStream(samplerate=RATE, channels=1, dtype='float32', callback=self.hear)
             try:
-                stream.start()
+                self.stream = sounddevice.InputStream(samplerate=RATE, channels=1, dtype='float32', callback=self.hear)
+                self.stream.start()
             except BaseException:
-                stream.close()
-                self.close_mic()
+                self.close_mic()  # ends the session's decoding thread too
                 raise
-            self.stream = stream
             return {}
         if action == 'level' and self.stream:
             # The volume and the text written so far, never audio.

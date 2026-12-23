@@ -5626,11 +5626,17 @@ engine keeps its own settings file. The web interface has no dictation yet.
 - `desktop/src-tauri/src/dictation.js` defines `square-dictation`: the
   button, the first-click and settings dialogs, the states. ⌘D (Ctrl+D on
   Linux) starts and stops; while recording, Space or Enter stops instead of
-  typing or sending (Space's space is typed after the final text; repeats
-  of a held key are swallowed), and Escape
-  cancels. With the caret elsewhere in the message field (`data-dictating`
-  holds where the next words go), Space is typed; Enter still stops. Only trusted clicks and keys act, and the IPC token stays in its
-  closure. It polls the worker's `level` once per frame for the volume and
+  typing or sending (Space's space is typed after the final text; the key
+  is swallowed until it is released, and a held key never clicks through
+  the microphone or its dialogs), and Escape cancels, unless it closes the
+  field's `@` menu. With the caret elsewhere in the message field (`data-dictating`
+  holds where the next words go), Space is typed; Enter still stops. Only trusted clicks and keys act: the
+  elements have no public method that does, the DOM functions they use are
+  captured before the page loads, and each request is signed (HMAC) and
+  counted, so another script of the page can neither make one nor send one
+  again. The script computes the signature itself: a `CryptoKey` reaches a
+  promise, which a replaced `Promise.prototype.constructor` can read. For the
+  same reason, what a button does never goes through an array iterator. It polls the worker's `level` once per frame for the volume and
   the text so far, and gives the page text only: `dictationstart`,
   `dictationpartial` with `{chat, text}` whenever the text grows, then
   `dictation` with the final `{chat, text, space}`, or `dictationcancel`. `text` is
@@ -5654,14 +5660,20 @@ engine keeps its own settings file. The web interface has no dictation yet.
   included. Words wait while a character is being
   composed (a dead key, an input method) or
   the mouse selects. A word the user corrects before the model has finished
-  it does not get its remaining characters (`skipCorrected`). The stop makes the text plain; Escape removes all that is grey. If the
+  it does not get its remaining characters (`skipCorrected`). The stop makes the text plain; Escape removes what the
+  dictation wrote (`written`, followed through every edit) and keeps what the
+  user typed or pasted, corrections included. When the message is sent while
+  dictating, the next words go after the sent text (`dictateAfterSent`). If the
   conversation was closed meanwhile, the final event goes to the document
   and replaces the grey words in that conversation's saved draft. The
   element ends a recording when its conversation changes.
-- `dictation.rs` checks the window, the chat origin and the token, opens the
+- `dictation.rs` checks the window, the chat origin, the signature and the
+  request's count, opens the
   native folder pickers and runs requests one at a time off the async
   runtime. A cancel during a long request (download, loading,
-  transcription) kills the worker; the app's exit does too.
+  transcription) kills the worker; the app's exit does too. A request that a
+  later cancel has overtaken is refused, so the microphone never opens after
+  Escape.
 - `desktop/runtime/dictation.py`, copied into the bundle by `xtask`, owns
   the microphone (PortAudio through sounddevice, 16 kHz mono, in memory
   only) and the model. With Nemotron, a thread decodes the microphone's
@@ -5689,7 +5701,9 @@ stops or cancels, and leaving the conversation stops the recording.
 ONNX Runtime has no Intel macOS wheel, so the Intel build says dictation is
 unavailable. On Linux, sounddevice needs the system PortAudio
 (`libportaudio2`, a dependency of the deb package). macOS asks for
-microphone access with the text in `desktop/src-tauri/Info.plist`.
+microphone access with the text in `desktop/src-tauri/Info.plist`; under
+the hardened runtime it also requires the entitlement in
+`desktop/src-tauri/Entitlements.plist`, a file that must hold no XML comment.
 
 ### Hosted provider profiles (DeepInfra, OpenRouter, Mistral)
 

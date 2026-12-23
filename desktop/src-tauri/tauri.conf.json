@@ -43,6 +43,7 @@
     },
     "macOS": {
       "signingIdentity": "-",
+      "entitlements": "Entitlements.plist",
       "minimumSystemVersion": "14.0",
       "dmg": {
         "background": "../dmg/background.tiff",
