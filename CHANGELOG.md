@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.5.0 — 2026-12-23
+
 - The first plan is easier to change. A second plan can use another method,
   other tasks or other names. Each file keeps the evidence the user required,
   and source restrictions still apply. An invalid plan gets one correction,
@@ -22,8 +24,11 @@
 
 - The Assistant asks before it creates or changes a file that you did not ask
   for, or that you allowed only under a condition it cannot verify. A new file
-  that you name is saved without a second approval, whoever writes it. The
-  Assistant can schedule a document after running work.
+  that you name can be saved without a second approval, whoever writes it.
+  If the plan missed an edit, the Assistant asks before making it. When checking
+  an extra file or calculation, it reads your messages without previous replies.
+  If the permission check refuses a calculation, the Assistant cannot switch
+  to a direct execution tool in that step. It can schedule a document after running work.
 
 - The Assistant can start or replace the writer of a requested file. It can
   save an unreviewed argument when the user asks, marked as such. A new file

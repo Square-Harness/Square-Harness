@@ -286,7 +286,7 @@ propose a simpler version first.
 
 ### Release version
 
-The current release is 1.4.0. Before deploying a new application revision,
+The current release is 1.5.0. Before deploying a new application revision,
 compare it with the last version shipped. Give each new live release a
 distinct version. Increment the patch number for fixes alone (1.2.1 to
 1.2.2). For new features, increment the minor number and reset the patch
@@ -2047,9 +2047,10 @@ interface and verify the version in the wheel, CLI, status API and start page.
     data outside the assigned request. Workers see only assigned files and results.
   - The Assistant can delegate a calculation that the plan does not have, for
     example after the user changes its parameters. `_grant_calculation` asks the
-    same question about the user's words, newer messages included, before it
-    starts. A refusal is an ordinary tool result. The Assistant keeps
-    `execute_python` for short checks.
+    same question before it starts. This check receives the proposed computation
+    and only user messages from the conversation. If permission is denied or
+    unreadable, `execution_withheld` also removes the Assistant's direct execution
+    tools for that step, as for a refused planned calculation.
   - Only saved proposals from earlier policies can still offer Python Lab
     approval. Keep `needs_consent` on those checkpoints. Starting one in
     `Hub._run_action` issues a `card_grant` and schedules that exact action.
@@ -5982,7 +5983,11 @@ A held file must say what would release it (`_strand`). A file whose planned wri
 writer: the Assistant writes or delegates it. This includes a writer that cannot make the format, such
 as a workbook given to Document twice. When its writer cannot run, the file
 keeps its condition: a reviewed Proof with the stated verdict, or ordinary work that the user
-requires. What the plan made only the writer wait for holds the file too. If the plans asked for
+requires. What the plan made only the writer wait for holds the file too.
+Before a replacement writer is chosen, `_goals` transfers verdict requirements for
+Proof tasks in the draft to the file, even if the draft omitted them there. It
+does not revive conditions on previous runs that the user may have lifted.
+If the plans asked for
 a reviewed proof and stated no verdict, the file is `unstated`: the Assistant names the Proof with
 the verdict it needs, or `_settle` reads in the user's words that the file needs none
 (`FILE_CHECK`). The controller never writes that file by itself. A file is `blocked` only when its
@@ -6021,10 +6026,12 @@ A plan can forget a file. When the Assistant writes one that no row lists, `_con
 looks for files of this request or an earlier one that still wait for a condition (`_conditional`,
 `conditional_files`). If there is one, the user is asked once, and the question names it, because
 the new file would have no condition. Code cannot tell whether it holds the same content. The same
-holds for a Write-up, a summary or a figure. If nothing waits, one structured question goes to the
-model (`FILE_CHECK`, through `_permission`, like the check before a Python run). It sees only what
-the user wrote in this request and before it (`user_material`), the previous reply and the name of the file,
-never a source, a worker's report or the Assistant's reasons. An earlier message can set a rule for the whole conversation. Keep it that way: the Assistant has read untrusted text by then. If the
+holds for a Write-up, a summary or a figure. An edit missing from the plan or a new
+destination named only by the Assistant also needs a click here. For a new file the
+user named, if nothing waits, one structured question goes to the model
+(`FILE_CHECK`, through `_permission`). It sees only the proposed file name and
+the user's messages (`user_material`). A previous reply may quote an untrusted source.
+An earlier user message can set a rule for the whole conversation. If the
 user asks for the file, the work goes on, unless it waits for the verdict of a claim: then `inputs`
 must name a reviewed proof with the verdict that this reading found in the user's words, not the one that the
 Assistant expects. Any other answer, or none, asks the user. A yes adds the row without a condition. A no holds for the rest of the request.

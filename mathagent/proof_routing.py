@@ -1343,6 +1343,7 @@ def _goals(decision, *, pending=False):
     tasks = decision.get('tasks', ())
     writers = [t for t in tasks if t.get('mode') in (*FILE_WORKERS, 'revise')]
     legacy = pending and decision.get('policy_version', 0) < 50
+    proofs = {t['id'] for t in tasks if t.get('mode') == 'prove' and isinstance(t.get('id'), str)}
     goals = []
     for goal in copy.deepcopy(_file_outputs(decision)):
         if 'inputs' in goal and not isinstance(goal['inputs'], list):
@@ -1367,6 +1368,10 @@ def _goals(decision, *, pending=False):
                 goals.extend(targets)
         for goal in targets:
             if not legacy and 'inputs' in goal:
+                # A replacement writer must still wait for a verdict requested by this draft.
+                # A prior run's conditions may already have been lifted by the user.
+                if not pending and edges:
+                    add_condition(goal, {'inputs': [e for e in edges if isinstance(e.get('task'), str) and e['task'] in proofs]})
                 continue
             if source in ('new', 'saved'):
                 goal['proof_source'] = source

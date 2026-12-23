@@ -15,7 +15,7 @@ The model runs on your computer or on a GPU in your lab. The assistant proves
 statements and checks the proofs, finds and verifies references, builds reading
 lists, referees manuscripts, explains results, writes up notes in LaTeX and runs
 numerical experiments. You use it in a web app (on a computer or a phone) or in
-the terminal. The current release is version 1.4.0.
+the terminal. The current release is version 1.5.0.
 
 Self-hosting on your own computer or research GPU is the primary setup. For a
 temporary hosted-model test, `--backend openai --api-profile deepinfra`
@@ -652,7 +652,9 @@ working time, tokens and external requests. Saved jobs retain their original all
 answers cannot change what the harness is allowed to do:
 
 <!-- server -->
-- an existing file is changed only if you ask for it or approve it. An unrequested new file needs your approval,
+- If the Assistant proposes an edit missing from the plan, it asks you to confirm.
+  When the plan misses a new file, Square can save it directly if you named it
+  and a separate check confirms the request. An unrequested new file needs your approval,
   except for a Write-up, a summary or a figure that the Assistant prepares for your request;
 - research tools can consult online sources. Referees use public bibliographic queries to look up cited papers;
 - generated Python runs in a locked-down sandbox. Unsandboxed Python exists

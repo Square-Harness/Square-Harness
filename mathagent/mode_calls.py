@@ -510,15 +510,16 @@ class ModeOrchestrator(Orchestrator):
     def _grant_calculation(self, args):
         """The Assistant starts a calculation that the plan does not have. The check of the plan's own calculations reads the
         user's words, earlier and newer messages included."""
-        from .proof_routing import RUN_CHECK, RUN_CHECK_SCHEMA, _execution_grant, _permission, _reference_history
+        from .proof_routing import RUN_CHECK, RUN_CHECK_SCHEMA, _execution_grant, _permission
         args.update(files=args.get('files') or [], effort=args.get('effort') or 'high', reason=args.get('reason') or 'Started by the assistant.')
         task = {**{key: args[key] for key in ('mode', 'request', 'files', 'effort', 'web_restriction') if key in args},
                 'id': f"calculation{len(self.state.get('calculations') or ()) + 1}"}
         answer = _permission(self.agent.client, self.agent.model, self.agent.ctx, self.agent.temperature, RUN_CHECK, RUN_CHECK_SCHEMA,
-                             {'conversation_for_reference': _reference_history(self.state.get('history') or []),
-                              'current_user_message': self._user_words(), 'computation': task})
+                             {**self._user_material(), 'computation': task})
         if not answer or answer['in_scope'] is not True:
-            raise ValueError("The user's words do not clearly ask for this calculation. Ask the user, or test one step with execute_python.")
+            # A rejected calculation must not run through another execution tool.
+            self.state['proof_routing'] = {**(self.state.get('proof_routing') or {}), 'execution_withheld': True}
+            raise ValueError("The user's words do not clearly authorize this calculation. Ask before running it.")
         if answer['calculation_reads_fresh_web_data'] is not False:
             raise ValueError('A calculation has no web access. Give the values that it needs in request.')
         task['execution_grant'] = args['execution_grant'] = _execution_grant(self.state['query'], task)

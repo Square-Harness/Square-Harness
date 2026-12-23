@@ -4270,12 +4270,12 @@ class Orchestrator:
                              'If the user wants other work instead, take the file over with stop_run.')
         held = ', '.join(self._held_elsewhere())
         own = ', '.join(dict.fromkeys(d.get('file') or d.get('what') or 'a file' for d in self._conditional()))
-        last = (self.state.get('history') or [{}])[-1]
-        answer = None if held or own else _permission(
+        # A previous answer may quote an untrusted source. For work the plan missed,
+        # only a new destination the user named can proceed without a click.
+        answer = None if held or own or edit or not self._names(args.get('output_name')) else _permission(
             self.agent.client, self.agent.model, self.agent.ctx, self.agent.temperature, FILE_CHECK, FILE_CHECK_SCHEMA, {
-                **({'previous_reply_for_reference': last['content']} if last.get('role') == 'assistant' and last.get('content') else {}),
                 **self._user_material(),
-                'change': f'change the existing file {name}' if edit else f'create the new file {name}' if args.get('output_name') else f'create {name}',
+                'change': f'create the new file {name}',
             }, careful=True)
         # The Assistant names a reviewed proof that has the verdict that the user's words ask for.
         proofs, stated = {c.get('run'): c for c in self.state['children']}, verdict_edges(args.get('inputs'))
