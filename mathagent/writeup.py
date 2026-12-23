@@ -1109,7 +1109,9 @@ def fitting_prefix(text, budget):
 
 
 def download_name(state):
-    """A file name for a write-up kept for download: its title, made safe."""
+    """A file name for a write-up kept for download: the one the user gave, or its title, made safe."""
+    if state.get('output_name') and state.get('deliver') == 'download':
+        return Path(state['output_name']).name
     title = (state.get('title') or '').lower()
     stem = re.sub(r'[^a-z0-9]+', '-', re.sub(r'\\[a-zA-Z]+|[$^_{}]', ' ', title)).strip('-')[:60].rstrip('-')
     prefix = 'summary' if state.get('variant') == 'summary' else 'writeup'
@@ -6920,7 +6922,7 @@ class WriteupRunner(ResearchRunner):
         """Return true for a changed poster. Keep the look phase at every intermediate model checkpoint."""
         from . import images, pdf_figures
         look = self.state.setdefault('look', {'rounds': 0, 'seen': None, 'fixed': [], 'left': []})
-        body, data = self.state['body'], self._slide_pdf()
+        body, data = self.state['body'], self.verified_pdf()
         if not data or self.state['compile'].get('page_count') != 1:
             look.update(checked=0, seen=None, left=[])
             return
@@ -7975,9 +7977,9 @@ class WriteupRunner(ResearchRunner):
                                  'pages': result.get('pages') or {}, 'page_count': result.get('page_count'),
                                  'references': (result.get('references') or reference_diagnostics(result['log']))
                                  if result['ok'] else {}}
-        if (self._slides() or self._poster()) and result['pdf']:
+        if result['pdf']:
             self.state['compile']['pdf_sha256'] = hashlib.sha256(result['pdf']).hexdigest()
-            if result.get('printed_drawings') is not None:
+            if (self._slides() or self._poster()) and result.get('printed_drawings') is not None:
                 self.state['compile']['printed_drawings'] = result['printed_drawings']
         if self.state.get('conversion_source') and 'unprintable' in result:
             self.state['unprintable'] = result['unprintable']
@@ -10007,7 +10009,7 @@ class WriteupRunner(ResearchRunner):
         finally:
             images.bind(self.agent, own)
 
-    def _slide_pdf(self):
+    def verified_pdf(self):
         compiled = self.state['compile']
         pdf = delivery_folder(self.directory, self.state) / 'compiled.pdf'
         try:
@@ -10055,7 +10057,7 @@ class WriteupRunner(ResearchRunner):
         if self._poster():
             return self._look_poster()
         from . import images, pdf_figures
-        s, data = self.state, self._slide_pdf()
+        s, data = self.state, self.verified_pdf()
         if not data:
             s.pop('look', None)
             s['phase'] = 'check'
@@ -10124,7 +10126,7 @@ class WriteupRunner(ResearchRunner):
         issues.extend((w['line'] - first, 'too small to read', w['message'])
                       for w in beamer_shrink_warnings(self._compile_log()) if w['line'])
         found = look.get('left') if self._look_current() else []
-        if not (issues or found) or not (data := self._slide_pdf()):
+        if not (issues or found) or not (data := self.verified_pdf()):
             return False
         body = s['body']
         rows = body.split('\n')

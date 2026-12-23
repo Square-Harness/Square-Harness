@@ -10,7 +10,7 @@ inspection. Around it, the same principles serve literature checks, literature
 reviews, manuscript reviews, explanations, LaTeX write-ups, the slides of a
 talk, figures and numerical experiments.
 
-**Version 1.4.0. Self-host first.** Run the model, harness and workspace on your own
+**Version 1.5.0. Self-host first.** Run the model, harness and workspace on your own
 computer or research server. This setup needs no model-provider API key.
 
 <img alt="A request typed on the start page of the Square Harness web app, the proof at work in the notebook, then the reviewed proof in the conversation" src="https://raw.githubusercontent.com/Square-Harness/Square-Harness/main/docs/images/demo.gif">
@@ -21,18 +21,19 @@ the reviewed proof in the conversation. The model here is DeepSeek V4.1 Flash,
 through the API trial route.* More at
 [squareharness.org](https://squareharness.org/).
 
-## What’s new in 1.4.0
+## What’s new in 1.5.0
 
-- **Question cards.** Choose an answer or write your own. The Assistant
-  can ask about the audience and length before starting a talk or a write-up.
-- **Notebooks and source files.** Open a Jupyter notebook to see its cells,
-  equations and saved outputs. Attach and revise UTF-8 source files in more
-  languages.
-- **Research on selected pages.** Give the Assistant the pages you want it
-  to use. See which findings they support and which questions remain open.
+- **Change course during a request.** Send a correction while work is running.
+  The Assistant can use it when the earlier request resumes.
+- **From proofs to files.** Ask for a paper with a bibliography, or for a
+  report only if a claim is proved. Square checks recorded proof conditions
+  again before saving. Check that the Assistant understood your condition.
+- **Links and attachments.** Open a linked file beside the conversation.
+  When an upload gets a new name, the Assistant follows the copy you sent.
 
 Back up your workspace before upgrading. Keep a copy of new work before
-downgrading. Older versions may be unable to open new Python Lab runs.
+downgrading. Finish pending conversations with this version before returning
+to 1.4.0, which cannot open the new pending state.
 
 See the [changelog](CHANGELOG.md) for all changes and compatibility notes.
 

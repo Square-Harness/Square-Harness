@@ -121,9 +121,12 @@ in nonblocking notes. An error that changes an essential argument still blocks e
 if a new proof or nontrivial repair could establish the statement.
 Return one JSON object: schema_version=3, explanation, issues, task_status,
 critical_dependencies and notes. Each issue has location, kind and evidence; kind is
-invalid_inference, missing_justification or uncertainty. task_status is proved or
-refuted only when you validate a completed proof or rigorous counterexample for the
-whole original task, with no essential issues or unverified critical dependency.
+invalid_inference, missing_justification or uncertainty. In explanation state the
+original proposition with its polarity intact. For a complete argument with no
+essential issues or unverified dependencies, task_status records its truth:
+proved if the proposition holds, refuted if its negation holds. For a question
+whether P, a rigorous proof that the answer is no is refuted. Both outcomes
+mean the argument passed review.
 incomplete requires a concrete essential defect; uncertain is for an undecided
 essential point, not an unsupported refutation. Give this single task_status assessment;
 do not add a verdict or another status field. Nonblocking notes are compatible with

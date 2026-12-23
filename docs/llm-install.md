@@ -274,13 +274,17 @@ restarting a backend. An in-flight generation can be interrupted by a restart;
 its unfinished output and any usage the provider has yet to report may be lost.
 Do not automatically replay a request to hide that interruption.
 
-Allow only one version to write a workspace. The first save of a conversation
-with repeated long messages can change its file from version 1 to version 2.
-Readers in this release accept both. Before switching back to a version 1
-reader, stop writes and preserve the current workspace too. Test rollback
-on a separate copy. Use the current reader to expand version 2 chats there
-as described in the development guide. Restoring only the pre-update backup
-would lose later work.
+Allow only one version to write a workspace. A save may pack repeated
+long messages, changing version 1 to 2. Pending Assistant work requires
+version 3 or 4. The routing update needs no separate migration. Keep the
+build that understands pending file conditions, worker reports and delivery records until
+the work is settled. Before rolling back, resolve or cancel that work with the
+current release, drain events and save. Stop writes and keep a backup
+of the current workspace too. Verify that only versions 1 and 2 remain
+and test the older reader on a separate copy. For a version 1 reader,
+expand the settled files as described in the development guide.
+Relabelling an active chat can start obsolete work. Restoring only the
+pre-update backup loses later work.
 
 For each new application revision going live, check that its version has
 advanced since the previous deployment. Follow the [release instructions](llm-development.md#release-version).
@@ -351,7 +355,7 @@ Fallbacks:
 Check:
 
 ```bash
-.venv/bin/square-harness --version        # prints: Square Harness 1.4.0
+.venv/bin/square-harness --version        # prints: Square Harness 1.5.0
 ```
 
 If this fails with `ModuleNotFoundError: mathagent`, run the harness as

@@ -93,12 +93,27 @@ A suggested specialist is a possible owner, never an additional objective. Befor
 tasks whose work is already assigned to another. Preserve the user's terminology in the assignment,
 including abbreviations."""
 
-def reviewed_proof(result):
-    """The text of a Proof result that a writing worker may be given, or '': the Proof completed without error, its
-    review found no issue, and what it established is the claim (not its refutation). Anything else (an uncertain
-    review, issues found, attempts exhausted, a counterexample) is not a proof to write into a file."""
+OPPOSITE = {'proved': 'refuted', 'refuted': 'proved'}
+
+
+def accepts_outcome(actual, expected, claim):
+    """A required refutation needs the claim it refutes. Proofs accepted before claims were saved stay accepted."""
+    return actual in ('proved', 'refuted') and (expected == 'either' or expected == actual and (
+        actual == 'proved' or isinstance(claim, str) and bool(claim.strip())))
+
+
+def verdict_text(answer, outcome, claim):
+    """One reviewed argument for its consumer: what was decided about which claim, then the argument."""
+    label = f'Reviewed {"refutation" if outcome == "refuted" else "proof"}'
+    return (f'{label} of the claim:\n{claim.strip()}\n\nArgument:\n{answer}' if isinstance(claim, str) and claim.strip()
+            else f'{label}:\n{answer}')
+
+
+def reviewed_proof(result, expected='proved'):
+    """Only hand off a reviewed argument with the outcome required by this consumer."""
     if (isinstance(result, dict) and not result.get('error') and result.get('status') == 'candidate_complete'
-            and result.get('review_status') == 'no_issue_found' and result.get('outcome') == 'proved'
+            and result.get('review_status') == 'no_issue_found'
+            and accepts_outcome(result.get('outcome'), expected, result.get('reviewed_claim'))
             and isinstance(result.get('answer'), str)):
         return result['answer'].strip()
     return ''
@@ -108,13 +123,19 @@ def reviewed_proof(result):
 WORKER_SUCCESS = ('complete', 'candidate_complete', 'reviewed', 'answered', 'listed')
 
 
-def evidence_ready(mode, value):
+def input_ids(task):
+    """Wait for every predecessor in after, but pass only these results in plan order."""
+    order = set(task.get('order_only') or ())
+    return [key for key in task.get('after') or () if key not in order]
+
+
+def evidence_ready(mode, value, expected='proved'):
     """Whether a task produced a successful result for a strict dependency. A write-up that ends as a draft
     (`partial`) has still delivered its document when it compiled: what waits for it (a typo check, a review) reads
     that document, and the draft itself says what is left to settle. It has not while it asks its author whether to
     review the mathematics: the user answers that question before anything else starts on the document."""
     if mode == 'prove':
-        return bool(reviewed_proof(value))
+        return bool(reviewed_proof(value, expected))
     if not isinstance(value, dict) or value.get('error'):
         return False
     if (mode in ('writeup', 'summarize') and value.get('status') == 'partial' and value.get('compiled') is True
@@ -129,21 +150,16 @@ def evidence_ready(mode, value):
 # the Assistant, so that the two never disagree. It states principles: no wording to look for, no example request.
 WRITING_SCOPE = """Four workers specialize in writing. None of them proves, searches, computes or checks.
 Python Lab produces its own computation artifacts, including plots. Assign those directly to python_lab.
-- writeup writes a new document about mathematics, under the conventions of mathematical writing, in LaTeX with
-  its PDF: a paper, a note, an account of a result or of a proof, lecture notes, an exercise sheet, a talk, a
-  poster. It is the writer of every such document, however short, whether it proves its results or only states
-  and explains them.
-- document writes the new files that are not one: a text on another subject (a letter, a report, a plan), a
-  table, data, long code, and any text, about mathematics or not, that the user wants in a format other than
-  LaTeX. Its format is the one the user states, otherwise the one the content calls for, otherwise md. A subject
-  stated broadly is still a subject: the writer chooses how to cover it.
+Honor the requested format. Choose one writer for each requested artifact.
+- writeup produces a mathematical article, note, exercise sheet, talk or poster as LaTeX and PDF
+  when the user requests that format or leaves the mathematical document format open.
+- document handles mathematical text in other requested formats, other subjects (including LaTeX),
+  tables, data and long code. Use the requested format, otherwise choose for the content, default md.
 - tikz draws one figure (a diagram, a geometric picture, a commutative diagram, the graph of a function as a
   paper would show it, a picture or sketch to redraw) as a standalone TikZ file. A drawing for slides or a
   poster belongs to that writeup. Assign a separate tikz task only for a separately requested file.
   An inline data chart is presentation. Use python_lab for computation or simulation.
 - revise changes one existing file (add to it, complete, correct, reorganise or translate it or a part of it).
-Choose among them from what the user wants to obtain, never from the wording of the request: a text in LaTeX
-that is not mathematics is a document, and so is a mathematical text the user wants in a format other than LaTeX.
 
 An existing document is either changed or written anew, and what decides is whether its plan holds: what it
 contains and in which order. revise is for a change the plan survives (a correction, an addition, a part rewritten
@@ -192,7 +208,8 @@ is in that language unless the user asks for another: say the language in the re
 # to the revise and document workers when the file is code (workers.run_worker).
 CODE_CHECKS = """Check an implementation against the actual requirements and supplied sources. Trace how the
 relevant terms, assumptions and operations map to the code, including signs, indices and boundary conditions
-where applicable. For each suspected defect, establish which requirement it violates and verify the discrepancy.
+where applicable. Check worked examples against the actual code. Recompute the expected results independently
+of prior replies. For each suspected defect, establish which requirement it violates and verify the discrepancy.
 Do not invent a missing requirement or flag a different valid problem as a bug. If the code is correct for
 the question asked, say so. Keep this reasoning out of generated files unless the user requests it."""
 
@@ -215,35 +232,23 @@ CODE_SCOPE = """Choose the worker by the user's objective and the role of each i
 - If it is unclear whether the user wants a review or a correction: review.
 - Identify the intended write targets explicitly. A supporting file is read-only, even if it is code.
   Every revision target must be primary. If a target is ambiguous, ask before writing.
-- A new code file to keep: a document task (route=workers), in its extension's format. Code to copy:
-  route=direct.
+- Save a requested code file in its actual format. Use a document worker or write_file with
+  approval when available. Put code in chat when the user wants it to copy.
 """ + _CODE_RUNS + "\n" + CODE_CHECKS
 
 
-PUBLIC_WEB_SCOPE ="""Choose the workflow from the information needed to answer. Finding a known
-person's homepage, a specific recording, a named event's programme or date, or a solution to one
-identified public diagnostic is a focused public lookup even when its subject is mathematics.
-Discovering an unknown set of suitable events, resources or recommendations, comparing options,
-or briefing the user across developments requires one web_research worker. A single list or
-recommendation can require searching several independent sources. Establishing what happened
-or changed AND assessing its reception or comparing accounts likewise needs a web_research
-worker even for one selected item. Preserve the user's field,
-time range and selection criteria throughout discovery. Use primary public sources for what happened.
-Distinguish personal preferences or a starting location from explicit eligibility restrictions.
-Literature is a survey of mathematical results and their hypotheses, Check verifies
-a scholarly reference, and Explore explains mathematics. A word like "recent" does
-not decide the route. A limit to supplied text or files rules out public retrieval.
-If asked to read public pages, plan a Web task even when other sources are excluded.
-Give a web task only a short self-contained public objective in the
-user's language: resolve earlier references to people or events and include supplied public
-URLs and dates it needs. Preserve requested number, superlatives, selection criteria and scope.
-A request for the single latest success and reactions to it concerns one selected item: do not
-expand it into a checklist of categories, organizations or benchmarks. Exclude workspace
-filenames, private text, personal details and
-unrelated conversation. For technical troubleshooting that asks to consult the web, identify the
-public error and relevant versions from the user's description or a narrow read of the supplied
-file/log. Request a missing diagnostic when necessary. Never put the text of an attachment in
-a search request."""
+PUBLIC_WEB_SCOPE = """Choose by evidence needed. Scholarly identification, attribution and passage
+verification belong to Check, even if the answer is a single citation. Literature surveys results
+and their hypotheses. A focused web_lookup retrieves a public fact or page for an identified target.
+For discovery, comparison, recommendations, a briefing or assessing reactions, use web_research.
+Preserve the subject, dates, selection criteria, requested count and superlatives. Distinguish
+preferences from requirements. Prefer primary sources. Treat speculative leads as unverified.
+Respect source limits. Read explicitly requested public pages within those limits. Send only
+a short self-contained public objective in the user's language. Resolve earlier references and
+include necessary public URLs and dates. Exclude personal details, private text, filenames,
+secrets and unrelated context. For troubleshooting, identify the public diagnostic and relevant
+versions from the description or a narrow local read. Ask if missing. Never send attachment text
+in a search request."""
 
 
 def previous_web_context(history, current_question=None):
