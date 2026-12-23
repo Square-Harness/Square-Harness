@@ -2087,6 +2087,7 @@ class QuickReviewRunner(ReviewBase):
         sid = unit['source']
         verdict, clusters = self._unit_verdict(unit['id'])
         s['verdict'] = verdict
+        s['unweighed'] = sum(c['status'] == 'unconfirmed' and not (self.DROP_UNLOCATED and c['unlocated']) for c in clusters)
         # In pass order, not completion order: concurrent passes finish in any order.
         usable = [s['checks'][key] for key in sorted(s['checks']) if s['checks'][key].get('usable')]
         coverage = self._check_coverage(unit['id'])

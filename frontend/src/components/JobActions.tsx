@@ -129,6 +129,10 @@ function ResumeMoreDialog({ kind, id, usage, tokenStep, run, onClose }: {
   </Modal>
 }
 
+// Pause all and Stop all act on the whole conversation: every page that has them says how far they reach.
+export const pauseAllTitle = (conversation: string) => `Pauses every job of ${conversation} at its next checkpoint. The work is saved and can be resumed.`
+export const stopAllTitle = (conversation: string) => `Stops everything in ${conversation} for good, scheduled work included. Saved work is kept.`
+
 /** Beside Pause on the page of a job the Assistant is running: stop the Assistant's turn for good.
     A job started on its own page has no turn to close, so it only pauses. A job a conversation owns: Stop all of that
     conversation (`onStop`). */
@@ -137,7 +141,7 @@ export function StopTurn({ task, onError, conversation, stopping = false, onStop
 }) {
   if (onStop) {
     return <button type="button" className="btn btn-delete" disabled={stopping}
-      title={`Stop everything in ${conversation || 'this conversation'} for good. Jobs keep their saved work.`} onClick={onStop}>
+      title={stopAllTitle(conversation || 'this conversation')} onClick={onStop}>
       <StopIcon size={16} /> Stop all
     </button>
   }

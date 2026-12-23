@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { api, type Budget, type WorkProgress, type WorkspaceFile } from '../api'
 import { meterDisplay } from '../usage'
@@ -321,6 +321,13 @@ export function CopyButton({ text, label, title, className = '' }: { text: strin
       <span className="agent-sr-only" role="status">{state === 'copied' ? 'Copied to the clipboard' : ''}</span>
     </button>
   )
+}
+
+/** A text the page already has, saved as a Markdown file. */
+export function DownloadText({ text, name, title }: { text: string; name: string; title: string }) {
+  const url = useMemo(() => URL.createObjectURL(new Blob([text], { type: 'text/markdown' })), [text])
+  useEffect(() => () => URL.revokeObjectURL(url), [url])
+  return <a className="btn" href={url} download={name} title={title}>Download .md</a>
 }
 
 export function Loading({ children = 'Loading…' }: { children?: ReactNode }) {

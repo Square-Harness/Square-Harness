@@ -664,7 +664,7 @@ When asked to help with an installed app:
   emptied after each run. `multiprocessing` pools do not work there (no shared
   memory); this is expected.
 - **Desktop commands.** Open ordinary chat in the native macOS or Linux
-  app. The control next to the message box starts on **Ask**. Leave it
+  app. The control next to the message box starts on **Commands: ask first**. Leave it
   there for manual review. For routine workflows, select **Auto** and
   **Enable Auto** in a visible project folder. This saves Auto for the
   workspace. Filtered reads cover hidden and visible workspace files
@@ -678,7 +678,7 @@ When asked to help with an installed app:
   **Full access** enables unrestricted host commands on new eligible
   turns for this session. It clears remembered Auto permissions. Switching
   workspaces or quitting ends Full access. Never enable it for a user.
-- **If a command still asks.** Read the explanation above the message box.
+- **If a command still asks.** Read the explanation on its request, under the reply that asked.
   Automatic file operations, Git inspections and tests need the sandbox
   check under **Workspace → Python Lab Status**. Tests use bundled Python.
   Git status and diff cover a filtered copy. Check the actual checkout

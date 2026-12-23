@@ -35,8 +35,8 @@ FINAL = ('finished', 'failed', 'stopped', 'cancelled')
 ACTIVE = ('waiting', 'running', 'pausing')          # what a process carries
 PLANNED = ('proposed', 'scheduled')                 # not started (stage 3): a proposal, or work scheduled after runs
 # What an ended run keeps of ``frozen``: its destination, which still decides who may read its result
-# (Hub._endpoint_refusal). The rest served to run or resume the worker, which a final state rules out.
-ENDED_FROZEN = ('transport',)
+# (Hub._endpoint_refusal), and its Reasoning level, which its page says. The rest served to run or resume the worker, which a final state rules out.
+ENDED_FROZEN = ('transport', 'reasoning_effort')
 # `after_turn` and `set_aside` are only read (records saved before stage 2): nothing writes them any more.
 # Planned records: `after` (waits for the runs in `after`), `due` (they have ended, or Run now: a step must start it),
 # `predecessor_stopped` (one of them was stopped or cancelled by itself: it waits for the user), `proof_not_accepted`

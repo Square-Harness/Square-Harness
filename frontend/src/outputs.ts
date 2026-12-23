@@ -4,7 +4,7 @@
 import { api, type Chat, type OfficeOutput, type ProofListItem, type ResearchListItem, type ResearchDetail, type RecordEntry, type TranscriptItem } from './api'
 import { artifactUrl, type Artifact } from './artifacts'
 import { workerName } from './modeCalls'
-import { href, resultHref } from './router'
+import { href, pageKey, resultHref, type NotebookPage } from './router'
 
 export type OutputKind = 'investigation' | 'answer' | 'proof' | 'report' | 'check' | 'pdf' | 'tex' | 'source' | 'body' | 'bib' | 'file' | 'conversation' | 'experiment'
   | 'document' | 'changes' | 'office'
@@ -81,19 +81,23 @@ export function literatureReviewState(job?: ResearchListItem, cardOutputs?: Tran
 export function literatureReviewLink(mode: Chat['mode'], chat: string, job: string, readable: boolean) {
   return readable
     ? { url: resultHref(mode, chat, job), label: 'Read literature review' }
-    : { url: href('literature', job, null, chat), label: 'View review progress' }
+    : { url: notebookPage(mode, chat, { mode: 'literature', id: job }), label: 'View review progress' }
 }
 
-export function nativeResultPage(mode: string, job: string, chat: string) {
+/** A skill's page, opened in this conversation's notebook (the page's own address would draw the conversation again). */
+const notebookPage = (mode: Chat['mode'], chat: string, page: NotebookPage) => href(mode, chat, null, null, { tab: 'page', selected: pageKey(page) })
+
+function nativeResultPage(mode: string, job: string, chat: Chat) {
   const screen = mode === 'prove' || mode === 'literature' ? mode
     : ['quick_review', 'detailed_review', 'referee', 'typo_check', 'explain'].includes(mode) ? 'referee'
     : ['writeup', 'summarize'].includes(mode) ? 'writeup' : undefined
-  return screen ? href(screen, job, null, chat) : undefined
+  return screen ? notebookPage(chat.mode, chat.id, { mode: screen, id: job }) : undefined
 }
 
 export function chatOutputs(chat: Chat, proofs: ProofListItem[] = [], research: ResearchListItem[] = [],
   entries: RecordEntry[] = [], discovered: JobFormats = {}): WorkOutput[] {
   const outputs = new Map<string, WorkOutput>()
+  const unended = new Set<string>()  // checks with no result to read yet
   const answers = conversationAnswers(chat)
   const jobs = new Map([...proofs, ...research].map(job => [job.id, job]))
   for (const office of chat.office_outputs || []) {
@@ -155,7 +159,7 @@ export function chatOutputs(chat: Chat, proofs: ProofListItem[] = [], research: 
     const mode = item.mode
     const review = mode === 'literature' ? literatureReviewState(record?.kind === 'literature' ? record : undefined, item.outputs) : null
     const formats = review?.outputs || (record && 'outputs' in record && record.outputs) || item.outputs || discovered[job]
-    const page = nativeResultPage(mode, job, chat.id)
+    const page = nativeResultPage(mode, job, chat)
     let primary = true
     const named = (value: unknown, fallback: string) => typeof value === 'string' && value ? value : fallback
     const stem = named(formats?.download || formats?.tex, 'writeup.tex').replace(/\.tex$/i, '')
@@ -175,7 +179,11 @@ export function chatOutputs(chat: Chat, proofs: ProofListItem[] = [], research: 
     else if (mode === 'prove') {
       add('proof', 'Proof response')
       add('report', 'Proof review')
-    } else if (mode === 'check') add('check', workerName('check'))
+    } else if (mode === 'check') {
+      // Nothing to read before it has ended; one that failed can still have left a report.
+      if (['scheduled', 'starting', 'queued', 'started', 'paused'].includes(item.status || '')) unended.add(job)
+      else add('check', item.status === 'done' ? workerName('check') : 'Record of the search')
+    }
     else if (mode === 'writeup' || mode === 'summarize') {
       if (formats?.pdf) add('pdf', 'Compiled PDF', api.researchPdfUrl(job), api.researchPdfDownloadUrl(job))
       if (formats?.tex || formats?.download) add('tex', 'LaTeX document', api.researchTexUrl(job), api.researchTexUrl(job))
@@ -191,7 +199,7 @@ export function chatOutputs(chat: Chat, proofs: ProofListItem[] = [], research: 
   }
   // Worker-internal checks and experiments may have a native record but no chat card or figure.
   for (const entry of entries) {
-    if (entry.chat_id !== chat.id || outputs.has(entry.job_id)) continue
+    if (entry.chat_id !== chat.id || outputs.has(entry.job_id) || unended.has(entry.job_id)) continue
     const kind = entry.folder === 'experiments' ? 'experiment' : entry.folder === 'checks' ? 'check' : undefined
     if (!kind) continue
     outputs.set(entry.job_id, { id: entry.job_id, job: entry.job_id, aliases: [entry.id], kind,

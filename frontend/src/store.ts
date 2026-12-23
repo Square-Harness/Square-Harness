@@ -37,6 +37,8 @@ export type AppState = {
   folderNotice?: string
   /** Assistant conversations' page states (turn, open runs, controls, version), newest version kept. */
   conversationStates: Record<string, ConversationState>
+  /** What each worker's model is doing now, by worker id, since the page listens. */
+  stages: Record<string, 'thinking' | 'writing' | null>
 }
 
 type ServerEvent =
@@ -45,6 +47,7 @@ type ServerEvent =
   | ({ type: 'activity'; seq: number; task: string; job: string; id: string | null } & Activity)
   | { type: 'approval'; seq: number; state: 'pending' | 'approved' | 'denied'; approval: Approval | { id: string; task: string } }
   | { type: 'chat'; seq: number; chat: string; task: string; kind: 'start' | 'delta' | 'end' | 'discard' | 'tool' | 'result' | 'notice' | 'experiment' | 'progress'; thinking?: string; text?: string; item?: TranscriptItem }
+  | { type: 'stage'; seq: number; child: string; stage: 'thinking' | 'writing' | null }
   | { type: 'chat_saved'; seq: number; chat: string }
   | { type: 'chat_deleted'; seq: number; chat: string }
   | { type: 'job'; seq: number; job: 'proof' | 'research'; id: string; status: string; phase: string | null }
@@ -66,8 +69,10 @@ const EMPTY: TaskSnapshot = { seq: 0, task: null, activity: [], live: null, appr
 let state: AppState = {
   auth: 'checking', status: null, connection: 'connecting', snapshot: EMPTY,
   proofs: null, research: null, chats: null, projects: null, projectFilter: 'all', ticks: {}, resync: 0,
-  folderNotice: takeFolderNotice(), conversationStates: {},
+  folderNotice: takeFolderNotice(), conversationStates: {}, stages: {},
 }
+/** Whether the server has said what is at work (until then nothing seems to be). */
+export const workKnown = (app: AppState) => app.snapshot !== EMPTY
 const listeners = new Set<() => void>()
 // The tab's logo walks while any work runs, an answer in a conversation included.
 listeners.add(() => iconWorking(activeTasks(state.snapshot).length > 0))
@@ -401,6 +406,7 @@ function handle(event: ServerEvent) {
       if (event.build && ownBuild && event.build !== ownBuild) { window.location.reload(); return }
       if (event.resync || (instance && instance !== event.instance)) {
         if (instance && instance !== event.instance) resetChatDeletionCache()
+        set({ stages: {} })  // some may have been missed: each conversation read again says them
         refreshAll()
       }
       instance = event.instance
@@ -425,6 +431,9 @@ function handle(event: ServerEvent) {
         kind: event.kind, text: event.text, time: event.time, child_id: event.child_id, card_index: event.card_index,
         turn_id: event.turn_id, batch_id: event.batch_id, job: event.job, id: event.id,
       }, event.seq) }))
+      break
+    case 'stage':
+      set((s) => ({ stages: { ...s.stages, [event.child]: event.stage } }))
       break
     case 'approval':
       set((s) => ({

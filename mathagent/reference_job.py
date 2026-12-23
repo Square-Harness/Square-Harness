@@ -430,7 +430,7 @@ def reader(runner, workspace_type=ManuscriptWorkspace):
 
 def run_reader(runner, agent, query):
     def display(kind, text):
-        if kind in ('tool', 'notice'):
+        if kind in ('tool', 'notice', 'stage'):
             runner.emit(kind, text)
 
     answer = agent.run(query, display, fresh=True, recover_empty_tool_answer=True, replay_private=True)

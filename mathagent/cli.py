@@ -108,7 +108,7 @@ class UI:
         elif kind == 'end':
             self.stop()
             self.say('')
-        else:
+        elif kind != 'stage':  # what a private response is doing: the lines around it already say that work goes on
             self.stop()
             prefix = {'tool': '→ ', 'result': '  ', 'notice': 'Note: '}.get(kind, '')
             self.say(prefix + str(value))

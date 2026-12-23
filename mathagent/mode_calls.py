@@ -384,6 +384,12 @@ def validated_mode_call(content, selection, files=()):
     return query, mode
 
 
+def bare_mode_call(content, selection):
+    """Whether the message is the handle alone, once ``validated_mode_call`` accepted it: the request it returned is
+    then the harness's own, never shown as the person's words."""
+    return selection is not None and content.strip() in call_tokens(selection['mode'])
+
+
 class ModeOrchestrator(Orchestrator):
     """Resolve selected workflows through durable native delegations.
 

@@ -54,6 +54,7 @@ from .texcheck import (CODE_BLOCK as _CODE_BLOCK, LISTING_INLINE as _LISTING_INL
 from .research import PINNED_SOURCE_BYTES, ResearchBudget, ResearchRunner, _job_directory, _read_state, remaining_limit
 from .style import (_group, annotated, definition_body, departure_line, environment_definitions, grouped,
                     list_profiles, macro_definitions, needed_macros, settable, style_digest, uses)
+from .router import SECOND_READER_LINE
 from .worker_errors import WorkerInputError
 from .tools import implicit_images_allowed, numbered_names, publish_new, unlink_if_unchanged
 from .model_limits import output_limit, input_limit, is_ds4, substantive_output
@@ -1393,10 +1394,12 @@ def _compile_once(tex, files, timeout, assets, cancel, synctex):
             n: hashlib.sha256(contents[n]).hexdigest() for n in used if Path(n).suffix.lower() in GRAPHIC_SUFFIXES}
         if sync:
             # BibTeX opens some files outside TeX's recorder. When it is missing, track
-            # every input for SyncTeX invalidation, never for publishing graphics.
+            # every input for SyncTeX invalidation, never for publishing graphics. A build that
+            # ran no bibliography program (none left its log) read none of them.
+            cites = used is None or any(Path(folder).rglob('*.blg'))
             inputs = {name: (figures or {}).get(name) or hashlib.sha256(data).hexdigest()
                       for name, data in contents.items() if name != 'document.tex'
-                      and (used is None or name in used or Path(name).suffix in ('.bib', '.bst'))}
+                      and (used is None or name in used or cites and Path(name).suffix in ('.bib', '.bst'))}
     errors = [{'file': name, 'line': int(line), 'message': message.strip()[:300]}
               for name, line, message in texcheck.file_line_errors(log)]
     if not errors:
@@ -10281,7 +10284,9 @@ class WriteupRunner(ResearchRunner):
     def _proof_caveat(self):
         """One line when the material holds a proof from the Proof skill: a model reviewed it, nothing certified it."""
         conversation = '\n'.join(src['content'] for src in self._notes_in() if src['path'] == 'conversation.md')
-        if re.search(r'(?m)^## Proof result\b', conversation) or 'not a formal certification' in conversation:
+        # Saved conversations keep the earlier sentence.
+        if (re.search(r'(?m)^## Proof result\b', conversation) or SECOND_READER_LINE in conversation
+                or 'not a formal certification' in conversation):
             return ('The proof it writes out comes from a Proof job that a model reviewed; nothing certified it, so '
                     'check the argument before relying on it.')
         return ''

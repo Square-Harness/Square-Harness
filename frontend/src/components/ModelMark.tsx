@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 import { useEffect, useRef, useState, type Ref } from 'react'
-import { elapsed } from '../format'
+import { duration } from '../format'
 import { reducedMotion } from '../pageMotion'
 import { useApp, useNow } from '../store'
 
@@ -54,13 +54,17 @@ export function ModelMark({ title, thinking = false }: { title?: string; thinkin
   </span>
 }
 
-/** Beside the thinking logo: the word the conversation already uses for what the assistant is doing, and how long it
- * has been at it (`since`, in seconds since the epoch). */
-export function ThinkingLine({ word, since }: { word: string; since?: number | null }) {
+/** How long something has been running, counting up to the second (`since`, in seconds since the epoch). */
+export function Timer({ since }: { since: number }) {
   const now = useNow()
+  return <time className="timer">{duration(Math.max(0, now / 1000 - since))}</time>
+}
+
+/** Beside the thinking logo: the word the conversation already uses for what the assistant is doing, and how long it
+ * has been at it (`since`, in seconds since the epoch). Only the word is announced to a screen reader. */
+export function ThinkingLine({ word, since }: { word: string; since?: number | null }) {
   const [mounted] = useState(() => Date.now() / 1000)
-  const start = since || mounted
-  return <p className="thinking-line" role="status"><span>{word}</span><time>{elapsed(Math.max(0, now / 1000 - start)) || '0 s'}</time></p>
+  return <p className="thinking-line"><span role="status">{word}</span><Timer since={since || mounted} /></p>
 }
 
 /** The model a job runs on, after the job's name, where the page has a model menu: each tab chooses its own model,

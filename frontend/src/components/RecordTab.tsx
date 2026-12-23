@@ -13,10 +13,14 @@ import { Inline } from './Markdown'
 import { workerName } from '../modeCalls'
 
 const evidenceLabels: Record<string, [string, Variant]> = {
-  'model-reviewed proof': ['Model-reviewed proofs', 'reviewed'],
-  'model-reviewed refutation': ['Model-reviewed refutations', 'refuted'],
+  'model-reviewed proof': ['Proofs: a second reader found no gap', 'reviewed'],
+  'model-reviewed refutation': ['Refutations: a second reader found no gap', 'refuted'],
+  'referee report': ['Review reports', 'complete'],
   'lead (model-written)': ['Exploratory leads', 'ready'],
   'source read': ['Sources read', 'complete'],
+  'passages read': ['Sources with passages read', 'complete'],
+  'abstract only': ['Sources known by their abstract only', 'uncertain'],
+  'record only': ['Sources known by their record only', 'uncertain'],
   'ran': ['Numerical observations', 'complete'],
   'not reviewed': ['Awaiting review', 'waiting'],
   'review uncertain': ['Uncertain reviews', 'uncertain'],
@@ -30,7 +34,7 @@ const evidenceLabels: Record<string, [string, Variant]> = {
 
 const qualifierLabels: Record<string, string> = {
   'worded by a model brief': 'Question formulated by the assistant',
-  'relative to pinned context': 'Uses the supplied assumptions',
+  'relative to pinned context': 'Judged on the text and assumptions you gave',
   'bounded record': 'Partial experiment record',
   'legacy format': 'Earlier record format',
   'kept copy': 'Archived copy',
@@ -66,7 +70,7 @@ export function RecordTab({ chat, onOutput, index }: { chat: Chat; onOutput: (id
     const id = entry.chat_id
     if (!id || !job) return null
     if (id === chat.id) return <button className="work-text-link" type="button"
-      onClick={() => onOutput(job)}>Read the result <span aria-hidden="true">→</span></button>
+      onClick={() => onOutput(job)}>Open its page <span aria-hidden="true">→</span></button>
     const source = chats?.find(item => item.id === id)
     return <a className="work-text-link" href={href(source?.kind || 'free', id, null, null, { tab: 'outputs', selected: job })}>
       Open in {source?.title || 'source conversation'}</a>
@@ -87,9 +91,9 @@ export function RecordTab({ chat, onOutput, index }: { chat: Chat; onOutput: (id
     {!data && !error && <p role="status">Loading findings…</p>}
     {data && !visible.length && <p className="empty-note">{entries.length ? 'No entries match this filter.' : 'What the agents establish, the sources they read and the experiments they run will be listed here, each with its status.'}</p>}
     {[...groups].map(([label, items]) => {
-      const [group, mark] = evidenceLabels[label] || [label.charAt(0).toUpperCase() + label.slice(1), 'partial' as const]
+      const [group, mark] = evidenceLabels[label] || [label.charAt(0).toUpperCase() + label.slice(1), null]
       return <section key={label} className="work-record-group">
-        <h4><Square variant={mark} size={14} />{group}</h4>
+        <h4>{mark && <Square variant={mark} size={14} />}{group}</h4>
         <ul className="work-record-list">{items.map(entry => {
           // A source is known by the work that was found; everything else by the question it answers.
           const source = entry.kind === 'source' && !!entry.summary

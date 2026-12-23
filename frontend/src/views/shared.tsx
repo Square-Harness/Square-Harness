@@ -2,13 +2,14 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 import { activityCaption } from '../workNotice'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { activeTasks, capacityFull, concurrencyLimits, taskForJob } from '../concurrency'
-import { api, REVIEW_PIPELINE, type Artifact, type ConversationState, type JobRun, type Review, type TaskSummary, type ToolCall } from '../api'
+import { api, REVIEW_PIPELINE, type Artifact, type ConversationState, type JobRun, type Live, type Review, type TaskSummary, type ToolCall } from '../api'
 import { Collapse, ErrorNote, Loading, Modal } from '../components/common'
 import { BrainIcon, FileIcon } from '../components/Icons'
-import { StopTurn } from '../components/JobActions'
+import { pauseAllTitle, StopTurn } from '../components/JobActions'
 import { Inline, Markdown, StreamingMarkdown } from '../components/Markdown'
+import { Timer } from '../components/ModelMark'
 import { taskHref } from '../components/Shell'
 import { issueLook, Square } from '../components/Square'
 import { bytes, count, firstLine } from '../format'
@@ -86,7 +87,7 @@ export function useJobControl(kind: 'proof' | 'research', id: string, data: JobD
   if (run) {
     const resumeOptions = { version, chat: run.chat }
     return {
-      ...action, task, run, conversation, ours: ['waiting', 'running', 'pausing'].includes(run.state), pausing: run.state === 'pausing',
+      ...action, task, run, conversation, ours: ['waiting', 'running', 'pausing'].includes(run.state), pausing: run.state === 'pausing', stopping: run.stop_requested,
       owner: run.chat as string | null,
       busy: capacityFull(app.snapshot, app.status),
       /** The run waits: for a free slot, or for its conversation's turn to end. */
@@ -102,7 +103,7 @@ export function useJobControl(kind: 'proof' | 'research', id: string, data: JobD
   }
   const ours = !!data?.running && !!task && ['starting', 'running', 'pausing'].includes(task.state)
   return {
-    ...action, task, run, conversation, ours, pausing: task?.state === 'pausing', owner: task?.kind === 'chat' ? task.target : from,
+    ...action, task, run, conversation, ours, pausing: task?.state === 'pausing', stopping: !!task?.killed, owner: task?.kind === 'chat' ? task.target : from,
     /** Every chat slot is taken: resuming joins the queue. */
     busy: capacityFull(app.snapshot, app.status),
     /** This job already waits in the queue. */
@@ -113,12 +114,6 @@ export function useJobControl(kind: 'proof' | 'research', id: string, data: JobD
     stop: () => { if (task) action.act(api.kill(task.id)) },
     resume: (standalone: () => Promise<unknown>) => action.act(standalone()),
   }
-}
-
-/** The sentence of a skill page's head: what its own task is doing, that paused work is saved, or the view's words. */
-export function jobSentence(control: { ours: boolean; pausing: boolean; queued?: boolean }, working: string, paused: boolean, otherwise: string) {
-  return control.ours ? (control.pausing ? 'Pausing at the next checkpoint' : control.queued ? 'Waiting to start' : working)
-    : paused ? 'Paused. The work is saved.' : otherwise
 }
 
 /** Resume, the head's action for paused work. `alone` (the page is a tab of a conversation's notebook): this Resume
@@ -141,10 +136,11 @@ export function ResumeButton({ queued, busy, onResume, alone = false, what = '',
 
 /** Pause: the work stops at its next checkpoint and stays saved. */
 export function PauseButton({ task, pausing, act }: { task: TaskSummary; pausing: boolean; act: (action: Promise<unknown>) => void }) {
-  return <button type="button" className="btn" disabled={pausing} onClick={() => act(api.pause(task.id))}>{pausing ? 'Pausing…' : 'Pause'}</button>
+  return <button type="button" className="btn" disabled={pausing} title="Pauses at the next checkpoint. The work is saved and can be resumed."
+    onClick={() => act(api.pause(task.id))}>{pausing ? 'Pausing…' : 'Pause'}</button>
 }
 
-/** The other actions of a job at work, at the end of Details: Pause, and Stop when an Assistant turn runs the job. A
+/** The actions of a job at work, in the head of its page: Pause, and Stop when an Assistant turn runs the job. A
  * conversation job: Pause all and Stop all of its conversation. */
 export function PauseStop({ control }: { control: ReturnType<typeof useJobControl> }) {
   if (control.run) {
@@ -152,13 +148,19 @@ export function PauseStop({ control }: { control: ReturnType<typeof useJobContro
     const title = control.run.chat_title || 'its conversation'
     return <>
       <button type="button" className="btn" disabled={control.pausing || control.conversation?.controls.pause_all === false}
-        title={`Pauses every job of ${title}`} onClick={control.pause}>{control.pausing ? 'Pausing…' : 'Pause all'}</button>
+        title={pauseAllTitle(title)} onClick={control.pause}>{control.pausing && !control.stopping ? 'Pausing…' : 'Pause all'}</button>
       <StopTurn conversation={title} stopping={!!control.conversation && control.conversation.controls.stop_all === false}
         onStop={control.stop} />
     </>
   }
   if (!control.ours || !control.task) return null
   return <><PauseButton task={control.task} pausing={control.pausing} act={control.act} /><StopTurn task={control.task} onError={control.setActionError} /></>
+}
+
+/** Beside Resume, on the page of a paused job: Stop all of its conversation, when it has something to stop. */
+export function StopPaused({ control }: { control: ReturnType<typeof useJobControl> }) {
+  if (control.run?.state !== 'paused' || !control.conversation?.controls.stop_all) return null
+  return <StopTurn conversation={control.run.chat_title} onStop={control.stop} />
 }
 
 /** Names the conversation whose Assistant the job runs for, except in that conversation's own notebook (`shownIn`). */
@@ -178,7 +180,7 @@ type RoleInfo = { active: string; name: string; structured?: boolean }
 
 export const ROLES: Record<string, RoleInfo> = {
   solver: { active: 'The solver is writing a complete proof', name: 'Solver' },
-  verifier: { active: 'A fresh verifier is reviewing the whole proof', name: 'Verifier', structured: true },
+  verifier: { active: 'A second reader is checking the whole proof', name: 'Second reader', structured: true },
   // Roles of legacy v0.4 proof jobs, whose saved files stay readable
   checkpoint: { active: 'Turning a truncated attempt into a checkpoint', name: 'Checkpoint' },
   critic: { active: 'A fresh critic is checking the attempt', name: 'Critic', structured: true },
@@ -342,11 +344,17 @@ export function toolLine(call: ToolCall, result?: string): string {
   return receipt.error && line ? line + ' · Failed' : line
 }
 
+/** The end of the id of a work update: a run's result or pause, or a due start. */
+const UPDATE = /_(update|due)_\d+$/
+/** A run's result coming back: its card, just above, says it. */
+export const isResult = (call: ToolCall, result?: string) => call.function?.name === 'read_result' && UPDATE.exec(call.id || '')?.[1] === 'update'
+  && receiptOf(result).status !== 'paused'
+
 function stepLine(name: string, args: Record<string, unknown>, receipt: Record<string, unknown>, id: string): string {
   const field = (value: unknown) => typeof value === 'string' ? value : ''
   const worker = (mode: unknown) => field(mode) ? workerName(field(mode)) : 'work'
   // A work update (a run's result, pause or due start, recorded by the controller) or a run tool of the Assistant.
-  const update = /_(update|due)_\d+$/.exec(id)
+  const update = UPDATE.exec(id)
   if (name === 'read_result' && update) {
     if (update[1] === 'due') return `The scheduled ${worker(receipt.skill)} is due`
     if (receipt.status === 'paused') return `The ${worker(receipt.mode)} paused`
@@ -439,11 +447,12 @@ export function stepFound(call: ToolCall, result?: string): { markdown?: string;
 /** Bookkeeping steps whose result is internal data: the label is enough, no raw body. */
 export const QUIET_TOOLS = new Set(['read_result', 'propose_run', 'start_run', 'schedule_run', 'cancel_run', 'pause_run', 'stop_run', 'resume_run', 'read_guide', 'design_talk', 'start_writeup', 'read_conversation', 'list_index', 'read_index', 'read_experiment', 'inspect_office', 'create_office'])
 
-/** The model's reasoning, folded: a brain, its length, and its first line in grey to say what it is about. */
-export function Thinking({ text, live }: { text: string; live?: boolean }) {
+/** The model's reasoning, folded: a brain, its running time (`since`: when the turn began), its length, and its first line
+ * in grey to say what it is about. */
+export function Thinking({ text, live, since }: { text: string; live?: boolean; since?: number }) {
   if (!text) return null
   return (
-    <Collapse className="thinking" summary={<><BrainIcon size={15} /><span>{live ? 'Thinking' : 'Thought'} <span className="muted">{count(text.length)} characters</span></span>
+    <Collapse className="thinking" summary={<><BrainIcon size={15} /><span>{live ? 'Thinking' : 'Thought'} <span className="muted">{since !== undefined && <><Timer since={since} /> · </>}{count(text.length)} characters</span></span>
       <Inline className="thinking-lead">{text.trimStart().split('\n', 1)[0]}</Inline></>}>
       <Markdown className="thinking-text">{text}</Markdown>
     </Collapse>
@@ -501,10 +510,10 @@ function prettyJson(text: string): string | null {
 }
 
 const VERDICTS: Record<string, string> = {
-  no_issue_found: 'No issue found', issues_found: 'Issues found', uncertain: 'Uncertain',
+  no_issue_found: 'No gap found', issues_found: 'Issues found', uncertain: 'Uncertain',
 }
 const TASK_STATUSES: Record<string, string> = {
-  proved: 'Proof complete', refuted: 'Refutation complete', incomplete: 'Incomplete', uncertain: 'Uncertain',
+  proved: 'The proof is complete', refuted: 'The refutation is complete', incomplete: 'The proof is incomplete', uncertain: 'Whether the proof is complete is uncertain',
 }
 const DEPENDENCY_PROVENANCE: Record<string, string> = {
   given: 'Supplied fact', proved: 'Proved in the answer', standard: 'Standard result', unverified: 'Unverified',
@@ -513,8 +522,9 @@ type ReviewDisplayResponse = Omit<NonNullable<Review['response']>, 'verdict'> & 
   verdict?: NonNullable<Review['response']>['verdict']
 }
 
-/** A verifier's answer, retaining the shorter display for saved legacy reviews. */
-export function ReviewBody({ response }: { response: ReviewDisplayResponse }) {
+/** A second reader's answer, retaining the shorter display for saved legacy reviews. `whole`: its checks and notes are
+ * laid out, not folded: the person opened it to read them. */
+export function ReviewBody({ response, whole = false }: { response: ReviewDisplayResponse; whole?: boolean }) {
   const dependencies = Array.isArray(response.critical_dependencies) ? response.critical_dependencies.filter(
     (item) => item && typeof item.claim === 'string' && typeof item.provenance === 'string' && typeof item.check === 'string',
   ) : []
@@ -522,12 +532,9 @@ export function ReviewBody({ response }: { response: ReviewDisplayResponse }) {
   return (
     <div className="review-body">
       {response.verdict ? (
-        <p className="audit-verdict">Verdict: {VERDICTS[response.verdict] || response.verdict}</p>
+        <p className="audit-verdict">Verdict: {[VERDICTS[response.verdict] || response.verdict, TASK_STATUSES[response.task_status || '']].filter(Boolean).join('. ')}</p>
       ) : (
         <p className="muted small">Raw model assessment; this is not a validated review.</p>
-      )}
-      {response.task_status && TASK_STATUSES[response.task_status] && (
-        <p className="muted small">Reviewer’s task assessment: {TASK_STATUSES[response.task_status]}</p>
       )}
       {response.explanation && <Markdown>{response.explanation}</Markdown>}
       {response.issues.map((issue, index) => {
@@ -541,25 +548,23 @@ export function ReviewBody({ response }: { response: ReviewDisplayResponse }) {
           </div>
         )
       })}
-      {notes.length > 0 && (
-        <Collapse summary={`Nonblocking notes (${notes.length})`}>
-          <ul>{notes.map((note, index) => <li key={index}><Markdown>{note}</Markdown></li>)}</ul>
-        </Collapse>
-      )}
-      {dependencies.length > 0 && (
-        <Collapse summary={`Critical checks (${dependencies.length})`}>
-          {dependencies.map((dependency, index) => (
-            <div key={index}>
-              <p className="detail-label">{DEPENDENCY_PROVENANCE[dependency.provenance] || dependency.provenance}</p>
-              <Markdown>{dependency.claim}</Markdown>
-              <Markdown>{dependency.check}</Markdown>
-            </div>
-          ))}
-        </Collapse>
-      )}
+      {dependencies.length > 0 && <Fold open={whole} summary={`The steps it checked (${dependencies.length})`}>
+        <ol className="review-checks">{dependencies.map((dependency, index) => <li key={index}>
+          <Markdown>{dependency.claim}</Markdown>
+          <p className="detail-label">{DEPENDENCY_PROVENANCE[dependency.provenance] || dependency.provenance}</p>
+          <Markdown>{dependency.check}</Markdown>
+        </li>)}</ol>
+      </Fold>}
+      {notes.length > 0 && <Fold open={whole} summary={`Its notes, which block nothing (${notes.length})`}>
+        <ul>{notes.map((note, index) => <li key={index}><Markdown>{note}</Markdown></li>)}</ul>
+      </Fold>}
     </div>
   )
 }
+
+/** A part of a review: folded under its name, or laid out under it. */
+const Fold = ({ open, summary, children }: { open: boolean; summary: string; children: ReactNode }) =>
+  open ? <section><p className="detail-label">{summary}</p>{children}</section> : <Collapse summary={summary}>{children}</Collapse>
 
 function reviewResponse(value: unknown): ReviewDisplayResponse | null {
   const item = value as ReviewDisplayResponse | null
@@ -573,6 +578,17 @@ function reviewResponse(value: unknown): ReviewDisplayResponse | null {
       && Object.prototype.hasOwnProperty.call(TASK_STATUSES, item.task_status) ? item : null
   }
   return typeof item.verdict === 'string' ? item : null
+}
+
+/** When a job's current model call began, by this browser's clock: its age when the job's record was read, taken from
+ * then. Called where the record is read, since what shows it can be opened later. */
+export function useCallStart(live: Live | undefined) {
+  return useMemo(() => live ? Date.now() / 1000 - live.seconds : 0, [live])
+}
+
+/** The head of the model call under way, in a page's Details: what it is for, and how long it has run (`since`). */
+export function LiveHead({ since, children }: { since: number; children: ReactNode }) {
+  return <p className="live-head"><Square variant="running" size={14} /> {children}<Timer since={since} /></p>
 }
 
 /** Model output as text: prose is typeset; structured roles show their JSON. */

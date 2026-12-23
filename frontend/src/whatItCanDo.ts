@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-// What the harness can do, shown by example: the tasks of the start page (StartPage.tsx) and of the What it can do
+// What the harness can do, shown by example: the tasks of the start page (StartPage.tsx) and of the Tips
 // page (AboutView.tsx). Every example is a request the Assistant handles as written in this version; a task names the
 // workers that would do it. Nothing here calls a worker: an example only goes into a new conversation's message box,
 // and the Assistant chooses.
@@ -65,11 +65,16 @@ export const TASKS: Task[] = [
   ] },
 ]
 
-/** Requests that join several tasks, on the What it can do page after the tasks: the Assistant plans them in order. */
+/** Requests that join several tasks, on the Tips page after the tasks: the Assistant plans them in order. */
 export const SEVERAL: Task = { id: 'several', cover: 'free', name: 'Several things at once', by: [], examples: [
   'Check the reference, prove the lemma with it, then add the proof to my notes.',
   'Prove the lemma, then write it up as a two-page note.',
 ] }
+
+/** Whether an example may take the place of what the message box holds: nothing, another example left as it was, or a
+ * message its author agrees to lose. */
+export const givesWay = (unsent: string) => !unsent.trim() || [...TASKS, SEVERAL].some((task) => task.examples.includes(unsent.trim()))
+  || window.confirm('Replace the message you have not sent yet?')
 
 const PARTS: Record<Exclude<Doer, RouteMode>, string> = {
   assistant: 'the Assistant itself', memory: 'Memory', projects: 'Projects', style: 'Writing Style',

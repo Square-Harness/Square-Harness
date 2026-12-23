@@ -1,24 +1,26 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { REVIEW_PIPELINE } from './api'
-import type { Agent, AgentStatus, Chat, ProofListItem, ResearchListItem, RunSummary, TranscriptItem, WebDiagnostics } from './api'
+import type { Activity, Agent, AgentStatus, Chat, ProofListItem, ResearchListItem, RunSummary, TranscriptItem, WebDiagnostics } from './api'
 import { proofLook, researchLook, type Variant } from './components/Square'
 import { plural } from './format'
 import { workerName } from './modeCalls'
 import { conversationAnswers, literatureReviewLink, literatureReviewState } from './outputs'
 import { href, PAGE_MODES, type NotebookPage, type PageMode } from './router'
 import { VERDICTS } from './review'
-import { PHASES, workProgressText } from './workProgress'
+import { laneSteps, neverBegan, sandboxFailed } from './steps/lane'
+import { proofSquare, proofSteps } from './steps/proof'
+import { researchSteps } from './steps/research'
+import { writeupSteps } from './steps/writeup'
 import { activityCaption, taskNotice, workNotice } from './workNotice'
+import { lineOf, stepAt, type RunState, type WorkerSteps } from './workerSteps'
 
 export const agentLabels: Record<AgentStatus, string> = {
-  scheduled: 'Scheduled', waiting: 'Waiting', running: 'Working', finished: 'Done', failed: 'Interrupted', stopped: 'Stopped',
+  scheduled: 'Scheduled', waiting: 'Waiting', running: 'Working', finished: 'Done', failed: 'Stopped by an error', stopped: 'Stopped',
 }
-// A worker stopped because the person paused or stopped the work is drawn as a pause, in the neutral colour: red is
-// for failures only.
+// Work the person stopped has the neutral colour, as work they paused: red is for failures only.
 export const agentSquares: Record<AgentStatus, Variant> = {
-  scheduled: 'ready', waiting: 'waiting', running: 'running', finished: 'complete', failed: 'halted', stopped: 'paused',
+  scheduled: 'ready', waiting: 'waiting', running: 'running', finished: 'complete', failed: 'error', stopped: 'spent',
 }
 export const skillName = workerName
 
@@ -49,9 +51,10 @@ function webReport(diagnostic: WebDiagnostics) {
 }
 
 /** What an open run of an Assistant conversation is doing, in a few words (in Parallel work):
- * "running 3 min", "waiting for a slot", "waits for r4 (writing paper.tex)", "paused", "scheduled after r5", "due".
- * `now`: seconds, for a running time. */
-export function runWords(run: RunSummary, now?: number) {
+ * "running 3 min", "waiting for a slot", "waits for the Revision (writing paper.tex)", "paused", "scheduled after the
+ * Proof", "due". `runs`: the conversation's open runs, to name another one; `now`: seconds, for a running time. */
+export function runWords(run: RunSummary, runs: RunSummary[], now?: number) {
+  const named = (id: string) => { const other = runs.find((item) => item.id === id); return other ? 'the ' + skillName(other.skill) : 'earlier work' }
   if (run.state === 'running') {
     const since = run.started_at ? Date.parse(run.started_at) / 1000 : null
     return 'running' + (now && since ? ` ${Math.max(0, Math.floor((now - since) / 60))} min` : '')
@@ -59,7 +62,7 @@ export function runWords(run: RunSummary, now?: number) {
   if (run.state === 'pausing') return run.stop_requested ? 'stopping' : 'pausing'
   if (run.state === 'paused') return 'paused'
   if (run.state === 'waiting') {
-    if (run.reason === 'file' && run.target) return `waits for ${run.target.holder || 'another run'}`
+    if (run.reason === 'file' && run.target) return `waits for ${run.target.holder ? named(run.target.holder) : 'another worker'}`
       + (run.target.path ? ` (writing ${run.target.path.split('/').pop()})` : '')
     return run.reason === 'slot' ? 'waiting for a slot' : 'waiting'
   }
@@ -67,35 +70,55 @@ export function runWords(run: RunSummary, now?: number) {
     if (run.reason === 'due') return 'due'
     if (run.reason === 'prerequisite_failed') return 'blocked by missing evidence'
     if (run.reason === 'predecessor_stopped' || run.reason === 'proof_not_accepted') return 'waiting for you'
-    return run.after?.length ? `scheduled after ${run.after.join(', ')}` : 'scheduled'
+    return run.after?.length ? `scheduled after ${[...new Set(run.after.map(named))].join(' and ')}` : 'scheduled'
   }
   if (run.state === 'proposed') return 'proposed'
   return run.state
 }
-const summaryStages: Record<string, string> = {
-  scope: 'Reading the conversation', plan: 'Planning the summary', outline: 'Outlining the summary',
-  section: 'Writing the summary', write: 'Writing the summary', draft: 'Writing the summary',
-  assemble: 'Assembling the summary', compile: 'Typesetting the summary', review: 'Checking the summary',
-  repair: 'Adjusting the typesetting', export: 'Saving the summary',
+/** A page's sentence as the card's status line: its first part (before a colon or a second sentence), no full stop. */
+function short(sentence: string) {
+  const ends = [sentence.indexOf('. '), sentence.indexOf(': ')].filter((at) => at > 0)
+  const first = ends.length ? sentence.slice(0, Math.min(...ends)) : sentence
+  return first.endsWith('.') ? first.slice(0, -1) : first
 }
 export type AgentLane = Agent & {
   step: string
+  /** Where its work stands, on its page and in the card's squares: its job's steps, or those of its own record. */
+  steps: WorkerSteps
+  state: RunState
   webDetails?: string[]
   stateLabel: string
   hasPreliminary: boolean
   notebook: { url: string; label: string } | null
   /** The skill's own page (proof, literature review, manuscript review, write-up), opened as a notebook tab. */
-  page: NotebookPage | null
+  page: NotebookPage
   result: { label: string; variant: Variant; outputId: string | null }
   /** The document a write-up, summary or literature review produced (its card's downloads), once saved. */
   documents: { job: string | null; outputs: NonNullable<TranscriptItem['outputs']> } | null
-  /** A Revision whose changes can still be reverted (right after its turn). */
 }
 
-/** The durable child identity survives card creation, resume and chat reload. */
+/** The conversation's workers as last saved, with what their live events have said since: their latest activity and what
+ * each model is doing now (`stages`, by worker; a worker it does not name keeps what the server said). */
+export function liveAgents(chat: Chat, activity: Activity[], stages: Record<string, Agent['stage']>): Chat {
+  if (!chat.agents?.some((agent) => agent.status === 'running')) return chat
+  return { ...chat, agents: chat.agents.map((agent) => {
+    if (agent.status !== 'running') return agent
+    const last = agent.timeline.at(-1)?.time ?? 0
+    const since = activity.filter((event) => event.child_id === agent.id && event.time > last)
+    return { ...agent, stage: agent.id in stages ? stages[agent.id] : agent.stage, timeline: since.length ? [...agent.timeline, ...since] : agent.timeline }
+  }) }
+}
+
 export function deriveAgents(chat: Chat, proofs: ProofListItem[] = [], research: ResearchListItem[] = []): AgentLane[] {
   const oldAnswers = conversationAnswers(chat)
-  return (chat.agents || []).map(agent => {
+  const agents = chat.agents || []
+  // Another worker is named as in Contents: by its skill, and its number when there are several.
+  const named = (run: string) => {
+    const other = agents.find((agent) => agent.run?.id === run)
+    const number = other ? workerNumber(agents, other) : 0
+    return other ? 'the ' + skillName(other.mode) + (number ? ' ' + number : '') : 'earlier work'
+  }
+  return agents.map(agent => {
     const item = agent.card_index == null ? chat.transcript.find(card => card.role === 'route' && card.child_id === agent.id)
       : chat.transcript[agent.card_index]
     const proof = proofs.find(p => p.id === agent.job_id)
@@ -108,6 +131,8 @@ export function deriveAgents(chat: Chat, proofs: ProofListItem[] = [], research:
       && diagnostic?.retained != null ? webReport(diagnostic) : null
     const operational = status === 'failed' || status === 'stopped'
     let look = { label: agentLabels[status], variant: agentSquares[status] }
+    // Its runs are saved, but not what it makes of them (workers.py).
+    const partial = agent.mode === 'python_lab' && item?.native_status === 'partial'
     // A worker stopped by pausing the Assistant waits for Resume: paused, not failed. With a run, its state says it.
     const run = agent.run
     const pausedHere = run ? run.state === 'paused'
@@ -119,36 +144,47 @@ export function deriveAgents(chat: Chat, proofs: ProofListItem[] = [], research:
     } else if (status === 'finished') {
       if (proof) {
         look = proofLook(proof.status, proof.running, proof.version)
-        if (proof.status === 'candidate_complete' && proof.version !== 1) look.label = 'Answer reviewed'
       } else if (job) look = (job.verdict && VERDICTS[job.verdict]) || researchLook(job.status, job.running, job.kind)
       else if (agent.mode === 'prove') look = { label: 'Review status unavailable', variant: 'uncertain' }
+      else if (partial) look = { label: 'Partial result', variant: 'limited' }
       else if (agent.answer_id || (agent.card_index != null && oldAnswers.has(agent.card_index))) look.label = 'Done'
       else if (agent.mode === 'check') look.label = 'Done'
     }
-    const phaseId = agent.progress?.phase || job?.phase || ''
-    const survey = agent.mode === 'literature' && agent.progress?.unit === 'tools'
-    const phase = (agent.mode === 'summarize' && summaryStages[phaseId]) ||
-      (agent.progress && (survey || agent.progress.total > 1)
-        ? workProgressText(agent.progress, status, status === 'running', survey ? REVIEW_PIPELINE : undefined) : PHASES[phaseId])
+    const spent = agent.error?.code === 'worker_budget_exhausted'
+    const state: RunState = status === 'finished' || (report?.variant === 'limited' && agent.answer_id) ? 'done'
+      : pausedHere && !spent ? 'paused' : status === 'stopped' || (operational && spent) ? 'stopped' : status === 'failed' ? 'failed' : 'working'
+    const steps = proof ? proofSteps(proof) : job ? (job.kind === 'writeup' ? writeupSteps(job) : researchSteps(job))
+      : laneSteps({ ...agent, status: state === 'done' ? 'finished' : state === 'stopped' ? 'stopped' : status, outputs: item?.outputs, partial })
+    // A finished proof or report ends on its card in the words of its page. A write-up's page has its own.
+    if (status === 'finished' && !report) {
+      if (proof && !proof.running && proof.version === 2 && proof.attempts?.length) look = { label: lineOf(steps.now), variant: proofSquare(proof) }
+      else if (job && job.kind !== 'writeup' && !job.verdict && !job.running && ['reviewed', 'complete', 'listed'].includes(job.status)) look = { ...look, label: lineOf(steps.now) }
+    }
+    const at = stepAt(steps.steps)
     const latest = agent.timeline?.map(activityCaption).filter(Boolean).at(-1)
     // A Proof that asked for a reference check: the card names the skill at work, then what it is doing.
     const nested = status === 'running' && agent.using ? 'Using ' + skillName(agent.using.mode) : ''
-    const pausedStep = !run ? 'Paused with the Assistant; Resume continues it'
+    const pausedStep = !run ? (at ? `Paused at “${at}”` : 'Paused with the Assistant; Resume continues it')
       : run.reason === 'interrupted' ? 'Paused when the interface stopped; Resume continues it'
       : run.reason === 'retryable_error' ? 'Paused: ' + (run.error?.message || 'the model stopped answering')
-      : 'Paused with the conversation; Resume continues it'
+      : neverBegan({ run }) ? 'Paused before it started' : at ? `Paused at “${at}”` : 'Paused with the conversation; Resume continues it'
+    // The same words as its page (AgentGroup.tsx, laneSentence): work ended for good has nothing to resume.
+    const stoppedStep = neverBegan({ run }) ? 'Stopped before it started' : at ? `Stopped at “${at}”` : 'Stopped'
     if (status === 'scheduled') look = { label: run?.reason === 'due' ? 'Due'
       : run?.reason === 'prerequisite_failed' ? 'Blocked by missing evidence'
       : run?.reason === 'predecessor_stopped' || run?.reason === 'proof_not_accepted'
-      ? 'Waiting for you' : run?.after?.length ? 'Scheduled after ' + run.after.join(', ') : 'Scheduled', variant: 'ready' }
-    const step = run?.state === 'pausing' ? 'Pausing…'
+      ? 'Waiting for you' : run?.after?.length ? 'Scheduled after ' + run.after.map(named).join(' and ') : 'Scheduled', variant: 'ready' }
+    const step = run?.state === 'pausing' ? (run.stop_requested ? 'Stopping…' : 'Pausing…')
       : status === 'scheduled' ? look.label
-      : status === 'waiting' ? 'Waiting to start'
+      : status === 'waiting' ? (run?.started ? 'Waiting to continue' : 'Waiting to start')
       : pausedHere && look.variant === 'paused' ? pausedStep
       : report ? report.label
-      : operational ? (agent.error?.code === 'worker_budget_exhausted' ? '' : taskNotice(agent.error?.message || agent.outcome || '', chat.investigation?.tasks || []))
-      : status === 'running' ? (nested ? [nested, latest].filter(Boolean).join(' · ') : phase || latest || 'Starting work')
-      : workNotice(agent.outcome || '')
+      : sandboxFailed(agent) ? 'The Python sandbox could not start'
+      : spent ? '' : status === 'stopped' ? stoppedStep
+      : operational ? taskNotice(agent.error?.message || agent.outcome || '', chat.investigation?.tasks || [])
+      : status === 'running' ? (nested ? [nested, latest].filter(Boolean).join(' · ') : short(steps.now))
+      // Done without a verdict of its own: how it ended, as its page says it.
+      : look.label === 'Done' ? lineOf(steps.now) : workNotice(agent.outcome || '')
     const cardOutput = agent.card_index != null && (item?.outputs || oldAnswers.has(agent.card_index))
     const nativeOutput = agent.job_id && (agent.mode === 'check' || proof || job) ? agent.job_id : null
     let outputId = agent.answer_id || nativeOutput || (cardOutput ? 'card-' + agent.card_index : null)
@@ -163,11 +199,17 @@ export function deriveAgents(chat: Chat, proofs: ProofListItem[] = [], research:
     const outputs = review?.outputs || job?.outputs || item?.outputs
     // A write-up's or a review's downloads belong to its job; a Document's file has none (outputs.document).
     const documents = outputs && (documentJob || outputs.document) ? { job: documentJob || null, outputs } : null
-    const page = agent.job_id && book && (PAGE_MODES as readonly string[]).includes(book) ? { mode: book as PageMode, id: agent.job_id } : null
-    return { ...agent, step, notebook, page, webDetails: report?.details, hasPreliminary: !!job?.has_preliminary, stateLabel: look.label,
+    const page = agent.job_id && book && (PAGE_MODES as readonly string[]).includes(book) ? { mode: book as PageMode, id: agent.job_id }
+      : { mode: 'worker' as const, id: agent.id }
+    return { ...agent, step, steps, state, notebook, page, webDetails: report?.details, hasPreliminary: !!job?.has_preliminary, stateLabel: look.label,
       result: { ...look, outputId }, documents }
   })
 }
+
+/** The worker an address names: by its own id, by its job's or its answer's, or by its card (work saved before workers
+ * had an id). */
+export const findLane = (lanes: AgentLane[], id: string) => lanes.find((lane) => lane.id === id || lane.job_id === id || lane.answer_id === id
+  || (lane.card_index != null && ['card-' + lane.card_index, 'c-' + lane.card_index].includes(id)))
 
 export function groupsOf(lanes: AgentLane[]) {
   const groups = new Map<string, AgentLane[]>()
@@ -178,6 +220,18 @@ export function groupsOf(lanes: AgentLane[]) {
     else groups.set(id, [lane])
   }
   return [...groups.values()]
+}
+
+/** A worker's place among the conversation's workers of its kind, in the order they started ("Proof 2"); 0 when it is the
+ * only one. A job continued by another worker keeps its number. */
+export function workerNumber(agents: Agent[], worker: Agent) {
+  const of = (agent: Agent) => agent.job_id || agent.id
+  // What has not started comes after the rest, so that it never takes the number of work under way.
+  const planned = (agent: Agent) => agent.status === 'scheduled' || !agent.started_at
+  const kin = agents.filter((agent) => agent.mode === worker.mode).sort((a, b) => Number(planned(a)) - Number(planned(b))
+    || (planned(a) ? 0 : stamp(a.started_at) - stamp(b.started_at)))
+  const alike = [...new Set(kin.map(of))]
+  return alike.length > 1 ? alike.indexOf(of(worker)) + 1 : 0
 }
 
 export const activeAgent = (agent: { status: AgentStatus }) => agent.status === 'running' || agent.status === 'waiting'

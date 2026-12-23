@@ -744,13 +744,15 @@ def run_worker(host, parent, budget, action, child, save):
         # Failures are raised inside the worker's try below, so the card reports them.
         selected = parent.state.get('required_mode') == mode and not numerical_assignment
         if not selected and not numerical_assignment:
-            sandbox_error = f'@{mode} runs only when you select it yourself'
+            sandbox_error = WorkerInputError(f'@{mode} runs only when you select it yourself', details={'mode': mode})
         else:
             skill = 'python-lab' if mode == 'python_lab' else 'numerical-sanity-check'
             try:
                 agent.workspace.numerics = host.bind_sandbox(skill, routed=not selected)
             except SandboxUnavailable as exc:
-                sandbox_error = f'@{mode} needs the Python sandbox on this computer. {exc}'
+                sandbox_error = WorkerInputError(f'@{mode} needs the Python sandbox on this computer. {exc}',
+                                                 code='sandbox_unavailable',
+                                                 details={'mode': mode, **({'command': exc.command} if exc.command else {})})
     scoped = None if mode == 'web_research' or numerical_assignment else briefs.load_view(root, parent.state.get('index_view'))
     deps = child.get('evidence_jobs', [])
     if 'evidence_jobs' not in child and kind in ('explore', 'prove'):
@@ -907,8 +909,14 @@ def run_worker(host, parent, budget, action, child, save):
     agent.client = budget.fork(agent.client, allowance=allocation, usage=child['usage'],
                                max_seconds=None if seconds == UNLIMITED_SECONDS else seconds, slots=slots, input_allowance=worker_input)
     runner = None
+    # Its tool uses, counted from the first: an empty count says that it used none. Work begun before they were counted
+    # keeps none, since a count of its last part would read as the whole.
+    if 'agent_timeline' not in child:
+        with state_lock:
+            child.setdefault('tool_counts', {})
 
     def clear_progress():
+        host.stage(child['id'], None)
         with state_lock:
             child.pop('progress', None)
             parent.state.pop('progress', None)
@@ -919,6 +927,10 @@ def run_worker(host, parent, budget, action, child, save):
             save()
 
     def emit(kind, value):
+        if kind == 'stage':
+            # What the model is doing between its tool calls, while it does it: no activity, so not in the timeline.
+            host.stage(child['id'], value)
+            return
         if runner is not None and (not whole_review or kind not in ('thinking', 'text')):
             ident = runner.state['id'] if runner.state else None
             if ident and child.get('job_id') != ident:
@@ -934,15 +946,22 @@ def run_worker(host, parent, budget, action, child, save):
                     save()
         if kind in ('notice', 'tool', 'result'):
             # Activity is a display log. Source passages, tool arguments and raw results stay in their native record.
+            used = None
             if kind == 'tool':
                 # A nested reference check relays its tool calls as '↳ <tool> …' and its notices as
                 # '↳ check: …': name the inner tool, or the check itself.
                 value = str(value or '').strip()
-                value = 'check_reference' if value.startswith('↳ check:') else value.removeprefix('↳').strip()
+                notice = value.startswith('↳ check:')
+                value = 'check_reference' if notice else value.removeprefix('↳').strip()
                 # A Proof names the role before its tool ('solver: open_paper (E3)'): show the tool.
                 value = re.sub(r'^(?:solver|verifier): ', '', value)
                 name = value.split(maxsplit=1)[0] if value else ''
-                text = 'Using ' + (name if re.fullmatch('[A-Za-z0-9_]+', name) else 'a tool')
+                known = re.fullmatch('[A-Za-z0-9_]+', name)
+                text = 'Using ' + (name if known else 'a tool')
+                # Each use counts once: not the notices of a check whose own call was counted, nor the calls of a
+                # review's readings, which name the reading instead of the tool and are in the review's own record.
+                if known and not notice and not whole_review:
+                    used = name
             elif kind == 'result':
                 text = 'Tool result received'
             else:
@@ -954,7 +973,11 @@ def run_worker(host, parent, budget, action, child, save):
                 timeline = child.setdefault('agent_timeline', [])
                 timeline.append(item)
                 del timeline[:-40]
+                if used and 'tool_counts' in child:
+                    child['tool_counts'][used] = child['tool_counts'].get(used, 0) + 1
                 save()
+            if kind != 'result':  # a tool or a notice comes between two outputs: the model neither thinks nor writes
+                host.stage(child['id'], None)
             host.activity(mode, child.get('job_id'), item)
 
     if kind == 'explore' and online:
@@ -964,7 +987,7 @@ def run_worker(host, parent, budget, action, child, save):
             max_seconds=seconds)
     try:
         if sandbox_error:
-            raise ValueError(sandbox_error)
+            raise sandbox_error
         missing_papers = []
         if kind == 'explore' and getattr(library, 'retrieve_papers', None):
             library.deadline = time.monotonic() + seconds
@@ -1417,7 +1440,7 @@ def run_worker(host, parent, budget, action, child, save):
         error = worker_error(exc, mode)
         host.update_card(child, status='stopped' if error['retryable'] else 'failed',
                           outcome=str(exc), error=str(exc), error_code=error['code'],
-                          agent_error={k: error[k] for k in ('code', 'message', 'scope', 'retryable') if k in error})
+                          agent_error={k: error[k] for k in ('code', 'message', 'scope', 'retryable', 'details') if k in error})
         host.saved()
         # Only a native job that exists is named: Resume reloads the job a child points to.
         return {'status': 'failed', 'answer': ('The saved Write-Up could not be compiled. ' + str(exc)
@@ -1495,21 +1518,6 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
     output_cap = output_limit(agent, 'assistant_final', 16384)
     agent.predict = min(output_cap, agent.document_output_cap or output_cap)
     agent.max_rounds = getattr(host.args, 'max_rounds', None)
-    stage = ['']
-
-    def steps(kind, value):
-        # The card shows the latest step, and the file is the model's answer, not a tool call: say when it thinks
-        # the file out and when it writes it, so that the last file read is not shown for the whole writing.
-        if kind in ('tool', 'result'):
-            stage[0] = ''
-        elif kind == 'thinking' and not stage[0]:
-            stage[0] = 'planning'
-            emit('notice', 'Planning the figure' if figure else 'Planning the document')
-        elif kind == 'text' and stage[0] != 'writing':
-            stage[0] = 'writing'
-            emit('notice', 'Drawing the figure' if figure else 'Writing the document')
-        emit(kind, value)
-
     needs = []
     schemas, execute = agent.workspace.schemas, agent.workspace.execute
     if not figure:
@@ -1518,7 +1526,7 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
             documents.report_missing(needs, arguments) if name == 'report_missing_material'
             else execute(name, arguments, **options))
     try:
-        answer = agent.run(goal, steps, fresh=True, recover_empty_tool_answer=True, replay_private=True)
+        answer = agent.run(goal, emit, fresh=True, recover_empty_tool_answer=True, replay_private=True)
         truncated = agent.last_stats.get('done_reason') == 'length'
         previous = answer
         written = len(answer.encode('utf-8'))
@@ -1526,7 +1534,7 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
             if host.cancel.is_set():
                 raise KeyboardInterrupt
             emit('notice', 'Continuing the figure' if figure else 'Continuing the document')
-            rest = _continue_document(agent, goal, answer, steps)
+            rest = _continue_document(agent, goal, answer, emit)
             if not rest or (agent.last_stats.get('done_reason') == 'length' and previous == rest):
                 break  # no progress beyond the previous length stop
             written += len(rest.encode('utf-8'))

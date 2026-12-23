@@ -345,7 +345,7 @@ export type ConversationState = {
 /** The run of a conversation job, on its page (null for a standalone job). */
 export type JobRun = {
   chat: string; chat_title: string; id: string; kind: 'delegated' | 'card' | 'page'; state: RunState
-  reason: string | null; error: RunError; version: number; actions: { resume: boolean; continue: boolean }
+  reason: string | null; error: RunError; stop_requested: boolean; version: number; actions: { resume: boolean; continue: boolean }
 }
 export type CardRunState = {
   state: RunState; reason: string | null; error: RunError; stop_requested: boolean
@@ -378,20 +378,33 @@ export type WebDiagnostics = {
   limitations?: string[]
   retained?: number
 }
+/** A page a Web Search opened. `passage_read`: a passage of it came back, so it was read and not only opened. */
+export type WebSource = { source_url: string; title?: string; passage_read?: boolean }
 export type Agent = {
   id: string; turn_id: string; batch_id: string; mode: string; objective: string; effort: string
   status: AgentStatus; card_index: number | null; job_id: string | null; answer_id: string | null
   started_at: string | null; ended_at: string | null; progress: WorkProgress | null
   allowance: number | null; usage: { input_tokens?: number; output_tokens?: number; seconds?: number; requests?: number }
-  error: { code: string; scope?: string; retryable?: boolean; message?: string } | null
+  /** `command`: what to run in a terminal to repair it, when one command is enough. */
+  error: { code: string; scope?: string; retryable?: boolean; message?: string; command?: string } | null
   outcome: string; timeline: Activity[]
+  /** What the worker's model is doing between its tool calls: thinking, or writing its answer. Never the text itself. */
+  stage?: 'thinking' | 'writing' | null
+  /** How many times the worker used each tool, over the whole run (the timeline keeps only the latest entries); null
+   * when they were not counted. */
+  tools?: Record<string, number> | null
   web_diagnostics?: WebDiagnostics
   /** The skill working for this agent right now: a Proof's reference check. */
   using?: { mode: string; role?: string | null } | null
   /** The run behind this lane (its effective state), when the conversation has runs. */
-  run?: { id: string; state: RunState; reason: string | null; error: RunError; after?: string[] } | null
-  /** The model this worker's run was started with. */
+  run?: { id: string; state: RunState; reason: string | null; error: RunError; stop_requested: boolean
+    /** Whether it ever ran: it can be paused, stopped or waiting without having begun. */
+    started: boolean; after?: string[]
+    /** Its working time, pauses and waits left out: `seconds`, and since `running_since` while it runs. */
+    seconds: number; running_since: string | null } | null
+  /** The model this worker's run was started with, and its Reasoning level. */
   model?: string | null
+  reasoning?: ThinkingLevel | 'none' | null
 }
 
 export type Concurrency = { chats: number; requests: number; active: number }
@@ -444,6 +457,8 @@ export type Review = {
   call: string
   response: ReviewResponse | null
   protocol_error: string | null
+  /** The harness did not take the reader's verdict as it stands, and why (proof.py, _review). */
+  controller_override?: { review_status: ReviewStatus; reason: string }
 }
 
 export type Pending = {
@@ -476,7 +491,11 @@ export type Call = {
   context?: { input_tokens: number; method: string }
 }
 
-export type Live = { file: string; role: string; round?: number } | null
+/** The model call a running job is making. `seconds`: how long it had run when the job's record was read. */
+export type Live = { file: string; role: string; round?: number; seconds: number } | null
+
+/** What an answer its reader accepted does with the statement. `unclassified`: no answer passed, or its review does not say. */
+export type ClaimOutcome = 'proved' | 'refuted' | 'unclassified'
 
 export type ProofListItem = {
   id: string
@@ -494,6 +513,11 @@ export type ProofListItem = {
   seconds?: Budget
   received?: number
   reviews: Partial<Record<ReviewStatus, number>>
+  /** The step under way or next: solving or reviewing, in which attempt. */
+  pending?: { index: number; phase: string; kind: string } | null
+  /** Each attempt's last answer: how the attempt began and what its review said. */
+  attempts?: { index: number; kind: string; review_status: ReviewStatus; transport_complete: boolean }[]
+  claim_outcome?: ClaimOutcome
 }
 
 export type ProofDetail = {
@@ -518,6 +542,7 @@ export type ProofDetail = {
     max_rounds: number; model: string; ctx: number; max_predict?: number; verify_tokens?: number
     specialist_output_cap?: number | null
     repair_tokens?: number; verify_temperature?: number; harness_version?: string
+    reasoning_effort?: ThinkingLevel | 'none' | null
   }
   budget: { rounds: Budget; tokens: Budget; seconds: Budget; context?: Budget }
   progress?: WorkProgress | null
@@ -527,6 +552,7 @@ export type ProofDetail = {
   calls: Call[]
   pending: Pending | null
   selected_candidate: string | null
+  claim_outcome?: ClaimOutcome
   initial_candidate: string | null
   selection_history: Selection[]
   // The selected candidate's exact text (for a legacy job, its audited proof.md).
@@ -561,6 +587,18 @@ export type ResearchListItem = {
   tokens: Budget
   seconds?: Budget
   received?: number
+  progress?: WorkProgress | null
+  pipeline?: string | null
+  /** The effort of a proof check. */
+  level?: string | null
+  /** A proof check's objections not weighed (absent from older jobs). */
+  unweighed?: number
+  independent_check?: ResearchDetail['independent_check']
+  /** A write-up's: what its steps are read from. */
+  conversion_source?: string | null
+  review_round?: number
+  revisions?: number | null
+  compile?: { available: boolean; ok: boolean } | null
   variant?: ReviewVariant | null
   verdict?: string | null
   /** Literature jobs can have a readable draft that predates downloadable files. */
@@ -656,7 +694,7 @@ export type ResearchDetail = {
   stop_reason: string | null
   created_at: string
   updated_at: string
-  settings: Record<string, unknown> & { model: string }
+  settings: Record<string, unknown> & { model: string; reasoning_effort?: ThinkingLevel | 'none' | null }
   budget: { rounds: Budget; tokens: Budget; input_tokens: Budget; seconds: Budget; requests: Budget; chars: Budget; context?: Budget }
   progress?: WorkProgress | null
   sources: { id: string; path: string; sha256: string; lines: number }[]
@@ -676,6 +714,8 @@ export type ResearchDetail = {
   warnings: string[]
   citation_issues: string[]
   review_context_issues: string[]
+  /** Files of the paper could not be included in what was read. */
+  source_incomplete?: boolean
   manuscript_ranges: Record<string, [number, number][]>
   calls: Call[]
   report: string
@@ -698,12 +738,22 @@ export type ResearchDetail = {
   review_offer?: 'pending' | 'offered' | 'accepted' | 'declined' | null
   gates?: { gate: string; message: string }[]
   needs?: { type: string; what: string; concerns: string[]; blocking: boolean }[]
-  reviews?: { round: number; issues: { severity: string }[]; dropped: number; complete: boolean }[]
+  /** `layers`: what each part of the review came to: done, or why it did not run. `calls`: the model calls it made. */
+  reviews?: { round: number; issues: { severity: string }[]; dropped: number; complete: boolean; calls?: number; layers?: Record<string, string> }[]
   review_round?: number
+  /** The review rounds that changed something (absent from older jobs). */
+  revisions?: number | null
   candidates?: { round: number; score: number[]; readiness: string | null; compile_ok: boolean; selected: boolean }[]
   // Literature reviews (pipeline literature-review-v2) only.
   references?: ReviewReference[]
   survey?: boolean
+  /** What came of a survey's independent check (literature_explore.py); `not_planned`: it has none to run. */
+  independent_check?: 'not_planned' | 'author_only' | 'incomplete' | 'unchanged' | 'amended' | 'declined' | null
+  /** A proof check's objections not weighed, a typo check's corrections not looked at again (absent from older jobs). */
+  unweighed?: number
+  unjudged?: number
+  /** A typo check's report: its lines that hold a correction to tick. */
+  typo_rows?: import('./tickTables').TickRows
   review_evidence_count?: number
   coverage?: ReviewCoverage | null
   macros?: string[]
@@ -753,7 +803,7 @@ export type DiffRow = { type: 'context' | 'del' | 'add'; old: number | null; new
  * file is gone or back to the version before, it is the change as the revision saved it (`compared` 'saved'). */
 export type Revision = {
   id: string; path: string; format: string; created: string; request: string; summary: string | null
-  added: number; removed: number; reverted: string | null; pdf: string | null; diff: boolean
+  added: number; removed: number; reverted: string | null; partly_reverted?: boolean; pdf: string | null; diff: boolean
   current: 'after' | 'changed' | 'before' | 'missing'; rows?: DiffRow[]; truncated?: boolean
   compared: 'now' | 'saved'; digest?: string
 }
@@ -822,7 +872,9 @@ export type TranscriptItem = AgentOrigin & {
    * `pdf` is a flag. A Revision also names its kept versions (`revision`), whether its changes are shown line by line
    * (`diff`), how many lines it added and removed, and when the user reverted it. */
   outputs?: { download?: string; pdf?: boolean | string; tex?: string; source?: string; body?: string; review?: string; bib?: string; document?: string; format?: string
-    revision?: string; diff?: boolean; added?: number; removed?: number; reverted?: string
+    revision?: string; diff?: boolean; added?: number; removed?: number; reverted?: string; partly_reverted?: boolean
+    /** The corrections of a typo check no longer in the file since part of the revision was put back. */
+    put_back?: import('./tickTables').TickRow[]
     /** Changed by the notes worker of a notes conversation: shown again in the viewer, without a list of changes. */
     notes?: boolean }
   task?: string
@@ -831,6 +883,8 @@ export type TranscriptItem = AgentOrigin & {
   /** How a start message started its run: 'card' (Start now) or 'scheduled' (due work with no message at work). */
   start_kind?: 'card' | 'scheduled'
   required_mode?: string
+  /** The person sent the skill's @ alone: `content` is the harness's own request, never shown as their words. */
+  bare_call?: boolean
   /** A card created as a proposal or a scheduled run (stage 3). */
   planned?: boolean
   /** On a card: the run that carries its work (its state is in the chat's `run_states`). On a reply saying that a
@@ -969,6 +1023,8 @@ export type ViewedFile = { path: string; name: string; kind: OfficeFormat | 'mar
   size: number; updated_at: string; text?: string; encoding?: string; sha256?: string; editable?: boolean; note?: string; office?: OfficePreview
   /** Source and PDF linked by a recorded build. A name match alone is offered separately. */
   pair?: string
+  /** A source changed since the build its PDF comes from. */
+  pair_outdated?: boolean
   existing_pdf?: string
   /** A LaTeX source that starts a document: it compiles to the PDF of the same name beside it, created if missing. */
   compilable?: boolean }
@@ -1316,8 +1372,9 @@ export const api = {
     post<{ ok: boolean; task?: TaskSummary | null; chain?: string; waiting_for_reply?: boolean }>(`/api/chats/${id}/route`, { answers, ...settings }),
   index: (scope: { chat?: string; project?: string }) => indexPage('/api/index?' + new URLSearchParams(scope).toString()),
   chatExperiment: (chat: string, job: string) => get<{ answer: string; status: string; run_status?: string; error?: unknown; stop_reason?: string; limits?: unknown; stdout_tail?: string; seconds?: number }>(`/api/chats/${chat}/experiments/${job}`),
-  chatCheck: (chat: string, job: string) => get<{ answer: string; status: string }>(`/api/chats/${chat}/checks/${job}`),
-  savedChatAnswer: (chat: string, answer: string) => get<{ answer: string; status: string; web_diagnostics?: WebDiagnostics }>(`/api/chats/${chat}/answers/${answer}`),
+  /** `answer`: the whole report, with the record of the search; `reading`: the answer alone. */
+  chatCheck: (chat: string, job: string) => get<{ answer: string; reading?: string | null; status: string }>(`/api/chats/${chat}/checks/${job}`),
+  savedChatAnswer: (chat: string, answer: string) => get<{ answer: string; status: string; web_diagnostics?: WebDiagnostics; web_sources?: WebSource[] }>(`/api/chats/${chat}/answers/${answer}`),
   revision: (chat: string, revision: string) => get<Revision>(`/api/chats/${chat}/revisions/${revision}`),
   /** Refused (409, REVISION_CHANGED in the message) when the file changed since, unless `force`. With `block` and
    * `expected` (the Revision's digest), only that changed block is put back, refused (409) when the file changed since

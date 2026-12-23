@@ -3,12 +3,13 @@
 
 import { useEffect, useState } from 'react'
 import type { ModelChoice } from '../api'
-import { selectModel } from '../store'
+import { currentThinking, selectModel, useApp } from '../store'
 import aws from '../model-logos/aws.svg'
 import deepseek from '../model-logos/deepseek.svg'
 import kimi from '../model-logos/kimi.svg'
 import mistral from '../model-logos/mistral.svg'
 import { ChevronIcon, CheckIcon } from './Icons'
+import { levelLabel, ReasoningLevels } from './ReasoningMenu'
 import { useChoiceMenu } from './useChoiceMenu'
 
 const logos: Record<string, string> = { amazon: aws, 'deepseek-ai': deepseek, deepseek, moonshotai: kimi, mistralai: mistral }
@@ -18,17 +19,20 @@ function Mark({ model }: { model: ModelChoice }) {
   return <span className="model-mark" aria-hidden="true">{logo ? <img src={logo} alt="" /> : model.name.charAt(0)}</span>
 }
 
+/** The model for new work and, at the foot of the same menu, how long it reasons. The button names the level only when
+ * it is not the usual one (High). */
 export function ModelPicker({ choices, selected, profile }: { choices: ModelChoice[]; selected: ModelChoice; profile?: string }) {
   const picker = useChoiceMenu()
+  const thinking = currentThinking(useApp())
   const [query, setQuery] = useState('')
   useEffect(() => { if (!picker.open) setQuery('') }, [picker.open])
   const direct = profile === 'mistral'
   const matches = direct && query ? choices.filter(choice => choice.id.toLowerCase().includes(query.trim().toLowerCase())) : choices
   return (
     <div className="model-picker" {...picker.container}>
-      <button type="button" className="model-trigger" {...picker.trigger} aria-label={`Choose model, ${selected.name}`}>
+      <button type="button" className="model-trigger" {...picker.trigger} aria-label={`Choose model, ${selected.name}` + (thinking ? `. Reasoning: ${levelLabel(thinking)}` : '')}>
         <Mark model={selected} />
-        <span className="model-name">{selected.name}</span>
+        <span className="model-name">{selected.name}{thinking && thinking !== 'high' && <span className="model-level">Reasoning: {levelLabel(thinking)}</span>}</span>
         <span className="model-chevron"><ChevronIcon size={14} /></span>
       </button>
       {picker.open && <div className="model-options">
@@ -55,6 +59,7 @@ export function ModelPicker({ choices, selected, profile }: { choices: ModelChoi
             </span>
             {choice.id === selected.id && <CheckIcon size={16} />}
           </button>)}
+          {thinking && <ReasoningLevels menu level={thinking} allowed={selected.reasoning_efforts} />}
         </div>
       </div>}
     </div>

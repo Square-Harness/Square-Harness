@@ -19,7 +19,9 @@ def _short(value, limit):
 def _error(value):
     if not isinstance(value, dict) or not isinstance(value.get('code'), str):
         return None
-    return {key: value[key] for key in ('code', 'scope', 'retryable', 'message') if key in value
+    details = value.get('details')
+    value = {**(details if isinstance(details, dict) else {}), **value}
+    return {key: value[key] for key in ('code', 'scope', 'retryable', 'message', 'command') if key in value
             and isinstance(value[key], (str, bool))}
 
 
@@ -64,17 +66,23 @@ def _usage(child, card):
                if type(raw.get(src)) in (int, float)}}
 
 
-def _run_view(run):
+def _run_view(run, begun):
+    """``begun``: its worker's record shows work, whatever the run says of its start."""
     if run is None:
         return None
     view = _runs.summary(run)
-    return {**{key: view[key] for key in ('id', 'state', 'reason', 'error')},
+    return {**{key: view[key] for key in ('id', 'state', 'reason', 'error', 'stop_requested', 'seconds')},
+            # It can be paused, stopped or waiting without having begun.
+            'started': begun or view['started_at'] is not None,
+            # Its working time leaves out pauses and waits: `seconds`, and since `running_since` while it runs.
+            'running_since': run.get('running_since'),
             **({'after': list(view['after'])} if view.get('after') and view.get('state') == 'scheduled' else {})}
 
 
 def stopped_view(child):
     """Fields read by _lane after a stop. A stopped worker cannot be resumed."""
-    view = {key: child[key] for key in ('card_index', 'job_id', 'usage', 'allocation', 'agent_timeline') if key in child}
+    view = {key: child[key] for key in ('card_index', 'job_id', 'usage', 'allocation', 'agent_timeline', 'tool_counts')
+            if key in child}
     if child.get('progress'):
         view['progress'] = _progress(child['progress'])
     if isinstance(child.get('result'), dict):
@@ -94,6 +102,7 @@ def _lane(child, card, index, turn, batch, parent_status=None, run=None):
     objective = action.get('request') or card.get('request') or ''
     status = _status(card, child, parent_status, error, native, run)
     using = child.get('using')
+    timeline, usage = child.get('agent_timeline') or card.get('agent_timeline') or [], _usage(child, card)
     return {'id': child.get('id') or card.get('child_id') or f'card-{index}',
             'turn_id': child.get('turn_id') or card.get('turn_id') or turn,
             'batch_id': child.get('batch_id') or card.get('batch_id') or batch,
@@ -106,13 +115,18 @@ def _lane(child, card, index, turn, batch, parent_status=None, run=None):
             'job_id': card.get('job_id') or child.get('job_id') or card.get('answer_id'),
             'answer_id': card.get('answer_id'), 'started_at': card.get('started_at') or card.get('time'),
             'ended_at': card.get('ended_at'), 'progress': _progress(child.get('progress') or card.get('agent_progress')),
-            'allowance': child.get('allocation', card.get('agent_allowance')), 'usage': _usage(child, card), 'error': error,
+            'allowance': child.get('allocation', card.get('agent_allowance')), 'usage': usage, 'error': error,
             'outcome': _short(card.get('outcome') or '', 1000),
             **(web_report_fields(card) if mode == 'web_research' else {}),
-            'timeline': child.get('agent_timeline') or card.get('agent_timeline') or [],
+            'timeline': timeline,
+            # How many times it used each tool, over the whole run (the timeline keeps its latest entries only). None
+            # when they were not counted, which is not the same as none used.
+            'tools': child['tool_counts'] if 'tool_counts' in child else card.get('agent_tools'),
             # The model its run was started with (each tab of the page chooses its own): shown on the job.
             'model': (run or {}).get('model') or None,
-            'run': _run_view(run)}
+            # The Reasoning level it was started with. Runs ended before this was kept say nothing.
+            'reasoning': ((run or {}).get('frozen') or {}).get('reasoning_effort'),
+            'run': _run_view(run, bool(timeline or any(usage.values())))}
 
 
 def _legacy_batches(items, start, stop):
@@ -202,7 +216,7 @@ def agents(chat, *, current_only=False, states=None):
             by_child[record['origin']['child']] = record  # in id order: the latest run of a child wins
     lanes, seen = [], set()
     if not current_only:
-        lanes.extend(chat.get('archived_agent_lanes') or [])
+        lanes.extend({'tools': None, **lane} for lane in chat.get('archived_agent_lanes') or [])
         bounds = [i for i, item in enumerate(items) if item.get('role') == 'user']
         if not bounds or bounds[0] != 0:
             bounds.insert(0, 0)
@@ -278,4 +292,5 @@ def archive_turn(chat, previous):
         else:
             chat['transcript'][index].update(child_id=lane['id'], turn_id=lane['turn_id'], batch_id=lane['batch_id'],
                 agent_usage=lane['usage'], agent_allowance=lane['allowance'], agent_error=lane['error'],
-                agent_progress=lane['progress'], agent_timeline=lane['timeline'], agent_status=lane['status'])
+                agent_progress=lane['progress'], agent_timeline=lane['timeline'], agent_tools=lane['tools'],
+                agent_status=lane['status'])

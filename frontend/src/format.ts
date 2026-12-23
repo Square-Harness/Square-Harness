@@ -15,9 +15,10 @@ export function ago(iso: string | number | null | undefined): string {
 
 export function duration(seconds: number): string {
   if (!isFinite(seconds)) return ''
-  if (seconds < 60) return `${Math.round(seconds)} s`
+  seconds = Math.round(seconds)
+  if (seconds < 60) return `${seconds} s`
   const minutes = Math.floor(seconds / 60)
-  if (minutes < 60) return `${minutes} min ${Math.round(seconds % 60)} s`
+  if (minutes < 60) return `${minutes} min ${seconds % 60} s`
   return `${Math.floor(minutes / 60)} h ${minutes % 60} min`
 }
 

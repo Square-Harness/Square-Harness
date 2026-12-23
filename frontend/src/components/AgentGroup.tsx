@@ -1,27 +1,37 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
-import { api, type Activity, type AgentStatus, type Chat, type RouteMode } from '../api'
-import { activeAgent, agentLabels, agentSquares, deriveAgents, skillName, stamp, type AgentLane } from '../agents'
+import { useContext, useEffect, useId, useMemo, useState, type ReactNode } from 'react'
+import { api, type Activity, type AgentStatus, type Chat, type ThinkingLevel, type WebSource } from '../api'
+import { activeAgent, agentLabels, agentSquares, deriveAgents, findLane, liveAgents, skillName, stamp, type AgentLane } from '../agents'
 import { count, duration, elapsed, plural } from '../format'
-import { coverOf, MODE_CALLS } from '../modeCalls'
-import { fileTabKey, openFile, openNotebookPage, openResult, openWorkPanel, pageKey, useRoute, type Route } from '../router'
+import { focusPage, pageSection, setPageSection } from '../panels'
+import { fileTabKey, openNotebookPage, openResult, openWorkPanel, pageKey, useRoute, type Route } from '../router'
+import { activeTasks } from '../concurrency'
+import { ASK_AGAIN, type AskAgain } from '../drafts'
+import { canRevert } from '../revisions'
 import { conversationAction, runAction, useApp, useNow, useTick } from '../store'
-import { JobModel } from './ModelMark'
-import { activityCaption } from '../workNotice'
-import { ErrorNote, useLoad } from './common'
+import { neverBegan, sandboxFailed } from '../steps/lane'
+import { guideOf } from '../workerGuide'
+import { haltingAt, pausedAt, STATE_WORDS, stepAt, stoppedAt } from '../workerSteps'
+import { activityCaption, workNotice } from '../workNotice'
+import { CopyButton, DownloadText, ErrorNote, useLoad } from './common'
 import { candidateLook, proofLook, researchLook } from './Square'
-import { BackIcon, ChevronIcon, CloseIcon } from './Icons'
+import { ChevronIcon, CloseIcon, PauseIcon, PlayIcon, StopIcon } from './Icons'
 import { Glyph } from './Glyph'
-import { changesId, RevisionActions } from './Changes'
+import { changesId, LaterRevision, LaterRevisions, RevisionActions } from './Changes'
 import { DocumentActions, hasDocument, JobDownloads, writeupFiles } from './JobDownloads'
-import { StopTurn } from './JobActions'
-import { Inline, Markdown } from './Markdown'
+import { Inline, Markdown, MathMacrosProvider } from './Markdown'
+import { pauseAllTitle, stopAllTitle } from './JobActions'
+import { levelLabel } from './ReasoningMenu'
 import { WriteupReceipts } from './Memory'
-import { SkillTab, type Progress, type SkillViews, type ViewId, WorkerAbout } from './SkillTab'
+import { DrawnFigure, SavedDocument } from './SavedDocument'
+import { SkillCover } from './SkillCover'
+import { HowItWorks, Piece, SkillTab, stepSquare, type SkillViews, type ViewId, viewOf, WorkerResult } from './SkillTab'
 import { CountSquares, countsInSquares, Square, type Variant } from './Square'
 import '../agentGroups.css'
+
+export { SkillCover }
 
 export function AgentSquares({ agents }: { agents: { id: string; mode: string; status: AgentStatus; result?: { variant: Variant; label: string } }[] }) {
   // Pauses and web reports with limitations have a more specific mark than their run state.
@@ -30,17 +40,6 @@ export function AgentSquares({ agents }: { agents: { id: string; mode: string; s
   return <span className="agent-squares">{agents.slice(0, 8).map(agent =>
     <Square key={agent.id} variant={look(agent).variant} size={12} label={skillName(agent.mode) + ' · ' + look(agent).label} />
   )}{agents.length > 8 && <span>+{agents.length - 8}</span>}</span>
-}
-
-function skillCover(mode: string) {
-  if (mode === 'web_research') return mode
-  if (mode === 'notes') return coverOf('notes')  // the hidden notes writer: Revise's cover
-  return MODE_CALLS.some(call => call.mode === mode) ? coverOf(mode as RouteMode) : 'free'
-}
-
-export function SkillCover({ mode, size }: { mode: string; size?: 'small' }) {
-  const cover = skillCover(mode)
-  return <span className={'agent-cover mode-' + cover + (size ? ' agent-cover-' + size : '')} aria-hidden="true"><Glyph mode={cover} /></span>
 }
 
 function laneEnd(lane: AgentLane, now: number) {
@@ -58,8 +57,11 @@ export function WaitingForResults({ tasks }: { tasks: Chat['waiting_for_results'
   </section>
 }
 
-/** How long a worker ran (or has been running), in seconds. */
+/** How long a worker ran (or has been running), in seconds: as its run counts it, pauses and waits left out. Work
+ * without a run is timed from its start to its end. */
 export function laneSeconds(lane: AgentLane, now: number) {
+  if (lane.run && (lane.run.seconds || lane.run.running_since))
+    return lane.run.seconds + (lane.run.running_since ? Math.max(0, now - stamp(lane.run.running_since)) / 1000 : 0)
   const a = stamp(lane.started_at), b = laneEnd(lane, now)
   if (!Number.isFinite(a) || !Number.isFinite(b)) return NaN
   const span = Math.max(0, b - a) / 1000
@@ -78,14 +80,15 @@ export function workSeconds(lane: AgentLane, now: number, jobs: TimedJob[]) {
 
 /** A worker's line of status: what it is doing while it works, how it ended once it stopped. */
 export function laneStatus(lane: AgentLane) {
-  return activeAgent(lane) && lane.step ? lane.step : lane.status === 'finished' ? lane.result.label : lane.step || lane.stateLabel
+  return activeAgent(lane) && lane.step ? lane.step
+    : lane.status === 'finished' ? (lane.result.label === 'Done' && lane.step) || lane.result.label : lane.step || lane.stateLabel
 }
 
-/** A proof's attempts, counted in squares beside its status. The proof list carries the count. */
+/** A proof's attempts, counted in squares beside its status once there are several. The proof list carries the count. */
 export function LaneAttempts({ lane }: { lane: AgentLane }) {
   const app = useApp()
   const job = lane.mode === 'prove' && lane.job_id ? app.proofs?.find((item) => item.id === lane.job_id) : undefined
-  if (!job || job.version !== 2 || !job.rounds.used) return null
+  if (!job || job.version !== 2 || job.rounds.used < 2) return null
   return <CountSquares used={job.rounds.used} limit={job.rounds.limit} running={job.running} label={`Attempt ${job.rounds.used} of ${job.rounds.limit}`} />
 }
 
@@ -93,25 +96,46 @@ export function LaneMark({ lane }: { lane: AgentLane }) {
   return <Square variant={lane.status === 'stopped' || lane.status === 'finished' || lane.mode === 'web_research' ? lane.result.variant : agentSquares[lane.status]} size={12} />
 }
 
-/** One skill the assistant delegated: its icon, its name, one status line with its state square, and one way into
- * the notebook (plus the document buttons a write-up has). The figures (time, tokens, attempts) are in the skill's
- * notebook tab. */
+/** A card's steps, one small square each, while the work is open. Not for a worker that chooses its steps as it goes:
+ * their number would say nothing about what is left. */
+function CardStages({ lane }: { lane: AgentLane }) {
+  const { steps, free } = lane.steps
+  if (free || steps.length < 2 || (lane.state !== 'working' && lane.state !== 'paused')) return null
+  const done = steps.filter((step) => step.kind === 'done' || step.kind === 'skipped').length
+  return <span className="skill-card-stages" role="img" aria-label={`${done} of ${steps.length} steps done`}>
+    {steps.map((step, i) => <Square key={i} variant={stepSquare(step, lane.state === 'paused' ? 'paused' : lane.status === 'waiting' ? 'waiting' : 'running')} size={11} />)}</span>
+}
+
+/** How long a worker at work has worked, counting up to the second. */
+function LaneTimer({ lane }: { lane: AgentLane }) {
+  const app = useApp()
+  const seconds = workSeconds(lane, useNow(), [...(app.proofs || []), ...(app.research || [])])
+  return Number.isFinite(seconds) ? <time className="timer">{duration(seconds)}</time> : null
+}
+
+/** One skill the assistant delegated: its icon, its name, one status line with its state square and, while it works,
+ * its working time, its steps in squares, and one way into the notebook (plus the document buttons a write-up has).
+ * The model and the other figures (tokens, attempts) are in the Details of the skill's notebook tab. */
 function SkillCard({ lane, chatId }: { lane: AgentLane; chatId?: string }) {
   const route = useRoute()
   const shown = notebookShowing(route, lane)
-  const open = () => openLane(lane)
   const writeup = writeupJob(lane)
+  // What the result is worth, as its page says it. A changed file's says how to put it back: its buttons do that.
+  const limit = lane.state === 'done' && lane.mode !== 'revise' ? guideOf(lane.mode)?.limit : undefined
   return <><section className={'skill-card' + (activeAgent(lane) ? ' skill-card-active' : '')} aria-label={skillName(lane.mode) + ' activity'}>
     <div className="skill-card-row">
       <SkillCover mode={lane.mode} />
       <span className="skill-card-text">
-        <span className="skill-card-name">{skillName(lane.mode)}<JobModel model={lane.model} /></span>
-        <span className="skill-card-status"><LaneMark lane={lane} /><span>{laneStatus(lane)}</span></span>
+        <span className="skill-card-name">{skillName(lane.mode)}</span>
+        <span className="skill-card-status"><LaneMark lane={lane} /><span className="skill-card-line" title={lane.state === 'failed' ? laneStatus(lane) : undefined}>{laneStatus(lane)}</span>{lane.status === 'running' && <LaneTimer lane={lane} />}</span>
+        {limit && <span className="skill-card-limit">{limit}</span>}
       </span>
-      {shown ? <span className="skill-card-shown" role="status">Shown in the notebook</span>
-        : <button type="button" className={'btn skill-card-open' + (activeAgent(lane) ? ' btn-primary' : '')} onClick={open}><span className="phone-hidden">Open in notebook</span><span className="phone-only">Open</span></button>}
+      <CardStages lane={lane} />
+      {/* One button in both states: the keyboard comes back to it when the notebook closes. */}
+      <button type="button" className={shown ? 'skill-card-shown' : 'btn skill-card-open'} aria-label={shown ? `${skillName(lane.mode)} is shown in the notebook: go to its page` : `Open ${skillName(lane.mode)} in the notebook`}
+        onClick={() => openLane(lane)}>{shown ? 'Shown in the notebook' : <><span className="phone-hidden">Open in notebook</span><span className="phone-only">Open</span></>}</button>
     </div>
-    {(lane.documents || (chatId && lane.answer_id && activeAgent(lane))) && <div className="skill-card-more"><LaneDocuments lane={lane} /></div>}
+    {(lane.documents || (chatId && lane.answer_id && activeAgent(lane))) && <div className="skill-card-more"><LaneFigure lane={lane} /><LaneDocuments lane={lane} /></div>}
   </section>
   {writeup && <WriteupReceipts job={writeup} />}</>
 }
@@ -124,6 +148,9 @@ export function useModelName(model?: string) {
   const choices = useApp().status?.model_choices
   return model ? choices?.find((choice) => choice.id === model)?.name || model : ''
 }
+
+/** The Reasoning level a worker was started with, in its line of figures; nothing when it was not kept. */
+const reasoningText = (level?: ThinkingLevel | 'none' | null) => level ? 'reasoning ' + levelLabel(level).toLowerCase() : ''
 
 /** Output tokens over working time, once the work has run long enough for the figure to mean something. */
 const speed = (tokens: number | undefined, seconds: number) =>
@@ -206,7 +233,7 @@ function ProofFigures({ job, lane, bare }: { job: string; lane?: AgentLane; bare
   const b = data.budget
   const reviewed = data.candidates.map((candidate) => candidateLook(candidate).label.toLowerCase())
   const same = reviewed.length > 1 && reviewed.every((label) => label === reviewed[0])
-  const line = [model, plural(data.calls.length, 'model call'),
+  const line = [model, reasoningText(data.settings.reasoning_effort), plural(data.calls.length, 'model call'),
     b.context ? `input context ${count(b.context.used)}${b.context.limit ? ` of ${count(b.context.limit)}` : ''} tokens` : '',
     reviewed.length ? `${plural(reviewed.length, 'answer')} so far, ${same ? (reviewed.length === 2 ? 'both ' : 'all ') + reviewed[0] : reviewed.join(', ')}` : '']
   return <StatsFrame lane={lane} look={proofLook(data.status, data.running, data.version)} seconds={seconds} line={line.filter(Boolean)} bare={bare}>
@@ -231,7 +258,7 @@ function ResearchFigures({ job, lane, bare }: { job: string; lane?: AgentLane; b
   // A review counts no rounds (its count is of model calls); a pipeline's are model calls.
   const rounds = data.kind === 'writeup' ? { used: data.review_round || 0, limit: b.rounds.limit } : data.variant ? { used: 0, limit: 0 } : b.rounds
   // budget.requests counts web requests to literature sources, not model calls.
-  const line = [model, plural(data.calls.length, 'model call'),
+  const line = [model, reasoningText(data.settings.reasoning_effort), plural(data.calls.length, 'model call'),
     b.requests?.used ? plural(b.requests.used, 'web request') : '',
     b.input_tokens?.limit != null ? `${count(b.input_tokens.used)} of ${count(b.input_tokens.limit)} input tokens`
       : b.input_tokens?.used ? `${count(b.input_tokens.used)} input tokens in all` : '']
@@ -251,35 +278,31 @@ function LaneFigures({ lane, bare }: { lane: AgentLane; bare: boolean }) {
   const now = useNow()
   const usage = lane.usage || {}
   const seconds = laneSeconds(lane, now)
-  const time = usage.seconds ?? seconds
+  const time = Number.isFinite(seconds) ? seconds : usage.seconds
+  const model = useModelName(lane.model || undefined)
   // usage.output_tokens is what the work has been charged against its allowance, which includes the tokens held
   // for a call in progress: it is not what the model wrote, so no speed is drawn from it. Even once the worker has
   // finished it is not: a call that ended without a provider count stays charged its whole cap, and an interrupted one
   // an estimate (assistant_budget.py, _stream). An average needs the measured count of the worker's own calls, which
   // the server does not pass (the pool keeps measured_tokens, the worker's usage does not).
-  const line = [usage.requests ? plural(usage.requests, 'model call') : '',
+  const line = [model, reasoningText(lane.reasoning), usage.requests ? plural(usage.requests, 'model call') : '',
     usage.input_tokens ? count(usage.input_tokens) + ' input tokens' : ''].filter(Boolean)
-  return <StatsFrame lane={lane} look={lane.result} seconds={time} line={line} bare={bare}>
-    {usage.output_tokens !== undefined || usage.seconds !== undefined ? <div className="figures">
+  return <StatsFrame lane={lane} look={lane.result} seconds={time ?? NaN} line={line} bare={bare}>
+    {usage.output_tokens !== undefined || time !== undefined ? <div className="figures">
       {usage.output_tokens !== undefined && <Figure label="Output allowance used" used={usage.output_tokens} limit={lane.allowance} />}
-      {usage.seconds !== undefined && <Figure label="Working time" used={usage.seconds} format={span} />}
+      {time !== undefined && <Figure label="Working time" used={time} format={span} />}
     </div> : <p className="figure-note">No usage has been recorded for this worker yet.</p>}
   </StatsFrame>
 }
 
-/** Open a worker's page in the notebook (a skill with its own page), or its result as the notebook lists it. */
-export function openLane(lane: AgentLane) {
-  if (lane.page) { openNotebookPage(lane.page); return }
-  if (lane.notebook) { window.location.hash = lane.notebook.url; return }
-  if (lane.documents?.outputs.revision) { openResult(changesId(lane.documents.outputs.revision)); return }
-  openWorkPanel(lane.result.outputId && !activeAgent(lane) ? 'outputs' : 'agents', lane.result.outputId && !activeAgent(lane) ? lane.result.outputId : lane.id)
-}
+/** Open a worker's page, as a tab of the notebook, and go to it. */
+export const openLane = (lane: AgentLane) => { openNotebookPage(lane.page); focusPage(pageKey(lane.page)) }
 
 /** Whether the notebook has this worker's page in front. */
 export function notebookShowing(route: Route, lane: AgentLane) {
   // A file or a result named by the address is the tab in front, whatever the panel still names.
   if (!route.panel || fileTabKey(route)) return false
-  return lane.page ? route.panel.tab === 'page' && route.panel.selected === pageKey(lane.page) : route.panel.selected === lane.id
+  return route.panel.tab === 'page' && route.panel.selected === pageKey(lane.page)
 }
 
 /** The card of one delegated skill, or of a batch of them: it names the skill, not the request. */
@@ -309,7 +332,7 @@ function EarlyAnswer({ chat, lane }: { chat: string; lane: AgentLane }) {
   if (!data?.answer) return null
   return <div className="agent-early">
     <div className="agent-early-text"><Markdown mathProse>{data.answer}</Markdown></div>
-    <button type="button" className="agent-early-more" onClick={() => openWorkPanel(lane.result.outputId ? 'outputs' : 'agents', lane.result.outputId || lane.id)}>
+    <button type="button" className="agent-early-more" onClick={() => openLane(lane)}>
       Read the full answer <ChevronIcon size={12} />
     </button>
   </div>
@@ -329,22 +352,26 @@ function batchTitle(lanes: AgentLane[]) {
   const limited = lanes.filter(lane => lane.result.variant === 'limited').length
   const done = lanes.filter(lane => lane.status === 'finished' || lane.result.variant === 'limited').length
   const agents = (k: number) => k === 1 ? '1 agent' : k + ' agents'
-  const pausing = lanes.filter(lane => lane.step === 'Pausing…').length
-  if (pausing && pausing === running) return (pausing === 1 ? 'Agent pausing…' : pausing + ' agents pausing…')
+  const pausing = lanes.filter(lane => lane.run?.state === 'pausing')
+  if (pausing.length && pausing.length === running) return (pausing.length === 1 ? 'Agent' : pausing.length + ' agents')
+    + (pausing.every(lane => lane.run?.stop_requested) ? ' stopping…' : ' pausing…')
   if (running) return agents(running) + (running > 1 ? ' working in parallel' : ' working') + (waiting ? ' · ' + waiting + ' waiting' : '')
   if (waiting) return agents(waiting) + ' waiting to start'
   const scheduled = lanes.filter(lane => lane.status === 'scheduled').length
   if (scheduled === n) return n === 1 ? 'Scheduled' : n + ' scheduled'
   if (done === n) return agents(n) + ' finished' + (limited ? ' · ' + plural(limited, 'partial report') : '')
   const paused = lanes.filter(lane => lane.result.variant === 'paused').length
+  const stopped = lanes.filter(lane => lane.state === 'stopped').length
+  if (stopped && done + stopped === n) return (done ? done + ' of ' + n + ' agents finished · ' : '') + (stopped === 1 && !done ? 'Agent stopped' : stopped + ' stopped')
   if (paused && done + paused === n) return (done ? done + ' of ' + n + ' agents finished · ' : '') + (paused === 1 && !done ? 'Agent paused' : paused + ' paused')
-  return done ? done + ' of ' + n + ' agents finished' : n === 1 ? 'Agent interrupted' : 'Agents interrupted'
+  const failed = lanes.filter(lane => lane.state === 'failed').length
+  return [done && done + ' of ' + n + ' agents finished', failed && failed + ' stopped by an error', stopped && stopped + ' stopped', paused && paused + ' paused']
+    .filter(Boolean).join(' · ')
 }
 
 function AgentBatch({ lanes, chatId }: { lanes: AgentLane[]; chatId?: string }) {
-  const status = useApp().status
-  const folder = status?.workspace_path ? status.workspace_path + '/' : ''
   const id = useId()
+  const route = useRoute()
   const active = lanes.some(activeAgent)
   const running = lanes.filter(lane => lane.status === 'running').length
   const [folded, setFolded] = useState<{ active: boolean; value: boolean } | null>(null)
@@ -370,7 +397,7 @@ function AgentBatch({ lanes, chatId }: { lanes: AgentLane[]; chatId?: string }) 
         <span className="agent-group-name">{sameSkill ? skillCount(lanes[0].mode, lanes.length) : plural(lanes.length, 'agent')}</span>
         <span className="agent-group-title">{active && running > 0 && <Square variant="running" size={14} />}{title}</span>
       </span>
-      {measured && <time className="agent-group-time">{elapsed(span / 1000)}</time>}
+      {measured && <time className="agent-group-time">{elapsed(Math.max(...lanes.map(lane => laneSeconds(lane, now)).filter(Number.isFinite)))}</time>}
       <ChevronIcon size={15} />
     </button>
     {open ? <ul id={id} className="agent-lanes">{lanes.map(lane => {
@@ -381,22 +408,24 @@ function AgentBatch({ lanes, chatId }: { lanes: AgentLane[]; chatId?: string }) 
         <SkillCover mode={lane.mode} />
         <div className="agent-lane-copy">
           <span className="agent-lane-head">
-            <button className="agent-row-link" type="button" onClick={() => openWorkPanel('agents', lane.id)}>
+            <button className="agent-row-link" type="button" onClick={() => openLane(lane)}>
               {skillName(lane.mode)}<span className="agent-sr-only"> · {lane.objective}</span>
             </button>
             {lane.step && lane.step !== lane.result.label && activeAgent(lane) && lane.status !== 'waiting' &&
               <span className="agent-step"><Square variant={agentSquares[lane.status]} size={14} />{lane.step}</span>}
+            <CardStages lane={lane} />
           </span>
           <span className="agent-objective"><Inline mathProse limit={210}>{lane.objective}</Inline></span>
-          {lane.notebook && <NotebookAction lane={lane} />}
-          <LaneDocuments lane={lane} />
+          <button type="button" className={notebookShowing(route, lane) ? 'skill-card-shown' : 'btn btn-small agent-lane-open'} onClick={() => openLane(lane)}>
+            {notebookShowing(route, lane) ? 'Shown in the notebook' : 'Open in notebook'}</button>
+          <LaneFigure lane={lane} /><LaneDocuments lane={lane} />
           {writeupJob(lane) && <WriteupReceipts job={writeupJob(lane)!} />}
           {active && chatId && lane.status === 'finished' && lane.answer_id && <EarlyAnswer chat={chatId} lane={lane} />}
           {chatId && lane.status === 'waiting' && lane.run && <WaitingCancel chat={chatId} run={lane.run.id} />}
         </div>
         <span className="agent-state"><Square variant={lane.result.variant} size={13} />
-          {lane.status === 'finished' ? lane.result.label : lane.stateLabel}
-          {timed && <time>{duration(lane.status === 'finished' && lane.usage?.seconds ? Math.min(lane.usage.seconds, Math.max(0, b - a) / 1000) : Math.max(0, b - a) / 1000)}</time>}
+          {lane.status === 'finished' ? laneStatus(lane) : lane.stateLabel}
+          {timed && <time>{duration(laneSeconds(lane, now))}</time>}
         </span>
         {timed && lanes.length > 1 && <span className="agent-axis" aria-hidden="true">
           <i className={working ? 'agent-axis-live' : ''} style={{
@@ -405,14 +434,9 @@ function AgentBatch({ lanes, chatId }: { lanes: AgentLane[]; chatId?: string }) 
       </li>
     })}</ul> : <ul id={id} className="agent-results">{lanes.map(lane => {
       const content = <><SkillCover mode={lane.mode} /><span className="agent-chip-name">{skillName(lane.mode)}</span>
-        <span className="agent-chip-outcome"><Square variant={lane.result.variant} size={12} />{lane.result.label}</span></>
-      return <li key={lane.id} className={documentOf(lane) ? 'agent-result-document' : undefined}>{lane.notebook
-        ? <a className="agent-chip" href={lane.notebook.url}>{content}</a>
-        : <button type="button" className="agent-chip" onClick={() => lane.documents?.outputs.revision
-          ? openResult(changesId(lane.documents.outputs.revision))  // a revision opens its saved changes
-          : lane.documents?.outputs.document
-          ? openFile(folder + lane.documents.outputs.document)  // a Document's (or a revised note's) file: the file viewer
-          : openWorkPanel(lane.result.outputId ? 'outputs' : 'agents', lane.result.outputId || lane.id)}>{content}</button>}
+        <span className="agent-chip-outcome"><Square variant={lane.result.variant} size={12} />{lane.status === 'finished' ? laneStatus(lane) : lane.result.label}</span></>
+      return <li key={lane.id} className={documentOf(lane) ? 'agent-result-document' : undefined}>
+        <button type="button" className="agent-chip" onClick={() => openLane(lane)}>{content}</button>
         <LaneDocuments lane={lane} /></li>
     })}</ul>}
   </section>
@@ -420,6 +444,12 @@ function AgentBatch({ lanes, chatId }: { lanes: AgentLane[]; chatId?: string }) 
 
 /** The document of a worker that has stopped working, if it saved one. */
 const documentOf = (lane: AgentLane) => !activeAgent(lane) && lane.documents && hasDocument(lane.documents.outputs) ? lane.documents : null
+
+/** A drawn figure, seen in the conversation; clicked, its page opens. */
+const LaneFigure = ({ lane }: { lane: AgentLane }) => {
+  const documents = lane.mode === 'tikz' ? documentOf(lane) : null
+  return documents && <DrawnFigure outputs={documents.outputs} onOpen={() => openLane(lane)} />
+}
 
 /** A finished write-up, summary or review in its box: View opens it in a notebook tab; the other actions are the files
  * it was saved as. A write-up still at work shows what it already has to open, with Open in notebook as the main
@@ -433,15 +463,17 @@ function LaneDocuments({ lane }: { lane: AgentLane }) {
     <RevisionActions outputs={documents.outputs} /></div>
   if (documents.outputs.document) return <div className="agent-document-actions"><DocumentActions outputs={documents.outputs} /></div>
   if (!documents.job) return null
-  const output = lane.result.outputId
+  // A review's page shows its text: View would open the same text in a second tab.
+  const view = lane.page.mode === 'worker' ? lane.result.outputId : null
   return <div className="agent-document-actions">
-    <JobDownloads job={documents.job} outputs={documents.outputs} partial={lane.status === 'stopped'} view={output} lead={!active} />
+    <JobDownloads job={documents.job} outputs={documents.outputs} partial={lane.status === 'stopped' || lane.result.variant === 'partial'} view={view}
+      lead={!active && (!!view || writeupFiles(documents.outputs))} />
   </div>
 }
 
 /** A delivered write-up asks whether its review should run, under the Assistant's reply: Yes reopens the job, No
- * leaves the document as it is. The reply itself asks the question. */
-export function ReviewOffer({ job }: { job: string }) {
+ * leaves the document as it is. The reply itself asks the question. `past`: the conversation went on since. */
+export function ReviewOffer({ job, past }: { job: string; past?: boolean }) {
   const app = useApp()
   const [acting, setActing] = useState(false)
   const [error, setError] = useState('')
@@ -453,7 +485,7 @@ export function ReviewOffer({ job }: { job: string }) {
     api.writeupReview(job, action).catch((reason: Error) => setError(reason.message)).finally(() => setActing(false))
   }
   return <div className="review-offer">
-    <button type="button" className="btn btn-primary" disabled={acting} onClick={() => answer('run')}>Yes, verify it</button>
+    <button type="button" className={past ? 'btn' : 'btn btn-primary'} disabled={acting} onClick={() => answer('run')}>Yes, verify it</button>
     <button type="button" className="btn" disabled={acting} onClick={() => answer('skip')}>No</button>
     {error && <ErrorNote>{error}</ErrorNote>}
   </div>
@@ -478,15 +510,6 @@ function NotebookAction({ lane, primary = false }: { lane: AgentLane; primary?: 
   return <a className={'agent-native-link' + (primary ? ' btn btn-primary btn-small' : '')} href={lane.notebook.url}>
     {lane.notebook.label} <ChevronIcon size={14} />
   </a>
-}
-
-function SavedAnswer({ chat, id }: { chat: string; id: string }) {
-  const [open, setOpen] = useState(false)
-  const { data, error } = useLoad(() => open ? api.savedChatAnswer(chat, id) : Promise.resolve(null), [open, chat, id])
-  return <div className="agent-answer"><button className="btn btn-small" type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
-    {open ? 'Hide answer' : 'Read answer'}</button>
-    {open && (error ? <ErrorNote>{error}</ErrorNote> : data ? data.answer ? <Markdown>{data.answer}</Markdown> :
-      <p className="muted">No answer was saved.</p> : <p className="muted">Loading…</p>)}</div>
 }
 
 function timeline(lane: AgentLane, current: Activity[]) {
@@ -520,115 +543,161 @@ function WaitingCancel({ chat, run }: { chat: string; run: string }) {
   </span>
 }
 
-function TaskList({ title, lanes, onSelect }: { title: string; lanes: AgentLane[]; onSelect: (id: string) => void }) {
-  if (!lanes.length) return null
-  return <section className="agent-task-section"><h3>{title}</h3>
-    <ul className="agent-picker">{lanes.map(lane => <li key={lane.id} className="agent-choice">
-      <SkillCover mode={lane.mode} />
-      <span className="agent-choice-copy">
-        <button type="button" className="agent-row-link" data-task={lane.id} onClick={() => onSelect(lane.id)}>
-          {skillName(lane.mode)}<span className="agent-sr-only"> · {lane.objective}</span>
-        </button>
-        <span className="agent-choice-objective"><Inline mathProse limit={150}>{lane.objective}</Inline></span>
-        <span className="agent-choice-status"><Square variant={lane.result.variant} size={12} />
-          {activeAgent(lane) && lane.step ? lane.step : lane.result.label}</span>
-        {lane.notebook && <NotebookAction lane={lane} primary={activeAgent(lane)} />}
-      </span>
-      <ChevronIcon size={14} />
-    </li>)}</ul>
-  </section>
+/** The workers of a conversation, as saved and as their live events say. */
+export function useLanes(chat: Chat | null) {
+  const { proofs, research, snapshot, stages } = useApp()
+  const tasks = chat ? activeTasks(snapshot).filter(({ task }) => task.origin_chat === chat.id || task.target === chat.id) : []
+  // The activity of these tasks is read again when one of them has a new event, not at each word of a live reply.
+  const events = tasks.map(({ task, activity }) => [task.id, activity.length, activity.at(-1)?.time].join('/')).join()
+  return useMemo(() => chat ? deriveAgents(liveAgents(chat, tasks.flatMap(({ activity }) => activity), stages), proofs || [], research || []) : [],
+    [chat, events, stages, proofs, research])
 }
 
-export function AgentsTab({ chat, selected, onSelect }: { chat: Chat; selected: string | null; onSelect: (id: string | null) => void }) {
-  const app = useApp()
-  const lanes = useMemo(() => deriveAgents(chat, app.proofs || [], app.research || []), [chat, app.proofs, app.research])
-  const lane = selected ? lanes.find(l => l.id === selected || l.job_id === selected || l.answer_id === selected ||
-    (l.card_index != null && ['card-' + l.card_index, 'c-' + l.card_index].includes(selected))) : undefined
-  const task = app.snapshot.tasks?.find(t => t.task.origin_chat === chat.id || t.task.target === chat.id)
-  const backButton = useRef<HTMLButtonElement>(null)
-  const inspector = useRef<HTMLDivElement>(null)
-  const lastSelected = useRef<string | null>(selected)
-  useEffect(() => {
-    const previous = lastSelected.current
-    lastSelected.current = selected
-    if (previous === selected) return
-    if (selected) backButton.current?.focus({ preventScroll: true })
-    else if (previous) inspector.current?.querySelector<HTMLButtonElement>('[data-task="' + CSS.escape(previous) + '"]')?.focus({ preventScroll: true })
-  }, [selected])
-  if (!lanes.length && !chat.waiting_for_results?.length) return <p className="empty-note">No agent has worked in this conversation yet. When the assistant delegates a proof, a search or an experiment, you can follow it here.</p>
-  if (!selected) return <div className="agent-inspector" ref={inspector}>
-    <TaskList title="Working now" lanes={lanes.filter(l => l.status === 'running')} onSelect={onSelect} />
-    <TaskList title="Waiting" lanes={lanes.filter(l => l.status === 'waiting')} onSelect={onSelect} />
-    <TaskList title="Scheduled" lanes={lanes.filter(l => l.status === 'scheduled')} onSelect={onSelect} />
-    <WaitingForResults tasks={chat.waiting_for_results} />
-    <TaskList title="Finished" lanes={lanes.filter(l => !activeAgent(l) && l.status !== 'scheduled').sort((a, b) =>
-      (stamp(b.ended_at || b.started_at) || 0) - (stamp(a.ended_at || a.started_at) || 0))} onSelect={onSelect} />
-  </div>
-  const events = lane ? timeline(lane, task?.activity || []) : []
-  return <div className="agent-inspector">
-    <button className="agent-back" ref={backButton} onClick={() => onSelect(null)} type="button"><BackIcon size={15} /> Contents</button>
-    {lane ? <section className="agent-details" key={lane.id} aria-label={skillName(lane.mode) + ' activity'}>
-      <header><SkillCover mode={lane.mode} /><h3>{skillName(lane.mode)}</h3></header>
-      <LaneTab lane={lane} chat={chat.id} title={chat.title} events={events} />
-    </section> : <p className="empty-note">This task is unavailable.</p>}
-  </div>
-}
-
-/** A skill without a page of its own, laid out as every skill's page (SkillTab): its result, its record, its figures. */
-/** What a worker that works freely with tools has done, from its activity: each kind of step once, in the order it
- * first came, with how many times; while it works, the latest is marked as the one under way. Steps keeps the timeline. */
-function laneDone(events: { time: number; text: string }[], working: boolean): Progress {
-  const times = new Map<string, number>()
-  for (const event of events) times.set(event.text, (times.get(event.text) || 0) + 1)
-  const latest = events.at(-1)?.text
-  return { label: 'What it has done', stages: [...times].map(([text, n]) => {
-    const now = working && text === latest
-    return { variant: now ? 'running' : 'complete', title: n > 1 ? `${text} (${n} times)` : text, line: now ? 'Now' : undefined }
-  }) }
-}
-
-/** Pause all and Stop all of the conversation, in the head of a worker's tab while it works: what the Proof's and the
- * Write-Up's heads offer for conversation work, and the buttons beside the message box. */
-function LaneControls({ chat, title, onError }: { chat: string; title: string; onError: (message: string) => void }) {
+/** Pause all, Resume all and Stop all, in the head of a worker's page while its work is open: they act on the whole
+ * conversation, as the buttons beside its message box do. */
+function LaneControls({ lane, chat, title, onError }: { lane: AgentLane; chat: string; title: string; onError: (message: string) => void }) {
   const state = useApp().conversationStates[chat]
   if (!state) return null
-  const act = (action: 'pause' | 'stop') => { onError(''); conversationAction(chat, action, state.version).catch((reason: Error) => onError(reason.message)) }
+  const { pause_all, resume_all, stop_all } = state.controls
+  const act = (action: 'pause' | 'resume' | 'stop') => { onError(''); conversationAction(chat, action, state.version).catch((reason: Error) => onError(reason.message)) }
   return <>
-    <button type="button" className="btn" disabled={!state.controls.pause_all} title={`Pauses every job of ${title}`} onClick={() => act('pause')}>Pause all</button>
-    <StopTurn conversation={title} stopping={!state.controls.stop_all} onStop={() => act('stop')} />
+    {lane.state === 'paused' ? resume_all && <button type="button" className="btn btn-primary" title={`Resumes every paused job of ${title}`} onClick={() => act('resume')}>
+      <PlayIcon size={16} /> Resume all</button>
+      : <button type="button" className="btn" disabled={!pause_all} title={pauseAllTitle(title)} onClick={() => act('pause')}><PauseIcon size={16} /> Pause all</button>}
+    {(lane.state !== 'paused' || stop_all) && <button type="button" className="btn btn-delete" disabled={!stop_all}
+      title={stopAllTitle(title)} onClick={() => act('stop')}><StopIcon size={16} /> Stop all</button>}
   </>
 }
 
-function LaneTab({ lane, chat, title, events }: { lane: AgentLane; chat: string; title: string; events: { time: number; text: string }[] }) {
-  const [view, setView] = useState<ViewId>('result')
+/** Under the steps while the work is open: when its result will be here. */
+const QUIET: Record<string, string> = {
+  explain: 'The explanation appears here when it is finished.', document: 'The document appears here when it is saved.',
+  tikz: 'The figure appears here when it is compiled.', revise: 'The changes appear here when they are saved in your file.',
+  python_lab: 'The results appear here when the calculation is finished.', sanity_check: 'The results appear here when the test is finished.',
+}
+
+/** The sentence at the top of a worker's page: what it is doing, or how it ended. */
+function laneSentence(lane: AgentLane, saved: boolean) {
+  const at = stepAt(lane.steps.steps), reason = lane.run?.reason
+  switch (lane.state) {
+    case 'working': return lane.status === 'scheduled' ? lane.result.label + '.' : lane.run?.state === 'pausing' ? haltingAt(lane.run.stop_requested)
+      : lane.using ? lane.step : lane.steps.now
+    // A pause nobody asked for says why.
+    case 'paused': return reason === 'retryable_error' ? lane.step : neverBegan(lane) ? 'Paused before it started. Resume starts it.' : pausedAt(at, reason)
+    case 'stopped': return neverBegan(lane) ? 'Stopped before it started.' : stoppedAt(at, saved)
+    case 'failed': return sandboxFailed(lane) ? lane.steps.now : stoppedAt(at, saved)
+    case 'done': return lane.webDetails ? lane.result.label : lane.steps.now
+  }
+}
+
+/** A worker's page in a notebook tab, for a worker whose record is the conversation's own. */
+export function WorkerPage({ chat, id }: { chat: Chat; id: string }) {
+  const app = useApp()
+  const lane = findLane(useLanes(chat), id)
+  const task = app.snapshot.tasks?.find((item) => item.task.origin_chat === chat.id || item.task.target === chat.id)
+  // A conversation saved before its workers were recorded still has what they gave.
+  if (!lane) return <p className="empty-note">This worker’s page is not available. <button type="button" className="link-btn" onClick={() => openWorkPanel('outputs', id)}>Look for its saved result</button></p>
+  return <MathMacrosProvider definitions={chat.math_macros}><LaneTab lane={lane} chat={chat} events={timeline(lane, task?.activity || [])} /></MathMacrosProvider>
+}
+
+/** Ended without its result: the message it came from goes back into the message box, to be changed and sent again.
+ * Nothing starts by itself. */
+function AskAgainButton({ chat, card }: AskAgain) {
+  return <button type="button" className="btn" title="Puts your message back in the message box, to change it and send it"
+    onClick={() => window.dispatchEvent(new CustomEvent<AskAgain>(ASK_AGAIN, { detail: { chat, card } }))}>Ask again</button>
+}
+
+/** What an error said, as it was said, to read or to pass on. */
+const Reported = ({ text, command }: { text: string; command?: string }) => <>It reported: {workNotice(text)} {command
+  ? <span className="sk-command"><code>{command}</code><CopyButton text={command} label="Copy" title="Copy the command" /></span>
+  : <CopyButton text={text} label="Copy" title="Copy what it reported" />}</>
+
+/** What a worker without a job page saved: its answer, a check's `reading` of its report, the pages a search opened. */
+type Saved = { answer: string; reading?: string | null; web_sources?: WebSource[] }
+
+/** The pages a Web Search opened, each with its link. */
+function WebSources({ pages }: { pages: WebSource[] }) {
+  return <>{pages.map((page) => <Piece key={page.source_url} name={<a href={page.source_url} target="_blank" rel="noreferrer">{page.title || page.source_url}</a>}
+    line={page.passage_read ? 'It read a passage of this page.' : 'Opened. No passage of it was read.'} />)}</>
+}
+
+/** The page of a skill without a job page of its own, laid out as every skill's page (SkillTab). */
+function LaneTab({ lane, chat: conversation, events }: { lane: AgentLane; chat: Chat; events: { time: number; text: string }[] }) {
+  const { id: chat, title } = conversation
+  const key = pageKey(lane.page)
+  const [view, setView] = useState<ViewId>(() => viewOf(pageSection(key), {}))
+  const show = (next: ViewId) => { setPageSection(key, next); setView(next) }
   const [error, setError] = useState('')
   const now = useNow()
-  const seconds = lane.usage?.seconds ?? laneSeconds(lane, now)
-  const working = activeAgent(lane)
-  // Working or paused: Result keeps what it does and what it has done open; folded once the work has ended.
-  const unfinished = working || lane.result.variant === 'paused'
+  const { state } = lane
+  const seconds = laneSeconds(lane, now)
+  const open = state === 'working' || state === 'paused'
+  // A Literature Check keeps its answer with its job, the other workers with the conversation.
+  const answerId = open ? null : lane.answer_id
+  const checkId = state === 'done' && !answerId && lane.mode === 'check' ? lane.job_id : null
+  const { data: saved, error: unread } = useLoad((): Promise<Saved | null> => answerId ? api.savedChatAnswer(chat, answerId) : checkId ? api.chatCheck(chat, checkId)
+    : Promise.resolve(null), [chat, answerId, checkId])
+  // A check's report file also holds its record: the page shows the answer alone, and the download has it all.
+  const answer = saved && (saved.reading || saved.answer)
+  const documents = documentOf(lane)
+  // Only the latest change to a file keeps its versions.
+  const later = useContext(LaterRevisions).get(documents?.outputs.revision || '')
+  const revertable = later === undefined && canRevert(conversation, lane.card_index)
+  const unstarted = sandboxFailed(lane)
+  const pages = saved?.web_sources || []
+  const outcome = workNotice(lane.outcome || '')
+  // Some work that ends without its result has no error recorded: its closing sentence says why.
+  const reason = lane.error?.message || lane.outcome
+  // The server's closing sentence when all went well says what the head says already; any other one is shown.
+  const files = documents?.outputs
+  const routine = [`${skillName(lane.mode)} finished.`, ...(files ? [`Saved ${files.document}.`, `Saved ${files.document} and ${files.pdf}.`,
+    ...['Modified', 'Updated'].map((word) => `${word} ${files.document} (+${files.added} −${files.removed}).`)] : [])]
+  const start = stamp(lane.started_at), end = stamp(lane.ended_at)
+  // Paused on the way, what happened is dated: a time since the start would count the pause as work.
+  const paused = Number.isFinite(seconds) && Number.isFinite(end) && (end - start) / 1000 - seconds >= 60
+  const since = (time: number) => paused ? new Date(time).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+    : Number.isFinite(start) ? span(Math.max(0, time - start) / 1000) : new Date(time).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
   const views: SkillViews = {
-    result: { content: <>
-      {unfinished && <WorkerAbout mode={lane.mode} working progress={laneDone(events, working)} />}
-      {!unfinished && lane.result.label !== laneStatus(lane) && <p className="agent-outcome"><Square variant={lane.result.variant} size={15} /> {lane.result.label}</p>}
-      {!unfinished && lane.step && lane.step !== lane.result.label && lane.step !== laneStatus(lane) && <p className="agent-outcome-note">{lane.step}</p>}
-      <WebIssues lane={lane} />
-      {lane.answer_id && <SavedAnswer key={lane.answer_id} chat={chat} id={lane.answer_id} />}
-      {!lane.answer_id && !lane.notebook && lane.result.outputId && <div className="sk-acts">
-        <button className="btn" onClick={() => openWorkPanel('outputs', lane.result.outputId)}>View the result <ChevronIcon size={13} /></button></div>}
-      {!unfinished && <WorkerAbout mode={lane.mode} working={false} progress={laneDone(events, false)} />}
-    </> },
-    steps: events.length ? { count: events.length, content: <ol className="agent-timeline" aria-label="Activity history">
-      {events.map(e => <li key={e.time + e.text}><span>{e.text}</span>
-        <time dateTime={new Date(e.time * 1000).toISOString()}>{new Date(e.time * 1000).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}</time></li>)}
-    </ol> } : null,
+    result: { content: <WorkerResult state={state} waiting={state === 'working' && lane.status !== 'running'} steps={lane.steps.steps} quiet={QUIET[lane.mode] || 'The answer appears here when it is finished.'}
+      left={unstarted && lane.error?.message ? [<Reported text={lane.error.message} command={lane.error.command} />] : undefined}>
+      {documents && (later === undefined ? <SavedDocument chat={chat} outputs={documents.outputs} /> : <LaterRevision later={later} />)}
+      {unread ? <ErrorNote>{unread}</ErrorNote> : (answerId || checkId) && (!saved ? <p className="sk-quiet">Loading…</p>
+        : answer ? <Markdown mathProse>{answer}</Markdown> : <p className="sk-quiet">No answer was saved.</p>)}
+      {!open && !answerId && !checkId && !documents && !lane.notebook && lane.result.outputId && <div className="sk-acts">
+        <button type="button" className="btn" onClick={() => openWorkPanel('outputs', lane.result.outputId)}>{lane.mode === 'check' ? 'View the record of its search' : 'View the result'} <ChevronIcon size={13} /></button></div>}
+    </WorkerResult> },
+    sources: pages.length ? { count: pages.length, content: <WebSources pages={pages} /> } : null,
     details: { content: <>
       <div className="sk-figures"><SkillStats lane={lane} bare /></div>
-      <p className="sk-label"><span>What was asked</span></p>
-      <div className="agent-question"><Markdown mathProse>{lane.objective}</Markdown></div>
+      {documents && <div className="sk-group"><p className="sk-label"><span>Its files</span></p><LaneDocuments lane={lane} /></div>}
+      <div className="sk-group"><p className="sk-label"><span>What was asked</span></p><Markdown mathProse>{lane.objective}</Markdown></div>
+      {(events.length > 0 || Number.isFinite(end)) && <div className="sk-group"><p className="sk-label"><span>What happened, and when</span></p>
+        <ol className="sk-log">
+          {events.map((event) => <li key={event.time + event.text}><time dateTime={new Date(event.time * 1000).toISOString()}>{since(event.time * 1000)}</time><span>{event.text}</span></li>)}
+          {Number.isFinite(end) && <li><time dateTime={new Date(end).toISOString()}>{since(end)}</time><span>{outcome || lane.result.label}</span></li>}
+        </ol></div>}
+      <HowItWorks mode={lane.mode} />
     </> },
   }
-  return <SkillTab variant={lane.status === 'running' ? 'running' : lane.result.variant} sentence={laneStatus(lane)}
-    action={working ? <LaneControls chat={chat} title={title} onError={setError} /> : lane.notebook ? <NotebookAction lane={lane} primary /> : undefined}
-    seconds={Number.isFinite(seconds) ? seconds : undefined} views={views} view={view} onView={setView} notes={<ErrorNote>{error}</ErrorNote>} />
+  return <SkillTab mode={lane.mode} variant={lane.status === 'running' ? 'running' : lane.result.variant}
+    word={state === 'working' && lane.status !== 'running' ? lane.stateLabel : state === 'stopped' ? lane.result.label : unstarted ? 'Could not start' : STATE_WORDS[state]}
+    seconds={Number.isFinite(seconds) ? seconds : undefined} now={laneSentence(lane, !!answerId || !!documents || !!lane.result.outputId)}
+    limit={state === 'done' && (lane.mode !== 'revise' || revertable) ? guideOf(lane.mode)?.limit : undefined}
+    action={<>
+      {open && <LaneControls lane={lane} chat={chat} title={title} onError={setError} />}
+      {documents?.outputs.document ? <DocumentActions outputs={documents.outputs} brief lead={documents.outputs.revision && later === undefined && <button type="button" className="btn"
+        onClick={() => openResult(changesId(documents.outputs.revision!))}>View changes</button>} /> : <LaneDocuments lane={lane} />}
+      {!open && answer && <CopyButton text={answer} label="Copy" title="Copy the answer" />}
+      {!open && saved?.answer && <DownloadText text={saved.answer} name={checkId ? 'literature-check.md' : 'answer.md'}
+        title={checkId ? 'Download the full report, with the record of its search (.md)' : 'Download the answer (.md)'} />}
+      {lane.notebook && !activeAgent(lane) && <NotebookAction lane={lane} primary={!open} />}
+      {(state === 'failed' || state === 'stopped') && lane.card_index !== null && <AskAgainButton chat={chat} card={lane.card_index} />}
+    </>}
+    notes={<>
+      {state === 'stopped' && lane.error?.code === 'worker_budget_exhausted' && <p className="sk-limit">{workNotice(lane.error.message || '')}</p>}
+      {state === 'failed' && !unstarted && reason && <p className="sk-limit"><Reported text={reason} /></p>}
+      {state === 'done' && outcome && !routine.includes(outcome) && <p className="sk-limit">{outcome}</p>}
+      <WebIssues lane={lane} />
+      {error && <ErrorNote>{error}</ErrorNote>}
+    </>} views={views} view={view} onView={show} />
 }

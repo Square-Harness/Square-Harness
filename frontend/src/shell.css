@@ -136,7 +136,7 @@
 .model-picker .model-mark img { width: 19px; height: 19px; }
 .model-chevron { display: grid; color: var(--text-3); transform: rotate(-90deg); }
 .model-trigger[aria-expanded="true"] .model-chevron { transform: rotate(90deg); }
-.model-options { position: absolute; z-index: 20; bottom: calc(100% + 6px); left: 0; right: 0; overflow-y: auto; max-height: 48dvh; padding: 4px; background: var(--sheet); border: 1px solid var(--line-strong); border-radius: 10px; box-shadow: var(--shadow-lg); }
+.model-options { position: absolute; z-index: 20; bottom: calc(100% + 6px); left: 0; right: 0; overflow-y: auto; max-height: calc(100dvh - 140px); padding: 4px; background: var(--sheet); border: 1px solid var(--line-strong); border-radius: 10px; box-shadow: var(--shadow-lg); }
 .model-options .model-search { position: sticky; top: 0; z-index: 1; width: 100%; background: var(--sheet); }
 .model-options:has(.model-search) { scroll-padding-top: 44px; }
 .model-menu-label { margin: 4px 8px; font-size: 12px; color: var(--text-2); }
@@ -422,6 +422,8 @@
 .segmented button + button { border-left: 1px solid var(--line-strong); }
 .segmented-mark { display: inline-grid; place-items: center; width: 1.1em; margin-right: 6px; vertical-align: -0.12em; font-size: 1.05em; }
 .segmented button[aria-pressed='true'] { background: var(--ink); color: var(--on-ink); }
+/* Inside the button, in its text's colour: the switch clips what stands around it, and the chosen side is filled. */
+.segmented button:focus-visible { outline: 2px solid currentColor; outline-offset: -4px; border-radius: 5px; }
 
 /* Dialogs: a small notebook page. The mark leads the title on its line (no margin column: the text has the dialog's
    whole width); actions close the page on its bottom edge. On the light themes the page behind is only dimmed a
@@ -451,6 +453,8 @@ body:has(.session-reconnect) > .modal-scrim:not(:has(.session-reconnect)) { visi
 .modal-mark-caution { background: #8b5912; }
 .modal-mark-square { width: 11px; height: 11px; border-radius: 1.5px; background: currentColor; }
 .modal-body { min-height: 0; padding: 8px var(--modal-pad) 22px; overflow-y: auto; }
+/* The actions stay at the foot: a control the keyboard reaches is brought above them. */
+.modal-body:has(.modal-actions) { scroll-padding-bottom: 72px; }
 .modal-body > :first-child, .modal-body > form > :first-child, .modal-body > div > :first-child { margin-top: 0; }
 .modal-body p { margin: 0 0 12px; line-height: 1.5; }
 .modal-body .field, .modal-body .field-grid { margin-bottom: 16px; }
@@ -709,15 +713,6 @@ select {
 .attach-menu-item:hover, .attach-menu-item:focus-visible { background: var(--hover); outline: none; }
 .attach-menu-item > span { display: grid; gap: 2px; }
 .attach-menu-hint { color: var(--text-3); font-size: 12px; }
-/* Reasoning: the last chip of the message box's row, on its right. */
-.reasoning-menu { flex: none; }
-.reasoning-menu-list { left: auto; right: 0; min-width: min(300px, calc(100vw - 24px)); }
-.reasoning-menu-title { margin: 4px 10px 6px; color: var(--text-3); font-size: 12px; }
-.reasoning-menu-list .attach-menu-item { align-items: center; }
-.reasoning-menu-list .attach-menu-item > span:first-child { flex: 1; }
-.reasoning-menu-list .attach-menu-item[aria-disabled="true"] { cursor: progress; }
-.reasoning-check { display: grid; width: 15px; color: var(--ink); }
-.reasoning-menu-list .error-note { margin: 6px 10px 4px; }
 @media (max-width: 560px) {
   .ws-file-date, .ws-file-head .ws-file-col-date { display: none; }
   .ws-file-head { padding-left: 38px; }
@@ -886,7 +881,7 @@ a.icon-btn { display: inline-grid; place-items: center; color: inherit; }
 .ink-chip { width: 40px; height: 40px; border-radius: var(--r-control); }
 .ink-swatch-on { font-weight: 700; }
 .ink-swatch-on .ink-chip { outline: 2px solid var(--ink); outline-offset: 3px; }
-.ink-swatch:has(input:focus-visible) .ink-chip { outline: 2px solid var(--focus); outline-offset: 3px; }
+.ink-swatch:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 5px; border-radius: 3px; }
 @media (max-width: 560px) { .theme-cards { grid-template-columns: minmax(0, 1fr); } .theme-swatch { height: 40px; } }
 
 /* Sidebar (2026 layout): logo and name, New conversation outlined, search; the conversations, each with one
@@ -925,6 +920,19 @@ a.icon-btn { display: inline-grid; place-items: center; color: inherit; }
 .model-picker .model-mark img { width: 16px; height: 16px; }
 .model-name { font: var(--ui); }
 .model-chevron { transform: rotate(-90deg); }
+/* Reasoning, at the foot of the model menu: always in view, the list of models scrolls behind it. */
+.model-trigger:has(.model-level) { padding-top: 7px; padding-bottom: 7px; }
+.model-level { display: block; font: 12px/16px var(--font-ui); color: var(--text-3); }
+.model-reasoning > .model-menu-label { margin: 4px 0 6px; }
+.model-reasoning > .segmented { display: flex; margin: 0; }
+.model-reasoning > .model-note + .segmented { margin-top: 8px; }
+.model-reasoning > .segmented > button { flex: 1; }
+.model-reasoning > .segmented > button[aria-checked="true"] { background: var(--ink); color: var(--on-ink); }
+.model-reasoning > .segmented > button[aria-disabled="true"] { cursor: progress; }
+.model-reasoning > .model-note { margin: 6px 0 0; font: 12px/16px var(--font-ui); color: var(--text-3); }
+.model-reasoning > .error-note { margin: 6px 0 0; }
+.model-options:has(.model-reasoning) { scroll-padding-bottom: 116px; }
+.model-options .model-reasoning { position: sticky; bottom: -4px; margin: 6px -4px -4px; padding: 8px 12px 10px; border-top: 1px solid var(--line); background: var(--sheet); }
 .side-menu { border-radius: var(--r-control); background: transparent; }
 .side-menu-item { min-height: 36px; padding: 0 10px; gap: 8px; color: var(--text); font: var(--ui); }
 .side-menu-item > svg { color: var(--text-2); }

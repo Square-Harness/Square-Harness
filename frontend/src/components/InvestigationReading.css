@@ -35,7 +35,7 @@
 .investigation-excerpt > .prose { margin: 9px 0; max-height: 15.5em; overflow: auto; overscroll-behavior: contain; }
 .investigation-sources ul { padding: 0 0 0 14px; list-style: square; margin: 9px 0; }
 .investigation-sources li { padding: 3px 0; line-height: 1.4; }
-.investigation-sources small, .investigation-sources li > span { display: block; }
+.investigation-sources small, .investigation-sources li > span:not(.route-cover) { display: block; }
 .investigation-reading a.investigation-result-link {
   margin-inline-start: auto; margin-block: 2px; padding: 5px 10px;
   display: inline-flex; align-items: center; gap: 7px;

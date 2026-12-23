@@ -180,27 +180,25 @@
 /* The notebook's one bar: its tabs on the title row, the expand and close buttons at its end. */
 .work-panel-bar { align-items: flex-end; gap: 4px; min-height: 52px; padding: 8px 8px 0 24px; box-shadow: inset 0 -1px 0 var(--line-strong); }
 .work-panel-bar > .icon-btn { align-self: center; margin-top: -8px; }
+.work-panel-bar > .work-panel-back { flex: none; align-self: center; margin: -8px 0 0 -16px; min-height: 44px; padding: 0 8px; }
 .work-panel-bar > .work-panel-tabs { flex: 1; min-width: 0; padding: 0; box-shadow: none; overflow: visible; }
-.work-page-strip { position: relative; flex: 1 1 0; min-width: 0; display: flex; align-items: flex-end; }
+.work-page-strip { flex: 1 1 0; min-width: 0; display: flex; align-items: flex-end; }
 .work-page-strip > .work-page-tabs { flex: 1; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
 .work-page-strip > .work-page-tabs::-webkit-scrollbar { display: none; }
-/* Tabs scrolled out of view: the strip fades at that edge, with a small arrow that brings them back. */
-.work-page-more-before > .work-page-tabs { mask-image: linear-gradient(to right, transparent 0, #000 36px); }
-.work-page-more-after > .work-page-tabs { mask-image: linear-gradient(to left, transparent 0, #000 36px); }
-.work-page-more-before.work-page-more-after > .work-page-tabs { mask-image: linear-gradient(to right, transparent 0, #000 36px, #000 calc(100% - 36px), transparent 100%); }
+/* Tabs scrolled out of view: the strip fades at that edge, with a small arrow beside it that brings them back. */
+.work-page-more-before > .work-page-tabs { mask-image: linear-gradient(to right, transparent 0, #000 16px); }
+.work-page-more-after > .work-page-tabs { mask-image: linear-gradient(to left, transparent 0, #000 16px); }
+.work-page-more-before.work-page-more-after > .work-page-tabs { mask-image: linear-gradient(to right, transparent 0, #000 16px, #000 calc(100% - 16px), transparent 100%); }
 .work-page-more {
-  position: absolute; bottom: 6px; z-index: 1; display: grid; place-items: center; width: 22px; height: 24px; padding: 0 0 2px;
+  flex: none; align-self: center; display: grid; place-items: center; width: 22px; height: 24px; padding: 0 0 2px;
   border: 1px solid var(--line-strong); border-radius: 6px; background: var(--paper-2); color: var(--text-2);
   font: 600 16px/1 var(--font-ui); cursor: pointer;
 }
 .work-page-more:hover { color: var(--text); background: var(--hover); }
 .work-panel-tabs .work-page-more { min-height: 0; }
-.work-page-more-left { left: 0; }
-.work-page-more-right { right: 0; }
 
 /* Open skill pages and files: closable tabs after the fixed ones. The others shorten first, down to a width that still
-   shows the start of their name (about eight letters); the tab in front keeps its full name up to a cap, so a long
-   file name never pushes the other tabs out of view. Past that the strip scrolls, and the tab in front is kept in view.
+   shows the start of their name (about eight letters); the tab in front keeps its full name up to a cap. Past that the strip scrolls, and the tab in front is kept in view.
    The width is only the floor a tab shrinks to (its size comes from its name, `flex-basis: content`): a short name
    ("Proof") is never padded out to it. */
 .work-tab-sep { flex: none; align-self: center; width: 1px; height: 20px; background: var(--line-strong); }
@@ -209,7 +207,9 @@
   flex: 0 1 content; width: 124px; display: flex; align-items: center; gap: 6px; height: 36px; padding: 0 2px 0 8px;
   border: 1px solid transparent; border-bottom: 0; border-radius: 6px 6px 0 0;
 }
-.work-page-tab-on { flex: 0 0 content; max-width: min(260px, 55%); border-color: var(--line-strong); background: var(--paper); }
+/* A file's name is longer: a tab behind keeps enough of it to be told from the next one, and the line scrolls. */
+.work-page-tab:has(.work-page-ext) { width: 164px; }
+.work-page-tab-on { flex: 0 0 content; max-width: min(320px, 100%); border-color: var(--line-strong); background: var(--paper); }
 /* A tab behind shrinks in proportion to its name: capped, a long file name no longer keeps its room while a short
    skill name is cut to its first letter. */
 .work-page-tab:not(.work-page-tab-on) { max-width: 200px; }
@@ -220,10 +220,10 @@
 }
 .work-page-tab-on .work-page-name { color: var(--text); font-weight: 600; }
 /* A file's name shortens in its middle: the extension (".pdf") stays readable, and the name keeps its first letters. */
-.work-page-name:has(.work-page-ext) { display: flex; }
+.work-page-name:has(.work-page-ext) { display: flex; align-items: center; }
 .work-page-name:has(.work-page-ext) .work-page-stem { min-width: 3ch; }
-.work-page-stem { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.work-page-ext { flex: none; }
+.work-page-stem { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+.work-page-ext { flex: none; white-space: pre; }
 .work-page-close { flex: none; display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--text-3); cursor: pointer; }
 .work-page-close:hover { background: var(--hover); color: var(--text); }
 
@@ -244,7 +244,6 @@
 .notebook-page .round-pending .round-number { color: var(--ink); }
 .notebook-page .round-head h2, .notebook-page .candidate-title { font: var(--title); font-weight: 400; }
 .notebook-page .calls { font: var(--label); }
-.notebook-page .ledger-tab { max-width: none; }
 
 .notebook-count, .phone-only { display: none; color: var(--text-2); }
 .phone-only { color: inherit; }
@@ -270,8 +269,8 @@
   .skill-card-open { height: 44px; min-height: 44px; padding: 0 14px; }
   .skill-card-more { padding-left: 12px; }
   .composer { padding: 10px 12px calc(12px + env(safe-area-inset-bottom)); }
-  .composer-top > .project-selector, .composer .composer-long-label, .composer-top .reasoning-label { display: none; }
-  .composer-top .workspace-open, .composer-top .composer-chip, .composer-top .attach-menu > .btn, .composer-top .reasoning-button { height: 44px; min-height: 44px; }
+  .composer-top > .project-selector, .composer .composer-long-label { display: none; }
+  .composer-top .workspace-open, .composer-top .composer-chip, .composer-top .attach-menu > .btn { height: 44px; min-height: 44px; }
   .composer-top .attach-menu > .btn { width: 44px; padding: 0; justify-content: center; }
   .composer-top .attach-menu > .btn .attach-chevron { display: none; }
   .composer textarea { min-height: 92px; padding: 10px 14px; }
@@ -280,11 +279,32 @@
   .work-panel-head .icon-btn, .work-tab-fixed, .work-page-tab, .work-page-close { min-height: 44px; }
   .work-page-close { width: 44px; }
   .work-page-tab { width: 144px; }
+  .work-page-tab:has(.work-page-ext) { width: 184px; }
   .contents-row, .contents-file { min-height: 52px; }
   .contents-link { padding: 12px 4px; }
   .work-panel-tabs { padding-left: 16px; }
   .work-panel-scroll { padding: 16px; }
   .side-item, .side-menu-item, .side-new, .side-search, .model-trigger { min-height: 44px; }
+}
+/* Several open pages in a narrow notebook have a line of their own: beside the fixed tabs there was no room for their
+   names. On a phone, always. */
+.work-panel-bar-two { flex-wrap: wrap; row-gap: 0; }
+.work-panel-bar-two > .work-panel-tabs { display: contents; }
+.work-panel-bar-two .work-tab-sep { display: none; }
+.work-panel-bar-two .work-tab-fixed { margin-right: 12px; }
+.work-panel-bar-two .work-page-strip { order: 1; flex: 1 0 100%; }
+.work-panel-bar-two > .work-panel-expand { margin-left: auto; }
+@media (max-width: 480px) {
+  .work-panel-bar { flex-wrap: wrap; gap: 0 12px; }
+  .work-panel-bar > .work-panel-back { flex: 0 0 auto; margin: 0 4px 0 -16px; }
+  /* The fixed tabs stand beside it, and the open pages have the line under them to themselves. */
+  .work-panel-bar > .work-panel-tabs { display: contents; }
+  .work-tab-sep { display: none; }
+  .work-page-strip { flex: 1 0 100%; }
+  .work-page-tab-on { max-width: 100%; }
+  /* A reply has the whole width: its mark stands above it. */
+  .chat-inner .message-model { flex-wrap: wrap; row-gap: 6px; }
+  .chat-inner .message-model > .message-body { flex-basis: 100%; }
 }
 
 /* A file in a notebook tab: the viewer as it is, filling the tab (it scrolls itself). */
@@ -307,7 +327,6 @@
 .skill-stats .figure { white-space: normal; }
 .skill-stats .figure-line { color: var(--text-3); }
 .skill-stats-wrap + .notebook-page .job-status { display: none; }
-.agent-details > .skill-stats { margin-bottom: 4px; }
 @container (max-width: 380px) { .skill-stats .figures { grid-template-columns: minmax(0, 1fr); } }
 .work-results > .skill-stats { margin: 4px 0 18px; }
 

@@ -9,7 +9,7 @@ export const coverOf = (mode: RouteMode): Cover =>
   mode === 'quick_review' ? 'proof_check' : mode === 'typo_check' ? 'typo' : mode === 'detailed_review' ? 'referee'
     : mode === 'summarize' ? 'writeup' : mode === 'notes' ? 'revise' : mode
 /** Every worker's one name: the same on its card, its notebook tab, the @ menu, the conversation's lines and the
- * What it can do page. The name says what comes back (a Proof, a Review); the handle typed after @ is callName.
+ * Tips page. The name says what comes back (a Proof, a Review); the handle typed after @ is callName.
  * The same table is in mathagent/router.py (WORKER_NAMES), which names the work in previews, tasks and records. */
 const NAMES: Record<string, string> = {
   prove: 'Proof', quick_review: 'Proof Check', referee: 'Review', detailed_review: 'Review', typo_check: 'Typo Check',
@@ -41,7 +41,7 @@ export const MODE_CALLS: { mode: RouteMode; label: string; summary: string; hidd
   // Not callable: the sanity check is the short Python check that Explore, Proof and Review run themselves.
   { mode: 'sanity_check', summary: 'Try to falsify a claim with quick numerical experiments.', hidden: true },
 ] as { mode: RouteMode; summary: string; hidden?: true }[]).map((call) => ({ ...call, label: workerName(call.mode) }))
-/** The skills the user can call: offered in the @ menu, recognised when typed and listed on the What it can do page.
+/** The skills the user can call: offered in the @ menu, recognised when typed and listed on the Tips page.
  *  A hidden entry only gives its label and mark to the cards of the Assistant's jobs and of saved conversations. */
 export const LISTED_CALLS = MODE_CALLS.filter((item) => !item.hidden)
 /** The handle a skill is called by, matching its name (@proof_check for Proof Check), where it differs from the

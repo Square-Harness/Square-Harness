@@ -331,6 +331,13 @@ def _live_context(call):
     return {}
 
 
+def _live_call(directory, call):
+    """The model call a running job is making: the stream its page follows, and for how long it has run. The call's
+    request is written once, just before it is sent, so that file dates the call."""
+    sent = (directory / 'artifacts' / call['request']).lstat().st_mtime
+    return {'file': call['stream'], 'role': call['role'], 'seconds': round(max(0, time.time() - sent), 1)}
+
+
 def _working_time(state, running):
     used = state['seconds_used']
     checkpoint = state.get('active_checkpoint_wall')
@@ -402,11 +409,26 @@ def _listed_job(row, counters, running):
             'seconds': _working_time(counters, running)}
 
 
+def _proof_steps(state):
+    """Where a proof stands, for its card: the step under way or next, and what became of each attempt (its last
+    candidate). Legacy v1 jobs have neither."""
+    if state['version'] != 2:
+        return {'pending': None, 'attempts': []}
+    pending = state['pending']
+    selected = next((candidate for candidate in state['candidates'] if candidate['id'] == state['selected_candidate']), None)
+    last = {candidate['attempt']: candidate for candidate in state['candidates']}
+    return {'pending': {key: pending[key] for key in ('index', 'phase', 'kind')} if pending else None,
+            'claim_outcome': _claim_outcome(state, selected),
+            'attempts': [{'index': index, 'kind': candidate['kind'],
+                          'review_status': candidate.get('review_status', 'unreviewed'),
+                          'transport_complete': candidate['transport_complete']} for index, candidate in last.items()]}
+
+
 def _proof_listing(state):
     return {**_job_row(state), 'kind': 'proof', 'version': state['version'],
             'title': one_line(proof_request_text(state), 140),
             'rounds': _budget(state['rounds_started'], state['settings']['max_rounds']),
-            'reviews': _review_counts(state)}, _job_counters(state)
+            'reviews': _review_counts(state), **_proof_steps(state)}, _job_counters(state)
 
 
 def list_proofs(root, active=None):
@@ -473,7 +495,7 @@ def proof_detail(root, proof_id, active=None):
         'sources': [{'path': src['path'], 'sha256': src.get('sha256'),
                      'lines': len(src['content'].splitlines())} for src in s['sources']],
         'calls': s['calls'], 'running': running,
-        'live': {'file': call['stream'], 'role': call['role'], 'round': call['round']} if call else None,
+        'live': {**_live_call(directory, call), 'round': call['round']} if call else None,
         'artifacts': _artifacts(directory, _ARTIFACT),
     }
     if s['version'] != 2:
@@ -572,24 +594,40 @@ def _variant(state):
     return 'typos' if variant_for_state(state) == 'typos' else state.get('variant')
 
 
+def _survey_check(state):
+    """What came of a survey's independent check (literature_explore.py): it may not have run, or not to its end. A
+    survey of given sources, or without the web, has none to run (survey.py, _needs_reader)."""
+    survey = state['survey']
+    return survey.get('outcome') or ('not_planned' if survey.get('version') == 2 and not state.get('companion') else None)
+
+
 def _research_listing(state):
     # A style is listed under its name: its goal is a note about the articles, or a default sentence.
     title = state.get('style_name') if state['kind'] == 'style' else None
     if state['kind'] == 'writeup' and state.get('conversion_source'):
         source = next((s for s in state['sources'] if s['id'] == state['conversion_source']), {})
         title = one_line(state.get('title') or Path(source.get('path', '')).stem, 140)
-    job = {**_job_row(state), 'kind': state['kind'], 'phase': state['phase'],
-           'title': title or one_line(proof_request_text(state), 140),
-           'variant': _variant(state), 'verdict': state.get('verdict') or None}
+    title = title or one_line(proof_request_text(state), 140)
+    progress = state.get('progress')
+    job = {**_job_row(state), 'kind': state['kind'], 'phase': state['phase'], 'title': title,
+           # The saved scope is the whole request: a row keeps its title instead.
+           'progress': {**progress, 'scope': title} if progress else None, 'pipeline': state.get('pipeline'),
+           'variant': _variant(state), 'verdict': state.get('verdict') or None, 'level': state.get('level'),
+           **({'unweighed': state['unweighed']} if 'unweighed' in state else {})}
     if state['kind'] == 'literature':
         outputs = state.get('outputs') or {}
         # Older reading lists saved the review in the draft without publishing separate files.
         job.update(has_review=bool(outputs.get('review') or (state.get('draft') or '').strip()), outputs=outputs)
+        if state.get('survey') and state.get('pipeline') == ReviewRunner.PIPELINE:
+            job['independent_check'] = _survey_check(state)
     elif state['kind'] == 'writeup':
         # What the write-up was given of the person's own (its conversation card says it): the style it follows,
         # once chosen, how many of their LaTeX macros it had, and whether it had their standing instructions.
         style, personal = state.get('style'), state.get('personal') or {}
-        job.update(review_offer=state.get('review_offer'), style=style.get('label') if isinstance(style, dict) else None,
+        built = state.get('compile')
+        job.update(review_offer=state.get('review_offer'), conversion_source=state.get('conversion_source'),
+                   review_round=state.get('review_round', 0), revisions=state.get('revisions'),
+                   compile={key: built.get(key) for key in ('available', 'ok')} if built else None, style=style.get('label') if isinstance(style, dict) else None,
                    style_checked=bool(state.get('style_checked')), personal_macros=len(personal.get('macros') or {}),
                    personal_instructions=bool(str(personal.get('instructions') or '').strip()))
         if state.get('outputs'):
@@ -622,6 +660,21 @@ def list_research(root, active=None):
     return sorted(jobs, key=lambda job: job['updated_at'], reverse=True)
 
 
+def _report_typo_rows(state):
+    """The rows of a typo check's report that can be ticked: line of the report -> its saved correction, as
+    ``_bind_typo_rows`` gives them to a reply. The job names each row by its own line, so nothing has to be matched."""
+    seen, bound = {}, {}
+    for n, line in enumerate((state.get('draft') or '').split('\n')):
+        key = hashlib.sha256(line.encode()).hexdigest()
+        saved = state['typo_rows'].get(key)
+        if saved is None:
+            continue
+        at = seen[key] = seen.get(key, -1) + 1  # the same line written twice: its corrections, in order
+        if at < len(saved):
+            bound[str(n)] = dict(saved[at], manuscript=state['sources'][0]['path'])
+    return bound
+
+
 def research_detail(root, job_id, active=None, *, compact=False):
     s = research_state(root, job_id)
     withheld = s['kind'] == 'writeup' and bool(s.get('outputs')) and unverified_figures(s)
@@ -634,12 +687,17 @@ def research_detail(root, job_id, active=None, *, compact=False):
     report = directory / 'report.md'
     # The survey notebook opens results from their artifacts and reads citations via review_evidence.
     # Preserve the full journal for ordinary API clients and exports.
+    from ..typocheck import unjudged
     survey = bool(s.get('survey')) and s.get('pipeline') == ReviewRunner.PIPELINE
     evidence = s['evidence']
     if survey and compact:
         evidence = [dict(entry, result='') for entry in evidence]
     return {
-        **({'survey': True} if survey else {}),
+        **({'survey': True, 'independent_check': _survey_check(s)} if survey else {}),
+        # What a check left without its second look: a proof check's objections, a typo check's corrections.
+        **({'unweighed': s['unweighed']} if 'unweighed' in s else {}),
+        **({'unjudged': unjudged(s)} if s.get('typo_lanes') else {}),
+        **({'typo_rows': _report_typo_rows(s)} if s.get('typo_rows') and s['sources'] else {}),
         'budget_resource': exhausted_resource(s),
         'id': s['id'], 'kind': s['kind'], 'goal': s['goal'], 'status': s['status'], 'phase': s['phase'],
         'stop_reason': s.get('stop_reason'), 'created_at': s['created_at'], 'updated_at': s['updated_at'],
@@ -663,15 +721,16 @@ def research_detail(root, job_id, active=None, *, compact=False):
         'review': s['review'], 'draft_complete': s.get('draft_complete'),
         'review_complete': s.get('review_complete'), 'warnings': s.get('warnings', []),
         'citation_issues': s.get('citation_issues', []),
+        'source_incomplete': bool(s.get('source_incomplete')),  # files of the paper could not be included
         'review_context_issues': s.get('review_context_issues', []),
         'manuscript_ranges': s.get('manuscript_ranges', {}), 'calls': s['calls'],
         'report': _read(report) if report.exists() else '', 'running': running,
-        'live': {'file': call['stream'], 'role': call['role']} if call else None,
+        'live': _live_call(directory, call) if call else None,
         'artifacts': _artifacts(directory, _RESEARCH_ARTIFACT),
         **({key: s.get(key) for key in ('outline', 'sections', 'document', 'section_lines', 'compile',
                                         'outputs', 'macros', 'theorems', 'output_name', 'style', 'scoped', 'deliver',
                                         'title', 'style_checked', 'readiness', 'gates', 'checks', 'needs', 'document_kind',
-                                        'reviews', 'review_round', 'conversion_source', 'review_offer', 'review_pending',
+                                        'reviews', 'review_round', 'revisions', 'conversion_source', 'review_offer', 'review_pending',
                                         'review_delivered')}
            if s['kind'] == 'writeup' else {}),
         # Candidates without their texts: the page shows each version's round, score and readiness.
@@ -1736,9 +1795,10 @@ def _search_texts(chat):
 
 
 def _excerpt(text, folded, query):
-    """About 160 characters of text around the first match of the folded query."""
+    """About 160 characters of text from a few words before the first match of the folded query: a list shows the first
+    lines of it only, and the match must be on them."""
     at = folded.find(query)
-    start, end = at, at + len(query)
+    start = at
     if len(folded) != len(text):
         # Folding changed some lengths (ß, ligatures): map positions character by character near the match.
         offset = max(0, min(at, len(text)) - 2000)
@@ -1748,8 +1808,10 @@ def _excerpt(text, folded, query):
             pieces.append(piece)
             positions.extend([index] * len(piece))
         found = ''.join(pieces).find(query)
-        start, end = (positions[found], positions[found + len(query) - 1] + 1) if found >= 0 else (offset, offset)
-    low, high = max(0, start - 70), min(len(text), end + 90)
+        start = positions[found] if found >= 0 else offset
+    low, high = max(0, start - 24), min(len(text), start + max(len(query), 136))
+    if low:
+        low += next((i for i, char in enumerate(text[low:start], 1) if char.isspace()), 0)  # from a whole word
     excerpt = ('…' if low else '') + text[low:high] + ('…' if high < len(text) else '')
     return ' '.join(excerpt.split())
 
@@ -2161,6 +2223,34 @@ def _typo_jobs(state, chat):
                 jobs.pop(result['job_id'], None)
                 jobs[result['job_id']] = result.get('answer') if isinstance(result.get('answer'), str) else ''
     return jobs
+
+
+def corrections_put_back(root, chat, path, text, back):
+    """The corrections of this conversation's typo checks (the rows ``typo_rows`` holds) that are undone in `path` when
+    the lines `back` (a range of indices) of `text`, an earlier version of it, are put back: those at these lines, if
+    `text` had their words there. The check may have read a version before `text`: its lines are found in it."""
+    from ..revisions import lines_in
+
+    def flat(words):
+        return ' '.join(words.split())
+    lines, rows = text.split('\n'), []
+    for job_id in _typo_jobs({}, chat):
+        try:
+            job = research_state(root, job_id, verify=False)
+        except (OSError, ValueError, LookupError):
+            continue  # Older or unavailable jobs: their corrections stay marked as sent.
+        if not job.get('sources') or job['sources'][0]['path'] != path:
+            continue
+        found = lines_in('\n'.join(job['sources'][0]['content'].splitlines()), text)
+        for row in (row for choices in (job.get('typo_rows') or {}).values() for row in choices):
+            words = row['cells'][1]['text']  # as in the source: an excerpt of several lines has its line breaks
+            at = sorted({i for n in _place_lines(row['cells'][0]['text']) if n
+                         for place in found[n - 1:n + words.count('\n')] for i in place})
+            row = dict(row, manuscript=path)
+            if (any(i in back for i in at) and row not in rows
+                    and flat(words) in flat('\n'.join(lines[i] for i in at))):
+                rows.append(row)
+    return rows
 
 
 def _bind_typo_rows(root, state, items, chat=None):
@@ -5314,11 +5404,12 @@ def saved_chat_check(root, chat_id, job_id):
     if record.get('kind') != 'check':
         raise NotFound('Unknown check in this chat')
     report = directory / 'report.md'
+    # `answer`: the whole report, with the record of the search. `reading`: the answer alone.
     return {'answer': _read(report) if report.exists() else record.get('answer') or '',
-            'status': record['status']}
+            'reading': record.get('answer') or None, 'status': record['status']}
 
 
-def saved_chat_answer(root, chat_id, answer_id, *, include_measurements=False):
+def saved_chat_answer(root, chat_id, answer_id, *, include_measurements=False, include_web_sources=False):
     """Read a durable worker answer through the matching card in its owning chat.
 
     A failed card that names an answer keeps the partial text its worker wrote.
@@ -5330,7 +5421,7 @@ def saved_chat_answer(root, chat_id, answer_id, *, include_measurements=False):
                  and item.get('status') in ('done', 'failed') and item.get('answer_id') == answer_id), None)
     if card is None:
         raise NotFound('Unknown answer in this chat')
-    return _card_answer(root, chat, card, include_measurements=include_measurements)
+    return _card_answer(root, chat, card, include_measurements=include_measurements, include_web_sources=include_web_sources)
 
 
 def conversation_record(root, chat, before=None):

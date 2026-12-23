@@ -320,6 +320,13 @@ def cited_spans(lines, a, b, labels):
     return out
 
 
+def unjudged(state):
+    """How many corrections a saved typo check proposed and did not look at again."""
+    lanes = state['typo_lanes']
+    return (sum(not e.get('judged') for e in lanes['edits']) + sum('triage' not in r for r in lanes['math'])
+            + sum('verdict' not in c for c in (lanes.get('words') or {}).get('candidates') or []))
+
+
 def triage_batches(remarks, indices):
     """The remarks to judge, in groups of neighbours: within TRIAGE_WINDOW lines of the group's first, at most
     TRIAGE_BATCH each, so that one excerpt serves them all."""
@@ -820,6 +827,16 @@ class TypoLanes:
             self._paragraphs_cache = {(a, b): [(max(a, x), min(b, y)) for x, y in paragraphs if x <= b and y >= a]
                                       for a, b in self._reading_spans()}
         return next((rows for (a, b), rows in self._paragraphs_cache.items() if a <= line <= b), [])
+
+    def _progress(self):
+        """The parts read, those of the language reading with those of the formula reading."""
+        progress = super()._progress()
+        if self._lanes_on():
+            answers = (self.state.get('typo_lanes') or {}).get('units') or {}
+            keys = [key for key, *_ in self._language_keys()]
+            progress['total'] += len(keys)
+            progress['completed'] += sum(bool((answers.get(key) or {}).get('answered')) for key in keys)
+        return progress
 
     def _language_keys(self):
         return [(f'W{sample}:{a}', a, b) for sample, found in enumerate(self._lane_units()) for a, b in found]

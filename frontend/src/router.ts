@@ -26,13 +26,15 @@ export function openFileTab(key: string, target?: ViewerTarget) {
   else if (kind === 'file' || kind === 'document') openViewer(target?.kind === kind && target.path === path ? target : { kind, path })
 }
 
-/** A skill page held as a closable notebook tab ('page', selected "<mode>:<job id>"). */
+/** A worker's page held as a closable notebook tab ('page', selected "<mode>:<job id>", or "worker:<worker id>" for a
+ * worker whose record is the conversation's own). */
 export const PAGE_MODES = ['prove', 'literature', 'referee', 'writeup'] as const
 export type PageMode = typeof PAGE_MODES[number]
-export type NotebookPage = { mode: PageMode; id: string }
+export type NotebookPage = { mode: PageMode | 'worker'; id: string }
 export const pageKey = (page: NotebookPage) => page.mode + ':' + page.id
 export function parsePage(value: string | null | undefined): NotebookPage | null {
   const [mode, id] = (value || '').split(':')
+  if (mode === 'worker') return id ? { mode, id } : null
   return (PAGE_MODES as readonly string[]).includes(mode) && UUID.test(id || '') ? { mode: mode as PageMode, id } : null
 }
 export type LineRange = { start: number; end: number }
@@ -149,6 +151,15 @@ function subscribe(callback: () => void) {
   return () => window.removeEventListener('hashchange', callback)
 }
 
+/** What each conversation's notebook showed last: opened again, it comes back to it. */
+type Shown = Pick<Route, 'panel' | 'viewer' | 'result'>
+const lastShown = new Map<string, Shown>()
+const noteShown = () => {
+  const { id, panel, viewer, result } = parse(window.location.hash)
+  if (id && (panel || viewer || result)) lastShown.set(id, { panel, viewer, result })
+}
+if (typeof window !== 'undefined') noteShown()
+
 // From one conversation to another the address changes at once; the new conversation rises in when it is drawn
 // (pageMotion). This listener runs before the views' own (it is registered first, and in the capture phase).
 let shownHash = typeof window === 'undefined' ? '' : window.location.hash
@@ -164,10 +175,12 @@ if (typeof window !== 'undefined') window.addEventListener('hashchange', () => {
     const kept = workPreferences()
     if (kept.open && window.matchMedia('(min-width: 761px)').matches) {
       const tab = !kept.tab || kept.tab === 'plan' ? 'contents' : kept.tab
-      window.history.replaceState(null, '', href(after.mode, after.id, after.tab, after.from, { tab, selected: null }, undefined, after.result))
+      const last: Shown = !after.result && lastShown.get(after.id!) || { panel: { tab, selected: null }, result: after.result }
+      window.history.replaceState(null, '', href(after.mode, after.id, after.tab, after.from, last.panel, last.viewer, last.result))
       shownHash = window.location.hash
     }
   }
+  noteShown()
   if (conversation(before) && conversation(after) && before.id !== after.id) setRise(true)
 }, true)
 
@@ -212,6 +225,14 @@ export function openWorkPanel(tab: WorkTab, selected: string | null = null, auto
   } else {
     window.location.hash = url
   }
+}
+
+/** Open the notebook again where it was closed in this conversation; on `tab` when it was not open yet. */
+export function reopenWorkPanel(tab: WorkTab) {
+  const route = parse(window.location.hash), last = route.id && lastShown.get(route.id)
+  if (!last) { openWorkPanel(tab); return }
+  rememberWorkPanel({ open: true })
+  window.location.hash = href(route.mode, route.id, route.tab, route.from, last.panel, last.viewer, last.result)
 }
 
 /** Open a skill's page as a notebook tab beside the current conversation. */
@@ -326,9 +347,18 @@ export function dropUnsavedFile(path: string) {
   unsaved.delete(path)
 }
 
+/** Tabs that close are not what the notebook comes back to: in `chat`, or in every conversation. */
+export function forgetShown(keys: string[], chat?: string) {
+  for (const [id, last] of lastShown) {
+    const front = fileTabKey(last) ?? (last.panel?.tab === 'page' ? last.panel.selected : null)
+    if ((!chat || id === chat) && front && keys.includes(front)) lastShown.delete(id)
+  }
+}
+
 /** What some notebook tabs showed was deleted (a file, a proof): the tabs close, in front or not (WorkPanel). */
 export const TABS_GONE = 'square-notebook-tabs-gone'
 export function closeGoneTabs(keys: string[]) {
+  forgetShown(keys)
   window.dispatchEvent(new CustomEvent(TABS_GONE, { detail: keys }))
 }
 

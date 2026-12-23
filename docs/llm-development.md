@@ -397,7 +397,9 @@ interface and verify the version in the wheel, CLI, status API and start page.
   URL; a refused range shows the server's reason. Its pages start at the first
   page's size and take their own when drawn (`resize`); any layout change keeps the
   point at the top of the view (or under a pinch) on the same page and offset, and
-  `overflow-anchor: none` leaves that to the viewer. A file whose page objects are
+  `overflow-anchor: none` leaves that to the viewer. In a panel narrower than the page,
+  `fit` fits the column of the text (`textColumn`: the first pages' horizontal lines, portrait pages only; not
+  for a PDF read in pieces) and centres it; `page` is the whole page. A file whose page objects are
   not in object streams still costs pdf.js a read of every page object at opening.
   pdf.js loads its fax (CCITT), JBIG2 and JPEG 2000 decoders by name from `wasmUrl`: `vite.config.ts`
   (`pdfjsDecoders`) ships the JavaScript builds and their licences under `static/pdfjs/`, as the policy
@@ -432,21 +434,38 @@ interface and verify the version in the wheel, CLI, status API and start page.
     both drop its layout, and `Activity` runs its effects again on return.
     At most 40 closable tabs (`MAX_NOTEBOOK_TABS`, `panels.ts`) are open, and as
     many come back after a reload: a 41st closes the tab longest out of the
-    front, never the one in front nor a file with unsaved changes.
-    A skill's page, in a tab or on its own page, is laid out by
-    `components/SkillTab.tsx`: a head (state, one main action, the others
-    under ⋯; progress and working time) and the views Result, Steps, Checks,
-    Sources and Details, each given only when it has something; each view
-    maps the sections of its earlier page (`LEGACY`) so that old `tab=` links
-    keep working. Its Result begins, while the worker works or is paused, with what it gives
-    and how it works (`WorkerAbout`, text in `workerGuide.ts`), where the work
-    stands (`progress`: a proof's attempts, `phases` of a write-up or a research
-    job, a review's readings, or a lane's activity grouped by kind in
-    `AgentGroup.laneDone`) and the live text under So far (`live`); the head's
-    action is then `PauseStop` (a lane: `LaneControls`), the conversation's
-    Pause all and Stop all. Once it has ended the same is folded under the
-    result. A sentence there must stay true of the worker: change it with the
-    worker;
+    front, never the one in front nor a file with unsaved changes. A link may name a
+    worker whose job has a page, and a tab opened on a worker may outlive the start of
+    its job: `WorkPanel` resolves every tab, listed or mounted, to its job's page
+    (`pageOf`, `keyOf`), so that one piece of work never has two. What each
+    conversation's notebook showed last is kept for the life of the page
+    (`lastShown` in `router.ts`), and where each tab was left too (`TabPane`, which
+    also keeps the viewers' own scrollers): the place is dropped when the work has
+    ended while the tab was not on the page (compared once the server has answered,
+    `fresh`), when a file is opened at given lines, or when the tab was closed
+    (`forgetShown`).
+    A worker's page, in a tab or on its own page, is laid out by
+    `components/SkillTab.tsx`: a head (the worker and what it does, its state in
+    a word, its time and the buttons of that state, one sentence, and once it has
+    ended what the result is worth) and the views Result, Attempts, Plan,
+    Sources and Details, each given only when it has something; each page maps
+    the sections of its earlier versions (`LEGACY`) so that old `tab=` links
+    keep working. Models, tokens, prompts, records and text still being written
+    go in Details only. Result is `WorkerResult`: the steps in three lists and
+    what is saved so far, or, once ended, what is left for the reader, the
+    result, and the steps folded. The steps come from one place for the page and
+    for the card in the conversation (`WorkerSteps` in `workerSteps.ts`): the
+    worker's own record, read by `steps/proof.ts`, `steps/research.ts`,
+    `steps/writeup.ts` or `steps/lane.ts`. Write a line under a step only when a
+    field of the record proves it, and show a step as done only when it ran: one
+    that did not run is `skipped`, one with something left is a `gap`, one the
+    work never had (a survey without a second search) is not listed. A worker that chooses its steps as it goes is
+    `free`: its card draws no squares. A worker with a job opens its job's page
+    (`PAGE_MODES`); any other opens `WorkerPage` (tab key `worker:<worker id>`),
+    from the conversation's own record. What a worker's model is doing now
+    (`thinking` or `writing`) comes as a `stage` event, kept in memory by the hub
+    and the page (`useLanes`), never saved in the conversation. The sentences in `workerGuide.ts` must
+    stay true of the worker: change them with the worker;
   - every worker has one name, the same on its card, its notebook tab, the task
     list, the `@` menu, previews and exports: `workerName` in
     `frontend/src/modeCalls.ts` and `WORKER_NAMES` in `mathagent/router.py`, the
@@ -454,7 +473,7 @@ interface and verify the version in the wheel, CLI, status API and start page.
     `CALL_HANDLES`). Do not name a worker anywhere else;
   - a new conversation's start page (`views/StartPage.tsx`) shows the tasks of
     `whatItCanDo.ts` with an example of each, and what is new since this
-    browser's last visit (`whatsNew.ts`). The What it can do page
+    browser's last visit (`whatsNew.ts`). The Tips page
     (`views/AboutView.tsx`, `#/about`) shows every task with all its examples,
     then `SEVERAL`, with a search and **Try**, which puts the example into a new
     conversation's message box (`drafts.ts`) and never sends it. Every example
@@ -462,6 +481,15 @@ interface and verify the version in the wheel, CLI, status API and start page.
     conversation its first message creates are one `ChatView`: `pageMotion.ts` keeps its key
     across that message so the message box is never remounted (draft, focus and
     attachments survive) and plays the glide; keep the column's children keyed.
+    Where a conversation opens, and what holds its place while it grows, is
+    `readingPlace.ts` alone (`useReadingPlace`): the start of the last answer when
+    nothing is under way, the place it was left at when nothing was added since,
+    its end otherwise. It is decided at the first drawing, from the copy at hand, and
+    once more when the server has answered; from the reader's first move on, never. A
+    reader inside a reply being written is held by the block they read (`blockRead`,
+    `savedPlace`), since its saved text replaces every element of it; that text is then
+    drawn whole (`atOnce`), which costs one long frame when it is full of formulas, and
+    not in sections. Do not set the conversation's `scrollTop` elsewhere on opening.
     A project's page is the start page with a project chosen; its address is
     `#/free?project=<id>` (`router.ts`: `projectHref`, `goStart`), and on a start
     page App opens the address's project in the list (`projectFilter`), so the
@@ -1852,9 +1880,11 @@ interface and verify the version in the wheel, CLI, status API and start page.
     chat is idle and has no later user message. A block revert names the
     `digest` it was shown (409 when the file changed since) and puts back
     one block of that diff; it keeps no copy (only `partial_sha`, the digest
-    it left, for the PDF compiled after it), and it counts as the user's edit:
-    the file is then `changed`, Revert all asks first, and the main agent
-    sees it among the user's changes. Putting back the last differing block
+    it left, for the PDF compiled after it). The main agent sees it among the
+    user's changes, but it is not an edit made by hand: `partial_own` records
+    that the file held only versions of this revision (its own, or what its
+    blocks put back left), so the file stays `after` and Revert all asks only
+    once somebody else changed it (`_ours`). Putting back the last differing block
     reverts the revision. Full-file undo requires a second confirmation
     (`force`, after HTTP 409) before discarding later source edits. It can
     restore or remove only a PDF written by that revision. The revision
@@ -1891,6 +1921,10 @@ interface and verify the version in the wheel, CLI, status API and start page.
     PDF and local inputs must match the build, or a fresh build must succeed.
     Unsaved edits stay in the editor. On a failed build the editor shows
     the error and the existing PDF stays on disk.
+    `out_of_date` tells the viewer (`pair_outdated`) that a verified PDF is older
+    than its source or an input; a build records the `.bib` and `.bst` files of its
+    folder as inputs only when a bibliography program ran (it left a `.blg`, beside a
+    chapter for `chapterbib`).
     An unverified sibling is offered separately as `existing_pdf`.
     Reverse navigation requires one verified source, preserving the
     spelling of its extension. Result cards use the exact source path
@@ -2059,7 +2093,7 @@ interface and verify the version in the wheel, CLI, status API and start page.
   - `sanity_check` and `summarize` are worker modes the user cannot select.
     `mode_calls.RETIRED_CALLS` refuses them in `validated_mode_call`, `hidden`
     in `frontend/src/modeCalls.ts` keeps them out of the `@` menu, typed calls
-    and the What it can do page, and the terminal has no command for them
+    and the Tips page, and the terminal has no command for them
     (`cli.NOT_COMMANDS`). `summarize` is still delegated by the Assistant and
     started by a bare `@writeup`. The `sanity_check` worker code remains only so
     that saved turns open and resume. Keep both out of user-facing lists and
@@ -2082,7 +2116,10 @@ interface and verify the version in the wheel, CLI, status API and start page.
   (status `memory`/`timeout`). The image carries `org.squareharness.sandbox.content`,
   the digest of the build files (`executor.content_digest`); `probe` refuses an image
   without the current digest, so a runner or lock change requires
-  `python -m mathagent.numerics build`. Containers are labelled with their server
+  `python -m mathagent.numerics build`. When one command repairs the sandbox,
+  `SandboxUnavailable.command` holds it; it goes with the worker's error to its
+  page (`agent_views._error`), which never reads it out of the message; a session
+  that fails to start keeps the exception itself (`NumericsSession._refusal`). Containers are labelled with their server
   process (`org.squareharness.sandbox.process`): `numerics clean` removes only stopped
   containers, those of a dead server on this host, and those older than any run.
   `NumericsSession` compiles the code on the host (Python ≥ 3.12) before any approval
@@ -2351,7 +2388,8 @@ state id (`assistant_<hex>`), carried by the message's user item (`chain`) and b
 item the chain writes; `assistant_state` is the newest chain, `chains` the older open ones (`store.chain_state`,
 `open_chains`, `all_chains`). The chat file also holds an **inbox** of events: `message` (W1), `run_end` and
 `run_paused` (W7), `resume` (Resume all). `Hub.post_message` saves the message and its event in one write
-(W1) and pokes the `ConversationLoop`, which runs at most one **step** per conversation: `startable` takes the
+(W1; `bare_call` marks a handle sent alone, whose text is the harness's own request and is never shown as the
+person's words) and pokes the `ConversationLoop`, which runs at most one **step** per conversation: `startable` takes the
 oldest event that can start (a run event of a held chain, or of a batch with runs still open, waits) and every
 startable event of that chain. A step is `first` (a message), `wake` (a run's end reached a waiting chain) or
 `resume` (a chain paused during a step). It is an ordinary `_assistant_turn` on the chain's state: its first
@@ -2605,8 +2643,9 @@ Each piece of an Assistant conversation's work is a **run**, recorded in the cha
 `apply_runs`, `apply_run`, `end_run`). A run is `delegated` (a worker a step started), `card` (a card's
 **Start**), `page` (a job page's Resume of a job whose run had ended) or `investigation`. Each delegated run has
 its own `RunContext` (budget pool, lock, agent; 4.10 of the stage-2 specification): its usage is written with
-its end. A run that has ended (a final saved state) keeps of `frozen` only `runs.ENDED_FROZEN`,
-its `transport`, which `Hub._endpoint_refusal` still reads to keep its result away from another endpoint: every save
+its end. A run that has ended (a final saved state) keeps of `frozen` only `runs.ENDED_FROZEN`:
+its `transport`, which `Hub._endpoint_refusal` still reads to keep its result away from another endpoint, and its
+`reasoning_effort`, which the worker's page shows. Every save
 drops the rest (`store._release_ended`), since one frozen chain view per run made the file grow with the square of the
 number of runs. Its `checkpoint` and `value` stay until the chain records it (`store._set_chain`): the wake-up step
 reads them. A stopped or cancelled run has no wake-up. Preserve its experiment
@@ -2675,7 +2714,13 @@ anything works (Pausing… while it pauses), otherwise **Resume** (Resume all), 
 `stop_all`; no label says "all", and Enter still sends while they show. The reply being written is told apart from
 the jobs by its own Task (`concurrency.assistantStep`: a `chat` Task of the conversation with no `run`); its live
 turn shows its thinking, times and tools whatever the jobs do (`LiveTurnView`'s `agentsWorking` is for a job that
-writes into the conversation, such as an investigation). A job page asks `Hub.job_view` (`run` and `conversation_state` in the job GET, `?chat=` as a
+writes into the conversation, such as an investigation). One running time shows per live turn, always the turn's:
+beside the thoughts while they stream, on `ThinkingLine` otherwise. A job's detail gives the age of its current model
+call as `live.seconds` (`store._live_call`, from the file of the call's request, written once just before it is sent);
+`useCallStart` counts on from where the page read it, so neither a reload nor a browser clock that is off changes it,
+and `LiveHead` shows it in Details. The card (`LaneTimer`) and the head of a worker's page (`SkillTab`) show the job's
+working time, to the second while it works. Never put a running time in an element with `role="status"`: a screen
+reader would announce it every second. A job page asks `Hub.job_view` (`run` and `conversation_state` in the job GET, `?chat=` as a
 hint; `Hub.job_run` finds the conversation): Pause and Stop there are the conversation's; Resume
 (`Hub.resume_job`) is Resume all, and continues an ended job that can go on as a new `page` run
 (`_continue_job`, the only place budget additions apply). A card with a run keeps **Cancel** only while its
@@ -3435,7 +3480,8 @@ once (silent start) or after a short pause, a failure after output started only 
 the caller can discard that response, and at most `REPLAYS` times.
 Every `generation_attempts` caller specifies `replay`. Agent and orchestrator
 calls default to `replay_private=False`. An opt-in also filters the stream
-through `ActivityOnly`. A display filter alone cannot authorize a replay.
+through `ActivityOnly`, which lets notices, tool names and the stage (`thinking`
+or `writing`) through, never the text. A display filter alone cannot authorize a replay.
 Each attempt starts with empty text, reasoning and tool calls. History
 updates and tool execution stay outside the loop. `fit_replay` checks
 remaining input and refits the output before fresh admission. Private
@@ -3911,14 +3957,21 @@ paper is read (`_extras_on`), the word check follows:
   only a table with a numbered row: a checklist with its own ☐ column, in the
   same reply as corrections, once lost that column. A row of a tick table
   that is no correction gets an empty cell (`TickCell`), and the header box
-  ticks the rows that are (`TickAllCell`). On the check's own page
-  (`bound` false) every ☐ column of the report is hidden.
+  ticks the rows that are (`TickAllCell`). The check's own page has the same
+  boxes beside its conversation. Read elsewhere, where nothing can be sent
+  (`bound` false), every ☐ column of the report is hidden.
   `c/typo-probes/ticks/run_harness.sh` (outside the repository) renders
-  these shapes through the same code to static HTML. The React context holds the selection
-  outside the cached tree. `tickedMessage` uses the saved fields for each
-  file. Only a successful send clears the selection. Questions have no
+  these shapes through the same code to static HTML. `ConversationTicks` holds the
+  ticks of a conversation outside the cached tree, by correction
+  (`correctionKey`: the line of the message that asks for it), so that the reply
+  and the check's page share them. `tickedMessage` uses the saved fields for each
+  file, and `askedCorrections` reads back the ones a message of the conversation
+  asked for, `reverted` when the revision it led to was put back whole, or when that
+  correction was put back alone (`outputs.put_back`, which `hub.revert_revision` fills
+  from `store.corrections_put_back`: the rows at the lines put back, found by their
+  place and not by their words, which other rows can share). Only a successful send clears the selection. Questions have no
   controls. Only revisable text formats outside source archives get a
-  tick column. The job page hides it. Grouped locations on an assembled
+  tick column. Grouped locations on an assembled
   archive use the member line map just as individual remarks do.
 - Grouping preserves case and direction. An ambiguous line retains its
   columns. A replacement spanning several lines keeps its original source
@@ -4987,9 +5040,12 @@ questions to the user on a card under its reply. Read the module's docstring fir
   checks the entire batch against the tools and delegate modes offered on that call.
   A question must come alone. A rejected batch gets one correction, including in
   Proof preparation. Exhausting the correction cannot start a fallback Proof.
-- **Interface.** Show one question at a time with a count. Keep **Next** in place
-  and disable it on the last question. **Send** is separate so advancing twice cannot
-  submit the card. Keep answers per attempt in `drafts.ts`. After a reload, open
+- **Interface.** Show one question at a time, with a numbered square per question
+  (filled once answered) and a count. A square goes back only to a question already
+  shown, so the last question is reached through the others. Each option has a
+  lettered square, and its letter picks it while the focus is in the card outside the
+  text field. Keep **Next question** in place and disable it on the last question.
+  **Send answers** is separate so advancing twice cannot submit the card. Keep answers per attempt in `drafts.ts`. After a reload, open
   the first unanswered question or the last one if all are answered. A closed card is a
   `Collapse`; `GivenAnswers` draws the user's
   message from `answers` and the card. Shared pages get the card and the answers as Markdown
@@ -5315,7 +5371,7 @@ larger limit, with no summing of overlapping responses. Searches make no
 coverage claim. A denied or failed query cannot establish an empty list.
 
 **Desktop permissions.** `desktop/src-tauri/src/commands.rs` owns the
-workspace, grants and jobs. **Ask** is the initial state for new folders.
+workspace, grants and jobs. **Ask** (the chip's **Commands: ask first**) is the initial state for new folders.
 A user can select **Auto** or **Full access** from the composer for all
 chats in a visible project folder. Reject the filesystem root, the home
 directory, its ancestors and workspaces overlapping the desktop profile.
@@ -5455,10 +5511,17 @@ TTY or PowerShell backend. **Stop** and disconnect signal the process
 group. When the shell exits, the job kills what remains in its group
 before reaping the shell. Detached processes may survive.
 
-**Command lines.** `square-command-mode` holds the workspace control.
-`square-commands` hosts pending reviews above the composer. Place one
-`square-command-trace` row under the Assistant for each job, preserving
-its identity by turn, call and job ID across live and saved views.
+**Command lines.** `square-command-mode` holds the workspace control and
+the count of pending reviews, which only brings the first into view. Place
+one `square-command-trace` row under the Assistant for each job (the
+interface's status square, the model's reason, the command, the outcome,
+the time), preserving its identity by turn, call and job ID across live
+and saved views. A pending review takes its row's place in that trace;
+`square-commands` above the composer hosts it only while no trace shows
+the job, and hosts the permission picker. Buttons placed in traces obey
+the panel's stale and busy guards and leave with the session. The
+`DesktopCommand` fallback in `ChatView.tsx` draws the same line from a
+saved receipt.
 Fetch live output when expanded. Drain both streams and keep a bounded
 tail for display and model results. Keep saved receipts display-only.
 Switching chats leaves requests pending and jobs running. Ending the

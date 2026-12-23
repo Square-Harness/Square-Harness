@@ -6,7 +6,8 @@ import { api, apiFetch, type Chat, type RouteMode } from '../api'
 import { answerProse, readInvestigationReport, type Finding, type ReportStep } from '../investigationText'
 import { coverOf, workerName } from '../modeCalls'
 import { taskReference } from '../outputs'
-import { href, openWorkPanel } from '../router'
+import { focusPage } from '../panels'
+import { href, openWorkPanel, pageKey } from '../router'
 import { useApp } from '../store'
 import { taskNotice } from '../workNotice'
 import { Glyph } from './Glyph'
@@ -22,12 +23,13 @@ function ModeMark({ mode }: { mode: RouteMode }) {
 type Plan = NonNullable<Chat['investigation']>
 type PlanStep = Pick<Plan['tasks'][number], 'id' | 'mode' | 'objective' | 'after' | 'claim'> & { status?: string }
 
-export function PlanSteps({ tasks, renderAfter }: { tasks: PlanStep[]; renderAfter?: (taskId: string) => ReactNode }) {
+/** `over`: the investigation has ended, and no step waits for Resume any more. */
+export function PlanSteps({ tasks, over, renderAfter }: { tasks: PlanStep[]; over: boolean; renderAfter?: (taskId: string) => ReactNode }) {
   const roots = tasks.filter(task => !task.after.length)
   return <ol className="investigation-steps">{tasks.map(task => <li key={task.id}>
     <ModeMark mode={task.mode as RouteMode} />
     <div><header><strong>{workerName(task.mode)}</strong>
-      {task.status && <span>{stateLabel[task.status] || task.status}</span>}</header>
+      {task.status && <span>{stepState(task.status, over)}</span>}</header>
       <Markdown mathProse>{task.objective}</Markdown>
       {(task.after.length > 0 || roots.length > 1 || (task.claim && task.claim !== 'target')) && <p className="investigation-timing">{
         [task.after.length ? 'After ' + task.after.map(id => taskReference(tasks, id)).join(' and ') : roots.length > 1 ? (task.status && ['complete', 'skipped', 'failed'].includes(task.status) ? '' : 'Runs in parallel') : '',
@@ -53,8 +55,8 @@ export function ConversationPlan({ plan, finished }: { plan: Plan; finished: boo
         {plan.statement ? <ProposedStatement statement={plan.statement} />
           : <p role="status">Preparing the research plan…</p>}
         {plan.reading && <Markdown mathProse className="investigation-approach">{plan.reading}</Markdown>}
-        {!!plan.tasks.length && <PlanSteps tasks={plan.tasks} />}
-        <button type="button" className="investigation-plan-link" onClick={() => openWorkPanel('plan')}>View in notebook <span aria-hidden="true">→</span></button>
+        {!!plan.tasks.length && <PlanSteps tasks={plan.tasks} over={finished} />}
+        <button type="button" className="investigation-plan-link" onClick={() => openWorkPanel('plan', 'plan')}>View in notebook <span aria-hidden="true">→</span></button>
       </div>}
     </div>
   </div>
@@ -62,11 +64,12 @@ export function ConversationPlan({ plan, finished }: { plan: Plan; finished: boo
 
 const evidenceLabel: Record<string, string> = {
   'passages read': 'Passages read', 'abstract only': 'Abstract only', 'record only': 'Bibliographic record only',
-  'model-reviewed proof': 'Model-reviewed proof', 'model-reviewed refutation': 'Model-reviewed refutation',
+  'model-reviewed proof': 'A second reader found no gap in the proof', 'model-reviewed refutation': 'A second reader found no gap in the refutation',
   'lead (model-written)': 'Exploratory finding', 'ran': 'Experiment run',
 }
 
 const stateLabel: Record<string, string> = { complete: 'Finished', skipped: 'Skipped', failed: 'Interrupted', pending: 'Waiting', running: 'In progress', interrupted: 'Paused', stopped: 'Stopped' }
+const stepState = (state: string, over: boolean) => stateLabel[over && state === 'interrupted' ? 'stopped' : state] || state
 
 // Choose a recorded conclusion or result. Old answers often open with their task or
 // tool log. Preserve the author's qualifications and avoid manufacturing a summary.
@@ -174,6 +177,12 @@ function linkedResult(chat: string, job: string) {
   return href('free', chat, null, null, { tab: 'outputs', selected: job })
 }
 
+/** The page of the worker that did a step, by the job or the answer it saved (WorkerPage). */
+function workerLink(chat: string, job: string) {
+  const page = pageKey({ mode: 'worker', id: job })
+  return { href: href('free', chat, null, null, { tab: 'page', selected: page }), onClick: () => focusPage(page) }
+}
+
 type ReadingStep = { id: string; mode: string; job?: string | null }
 
 function ProposedStatement({ statement }: { statement: string }) {
@@ -197,8 +206,8 @@ function Conclusion({ reviewed, missing, subject, progress }: { reviewed: Findin
   const labels = new Set(reviewed.map(e => e.label))
   return <div className="investigation-conclusion">
     <Square variant={missing || labels.size > 1 ? 'uncertain' : reviewed[0]?.label === 'model-reviewed refutation' ? 'refuted' : 'reviewed'} size={18} />
-    <div><strong>{[...labels].map(label => evidenceLabel[label] || label).join(' · ') || 'No model-reviewed proof or refutation of the ' + subject}</strong>
-      <p>{missing ? progress : 'The review applies only to the ' + subject + '. Formal verification is separate.'}</p></div>
+    <div><strong>{[...labels].map(label => evidenceLabel[label] || label).join(' · ') || `No checked proof or refutation of the ${subject}`}</strong>
+      <p>{missing ? progress : `It checked the ${subject}. The second reader is the same model: this is not a formal proof.`}</p></div>
   </div>
 }
 
@@ -213,7 +222,7 @@ function FindingLinks({ steps, chat, covered }: { steps: ReadingStep[]; chat: st
   const results = steps.filter(step => step.job)
   if (!results.length) return null
   return <nav className="investigation-readings" aria-label="Read supporting work">
-    {results.map(step => <a key={step.id} href={linkedResult(chat, step.job!)}>
+    {results.map(step => <a key={step.id} {...workerLink(chat, step.job!)}>
       <ModeMark mode={step.mode as RouteMode} /><span>{taskReference(steps, step.id)}</span>
       {covered && !covered.includes(step.id) && <small>New</small>}
       <span aria-hidden="true" className="reading-arrow">→</span>
@@ -274,8 +283,8 @@ function EvidenceStep({ step, chat, tasks, anchor, corrected }: { step: ReportSt
     .map(q => q === 'relative to pinned context' ? 'under the supplied assumptions' : q)
   return <li className="investigation-finding" id={anchor} tabIndex={-1}>
     <ModeMark mode={step.mode} />
-    <div><header><strong>{workerName(step.mode)}</strong><span>{partialReview ? 'Partial review' : stateLabel[step.state] || step.state}</span>
-      {step.job && <a className="investigation-result-link" href={linkedResult(chat, step.job)}>{step.mode === 'prove' ? 'Read proof attempt' :
+    <div><header><strong>{workerName(step.mode)}</strong><span>{partialReview ? 'Partial review' : stepState(step.state, true)}</span>
+      {step.job && <a className="investigation-result-link" {...workerLink(chat, step.job)}>{step.mode === 'prove' ? 'Read proof attempt' :
         step.mode === 'literature' ? 'Read literature review' : step.mode === 'explore' ? 'Read exploration' : 'Read result'} <span aria-hidden="true">→</span></a>}</header>
       {step.claim && step.claim !== 'target' && <small className="investigation-timing">{corrected.includes(step.claim) ? 'Corrected statement'
         : 'Related statement' + (step.claim === 'variant' ? '' : ' ' + step.claim.slice(1))}</small>}
@@ -314,23 +323,29 @@ export function InvestigationReport({ content, chatId, synthesis, covered }: { c
     tasks={report.work} anchor={reportKey + step.id} corrected={correctedIds} />)}</ul>
   const corrections = corrected.map(c => <div key={c.id}><CorrectedStatement statement={c.statement} note={c.note} />
     <Conclusion reviewed={c.reviewed} missing={c.missingReview} subject="corrected statement" progress={progress} /></div>)
+  const onlyCorrected = corrected.length > 0 && !proposalExamined(report.work)
+  // The question as it was asked is not printed a second time as the statement proposed for it.
+  const asAsked = !!statement && [report.original, report.selected].some(text => text?.trim() === statement.trim())
+  const trust = <Conclusion reviewed={reviewed} missing={missingReview} subject={asAsked ? 'question as you asked it' : 'proposed statement'} progress={progress} />
   return <article className="investigation-reading investigation-report" aria-label="Investigation report">
     <h2>{narrative ? 'Research answer' : 'Investigation report'}</h2>
-    {report.selected && <section className="investigation-first-reading"><h3>Selected question</h3>
-      <Markdown mathProse>{report.selected}</Markdown></section>}
-    {corrected.length && !proposalExamined(report.work) ? <>
-      {corrections}
-      {statement && <details className="investigation-sources"><summary>Statement first proposed by the model</summary>
-        <Markdown mathProse className="investigation-report-statement">{statement}</Markdown></details>}
-    </> : <>
-      {statement && <ProposedStatement statement={statement} />}
-      <Conclusion reviewed={reviewed} missing={missingReview} subject="proposed statement" progress={progress} />
-      {corrections}
-    </>}
+    {/* What was asked for comes first: what was checked of it, the answer, then the statement it is about. */}
+    {narrative && !onlyCorrected && trust}
     {narrative && <>
       {partial && <p className="investigation-coverage">This answer covers part of the investigation. The other findings are available below.</p>}
       <Markdown className="investigation-synthesis" mathProse>{narrative}</Markdown>
       <FindingLinks steps={report.work} chat={chatId} />
+    </>}
+    {report.selected && report.selected !== report.original && <section className="investigation-first-reading"><h3>Selected question</h3>
+      <Markdown mathProse>{report.selected}</Markdown></section>}
+    {onlyCorrected ? <>
+      {corrections}
+      {statement && <details className="investigation-sources"><summary>Statement first proposed by the model</summary>
+        <Markdown mathProse className="investigation-report-statement">{statement}</Markdown></details>}
+    </> : <>
+      {statement && !asAsked && <ProposedStatement statement={statement} />}
+      {!narrative && trust}
+      {corrections}
     </>}
     {!narrative && activeSteps.length > 1 && <nav className="investigation-jumps" aria-label="Jump to a finding">
       {activeSteps.map(step => <button key={step.id} type="button" onClick={() => {

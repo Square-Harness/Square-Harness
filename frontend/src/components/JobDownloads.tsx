@@ -15,7 +15,7 @@ export const writeupFiles = (outputs?: TranscriptItem['outputs'] | null) =>
   !!outputs && !outputs.document && !outputs.revision && !!(outputs.pdf || outputs.source || outputs.download)
 
 /** A write-up's, summary's or review's actions on its card. A write-up or a summary has three, each shown when it has
- * something to open: View the PDF (its compiled PDF), .tex (its main LaTeX file) and Download all (.zip) (its sources
+ * something to open: View the PDF (its compiled PDF), View .tex (its main LaTeX file) and Download all (.zip) (its sources
  * archive), the first two in the file viewer, where the .tex is edited, compiled and quoted like a file of the folder
  * (it is copied into the folder at the first of these: FileView's WriteupSource). A review keeps its own downloads
  * after View. `lead`: the first action is the card's filled button; while the work runs it is not (Open in notebook
@@ -34,7 +34,7 @@ export function JobDownloads({ job, outputs, partial = false, view, lead = true 
     return <>
       {outputs.pdf && <button type="button" className={button(true)} onClick={() => openResult(job)} title="Open the compiled PDF">View the PDF</button>}
       {outputs.download && <button type="button" className={button(!outputs.pdf)} onClick={() => openResult(job + ':tex')}
-        title={'Open ' + outputs.download + ', to read, edit and compile it'} aria-label={'Open ' + outputs.download}>.tex</button>}
+        title={'Open ' + outputs.download + ', to read, edit and compile it'} aria-label={'View .tex: ' + outputs.download}>View .tex</button>}
       {outputs.download && <NewerVersion job={job} />}
       {outputs.source && <a className={button(!outputs.pdf && !outputs.download)} href={api.researchSourceUrl(job)} download={outputs.source}
         title={(outputs.pdf ? 'The PDF, the LaTeX' : 'The LaTeX') + ' and the code, figures and template files it needs, to compile it yourself'}>Download all (.zip)</a>}
@@ -93,8 +93,8 @@ export const hasDocument = (outputs?: TranscriptItem['outputs'] | null) =>
 
 /** A document the Document worker saved in the folder (paths relative to the open folder). The file is already
  * the user's, so opening it is the first action; a LaTeX document also has its PDF. The downloads follow, quieter.
- * `lead` (a revision's View changes) comes first and is then the main action. */
-export function DocumentActions({ outputs, lead }: { outputs: NonNullable<TranscriptItem['outputs']>; lead?: ReactNode }) {
+ * `lead` (a revision's View changes) comes first and is then the main action. `brief`: the two main ones only. */
+export function DocumentActions({ outputs, lead, brief }: { outputs: NonNullable<TranscriptItem['outputs']>; lead?: ReactNode; brief?: boolean }) {
   const { status } = useApp()
   const [pdfError, setPdfError] = useState('')
   if (!outputs.document) return null
@@ -108,8 +108,9 @@ export function DocumentActions({ outputs, lead }: { outputs: NonNullable<Transc
     const found = await api.syncForward(file, 1, hasDraft(file)).catch(() => null)
     if (location !== window.location.href) return
     if (!found?.ok || found.pdf !== path || !found.pdf_sha) {
-      if (found && !found.needs_rebuild) setPdfError(found.note)
-      openFile(file)
+      // Never without a word: what was asked for is a PDF, and it is the source that opens, or nothing.
+      setPdfError((found?.note || 'The PDF made with this version is no longer in the folder.') + (download ? '' : ' Its source is open instead.'))
+      if (!download) openFile(file)
       return
     }
     if (!download) { openViewer({ kind: 'file', path, pdfSha: found.pdf_sha }); return }
@@ -129,12 +130,22 @@ export function DocumentActions({ outputs, lead }: { outputs: NonNullable<Transc
   }
   const name = outputs.document.split('/').pop()
   const suffix = name?.includes('.') ? '.' + name.split('.').pop() : 'file'
+  // The head of the worker's page has the two main ones; all of them are in its Details and on its card.
+  if (brief) return <>
+    {lead}
+    {pdf && !outputs.revision ? <button type="button" className="btn" onClick={() => void usePdf(pdf, false)}>View the PDF</button>
+      : <button type="button" className="btn" onClick={() => openFile(file)} title={'Open ' + name}>{outputs.revision ? 'View file' : 'View'}</button>}
+    {!outputs.revision && <a className="btn" href={fileDownloadUrl(file)} download={name} title={'Download ' + name} aria-label={'Download ' + name}>Download {suffix}</a>}
+    {pdfError && <span className="small" style={{ color: 'var(--red)' }} role="alert">{pdfError}</span>}
+  </>
   return <>
     {lead}
-    <button type="button" className={'btn btn-small' + (lead ? '' : ' btn-primary')} onClick={() => openFile(file)} title={'Open ' + name}>{lead ? 'View file' : 'View'}</button>
-    {pdf && <button type="button" className="btn btn-small" onClick={() => void usePdf(pdf, false)}>View the PDF</button>}
+    {/* A compiled document is read in its PDF. */}
+    {pdf && !lead && <button type="button" className="btn btn-small btn-primary" onClick={() => void usePdf(pdf, false)}>View the PDF</button>}
+    <button type="button" className={'btn btn-small' + (lead || pdf ? '' : ' btn-primary')} onClick={() => openFile(file)} title={'Open ' + name}>{lead ? 'View file' : pdf ? 'View ' + suffix : 'View'}</button>
+    {pdf && lead && <button type="button" className="btn btn-small" onClick={() => void usePdf(pdf, false)}>View the PDF</button>}
     <a className="btn btn-small btn-quiet document-download" href={fileDownloadUrl(file)} download={name} title={'Download ' + name}
-      aria-label={'Download ' + name}><DownloadIcon size={14} /> {suffix}</a>
+      aria-label={'Download ' + name}><DownloadIcon size={14} /> Download {suffix}</a>
     {pdf && <button type="button" className="btn btn-small btn-quiet document-download" onClick={() => void usePdf(pdf, true)}
       title="Download the PDF"><DownloadIcon size={14} /> Download PDF</button>}
     {pdfError && <span className="small" style={{ color: 'var(--red)' }} role="alert">{pdfError}</span>}

@@ -233,14 +233,22 @@ def _fit_read_history(messages, projected, seen, tools, *, literature=False, sho
 
 
 class ActivityOnly:
-    """Forward progress without publishing an unfinished response."""
+    """Forward progress without publishing an unfinished response: its stage is told ('stage': thinking or
+    writing, when that changes), never its text."""
+
+    STAGES = {'thinking': 'thinking', 'text': 'writing'}
 
     def __init__(self, emit):
         self.emit = emit
+        self.stage = None
 
     def __call__(self, kind, value):
         if kind in ('notice', 'tool', 'result'):
+            self.stage = None  # the receiver shows this event now: the next output says its stage again
             self.emit(kind, value)
+        elif kind in self.STAGES and self.stage != self.STAGES[kind]:
+            self.stage = self.STAGES[kind]
+            self.emit('stage', self.stage)
 
 
 class Agent:

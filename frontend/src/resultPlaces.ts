@@ -28,6 +28,8 @@ export function showResultPlace(id: string, value: Omit<ResultPlace, 'key'>) {
   window.dispatchEvent(new CustomEvent(EVENT, { detail: id }))
 }
 
+export const hasResultPlace = (id: string) => places.has(id)
+
 export function useResultPlace(id: string) {
   const [value, setValue] = useState(() => places.get(id))
   useEffect(() => {

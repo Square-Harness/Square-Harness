@@ -46,6 +46,14 @@ export function saveDraftAnswers(draft: string, answers: unknown[] | null) {
   } catch { /* private mode or a full store: the answers live only on the page */ }
 }
 
+/** Said by the page of a worker that ended without its result (Ask again): the message that started the card `card` of
+ * the conversation goes back into its message box. */
+export const ASK_AGAIN = 'square-ask-again'
+export type AskAgain = { chat: string; card: number }
+
+/** Text added to a message being written, after what is already there. */
+export const joinDraft = (draft: string, text: string) => draft.trim() ? draft.trimEnd() + '\n\n' + text : text
+
 /** Said when the drafts are cleared: what the page holds of them (quoteDrafts.ts) goes too. */
 export const DRAFTS_CLEARED = 'square-drafts-cleared'
 

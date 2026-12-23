@@ -221,6 +221,8 @@ class _Snapshot:
                 if item.get('starts'):
                     continue  # The job card already represents this action. Its request and inputs are not the author's.
                 files = self.attachments(item)
+                if item.get('bare_call'):
+                    text = '@writeup'  # the one handle that can be sent alone (mode_calls.validated_mode_call)
                 card = (self.chat['transcript'][item['answers']['reply']].get('questions')
                         if item.get('answers') else None)
                 if card:

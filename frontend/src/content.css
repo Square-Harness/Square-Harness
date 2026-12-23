@@ -60,7 +60,7 @@
 .about-skills code { font-size: 12px; color: var(--text-2); overflow-wrap: anywhere; }
 .about-skills p { margin: 3px 0 0; font: var(--small); color: var(--text-2); }
 .about-style { margin: 18px 0 0; color: var(--text-2); }
-/* What it can do: a search, then what the person has (the Skill page's switch), and its examples, each with Try.
+/* Tips: a search, then what the person has (the Skill page's switch), and its examples, each with Try.
    The workers' catalog is folded under them. */
 .about-task-head { display: flex; align-items: center; gap: 12px; margin: 0 0 8px; }
 .about-task-head h2 { margin: 0; font: var(--title); color: var(--text); }
@@ -72,11 +72,15 @@
 .about-by code { font-size: 12px; color: var(--text-2); }
 .about-none { margin: 0; font: var(--small); color: var(--text-3); }
 .about-workers { margin-top: 16px; }
+.about-squares { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 8px 24px; margin: 0; padding: 0; list-style: none; font: var(--small); color: var(--text-2); }
+.about-squares li { display: flex; align-items: center; gap: 10px; }
+.about-squares .sq { flex: none; }
 
 /* Typeset writing */
 .prose { font-family: var(--font-text); font-size: 17px; line-height: 1.6; color: var(--text); overflow-wrap: break-word; }
-.prose > :first-child { margin-top: 0; }
-.prose > :last-child { margin-bottom: 0; }
+/* A text being written is several of these, one for each block: only its own first and last lose their margin. */
+.prose:not(:where(.streaming > :not(:first-child))) > :first-child { margin-top: 0; }
+.prose:not(:where(.streaming > :not(:last-child))) > :last-child { margin-bottom: 0; }
 .prose p, .prose ul, .prose ol, .prose dl { margin: 0 0 0.75em; }
 .prose ul, .prose ol { padding-left: 1.4em; }
 .prose li + li { margin-top: 0.2em; }
@@ -94,7 +98,7 @@
 .prose code { padding: 0.06em 0.32em; font-size: 0.9em; background: var(--code-bg); border-radius: 4px; }
 .prose pre { padding: 12px 14px; overflow-x: auto; font: 14px/20px var(--font-mono); background: var(--sheet); border: 1px solid var(--line); border-radius: 6px; }
 .prose pre code { padding: 0; background: none; font-size: inherit; }
-.prose blockquote { margin: 0 0 0.8em; padding-left: 14px; color: var(--text-2); border-left: 3px solid var(--line-strong); }
+.prose blockquote { margin: 0 0 0.8em; padding-left: 14px; border-left: 3px solid var(--line-strong); }
 /* A table reads as rows: hairlines between them, no box around each cell. */
 .prose table {
   display: block; max-width: 100%; overflow-x: auto; margin: 0 0 1em; border-collapse: collapse;
@@ -113,12 +117,23 @@
 .prose hr { margin: 1.5em 0; border: 0; border-top: 1px solid var(--line); }
 .prose .img-alt { color: var(--text-3); font-style: italic; }
 .katex { font-size: 1.21em; }
-/* A display formula never shows a scrollbar: on a wide screen it fits; on a narrow one it scrolls sideways,
-   its right edge fading while more of it is hidden (Markdown.tsx marks it). */
-.katex-display { margin: 0.55em 0 0.85em; padding: 2px 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
-.katex-display::-webkit-scrollbar { display: none; }
-.katex-display.katex-wide { -webkit-mask-image: linear-gradient(90deg, #000 82%, transparent); mask-image: linear-gradient(90deg, #000 82%, transparent); }
+/* A comma or a full stop after a formula stays on the formula's line (Markdown.tsx, rehypeFormulaEnds). The formula
+   still breaks between its own boxes; the last one is no box of its own, or browsers would allow a break after it. */
+.prose .formula-end { white-space: nowrap; }
+.prose .formula-end .katex-html { white-space: normal; }
+.prose .formula-end .katex-html > .base:last-child { display: inline; }
+/* A display formula too wide for its column is set smaller, or broken over lines (Markdown.tsx); what still does not fit scrolls sideways,
+   with a thin scrollbar, its right edge fading while more of it is hidden (a phone shows no scrollbar). */
+.katex-display { margin: 0.55em 0 0.85em; padding: 2px 0; overflow-x: auto; overflow-y: hidden; }
+.katex-display.katex-broken > .katex { white-space: normal; }
+.katex-display.katex-broken > .katex .base { margin: 0.2em 0; }
+/* The number of an equation follows it there, instead of lying over it. */
+.katex-display:is(.katex-broken, .katex-beside) > .katex > .katex-html > .tag { position: static; margin-left: 1em; }
+.katex-display.katex-wide { padding-bottom: 6px; -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent); }
 .katex-display.katex-wide.katex-end { -webkit-mask-image: none; mask-image: none; }
+/* Said in words too: a fade alone reads as the end of the formula. */
+.katex-display.katex-wide::after { content: 'more ›'; position: sticky; left: 0; display: block; padding-right: 30px; text-align: right; font: 12px/16px var(--font-ui); color: var(--text-3); }
+.katex-display.katex-wide.katex-end::after { visibility: hidden; }
 .katex-fallback { font-family: KaTeX_Main, serif; font-style: normal; }
 .katex-error { color: var(--red) !important; }
 .muted-prose.prose { color: var(--text-2); font-size: 17px; }
@@ -145,8 +160,6 @@
 .job-settings-note summary { width: fit-content; padding: 3px 0; cursor: pointer; }
 .job-facts { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 12px; font-size: 12px; color: var(--text-3); }
 .fact-file { font-family: var(--font-mono); color: var(--text-2); }
-.job-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 14px; }
-.job-actions:empty { display: none; }
 
 .round { padding: 2px 0 28px; }
 .round-number { font: 700 20px/28px var(--font-text); color: var(--ink); }
@@ -166,6 +179,7 @@
 
 .live { margin: 12px 0; padding: 12px 16px 14px; background: var(--sheet); border: 1px solid var(--ink-soft-strong); border-radius: 10px; box-shadow: var(--shadow-sm); }
 .live-head { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; font-size: 14px; font-weight: 700; color: var(--ink); }
+.live-head > .timer { flex: none; margin-inline-start: auto; font-weight: 400; color: var(--text-3); }
 .activity { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; margin: 0 0 10px; padding: 0; list-style: none; font-size: 12px; color: var(--text-3); }
 .stream-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
 .stream-body > *, .live > * { min-width: 0; }
@@ -180,7 +194,7 @@
 .thinking[open] .thinking-lead { display: none; }
 .thinking-text.prose { font-size: 14px; color: var(--text-2); }
 .tool-list { margin: 6px 0 0; padding: 0; list-style: none; }
-.tool-line { font: 12px/16px var(--font-mono); color: var(--text-2); overflow-wrap: anywhere; }
+.tool-line { font: var(--small); color: var(--text-2); overflow-wrap: anywhere; }
 .tool-live { margin: 6px 0 2px; }
 .tool-result-live { margin: 0 0 6px; padding-left: 12px; border-left: 1px solid var(--line); font: 12px/16px var(--font-mono); color: var(--text-3); white-space: pre-wrap; overflow-wrap: anywhere; }
 
@@ -223,7 +237,6 @@
 .calls-wrap { overflow-x: auto; }
 
 /* Ledger and checks (side panel, or a tab on narrow screens) */
-.ledger-tab { max-width: 640px; }
 .aside-section { margin-bottom: 18px; padding-bottom: 18px; border-bottom: 1px solid var(--line); }
 .aside-section:last-child { border-bottom: 0; }
 .aside-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; margin: 0 0 10px; font-size: 14px; font-weight: 700; }
@@ -384,9 +397,12 @@
 .review-note { margin: 10px 0; padding: 6px 0 6px 14px; border-left: 2px solid var(--red); }
 .review-label { margin: 0 0 2px; font: 700 12px/16px var(--font-ui); color: var(--red); }
 .tool-step { margin: 4px 0; }
-.command-record > summary { display: flex; align-items: center; gap: 8px; min-width: 0; font: var(--small); }
-.command-record > summary .tool-line { overflow: hidden; white-space: pre; text-overflow: ellipsis; flex: 0 1 auto; }
-.command-record > summary .muted { flex: none; max-width: 52%; }
+.command-record > summary { display: grid; grid-template-columns: 14px minmax(0, max-content) minmax(0, 1fr) auto auto; align-items: center; column-gap: 9px; min-width: 0; font: var(--small); }
+.command-record > summary::before { display: none; }
+.command-record .command-purpose { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text); }
+.command-record .command-code { overflow: hidden; white-space: pre; text-overflow: ellipsis; font: 13px/18px var(--font-mono); color: var(--text-3); }
+.command-record > summary .muted { white-space: nowrap; }
+.command-record .command-time { color: var(--text-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .command-record .notice { overflow-wrap: anywhere; }
 /* Sandbox figures: plots keep their white background in both themes. */
 .experiment { display: grid; gap: 14px; margin: 10px 0 16px; }
@@ -425,7 +441,9 @@
 .attachments { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .message-sources { margin: 8px 0 0; color: var(--text-2); font: var(--small); overflow-wrap: anywhere; }
 .message-sources > span { color: var(--text-3); }
-.chip-static { padding-right: 9px; }
+.chip-static { padding-right: 9px; color: inherit; text-decoration: none; cursor: pointer; }
+/* The link of a file's chip is read out and not drawn: the chip shows that the keyboard is on it. */
+.chip-viewable:has(> a:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
 .route { margin-bottom: 18px; }
 .route-card { min-width: 0; max-width: var(--measure); padding: 12px 16px 14px; background: var(--sheet); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow-sm); }
 .route-proposed .route-card, .route-failed .route-card { border-color: var(--ink-soft-strong); }
@@ -622,9 +640,14 @@ div.queued-note > span > span { margin-left: 0.3em; }
 .job-model { font-weight: 400; color: var(--text-3); }
 .skill-card-status { display: flex; align-items: center; gap: 8px; font: var(--small); color: var(--text-2); }
 .skill-card-status > .sq { flex: none; }
+/* What an error said can be long: two lines on the card, all of it on its page. */
+.skill-card-line { min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.skill-card-status > .timer { color: var(--text-3); }
+.skill-card-limit { margin-top: 2px; font: var(--small); color: var(--text-3); }
 .skill-card-open { flex: none; height: 36px; min-height: 36px; font-weight: 600; }
-.skill-card-shown { flex: none; font: 13px/20px var(--font-ui); color: var(--text-3); white-space: nowrap; }
-.skill-card-more { padding: 0 14px 12px 54px; }
+.skill-card-shown { flex: none; min-height: 36px; padding: 0 4px; border: 0; background: none; font: 13px/20px var(--font-ui); color: var(--text-3); white-space: nowrap; cursor: pointer; }
+.skill-card-shown:hover { color: var(--text); text-decoration: underline; }
+.skill-card-more { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 0 14px 12px 54px; }
 /* The model's messages: the logo beside them, at the height of the first line. */
 .chat-inner .model-mark { width: 22px; margin-top: 3px; }
 .model-mark .brand-mark { display: block; }
@@ -638,7 +661,7 @@ div.queued-note > span > span { margin-left: 0.3em; }
 .figure-line { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; font: var(--small); color: var(--text-2); }
 .figure-note { margin: 0; font: var(--small); color: var(--text-3); }
 
-/* The message box: one row of chips (folder, project, Attach files, then Reasoning on the right), the field two
+/* The message box: one row of chips (folder, project, Attach files), the field two
    lines tall with Send, or Pause and Stop stacked, on its right. */
 .composer { flex: none; padding: 12px 24px calc(18px + env(safe-area-inset-bottom)); }
 .composer > * { max-width: var(--measure); margin-left: auto; margin-right: auto; }
@@ -646,19 +669,18 @@ div.queued-note > span > span { margin-left: 0.3em; }
 .composer-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .composer-top-space { flex: 1; }
 .composer-top > .workspace-switch { flex: 0 1 auto; min-width: 48px; }
-.composer-top > .project-selector, .composer-top > .attach-menu, .composer-top > .reasoning-menu { flex: none; }
+.composer-top > .project-selector, .composer-top > .attach-menu { flex: none; }
 .composer-top .toggle { margin: 0; }
-.composer-top .workspace-open, .composer-top .composer-chip, .composer-top .attach-menu > .btn, .composer-top .reasoning-button {
+.composer-top .workspace-open, .composer-top .composer-chip, .composer-top .attach-menu > .btn {
   display: inline-flex; align-items: center; gap: 6px; height: 32px; min-height: 32px; padding: 0 10px; border: 1px solid var(--line);
   border-radius: var(--r-control); background: var(--sheet); color: var(--text); font: var(--ui); font-weight: 400;
 }
 .composer-top .workspace-open { width: 100%; }
 .composer-top .workspace-open > span { font-weight: 400; max-width: none; }
 .composer-top .composer-chip select { font-weight: 400; max-width: 180px; }
-.composer-top .reasoning-button strong { font-weight: 400; color: var(--text); }
 .composer-top .attach-chevron { transform: rotate(90deg); color: var(--text-2); }
-.composer-top :is(.workspace-open, .composer-chip, .attach-menu > .btn, .reasoning-button):hover { border-color: var(--line-strong); background: var(--sheet); }
-.composer-top :is(.workspace-open, .composer-chip, .attach-menu > .btn, .reasoning-button) > svg { color: var(--text-2); }
+.composer-top :is(.workspace-open, .composer-chip, .attach-menu > .btn):hover { border-color: var(--line-strong); background: var(--sheet); }
+.composer-top :is(.workspace-open, .composer-chip, .attach-menu > .btn) > svg { color: var(--text-2); }
 .composer-attached { display: flex; flex-wrap: wrap; gap: 6px; }
 .composer-field { display: flex; align-items: stretch; gap: 8px; }
 .composer textarea {
@@ -693,7 +715,9 @@ div.queued-note > span > span { margin-left: 0.3em; }
 .agent-lane-cancel .btn { display: inline-flex; align-items: center; gap: 4px; }
 /* The assistant thinking: beside its moving logo, the word for what it does and the time since the turn began. */
 .thinking-line { display: flex; align-items: center; gap: 12px; min-height: 28px; margin: 0; font: 13px/20px var(--font-ui); color: var(--text-2); }
-.thinking-line > time { color: var(--text-3); font-variant-numeric: tabular-nums; }
+.thinking-line > .timer { color: var(--text-3); }
+/* A running time keeps its width while its digits change. */
+.timer { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .model-mark .brand-square { transform-box: view-box; }
 
 /* A grid with no column given sizes its column to its widest unbreakable line, and every paragraph then wraps at
@@ -718,11 +742,11 @@ div.queued-note > span > span { margin-left: 0.3em; }
 .evidence-kind { flex: none; white-space: nowrap; color: var(--text-3); font: 400 var(--small); }
 
 /* A write-up's Result: the PDF in the tab, the switch to its .tex above it. */
-.writeup-switch { margin: 0; }
+.writeup-switch { align-self: flex-start; margin: 0; }
 .writeup-switch button { padding: 4px 12px; font-size: 13px; }
 .writeup-pdf { display: flex; height: min(78vh, 1000px); min-height: 360px; }
 .writeup-pdf > .pdf-view { flex: 1 1 auto; }
-/* A partial result says so in one line, with its way to the gaps in Checks. */
+/* A partial result says so in one line, with its way to the gaps. */
 .result-state { margin: 0; font: var(--ui); color: var(--text-2); }
 .result-state .link-btn { display: inline-block; padding-block: 2px; font: inherit; }
 
@@ -739,33 +763,68 @@ div.queued-note > span > span { margin-left: 0.3em; }
    whole width (a narrow table left its boxes short of the right edge), so a long quote wraps instead of scrolling. */
 .prose table.tick-table { display: table; width: 100%; }
 .prose table.tick-table code { overflow-wrap: break-word; }
+.prose table.tick-table th { vertical-align: bottom; }
 .prose th.tick-cell, .prose td.tick-cell { width: 1px; padding: 7px 0 7px 6px; text-align: center; }
 .tick-cell .task-box { width: 15px; height: 15px; margin: 0; vertical-align: -2px; cursor: pointer; accent-color: var(--ink); }
 .tick-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 10px 0 4px; }
-.tick-bar .field-hint { margin: 0; }
+.tick-hint { font: var(--small); color: var(--text-2); }
+.tick-bar .link-btn { font: var(--ui); }
+.prose .tick-name { display: block; margin-bottom: 4px; font: 600 12px/14px var(--font-ui); color: var(--text-2); }
+.prose .tick-word { padding: 1px 0; border-radius: 2px; background: color-mix(in srgb, var(--ochre) 30%, transparent); color: inherit; }
+/* With something ticked, it stays at the foot of the pane until the end of the report. */
+.tick-bar-on { position: sticky; bottom: 0; z-index: 3; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: var(--r-card); background: var(--sheet); }
+/* On a phone a correction is read down, not across four narrow columns: where it is, the text, what replaces it, why. */
+@media (max-width: 480px) {
+  .prose table.tick-table, .prose table.tick-table :is(thead, tbody) { display: block; }
+  .prose table.tick-table tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; padding: 10px 0; }
+  .prose table.tick-table :is(th, td) { grid-column: 1; padding: 0; border: 0; }
+  .prose table.tick-table tbody tr { border-bottom: 1px solid var(--line); }
+  .prose table.tick-table td:first-child { color: var(--text-2); font: var(--small); }
+  .prose table.tick-table td:empty, .prose table.tick-table th:not(.tick-cell) { display: none; }
+  .prose table.tick-table :is(th, td).tick-cell { grid-column: 2; grid-row: 1 / span 4; width: auto; min-width: 44px; padding: 0; }
+  .prose table.tick-table td.tick-cell .task-box { width: 22px; height: 22px; }
+  .prose table.tick-table td.tick-suggested::before { content: '→ '; color: var(--text-3); }
+}
+.tick-sent { display: block; font: 11px/13px var(--font-ui); color: var(--text-3); }
 
 /* Questions on a card (components/QuestionCard.tsx): the open card under the reply that asked, one question at a
    time; the closed card, a list to unfold; and what the user gave, in their message. */
 .question-card { display: flex; flex-direction: column; gap: 12px; margin: 10px 0 4px; padding: 14px 16px; border: 1px solid var(--line-strong); border-radius: var(--r-card); background: var(--paper-2); max-width: var(--measure); }
-.question-place { color: var(--text-2); font: var(--small); }
+/* The notebook's own marks: a numbered square for each question, filled once answered, and a lettered square for
+   each option, filled when chosen (the letter is its key). */
+.question-key { flex: none; display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 1.5px solid var(--line-strong); border-radius: 4px; background: var(--paper); color: var(--text-2); font: var(--small); font-weight: 700; }
+.question-key-on { border-color: var(--ink); background: var(--ink); color: var(--on-ink); }
+.question-key-own { border-style: dashed; background: transparent; color: var(--text-3); }
+.question-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.question-squares { display: inline-flex; flex-wrap: wrap; gap: 5px; }
+.question-square { cursor: pointer; }
+.question-square:disabled { cursor: default; opacity: .45; }
+.question-square[aria-current='step']:not(.question-key-on) { border-width: 2px; border-color: var(--ink); color: var(--ink); }
+.question-square[aria-current='step'].question-key-on { box-shadow: 0 0 0 2px var(--paper-2), 0 0 0 3.5px var(--ink); }
+.question-count { color: var(--text-3); font: var(--small); }
 .question { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .question-text > :first-child { margin-top: 0; }
 .question-text > :last-child { margin-bottom: 0; }
-.question-options { display: flex; flex-direction: column; gap: 6px; }
-.question-option { display: flex; align-items: flex-start; gap: 10px; width: 100%; padding: 8px 12px; border: 1px solid var(--line-strong); border-radius: var(--r-control); background: var(--paper); color: var(--text); font: var(--ui); text-align: left; cursor: pointer; }
-.question-option:hover:not(:disabled) { border-color: var(--ink); }
-.question-option-on { border-color: var(--ink); background: var(--ink-soft); box-shadow: inset 0 0 0 1px var(--ink); }
+.question-how { margin: -4px 0 0; color: var(--text-3); font: var(--small); }
+.question-options { display: grid; margin: 0; padding: 0; border-top: 1px solid var(--line); list-style: none; }
+.question-options > li { border-bottom: 1px solid var(--line); }
+.question-option { display: grid; grid-template-columns: 24px minmax(0, 1fr); align-items: start; column-gap: 12px; width: 100%; padding: 10px 10px 11px 6px; border: 0; border-radius: 0; background: transparent; color: var(--text); text-align: left; cursor: pointer; }
+.question-option:hover:not(:disabled) { background: color-mix(in srgb, var(--ink) 5%, transparent); }
+.question-option:hover:not(:disabled) .question-key:not(.question-key-on) { border-color: var(--ink); color: var(--ink); }
+.question-option-on, .question-option-on:hover:not(:disabled) { background: var(--ink-soft); }
 .question-option:disabled { cursor: default; opacity: .7; }
 .question-option-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .question-option-label { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; font-weight: 600; }
+.question-option .question-option-label { font: var(--writing); line-height: 24px; }
 .question-option-description { color: var(--text-2); font: var(--small); }
-.question-tick { flex: none; display: grid; place-items: center; width: 18px; height: 18px; margin-top: 1px; border: 1.5px solid var(--line-strong); border-radius: 50%; background: var(--paper); color: var(--on-ink); }
-.question-tick-multi { border-radius: 4px; }
-.question-tick-on { border-color: var(--ink); background: var(--ink); }
+.question-option .question-option-description .prose-inline { font-family: inherit; }
 .question-recommended { padding: 0 6px; border-radius: 999px; background: var(--green-soft); color: var(--green-text); font: var(--small); font-weight: 600; }
+.question-own { display: grid; grid-template-columns: 24px minmax(0, 1fr); align-items: start; column-gap: 12px; padding: 10px 10px 11px 6px; }
+.question-own .question-key { margin-top: 5px; }
 .question-field { resize: vertical; font: var(--ui); }
+.question-own .question-field { min-height: 34px; padding: 4px 10px; font: var(--writing); line-height: 24px; field-sizing: content; }
 .question-send { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.question-send .small + .btn { margin-inline-start: auto; }
+.question-send .btn + .question-send-button { margin-inline-start: auto; }
 .question-send .error-note { margin: 0; }
 .question-card-closed { color: var(--text-2); font: var(--ui); }
 .question-list { margin: 0; padding-left: 20px; }
@@ -776,3 +835,8 @@ div.queued-note > span > span { margin-left: 0.3em; }
 .given-answer dt > :first-child, .given-answer dd > :first-child { margin-top: 0; }
 .given-answer dt > :last-child, .given-answer dd > :last-child { margin-bottom: 0; }
 .given-answer dd { display: flex; flex-direction: column; gap: 2px; margin: 2px 0 0; }
+
+/* The steps a second reader checked, one after the other, and the name above a source's lines. */
+.review-checks { margin: 8px 0 0; padding-inline-start: 24px; }
+.review-checks > li + li { margin-top: 12px; }
+.sources-name { margin: 0 0 8px; font: var(--ui); overflow-wrap: anywhere; }

@@ -221,6 +221,15 @@ class _ChatWorkerHost:
         event = {**item, **self.producer(), 'job': mode, 'id': job}
         self.hub.bus.publish('activity', mutate=lambda: self.task.activity.append(event), task=self.task.id, **event)
 
+    def stage(self, child, value):
+        """What a worker's model is doing now, 'thinking' or 'writing' (None: neither). It is true for a moment only:
+        told to the open pages and kept in memory for the next one, never saved in the conversation."""
+        stages = self.hub.stages
+        if stages.get(child) == value:
+            return
+        self.hub.bus.publish('stage', mutate=lambda: stages.update({child: value}) if value else stages.pop(child, None),
+                             child=child, stage=value)
+
     def saved(self):
         self.hub.bus.publish('chat_saved', chat=self.chat_id)
 
@@ -644,7 +653,7 @@ class ChatCapture:
         elif kind == 'progress':  # shown while it lasts, never saved in the transcript
             self._flush()
             self._publish('progress', text=str(value)[:4000])
-        else:
+        elif kind != 'stage':  # what a private response is doing (a web lookup inside the turn) is no step to show
             self._flush()
             text = str(value)[:4000]
             if kind == 'notice':
@@ -671,6 +680,7 @@ class Hub:
         if self.desktop_command is not None and self.root != self.base:
             self.desktop_command.set_workspace(self.root)
         self.bus = bus or EventBus()
+        self.stages = {}  # by worker id, see _ChatWorkerHost.stage
         self._lock = threading.Lock()
         self._copies_lock = threading.Lock()  # .mathagent/writeup-copies.json (writeup_to_folder)
         self.task = None
@@ -2253,8 +2263,11 @@ class Hub:
         state = self.conversation_state(chat_id, chat)
         return ({'chat': chat_id, 'chat_title': chat.get('title') or '', 'id': record['id'], 'kind': record.get('kind'),
                  'state': record.get('state'), 'reason': record.get('reason'),
+                 'stop_requested': bool(record.get('stop_requested')),
                  'error': runs.summary(record)['error'], 'version': state['version'],
-                 'actions': {'resume': bool(state['controls']['resume_all']), 'continue': self.job_can_continue(record)}},
+                 # Another job's pause gives no Resume to a job that is not paused itself.
+                 'actions': {'resume': bool(state['controls']['resume_all']) and record.get('state') == 'paused',
+                             'continue': self.job_can_continue(record)}},
                 state)
 
     def shutdown(self, wait=20):
@@ -2662,10 +2675,20 @@ class Hub:
             if block is None:
                 record = revisions.revert(self.root, chat_id, revision_id, force=bool(force))
             else:
-                record, text = revisions.revert_block(self.root, chat_id, revision_id, block, expected)
+                record, text, back = revisions.revert_block(self.root, chat_id, revision_id, block, expected)
             # Keep the action on the card even after a later edit replaces the saved version pair.
-            change = {'reverted': record['reverted']} if record.get('reverted') else {'partly_reverted': True}
-            store.update_item(self.root, chat_id, index, outputs={**chat['transcript'][index]['outputs'], **change})
+            outputs = chat['transcript'][index]['outputs']
+            if record.get('reverted'):
+                change = {'reverted': record['reverted']}
+            else:
+                # The table of the typo check says which of its corrections are no longer in the file.
+                undone = store.corrections_put_back(self.root, chat, record['path'], *back)
+                known = outputs.get('put_back') or []
+                change = {'partly_reverted': True, 'put_back': known + [row for row in undone if row not in known]}
+            # A PDF the revision had made goes with it: the card no longer offers it.
+            if record.get('reverted') and record.get('pdf') and not (self.root / record['pdf']).is_file():
+                change['pdf'] = None
+            store.update_item(self.root, chat_id, index, outputs={**outputs, **change})
         note = self._recompile_revision(chat_id, record, text) if text is not None and not record.get('reverted') else ''
         self.bus.publish('chat_saved', chat=chat_id)
         self.bus.publish('files', path=record['path'])
@@ -3805,7 +3828,7 @@ class Hub:
 
     def post_message(self, chat_id, content, files=(), *, required_mode=None, required_effort=None,
                      reasoning_effort=None, upload_ids=(), model=None, button=None, starts=None, taking=(), quotes=None,
-                     notes_anchor=None, quote_only=None, answers=None, desktop_submission=None):
+                     notes_anchor=None, quote_only=None, answers=None, desktop_submission=None, bare_call=False):
         """Save a user message and its `message` event in one write (W1) and poke the loop (3.2). Returns
         {'chain', 'task' (the Task of the step that will answer it), 'waiting_for_reply'}. `starts`: the planned run
         this message starts (a start message, stage 3 3.3: a card's Start, or due work with no open chain); its item
@@ -3815,7 +3838,8 @@ class Hub:
         question is about (notes.checked_anchor), checked here and kept on the saved message: its step reads the file
         at that place (`_notes_turn`). `answers`: what the user gave on the open card of questions (questions.py),
         instead of a typed message; they are kept on the saved message, whose text is the labels chosen and the words
-        written, and the card is checked to be still open inside the write that saves it."""
+        written, and the card is checked to be still open inside the write that saves it. `bare_call`: the person sent
+        the handle alone (`@writeup`), so `content` is the harness's own request, never shown as their words."""
         chat = store.load_chat(self.root, chat_id)
         if chat['mode'] != 'free':
             raise ValueError('Only Assistant conversations orchestrate workers.')
@@ -3844,6 +3868,7 @@ class Hub:
                     **({'reasoning_effort': reasoning_effort} if reasoning_effort is not None else {}),
                     **({'required_mode': required_mode} if required_mode else {}),
                     **({'required_effort': required_effort} if required_effort else {}),
+                    **({'bare_call': True} if bare_call else {}),
                     **({'button': button} if button else {}),
                     **({'quotes': quotes} if quotes else {}),
                     # The viewer gave the worker these files only to locate quoted passages.
@@ -5119,14 +5144,16 @@ class Hub:
                         job.cancel()
                         raise
                 return {'status': 'waiting', 'answer': ''}
-            except KeyboardInterrupt:
-                checkpoint()
-                if not task.killed:  # a stopped turn gets its own notice when it is closed (Hub._run)
-                    store.append_items(root, chat_id, [{'role': 'notice', 'content': self.PAUSE_NOTICE,
-                                                        'time': store._now(), 'chain': chain_id}])
-                self.bus.publish('chat_saved', chat=chat_id)
-                raise
-            except AgentError as exc:
+            except (AgentError, KeyboardInterrupt) as exc:
+                # Pause can also reach an investigation between two calls: its controller then ends with an error.
+                if isinstance(exc, KeyboardInterrupt) or (task.cancel.is_set() and isinstance(exc, WorkerInterrupted)
+                                                          and parent.state.get('investigation')):
+                    checkpoint()
+                    if not task.killed:  # a stopped turn gets its own notice when it is closed (Hub._run)
+                        store.append_items(root, chat_id, [{'role': 'notice', 'content': self.PAUSE_NOTICE,
+                                                            'time': store._now(), 'chain': chain_id}])
+                    self.bus.publish('chat_saved', chat=chat_id)
+                    raise KeyboardInterrupt from exc
                 exhausted = isinstance(exc, AssistantBudget) or budget.remaining_tokens <= 0 or budget.remaining_seconds <= 0
                 permanent = isinstance(exc, CallContextError)
                 if (exhausted or permanent) and parent.state.get('investigation'):

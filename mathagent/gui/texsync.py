@@ -140,6 +140,12 @@ def pair_of(base, root, relative, *, digest=None):
     return None
 
 
+def out_of_date(base, root, tex, source_sha=None):
+    """Whether a linked source, or a file it reads (an \\input, a figure), was changed after the build its PDF comes from."""
+    meta, source = _record(root, tex)[0], root_file(base, tex)
+    return meta is not None and (meta.get('tex_sha') != (source_sha or file_sha(source)) or not _inputs_current(source, meta.get('inputs')))
+
+
 def source_saved(root, tex, before, after):
     """Carry the association across an editor save without changing the digest of the actual build.
     Never wait on a running compile. A missed update safely requires confirmation next time."""

@@ -5,18 +5,70 @@
 - The interface shows what Square Harness can do. The start page lists eight
   tasks (proofs, reviews, the literature, writing, your files, code,
   administrative work, memory and style) with an example of each; **About**
-  becomes **What it can do**, which lists the example requests of every task,
+  becomes **Tips**, which lists the example requests of every task,
   with a search and **Try**, which puts an example into a new conversation's
-  message box. What is new is shown since your last visit.
+  message box, and what each small square means. A task of the start page puts
+  its example in the message box. What is new is shown since your last visit.
 - Every worker has one name everywhere: its card, its notebook tab, the task
   list, the `@` menu and exports (Proof, Proof Check, Review, Typo Check,
   Explanation, Exploration, Literature Review, Literature Check, Write-Up,
   Revision, TikZ Figure, …). The `@` commands are unchanged.
-- A worker's tab has the same layout for every worker. While it works or is
-  paused, Result says what you will get and how it works, where the work stands (its stages or
-  attempts with the current one marked, or what it has done so far, each kind
-  of step with its count) and what it is writing now; **Pause all** and **Stop
-  all** are in its head. Once it has ended, all this is folded under the result.
+- Every worker's page has the same layout. Its head says who works, its state and,
+  in one sentence, what it is doing now or how it ended and what that is worth.
+  While it works, its steps stand in three lists, **Done**, **Now** and **Still to
+  do**, with what it has saved so far. Once it has ended, what is left for you and
+  the result come first, and the steps are folded. Models, tokens and records are
+  in **Details** only; a proof has **Attempts** in place of Steps and Checks.
+  A proof that refutes the statement says so, and an unfinished report, a check
+  that did not run or a sandbox that could not start is named as such.
+- A worker's page can do more: **Ask again** puts a stopped or failed request back
+  in the message box, the corrections of a typo check are ticked and sent from its
+  page, and a Web Search lists the pages it opened. Several workers of one kind are
+  numbered, and on a phone **‹ Conversation** leaves the notebook.
+- The ticked corrections of a typo check are the same in the reply and on the
+  check's page, the button that sends them stays in sight, and those already
+  asked for are marked. A finished TikZ figure is seen on its card. The report of
+  an investigation starts with its answer.
+- The notebook can be used from the keyboard: opening a page moves to it, closing
+  it returns to the card, and Escape closes it. The search opens the first
+  conversation found with Enter and goes through them with the arrows, and Ctrl+K
+  brings the list back when it is folded. A wide formula shrinks to fit its
+  column, then breaks over lines at its relations; only what cannot be broken
+  scrolls, with **more ›** under it.
+- A finished conversation opens at the start of its last answer, and one you left
+  in the middle opens where you were. Its notebook comes back on the page that was
+  in front, where you left it, files and PDFs included. When a reply you are reading
+  ends, the line you were on stays where it is.
+- What a second reader (the same model) found in a proof is said in the same
+  words, with the same square, on its card, its page, in Contents and in Findings.
+  The card of a finished worker says what its result is worth, as its page does (“The
+  second reader is the same model… This is not a formal proof.”).
+- Two open pages or more have a line of their own in a narrow notebook, and a
+  document a worker made is named by its work (“Write-Up · PDF”). A click on a file
+  in one of your messages opens it. A search shows the words it found.
+- In a narrow panel a PDF is fitted by its lines, so that it can be read beside a
+  conversation or on a phone. A figure or a PDF older than its source says so,
+  and a PDF open in the notebook says when its file is no longer in your folder.
+- The table of a typo check marks the words that change, and its button says how
+  many corrections it applies and to which file. A revision partly put back can be
+  reverted as a whole without a warning about edits you never made; the panel and
+  the card say that part was put back, and the panel says when it can no longer be
+  reverted. A correction put back, alone or with the whole revision, is marked
+  **reverted** and can be ticked and sent again; the card of a reverted revision no
+  longer offers a PDF that went with it.
+- A Python Lab that could not start gives the command that repairs the sandbox.
+- An investigation you paused is no longer said to have paused after a provider
+  error, and a worker's time leaves out the time it was paused.
+- `@writeup` sent alone is shown as sent, not as the request written for it.
+- A worker's card shows the step under way, its working time and, when the number
+  of steps is known, one small square for each.
+- A running time stays in view while the model works, and counts the seconds. The
+  time since the turn began disappeared as soon as the model's thoughts streamed:
+  it now stands beside them (“Thinking 42 s · 3,120 characters”), and an earlier
+  step's finished thoughts say “Thought”. A worker's card and the head of its page
+  count its working time (bug-reports#61).
+- **Reasoning** (Low, High, Max) is set in the model menu, no longer beside the
+  message box; the model's button names the level when it is not High.
 - A write-up's card says which style it follows and whether your standing
   instructions and LaTeX macros were given to it; the first reply in a project
   says it read the project's notes. The Assistant's reasoning shows a small
@@ -24,7 +76,15 @@
 - Each step of the Assistant reads as one plain line (“Looked it up on the web:
   …”, “Ran Python on this computer”, “Stopped a worker”), without tool names,
   run numbers or raw results; a web answer or a program's output folds under
-  its line.
+  its line. Step lines use the interface's type; commands keep the typewriter.
+- In the desktop app each command is one line under the reply that ran it: a
+  square for its state, the reason the model gave, the command, the outcome and
+  the time. A command waiting for you opens in place of its line, and the count
+  beside **Commands: ask first** at the message box brings it into view. The
+  permissions show Ask first, Auto and Full access side by side, each with what
+  it runs without asking and what it still asks you.
+- A card of questions numbers its questions in squares, filled once answered,
+  and letters its options: click one or press its letter.
 
 - The typo check's rule step no longer proposes the slips its readings correct anyway: a wrong article, a doubled
   word, a sentence starting in lowercase, "(See" in mid-sentence, a paragraph without its period and fourteen English

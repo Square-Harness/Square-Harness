@@ -132,6 +132,8 @@ export function ViewerHead({ name, title, meta, tools, download, downloadName, d
   </header>
 }
 
+const isGone = (reason: unknown) => reason instanceof ApiError && reason.status === 404
+
 /**
  * A file of the workspace: a PDF in the browser's viewer, fitted to the width; Markdown rendered; other text as
  * text, coloured for TeX and code; an image as it is. Markdown and text files are edited in place: click in the
@@ -145,6 +147,8 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
   const [original, setFile] = useState<ViewedFile | null>(null)
   const [snapshot, setSnapshot] = useState<CitedDocument | null>(null)
   const [error, setError] = useState('')
+  // Deleted, moved or renamed since it was opened: it stays as it is shown, and is said to be.
+  const [gone, setGone] = useState(false)
   const [draft, setDraft] = useState('')
   const [editing, setEditing] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -293,8 +297,10 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
       setSnapshot(doc); setLines(cited)
       if (!panel) document.title = doc.title + ' · Square Harness'
     }
-    setError(''); setLines(undefined)
-    load().catch((reason: Error) => { if (active) setError(reason.message) })
+    setError(''); setGone(false); setLines(undefined)
+    load().catch((reason: Error) => {
+      if (active) setError(kind === 'file' && isGone(reason) ? `There is no ${displayPath(requestedPath)} in your folder.` : reason.message)
+    })
     return () => { active = false }
   }, [kind, requestedPath, docId, chat, cited?.start, cited?.end, target.lines?.start, target.lines?.end, target.pdfSha, panel, recheck, writeup?.job, writeup?.part, writeup?.updated])
 
@@ -306,7 +312,7 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
   const refreshFile = useEffectEvent((value: ViewedFile) => {
     if (!original || original.path !== value.path || saving) return
     if (value.sha256 !== original.sha256 && dirty && draft !== value.text) { setError('The file changed since it was opened.'); return }
-    const facts = (item: ViewedFile) => [item.kind, item.sha256, item.updated_at, item.size, item.pair, item.existing_pdf, item.editable].join('\n')
+    const facts = (item: ViewedFile) => [item.kind, item.sha256, item.updated_at, item.size, item.pair, item.pair_outdated, item.existing_pdf, item.editable].join('\n')
     if (facts(value) === facts(original)) return
     setFile(value)
     if (!dirty) { setDraft(value.text ?? ''); setCell(null) }  // a block open with nothing typed closes on new text
@@ -316,7 +322,7 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
     if (!open) return
     if (writeup) { setRecheck((n) => n + 1); return }  // its copy may have come into the folder
     let active = true
-    api.viewFile(open).then((value) => { if (active) refreshFile(value) }, () => { /* a file that is gone stays as it is shown */ })
+    api.viewFile(open).then((value) => { if (active) { setGone(false); refreshFile(value) } }, (reason) => { if (active && isGone(reason)) setGone(true) })
     return () => { active = false }
   }, [filesChanged])
 
@@ -590,6 +596,8 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
       }
       return
     }
+    // A PDF no longer in the folder is no build of its source: the source opens at its start.
+    if (gone) { openViewer({ kind: 'file', path: file.pair }, { keep: true }); return }
     const location = window.location.href
     setSwitching('Opening…'); setError('')
     try {
@@ -905,6 +913,10 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
           <button type="button" className="btn btn-small" onClick={() => void compile(undefined, true)} disabled={compiling || saving || dirty}
             title={dirty ? 'Save your changes first' : 'Create a numbered source and PDF without replacing either file'}>Compile a copy</button>
         </p>}
+        {gone && file ? <p className="warning-note file-view-switch-note" role="status">{file.name} is no longer in your folder. {dirty
+          ? 'Your changes are not saved: copy your text, or put the file back.' : 'This is how it was when it was last read here.'}</p>
+          : file?.kind === 'pdf' && file.pair && file.pair_outdated && <p className="warning-note file-view-switch-note" role="status">
+            {file.pair.split('/').pop()}, or a file it reads, was changed after this PDF was made: compile it to see the change.</p>}
         {note && <p className="warning-note file-view-switch-note" role="status">{note.text}{' '}
           <button type="button" className="link-btn" onClick={() => setNote(undefined)}>Dismiss</button></p>}
         {conflict && <p className="warning-note" role="alert">This file changed on disk after you opened it, so your changes were not saved. <button type="button" className="link-btn" onClick={reload}>Reload it</button> (this discards them), or copy your text before reloading.</p>}

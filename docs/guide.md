@@ -162,7 +162,8 @@ the uncertainty. Reasoning tokens count toward generated-token usage.
 
 DS4 enables thinking for the solver and verifier. Its provider reasoning effort
 defaults to High and is separate from workflow limits. In the interface, the
-“Reasoning” setting above the message box chooses Low, High or Max. Sending
+“Reasoning” setting at the foot of the model menu chooses Low, High or Max; the
+model's button names the level when it is not High. Sending
 or queueing a message records the displayed level for the turn. Its workers use that level whenever
 they reason, including after you resume. Changing the picker sets a new
 default for later turns. Each Proof call can use up
@@ -499,10 +500,9 @@ An unassigned conversation uses its own
 chat scope. Moving a conversation changes where future turns find its records. You can move an
 idle conversation to a project using the **Project** selector above its message
 box, including conversations that have no project yet. The folder, the project,
-**Project notes**, **Attach files** and the reasoning level stay on one row above
-the message box: when the conversation column is narrow, the reasoning setting
-first drops its “Reasoning:” label, then **Project notes** and **Attach files**
-keep only their icons, and last the folder and project names are shortened. The conversation menu
+**Project notes** and **Attach files** stay on one row above the message box: when
+the conversation column is narrow, **Project notes** and **Attach files** first
+keep only their icons, and then the folder and project names are shortened. The conversation menu
 also offers this action. The top-level list shows the conversations in no project.
 Opening a project in the sidebar also opens a new conversation in that project;
 an unsent draft is not discarded without confirmation. The project's page has its
@@ -801,14 +801,18 @@ tests also depend on this check. Manual desktop commands remain available.
 
 **Desktop commands.** In an ordinary desktop chat on macOS or Linux, ask
 the Assistant to work on your computer. Each command gets a line under
-the Assistant’s square in that conversation. Expand it to see the full
-command, folder, reason, output and exit status when available. Choose
-**Stop** to interrupt a running command.
+the Assistant’s reply in that conversation: a square for its state, the
+reason the model gave, the command, the outcome and the time. Expand it to
+see the full command, folder, who allowed it, output and exit status when
+available. Choose **Stop** to interrupt a running command.
 
-**Ask** is the default. Review the card above the message box, including
-the entire script and the folder it starts in. **Change folder…** picks
-a different starting folder for this command only. For example, choose
-your checkout before allowing a Git pull. **Deny** cancels the request.
+**Ask first** is the default. A command that waits for you opens in place
+of its line, under the reply that asked for it, and the count beside
+**Commands: ask first** at the message box says how many wait: click it to
+bring the first into view. Review the entire script and the folder it
+starts in. **Change folder…** picks a different starting folder for this
+command only. For example, choose your checkout before allowing a Git
+pull. **Deny** cancels the request.
 
 **Run once** lets the entire script run as you, including programs it
 invokes. It can read, change or delete files even outside the starting
@@ -816,9 +820,11 @@ folder, use the network and access an available SSH agent. It runs in
 noninteractive `/bin/sh`, so logins that need terminal input may fail.
 Choose **Deny** if the script could do anything you did not intend.
 
-**Auto.** Choose **Auto** beside the message box and select **Enable Auto**.
+**Auto.** Choose **Commands** beside the message box. The three modes are
+side by side, each with what it runs without asking and what it still asks
+you. Select **Auto** and then **Enable Auto**.
 Square remembers this choice across chats and restarts for the same
-workspace, home folder, provider and API key. Return to **Ask** to clear
+workspace, home folder, provider and API key. Return to **Ask first** to clear
 it. Enable Auto again after upgrading from an earlier permissions format.
 If the GitHub CLI login configuration changes, review GitHub commands or
 renew Auto. Local checks can continue.
@@ -872,10 +878,11 @@ full access** only for work you trust. This has the same power as **Run
 once**, including deletion outside the workspace, network access and use
 of your SSH agent and keyring. It applies to new eligible messages across all chats
 in this workspace until you change mode, switch workspaces or quit.
-Both **Ask** and **Full access** clear saved Auto settings for this folder.
+Both **Ask first** and **Full access** clear saved Auto settings for this folder.
 Full access itself is never saved.
 
-A restricted request or resumed step can still require review. Changes
+Commands of a reply that was paused and resumed, and commands your message
+rules out (such as using the network), still ask you. Changes
 to permissions do not approve waiting commands or stop running jobs.
 Answering a question card cannot approve a command. If Square needs
 confirmation of a file destination, give the full relative path in your
@@ -1073,6 +1080,7 @@ refused with a short message and the buttons redraw to the current state.
   and continues. Its messages carry the Square Harness logo; while it thinks,
   before its answer and between its steps, the logo's small square walks round
   its corners beside the time since the turn began, also while its jobs work.
+  When its thoughts stream, that time stands beside them.
   Each job has a card in the
   conversation and a page of its own showing everything it did.
 - **Search** sits above the conversation list (Ctrl+K, or ⌘K on a Mac). It
@@ -1080,7 +1088,15 @@ refused with a short message and the buttons redraw to the current state.
   and accents, shows the matching passage, and stays within the open project.
   Outside a project, it also lists the projects whose name matches or that hold
   a matching conversation, with the titles of those conversations; opening one
-  keeps the search and shows its matches.
+  keeps the search and shows its matches. Enter opens the first conversation
+  found, the up and down arrows go through them, and Escape comes back to the
+  words. The shortcut brings the list back when it is folded.
+- **A conversation opens where you need it.** One whose work is finished opens at
+  the start of its last answer; one that is working, paused or waiting for you
+  opens at its end. A conversation you left in the middle opens where you were,
+  until something is added to it or the page is reloaded. From the message box,
+  Page Up and Page Down scroll the conversation, and Ctrl+Home and Ctrl+End go to
+  its start and its end.
 - **Copy** under an answer copies it as Markdown with its LaTeX source; code
   blocks have their own **Copy**. Selecting typeset mathematics and copying it
   gives its LaTeX between `$` signs.
@@ -1124,11 +1140,11 @@ refused with a short message and the buttons redraw to the current state.
   write mathematics, change my files, code and compute, administrative work,
   memory and style) and an example request of one task after another; pointing
   at a task (or reaching it with the keyboard) shows its example and, under it,
-  the workers that do it, and the examples wait while the pointer is there. It
-  offers no button to call a worker. **Everything it can do** opens **What it
-  can do**, which lists every task with all its examples and the workers that
-  do it, then requests that join several tasks, with a search; **Try** puts an
-  example into a new conversation's message box, to change before you send it.
+  the workers that do it, and the examples wait while the pointer is there.
+  Selecting a task, or the example shown, puts the example in the message box, to
+  change before you send it. **More tips** opens **Tips**, which lists every task
+  with all its examples and the workers that do it, then requests that join
+  several tasks, with a search and **Try**.
   Under the tasks, what is new since your last visit in this browser (at most
   three short items, some with a link that opens **Personalization** or a new
   project), or only the version's number when nothing is; a project's page does
@@ -1211,8 +1227,8 @@ refused with a short message and the buttons redraw to the current state.
   each file to delete (Shift-click a range; open other folders or search, the
   selection is kept), and **Delete N files** removes them all from their
   folders. It cannot be undone; a deleted file open in the viewer closes.
-  **View file**, or a double click on a file attached above the text box or in a
-  message, opens the file viewer as a tab of the notebook beside the
+  **View file**, a click on a file in one of your messages, or a double click on a
+  file attached above the text box, opens the file viewer as a tab of the notebook beside the
   conversation (a document icon, the file's name and its ×); opening the same
   file again brings its tab forward. The file keeps the notebook's width: resize
   it by its left edge, up to 75% of the window, and keep writing your message
@@ -1283,6 +1299,9 @@ refused with a short message and the buttons redraw to the current state.
   rebuilds a verified PDF after you save edits in the app or change a local
   input. If the build fails, you stay in the editor and the PDF is preserved.
   Changing the source outside the app can require confirmation again.
+  A PDF or a figure whose source, or a file it reads, was changed after it was made
+  says so above its pages, until it is compiled again. A PDF open in the notebook
+  whose file is no longer in your folder says that too, and stays readable.
   **View the PDF** and **Download PDF** on a document in an earlier
   message also check the latest saved version. If a different PDF took
   its place, the buttons open the source so you can check it. If the file
@@ -1299,7 +1318,9 @@ refused with a short message and the buttons redraw to the current state.
   them; pages wider than those seen so far (a landscape page) refit the zoom once
   they appear, keeping your place. Use the − and + buttons, or pinch on a
   trackpad, to zoom (the pages follow your fingers) and the percentage button
-  to fit the width. A PDF with an outline (its bookmarks: a
+  to fit the width. In a panel narrower than the page (beside a conversation, on a
+  phone) a text is fitted by its lines, its margins out of view; the percentage
+  button then shows the whole page, and brings the lines back. A PDF with an outline (its bookmarks: a
   LaTeX document's sections with `hyperref`) has an **Outline** button left of
   the zoom. The outline opens over the left of the pages, as in the browser's
   viewer: an entry with entries under it opens and closes with its arrow
@@ -1396,9 +1417,11 @@ refused with a short message and the buttons redraw to the current state.
     corrections. The worker checks Memory permissions again before sending a request, including a retry.
     If you disable Memory or change a note during a check, the worker drops its previous copy.
     Requests already sent cannot be recalled.
-  - **What it can do** shows example requests by task, each with **Try**, and,
+  - **Tips** shows example requests by task, each with **Try**, which puts the
+    example in the message box of a new conversation, for you to change and send
+    (it asks before it replaces a message you wrote there and did not send), and,
     folded under them, every worker with its `@` command and the warning that
-    forcing a worker can lead to errors.
+    forcing a worker can lead to errors, and what each small square means.
 - **On a phone**: launch with `--gui-host 0.0.0.0` and open the printed address
   once; the phone stays paired. This is plain HTTP on your network: use it only
   on a trusted network, or through an SSH tunnel or a VPN.
@@ -1442,7 +1465,9 @@ the same child job.
 ### Following agents in a conversation
 
 Each skill the assistant delegates shows as a card in the conversation: its
-icon, its name, one status line with its state square and **Open in notebook**
+icon, its name, the step under way with its state square and, while it works, its
+working time, one small square for each of its steps when their number is known,
+and **Open in notebook**
 (and a write-up's document buttons). Under a write-up's card, once its style is
 chosen, one line says which it follows (your saved style, or the usual style of
 the field, with **Learn yours from your papers**), and another says when your
@@ -1466,71 +1491,81 @@ The Assistant's status says **Answering** only while it writes; otherwise
 it says what the jobs are doing ("Proof running", "2 jobs running", "Scheduled").
 A model step that answers an earlier message is labelled with that message.
 **Parallel work** also lists your other conversations that have work going on. **Open in notebook** opens the skill's own
-tab at once. Every skill's tab has the same layout. Its head is one line with
-the state square (while the skill works, the square fills, empties by half,
-fills again, empties, and turns a quarter before it starts over), the state in a short sentence and, on the right, the one
-action that state calls for (**Resume** when paused, which is **Resume all** for
-a job of the conversation, or **Resume** when only that job can continue;
-**Download** when finished, none while it works) and a **⋯** button for the others (**Resume with
-more budget…**, **Delete…**, **Pause** while it works); under it, one quiet line
-with the progress in squares (attempt 1 of 5, review round 2 of 3) and the
-working time. A job resumed from its own page (or started with **Start** on its
-card) runs by itself: its card and its line in the notebook say so, with
-**Pause** on the card and in the head of its page. Then the same five views,
-always in this order, each shown only
-when it has something, with its count beside its name:
+tab at once. Every worker's page has the same layout. Its head says who works
+(its icon, its name and what it does), then the state (**Working**, **Paused**,
+**Done**, **Stopped**) with the working time, which counts the seconds while it
+works, and the buttons that state calls
+for (**Pause all** and **Stop all** while it works, **Resume** when it is paused,
+which is **Resume all** for a job of the conversation or **Resume** when only
+that job can continue, **Download** or **Copy** when it has finished, **Ask
+again** when a worker without a job stopped or failed: it puts your request back
+in the message box), then one sentence: what it is doing now or, once it has
+ended, how it ended and what that is worth (“The second reader is the same model,
+reading the proof afresh. This is not a formal proof.”), which its card in the
+conversation says too. A proof whose answer refutes the statement says so. While the worker works the
+square fills, empties by half, fills again, empties, and turns a quarter before
+it starts over. Then the views, always in this order, each shown only when it has
+something, with its count beside its name:
 
-- **Result**: what you got. For a proof, the selected answer and its verdict
-  (or, before there is one, where the work stands, what **Resume** does and the
-  unfinished answer); for a literature review or a review, the report; for a
-  write-up, the document; for a writing style, the style. The tab opens here.
-  While the worker works or is paused, Result begins with what you will get
-  and how it works, then where the work stands (a proof's attempts, a write-up's or a
-  review's stages, the current one marked **Now**; for the other workers what it
-  has done, each kind of step once with its count) and, under **So far**, what
-  it is writing now. The head then holds **Pause all** and **Stop all**, as
-  beside the message box. Once it has ended, all this is folded under the
-  result (**What it was and how it worked**).
-- **Steps**: how it got there. For a proof, one line per attempt, the latest
-  first and open, with its answer, its review and its model calls; for the
-  other skills, the workflow and the plan, notes, outline or articles.
-- **Checks**: what is wrong or open: the reviewers' objections, the citation
-  checks, the compile log, the model review.
-- **Sources**: what it read: the files given, the sources and the evidence.
-- **Details**: what it cost and what was asked: the figures (attempts or rounds,
-  output tokens, working time, and the **Average speed**: the output tokens the
+- **Result**: the page opens here. While the worker works or is paused, its
+  steps stand in three lists, **Done**, **Now** and **Still to do**, each with a
+  line on what came of it, and under them what it has saved so far (a written
+  proof under check, a first reading, the plan of a document). Text it is still
+  writing is not shown there. A worker that chooses its steps as it goes (a
+  Literature Check, a Web Search) lists what it has done, with counts, and its
+  answer as the step to come. Once it has ended, **Left for you** says what is
+  still open (objections, gaps, missing material, a choice that is yours) when
+  there is something, then comes the result; the steps are folded under it (**How
+  it went, step by step**). The corrections of a typo check can be ticked and sent
+  from its page as from the reply.
+- **Attempts** (a proof): one line per attempt, with what came of it; open one for
+  its answer and its review with the objections.
+- **Plan** (an investigation): its question, its steps and what each one waits for.
+- **Sources**: what it read: the files given, the sources, the evidence and the
+  check of the citations; for a Web Search, the pages it opened and which of them it read a passage of.
+- **Details**: everything technical: the figures (attempts or rounds, output
+  tokens, working time, and the **Average speed**: the output tokens the
   provider reported over the working time, shown after five seconds of work
-  once a count exists), the model, the effort, the whole request, run details
-  and all the files of the run.
+  once a count exists), the model, its Reasoning level, the effort, the whole request, the records of
+  the run (its calls, the outline and the compile log of a write-up, what it is
+  writing at the moment and for how long that model call has run), what the worker gives and how it works, and all the
+  files of the run.
 
-A skill without a page of its own shows its result, its record and its figures
-in the same way, without an average speed: what such a worker reports is the
-allowance it was charged, not what the model wrote. Workers that start together share one card that unfolds into
-their list.
+A job resumed from its own page is controlled from the head of that page, and by
+**Pause** and **Stop** beside the message box like the rest of the conversation's
+work. A worker without a job of its own (an
+Exploration, a Document) has the same page, without an average speed: what such a
+worker reports is the allowance it was charged, not what the model wrote. Workers
+that start together share one card that unfolds into their list.
 
 Open **Notebook** with the button in the conversation's title bar. It has two
-fixed tabs, **Contents** and **Findings** (and **Plan** during an
+fixed tabs, **Contents** and **Findings** (and **Investigation** during an
 investigation), then one closable tab per page you open, like browser tabs.
 
+- On a phone the notebook covers the conversation: **‹ Conversation**, first in
+  its bar, goes back to it. The open pages have a line of their own under it.
+- When a conversation has several workers of the same kind they are numbered in
+  the order they started (**Proof 1**, **Proof 2**), in Contents and on the tabs.
 - **Contents** lists the agents (working first, each with its status and how
   long it has run), the files you gave in this conversation, and the files
   produced, each with what made it, **Open** and **Download**. Select an agent to
-  open its page, or, for a skill without a page of its own, its activity or
-  result.
-- A **proof**, **literature review**, **review** (with proof checks, typo
-  checks and explanations) or **write-up** opens as its own tab, laid out as
-  above. Older links to these pages open the conversation with the tab in
+  open its page.
+- Every worker opens as its own tab, laid out as above. Older links to these pages open the conversation with the tab in
   front, on the view that now holds the section they named.
 - A **file** or a document an agent produced opens as a tab too, in the file
   viewer (see **The web app**).
 - **Findings** shows results and sources available in this conversation or project.
+  A proof the second reader accepted has the same square and the same words there
+  as on its card, in Contents and on its page. **Open its page** goes to the page of
+  the worker that produced a result.
   Work that has produced nothing yet (a proof still without a candidate, an
   answer that came back empty, a sandbox run that failed without printing
   anything) is not listed, nor is a run that the finished answer of its own
   exploration replaced by a later run. A run that failed or stopped at its time
   limit is labelled so, with what it printed before it stopped.
-- **Plan** lists the research question, the steps and their dependencies in
-  mathematical notation. Open **Time and usage** for the resource figures.
+- **Investigation** (during an investigation) is laid out as a worker's page. Its
+  **Plan** lists the research question, the steps and what each one waits for;
+  **Time and usage** is in its **Details**.
 
 On a wide screen the notebook opens beside the conversation. Drag its divider
 or focus the divider and use the arrow keys to resize it (End widens it fully).
@@ -1544,7 +1579,12 @@ pointing inwards, brings it back to its width. Your unsent message, attachments
 and running work stay as they were underneath. The expanded notebook stays
 expanded after a reload; closing it ends that, so it reopens beside the
 conversation. Changing tab is immediate: every tab you have opened stays as you
-left it (its scroll, its loaded text, its open rows) until you close it. Close
+left it (its scroll, its loaded text, its open rows) until you close it. Closed and
+opened again, or when you come back to the conversation, the notebook shows the page
+that was in front, where you were reading it (until you reload), files and PDFs
+included. The page of work that ended while the notebook was closed opens at its top,
+and a file opened at given lines opens at them. In a narrow notebook two open pages or
+more have a line of their own under the fixed tabs. Close
 the notebook with Escape or its close button. The URL identifies the tab and selected item, so
 you can reload or share a link within the same authorized workspace.
 
@@ -1584,7 +1624,7 @@ app and the other way round: both use the same saved files.
 ## The skills
 
 Each worker has one name, the same on its card in the conversation, its notebook tab, the task list, the
-`@` menu and **What it can do**. The `@` command is typed as before.
+`@` menu and **Tips**. The `@` command is typed as before.
 
 | Worker | You get | Web app | Terminal |
 | --- | --- | --- | --- |
@@ -1664,11 +1704,13 @@ a calculation in Python Lab. If a necessary input is missing, it can ask
 for that input. See [Python Lab and the Numerical Check](#python-lab-and-the-numerical-check).
 
 **Questions on a card.** In the web app the Assistant can put its questions on
-a card under its reply. The card shows one question at a time, with its place
-in the list. Click the option you choose (several when the question allows it),
-or write your own answer in the field under the options. You can also add a
-note to a choice. **Next** leads to the following question and **Previous**
-goes back. On the last question, click **Send** to submit your answers.
+a card under its reply. The card shows one question at a time, with a
+numbered square for each question, filled once you answer it; click the square
+of a question you have already seen to go back to it. Click the option you
+choose, or press its letter (several when the question allows it), or write
+your own answer in the field under the options. You can also add a note to a
+choice. **Next question** leads to the following question and **Previous**
+goes back. On the last question, click **Send answers** to submit your answers.
 You can leave some questions blank. Only the options you pick and the words
 you write count as your answer.
 
@@ -1938,8 +1980,9 @@ and, when the delegation differs from it, **Prepared task**.
 
 When Proof supplies the requested answer and its reviewer finds no issue,
 the conversation shows the reviewed text itself, even if the Assistant
-decided to delegate after starting a direct reply. The label identifies
-the reviewed proof or refutation. It applies only to that text. The Assistant
+decided to delegate after starting a direct reply. A sentence above it says that a
+second reader, the same model, found no gap in it and that this is not a formal
+proof. It applies only to that text. The Assistant
 can discuss related results separately.
 
 A request to prove that names no statement ("Prove the lemma.", with nothing in
@@ -2375,7 +2418,7 @@ searches, reads and writes a draft. The researcher looks for missing work
 and checks the draft against the sources. The author can inspect the
 passages behind each suggested change and accept, revise or decline it.
 Both readers share the job's allowances. You see one **Literature Review**
-in the conversation. Open **Steps** to see the two readers' calls.
+in the conversation. Its page's **Details** list the two readers' calls.
 
 The chat displays the saved review. **Matched sources** lists the records
 that could be linked to the answer. The numbers in this list are separate
@@ -2570,13 +2613,18 @@ references to the assembled text.
     one paragraph: the proofs were not checked, and the programs that checked
     the text besides the model (spelling dictionaries) are named. A program
     that was not used is not mentioned.
-  - In a conversation, tick a proposed correction to select it. The box in a
-    table header selects the whole table. A line and column distinguish
-    repeated passages on the same line. **Send the ticked corrections** asks
-    Revision to apply just those selections, grouped by manuscript. A formula
-    is sent with the instruction to correct it only if it is wrong.
-    You can review or revert the revision. If sending fails, your selection
-    stays in place. Reports on PDFs and source archives are read-only.
+  - Tick a proposed correction to select it, in the reply or on the check's own
+    page: both show the same ticks. The box in a table header selects every
+    correction of the table not sent yet, or reverted since. A line and column distinguish repeated passages on the same line.
+    In **Text** and **Suggested** the words that differ are marked; only the
+    display changes, what is sent is the correction as written.
+    **Apply … to …** (it counts the corrections and names the file) stays in sight while something is ticked: it
+    sends a message that asks Revision to apply just those selections, grouped
+    by manuscript. A formula is sent with the instruction to correct it only if
+    it is wrong. A correction already asked for is marked **sent**, or **reverted**
+    once it was put back, alone or with the whole revision: it can then be sent again. You can
+    review the revision, and revert it until your next message. If sending fails, your selection stays in
+    place. Reports on PDFs and source archives are read-only.
     For tickboxes, check an editable text file in chat. The job page and
     older reports without saved correction details remain read-only.
 
@@ -3219,8 +3267,8 @@ the figure is and naming its labels: from a photo alone the model can misread a
 letter or the meaning of a mark, and one line of text prevents most of this.
 
 The file is compiled with up to three repair attempts and saved, with its
-PDF, where a Document is saved; **View PDF** shows the figure and **View
-source** its code. You need not select `@tikz`: asking to draw a figure is enough. The model does not
+PDF, where a Document is saved. The figure is seen on its card, where a click
+opens its page; **View the PDF** and **View .tex** open the files. You need not select `@tikz`: asking to draw a figure is enough. The model does not
 look at the compiled figure: to correct a label on a line or a misplaced mark,
 say what to change in your next message (“move the label h to the right of
 its arrow”); Revision then edits the file in place and compiles it again.
@@ -3321,7 +3369,7 @@ hatched. A narrow panel shows both in one column. Use the arrows beside
 in a long file. Long unchanged stretches are folded (three unchanged lines stay
 around each change), and their buttons open up to 250 more lines at a time
 from either end; **Hide unchanged lines**, at the top of lines you opened
-(shown on pointing, like **Revert this change**), folds them again. The reply
+(shown on pointing), folds them again. The reply
 in the conversation says what changed in words; the panel keeps that account
 folded under **What changed, in words** so that the changes come first.
 
@@ -3341,10 +3389,11 @@ the viewer opens the file without selecting a line.
 Once the turn finishes, **Revert this change** restores a single block as it
 was before the revision and keeps the other edits. It counts as an edit of the
 file, like your own: nothing more is kept, and it cannot itself be undone from
-the panel. Point at the block, tab to its button or use the visible control on
-a touch screen. **Revert all** restores the original file. If the file has
-since been edited, this asks for confirmation before replacing those later
-edits. These controls are available until your next message.
+the panel, which says from then on that part of the revision was put back. **Revert
+all** restores the original file, and removes a PDF the revision had made. If you have
+since edited the file yourself, this asks for confirmation before replacing those
+edits. These controls are available until your next message; the panel then says
+so.
 The comparison stays in **Results** afterwards, until the conversation
 changes the same file again: only the latest change to a file keeps its
 versions, and an earlier card then says "Modified again later in this
@@ -3641,7 +3690,8 @@ running; a live run of another interface is never touched), adding
 `--workspace <folder>` to `list`, `show` and `rerun`. `--no-python-sandbox`
 disables the sandbox entirely. The full numerical-result format requires image `square-harness/python-numerics:4`. The sandbox image is labelled with a digest of
 its build files; after an update that changes them, the harness asks you to
-rebuild it with `python -m mathagent.numerics build`.
+rebuild it with `python -m mathagent.numerics build`. When Python Lab could not start for
+this reason, its page gives the command, with **Copy**.
 
 ## How a skill is made
 

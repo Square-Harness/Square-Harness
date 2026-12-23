@@ -39,7 +39,7 @@ import zlib
 
 from .. import __version__
 from ..agent import AgentError
-from ..mode_calls import validated_mode_call
+from ..mode_calls import bare_mode_call, validated_mode_call
 from ..orchestrator import TURN_BUTTONS
 from ..explore_samples import MAX_EXPLORE_SAMPLES
 from ..jsonutil import utf8_json
@@ -752,7 +752,7 @@ def chat_check_report(h, body, id, job_id):
 
 @route('GET', '/api/chats/' + UUID + '/answers/' + UUID.replace('P<id>', 'P<answer_id>'))
 def chat_answer(h, body, id, answer_id):
-    return store.saved_chat_answer(h.server.hub.root, id, answer_id)
+    return store.saved_chat_answer(h.server.hub.root, id, answer_id, include_web_sources=True)
 
 
 @route('GET', '/api/chats/' + UUID + '/revisions/' + UUID.replace('P<id>', 'P<revision>'))
@@ -861,8 +861,10 @@ def chat(h, body, id):
         run = lane.get('run')
         seen = (result.get('run_states') or {}).get(run['id']) if run else None
         if seen is not None:  # a lane with a run takes its state from the run's effective state
-            lane['run'] = {**run, **{key: seen[key] for key in ('state', 'reason', 'error')}}
+            lane['run'] = {**run, **{key: seen[key] for key in ('state', 'reason', 'error', 'stop_requested')}}
             lane['status'] = RUN_STATUS.get(seen['state'], lane['status'])
+        # What its model is doing now ('thinking' or 'writing'), from the worker itself: never a saved fact.
+        lane['stage'] = h.server.hub.stages.get(lane['id']) if lane['status'] == 'running' else None
     return result
 
 
@@ -936,6 +938,7 @@ def chat_route(h, body, id):
     store.admit(h.server.hub.root, id)
     posted = h.server.hub.post_message(id, content, _files(body, 'files'), required_mode=mode,
                                        required_effort=(body.get('mode_call') or {}).get('effort'), model=body.get('model'),
+                                       bare_call=bare_mode_call(_text(body, 'content'), body.get('mode_call')),
                                        reasoning_effort=body.get('reasoning_effort'), upload_ids=_files(body, 'upload_ids'),
                                        button=button, quotes=quotes.checked(body.get('quotes')),
                                        quote_only=_files(body, 'quote_only') if 'quote_only' in body else None,
@@ -1376,7 +1379,10 @@ def files_view(h, body):
         existing = texsync.sibling(hub.base, path)
         if existing:
             result['existing_pdf'] = existing
-    result = {**result, **({'pair': pair} if pair else {}), **({'compilable': True} if compilable else {})}
+    stale = bool(pair) and (texsync.out_of_date(hub.base, hub.root, path, result.get('sha256')) if result.get('kind') == 'text'
+                            else texsync.out_of_date(hub.base, hub.root, pair))
+    result = {**result, **({'pair': pair} if pair else {}), **({'pair_outdated': True} if stale else {}),
+              **({'compilable': True} if compilable else {})}
     return result
 
 

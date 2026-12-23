@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 import { readAhead } from '../chatAhead'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { api, ApiError, type Account, type ChatListItem, type TaskSummary, type TesterAllowance } from '../api'
 import { activeTasks, assistantStep, chatWork, commandActivity, concurrencyLimits } from '../concurrency'
 import { chatDeleteBlocked } from '../chatDeletion'
@@ -10,9 +10,10 @@ import { ago, count, elapsed, findFolded, plural } from '../format'
 import { MODES } from '../modes'
 import { setPanelHidden } from '../panels'
 import { href, notebook, projectHref, type Mode, type Route } from '../router'
-import { conversationAction, deleteConversation, refreshConversationState, refreshLists, refreshStatus, runAction, useApp, useNow, type AppState } from '../store'
+import { conversationAction, currentThinking, deleteConversation, refreshConversationState, refreshLists, refreshStatus, runAction, useApp, useNow, type AppState } from '../store'
 import { BrandMark, JobModel } from './ModelMark'
 import { ModelPicker } from './ModelPicker'
+import { ReasoningLevels } from './ReasoningMenu'
 import { openProject, ProjectNav } from './Projects'
 import { ErrorNote, Meter, Modal } from './common'
 import { MemorySettings } from './Memory'
@@ -71,7 +72,7 @@ function HistoryMark({ mode }: { mode: Mode }) {
   return <span className={`history-mark mode-${mode}`} aria-hidden="true"><Glyph mode={mode} /></span>
 }
 
-export function Sidebar({ route, account }: { route: Route; account: Account | null }) {
+export function Sidebar({ route, account, reveal }: { route: Route; account: Account | null; reveal: () => void }) {
   const app = useApp()
   const info = MODES[notebook(route.mode)]
   const [query, setQuery] = useState('')
@@ -79,8 +80,20 @@ export function Sidebar({ route, account }: { route: Route; account: Account | n
   // A job opened from its conversation ("Back to conversation") is that conversation's work: new work starts
   // there, so the standalone "New proof", "New review"… button is not offered beside it.
   const ofConversation = !!route.id && !!route.from && ['proof', 'research', 'writeup'].includes(info.kind)
+  // From the search, the arrows go through the conversations and back, and Enter opens the first one found.
+  const walk = (event: ReactKeyboardEvent<HTMLElement>) => {
+    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    const field = event.currentTarget.querySelector<HTMLInputElement>('.side-search-input')
+    const rows = [...event.currentTarget.querySelectorAll<HTMLElement>('.side-item')]
+    const at = rows.indexOf(document.activeElement as HTMLElement), searching = !!field && document.activeElement === field
+    if (!searching && at < 0) return
+    const next = event.key === 'ArrowDown' ? rows[at + 1] : event.key === 'ArrowUp' && at >= 0 ? rows[at - 1] || field : event.key === 'Escape' && at >= 0 && query ? field : null
+    if (next) { event.preventDefault(); event.stopPropagation(); next.focus() }
+    // Only once the list shows what is typed: before that, its first conversation is another search's.
+    else if (event.key === 'Enter' && searching && query.trim() && event.currentTarget.querySelector<HTMLElement>('.side-conversations')?.dataset.found === query.trim()) { event.preventDefault(); rows[0]?.click() }
+  }
   return (
-    <aside className="sidebar" aria-label={info.historyLabel}>
+    <aside className="sidebar" aria-label={info.historyLabel} onKeyDown={walk}>
       <div className="sidebar-inner">
         <header className="side-head">
           <div className="side-title-row">
@@ -93,7 +106,7 @@ export function Sidebar({ route, account }: { route: Route; account: Account | n
           {/* With a project open, a new conversation starts in it (its page). */}
           {!ofConversation && <a className="btn btn-block side-new" href={info.kind === 'free' && app.projects?.some((project) => project.id === app.projectFilter)
             ? projectHref(app.projectFilter) : href(info.mode)}><PlusIcon size={16} /> {info.newLabel}</a>}
-          {chats && <ChatSearch value={query} onChange={setQuery} />}
+          {chats && <ChatSearch value={query} onChange={setQuery} reveal={reveal} />}
         </header>
         <div className="side-list">
           <ScrollThumb />
@@ -207,16 +220,22 @@ function useChatSearch(query: string, revision: unknown) {
   return { result: wanted ? result : null, searching: !!wanted && result?.query !== wanted && !error, error: wanted ? error : '' }
 }
 
-function ChatSearch({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+/** `reveal`: brings the list back when it is folded or off the screen. */
+function ChatSearch({ value, onChange, reveal }: { value: string; onChange: (value: string) => void; reveal: () => void }) {
   const input = useRef<HTMLInputElement>(null)
+  const show = useRef(reveal)
+  show.current = reveal
   useEffect(() => {
     // Ctrl+K or Cmd+K focuses the search, as in most applications.
     const key = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k'
-          && !document.querySelector('[role="dialog"][aria-modal="true"]')) {
+          && ![...document.querySelectorAll('[role="dialog"][aria-modal="true"]')].some((dialog) => !dialog.contains(input.current))) {
         event.preventDefault()
-        input.current?.focus()
-        input.current?.select()
+        const field = input.current
+        const seen = field?.checkVisibility({ visibilityProperty: true }) && field.getBoundingClientRect().right > 0
+        if (!seen) { show.current(); focusSoon('.side-search-input') }
+        field?.focus()
+        field?.select()
       }
     }
     document.addEventListener('keydown', key)
@@ -281,7 +300,7 @@ function ChatSideList({ route, app, query }: { route: Route; app: AppState; quer
           : <p className="side-empty side-quiet side-nest">Its name matches.</p>}
       </div>)}
     </section>}
-    <section className="side-section side-conversations" aria-label={label}>
+    <section className="side-section side-conversations" aria-label={label} data-found={searching ? search.result?.query : undefined}>
       {!(searching && search.result && projects.length && !chats.length) && <div className="side-label"><span>{label}</span></div>}
       {searching && <ErrorNote>{search.error}</ErrorNote>}
       {searching && search.searching && !search.result && <p className="side-empty muted" role="status">Searching…</p>}
@@ -626,6 +645,7 @@ function WorkspacePanel({ about, account }: { about: boolean; account: Account |
   }, [hasAllowance, app.auth])
   if (!status) return null
   const allowance = status.tester_allowance
+  const thinking = currentThinking(app)
   const reachable = status.ollama.reachable
   const installed = status.ollama.models.includes(app.selectedModel?.id ?? status.model)
   const ollama = status.backend === 'ollama'
@@ -657,6 +677,8 @@ function WorkspacePanel({ about, account }: { about: boolean; account: Account |
           </button>
         )}
       </div>
+      {/* A server without a list of models has no model menu to set the reasoning in. */}
+      {thinking && !app.selectedModel && <ReasoningLevels level={thinking} />}
       {!ready && <p className="workspace-warning">{modelHint}</p>}
       <nav className="side-menu" aria-label="Settings and information">
         <button type="button" className="side-menu-item" title={`See running and queued work. ${active} of ${limits.chats} slots in use${queued ? `, ${queued} queued` : ''}.`} onClick={() => setParallel(true)}>
@@ -672,9 +694,9 @@ function WorkspacePanel({ about, account }: { about: boolean; account: Account |
           <NotesIcon size={16} />
           <span className="side-menu-label">Memory</span>
         </button>
-        <a className="side-menu-item" href={href('about')} aria-current={about ? 'page' : undefined} title="What Square Harness can do, with examples to try, and the workers you can call">
+        <a className="side-menu-item" href={href('about')} aria-current={about ? 'page' : undefined} title="Tips: what you can ask, with examples to try, and the workers you can call">
           <InfoIcon size={16} />
-          <span className="side-menu-label">What it can do</span>
+          <span className="side-menu-label">Tips</span>
         </a>
       </nav>
       {account ? <AccountMenu account={account} allowance={allowance} />
@@ -784,7 +806,7 @@ function ParallelWork({ onClose }: { onClose: () => void }) {
   // Every Assistant conversation with open runs, with its runs in a few words (7.7).
   const openWork = (app.chats || []).filter((chat) => chat.kind === 'free').map((chat) => {
     const state = app.conversationStates[chat.id]
-    const runs = state ? state.runs.filter((run) => run.state !== 'proposed').map((run) => `${skillName(run.skill)} ${runWords(run)}`)
+    const runs = state ? state.runs.filter((run) => run.state !== 'proposed').map((run) => `${skillName(run.skill)} ${runWords(run, state.runs)}`)
       : chat.work ? [...chat.work.running.map((skill) => `${skillName(skill)} running`),
         ...(chat.work.waiting ? [plural(chat.work.waiting, 'run') + ' waiting'] : []),
         ...(chat.work.paused ? [plural(chat.work.paused, 'run') + ' paused'] : []),

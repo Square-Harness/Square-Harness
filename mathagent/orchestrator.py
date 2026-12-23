@@ -30,8 +30,8 @@ from .backends import MeasuredStreamCancellation, RepetitionLoop, ToolCallError
 from .call_policy import (CallContextError, REPETITION_RECOVERY, allocate_call, count_input, fit_replay,
                           prefer_different_upstream, wire_output_cap)
 from .deepinfra import DeepInfraGenerationError, generation_attempts, rejected_before_inference
-from .router import (CODE_SCOPE, DELIVERABLE_SCOPE, EFFORTS, LEGACY_EFFORTS, JOB_MODES, PUBLIC_WEB_SCOPE, TASK_SCHEMA, WRITING_SCOPE,
-                     WORKER_SUCCESS, effort_for, previous_web_context, previous_web_objective)
+from .router import (CODE_SCOPE, DELIVERABLE_SCOPE, EFFORTS, LEGACY_EFFORTS, JOB_MODES, PUBLIC_WEB_SCOPE, SECOND_READER_LINE,
+                     TASK_SCHEMA, WRITING_SCOPE, WORKER_SUCCESS, effort_for, previous_web_context, previous_web_objective)
 from .prompts import PROJECT_SCOPE, with_notebook_evidence
 from .review_position import bounded_json
 from . import charts, memory, notes, questions, runtime, self_knowledge, texcheck
@@ -4528,9 +4528,9 @@ class Orchestrator:
                 or value.get('review_status') != 'no_issue_found' or not isinstance(answer, str) or not answer.strip()):
             return None
         label = PROOF_OUTCOMES.get(value.get('outcome'))
-        line = (f'**{label}.** A model verifier found no issue in the text below; this is not a formal certification.'
-                if label else '**Model-reviewed response.** A model verifier found no issue in the text below; read it '
-                'to tell whether it proves or refutes the statement. This is not a formal certification.')
+        line = (f'**{label}.** {SECOND_READER_LINE}. This is not a formal proof.'
+                if label else f'**Model-reviewed response.** {SECOND_READER_LINE}; read it '
+                'to tell whether it proves or refutes the statement. This is not a formal proof.')
         return line + '\n\n' + answer
 
     def _owned_proofs(self):

@@ -178,7 +178,8 @@ function ResultsList({ outputs, choose }: { outputs: WorkOutput[]; choose: (id: 
   })}</ul>
 }
 
-type Preview = { text: string; proof?: ProofDetail; research?: ResearchDetail; run?: RunDetails }
+/** `reading`: what is shown of a text whose download holds more (a check's report, with the record of its search). */
+type Preview = { text: string; reading?: string; proof?: ProofDetail; research?: ResearchDetail; run?: RunDetails }
 
 async function previewText(output: WorkOutput, chat: string): Promise<Preview> {
   switch (output.kind) {
@@ -188,7 +189,10 @@ async function previewText(output: WorkOutput, chat: string): Promise<Preview> {
       return { text: answer, run }
     }
     case 'answer': return { text: (await api.savedChatAnswer(chat, output.job)).answer }
-    case 'check': return { text: (await api.chatCheck(chat, output.job)).answer }
+    case 'check': {
+      const { answer, reading } = await api.chatCheck(chat, output.job)
+      return { text: answer, reading: reading || undefined }
+    }
     case 'proof': {
       const proof = await api.proof(output.job)
       return { proof, text: proof.answer || '' }
@@ -215,7 +219,7 @@ function ProofResponse({ proof }: { proof: ProofDetail }) {
   const candidate = proof.candidates.find(item => item.id === proof.selected_candidate)
   const look = candidate && reviewStatusLook(candidate.review_status)
   return <div className="work-proof-reading">
-    {look && <p className="work-assessment"><Square variant={look.variant} size={14} />Model review · {look.label}</p>}
+    {look && <p className="work-assessment"><Square variant={look.variant} size={14} />A second reader (the same model): {look.label.toLowerCase()}</p>}
     <Markdown>{proof.answer || ''}</Markdown>
   </div>
 }
@@ -284,13 +288,6 @@ function ExperimentPreview({ text, run }: { text: string; run?: RunDetails }) {
     {typeof data.code === 'string' && data.code && <details className="work-fold"><summary>Calculation</summary>
       <pre className="work-output-source">{data.code}</pre></details>}
   </div>
-}
-
-// The saved Check download includes the harness log. The answer is separately delimited in that report.
-function checkReading(report: string) {
-  if (!report.startsWith('# Literature check\n')) return report
-  const answer = /(?:^|\n)## Answer\n([\s\S]*?)(?=\n## (?:Controller notes|Guesses and verdicts|Search and reading log)\s*(?:\n|$)|$)/.exec(report)
-  return answer?.[1].trim() || report
 }
 
 function CitedPassage({ data, cite, onClose }: { data: ResearchDetail; cite: string; onClose: () => void }) {
@@ -441,6 +438,9 @@ function OutputPreview({ output, chat }: { output: WorkOutput; chat: string }) {
   }, [text, output.download, output.kind])
   const display = output.file ? displayOf(output.file.mime_type) : null
   const download = output.download || localDownload
+  // Its format is in the button: the last letters of the file's name.
+  const dot = output.fileName?.lastIndexOf('.') ?? -1
+  const format = localDownload ? output.kind === 'experiment' ? '.json' : '.md' : dot > 0 ? output.fileName!.slice(dot) : ''
   if (output.kind === 'investigation') return <InvestigationReport content={output.text || ''} chatId={chat} synthesis={output.synthesis} covered={output.synthesis_steps} />
   if (output.kind === 'report' && output.mode === 'literature') return <LiteratureReading output={output} data={research} error={error} />
   return <section className="work-output-preview" aria-label={output.name}>
@@ -448,7 +448,7 @@ function OutputPreview({ output, chat }: { output: WorkOutput; chat: string }) {
     {output.producer !== output.name && <p className="work-result-byline">{output.producer}</p>}
     {output.objective && <Markdown mathProse className="work-output-objective">{output.objective}</Markdown>}
     <div className="work-tab-actions">
-      {download && <a className="btn btn-small" href={download} download={localDownload ? output.kind + (output.kind === 'experiment' ? '.json' : '.md') : true}>Download</a>}
+      {download && <a className="btn btn-small" href={download} download={localDownload ? output.kind + format : true}>Download{format && ' ' + format}</a>}
       {output.page && <a className="btn btn-small" href={output.page}>Open {output.producer.toLowerCase()} <span aria-hidden="true">→</span></a>}
     </div>
     <ErrorNote>{error}</ErrorNote>
@@ -456,7 +456,7 @@ function OutputPreview({ output, chat }: { output: WorkOutput; chat: string }) {
       proof && output.kind === 'report' ? <ProofReviews proof={proof} /> :
       proof ? <ProofResponse proof={proof} /> :
       output.kind === 'experiment' ? <ExperimentPreview text={text} run={run} /> :
-      output.kind === 'check' ? <Markdown>{checkReading(text)}</Markdown> :
+      output.kind === 'check' ? <Markdown>{value?.reading || text}</Markdown> :
       research && output.kind === 'report' ? <Report data={research} flagged={flagged}
         issues={issues} onCite={setCite} /> :
       research && (output.kind === 'tex' || output.kind === 'body') ? <TexSource text={text}

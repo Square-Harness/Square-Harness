@@ -23,19 +23,24 @@ import { DoneBy } from './AboutView'
 import './StartPage.css'
 
 export function StartHero() {
+  const { chats } = useApp()
   return <div className="start-hero">
     <h1 className="start-title">What are you working on?</h1>
+    {/* Said until there is a first conversation. */}
+    {chats?.length === 0 && <p className="start-lede">Ask a question, or attach a paper, a proof or notes. The Assistant answers, or starts a worker for a proof, a
+      review, a calculation or a write-up, and brings back its result.</p>}
   </div>
 }
 
 /** What the harness can do, shown rather than offered: the tasks people bring (whatItCanDo.ts), and an example
- * request of the one lit. Nothing here is a control: the assistant chooses how to do it. The examples follow one
+ * request of the one lit. A task, or its example, clicked puts the example in the message box (`onTry`), to be changed
+ * before it is sent: the assistant chooses how to do it. The examples follow one
  * another slowly, each pass over the tasks with the next example of each; they stop while a message is being written,
  * and while the pointer is on the tasks, where the task pointed at (or focused from the keyboard) shows its example
- * and, under it, the workers that do it. The full list, with a way to try each example, is the What it can do page. */
+ * and, under it, the workers that do it. The full list is the Tips page. */
 const EXAMPLE_TIME = 4800
 
-export function TaskShowcase({ paused }: { paused: boolean }) {
+export function TaskShowcase({ paused, onTry }: { paused: boolean; onTry: (example: string) => void }) {
   const [index, setIndex] = useState(0)
   const [pointed, setPointed] = useState<string | null>(null)
   // The examples follow one another by themselves, and a task pointed at shows its own for as long as it is pointed
@@ -50,9 +55,9 @@ export function TaskShowcase({ paused }: { paused: boolean }) {
   const example = (task: Task) => task.examples[round % task.examples.length]
   const shown = TASKS.find((task) => task.id === pointed) ?? TASKS[index % TASKS.length]
   return <section className="start-skills start-below" aria-labelledby="start-skills-title">
-    <div className="start-label"><h2 id="start-skills-title">For example</h2><a className="start-all" href={href('about')}>Everything it can do</a></div>
+    <div className="start-label"><h2 id="start-skills-title">For example</h2><a className="start-all" href={href('about')}>More tips</a></div>
     <div key={shown.id + round} className="showcase-example">
-      <p className="showcase-ask">“{example(shown)}”</p>
+      <button type="button" className="showcase-ask" title="Put it in the message box" onClick={() => onTry(example(shown))}>“{example(shown)}”</button>
       {/* The lit task says which one it is; only a task pointed at says, under its example, who does it. */}
       {pointed && <p className="showcase-calls"><DoneBy by={shown.by} /></p>}
     </div>
@@ -61,12 +66,12 @@ export function TaskShowcase({ paused }: { paused: boolean }) {
       onPointerLeave={(event) => { if (event.pointerType !== 'touch') setPointed(null) }}
       onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setPointed(null) }}>
       {/* Focused from the keyboard, a task's name and its example are read out. */}
-      {TASKS.map((task, position) => <li key={task.id} tabIndex={0} className={'showcase-skill' + (task === shown ? ' showcase-skill-on' : '')}
-        aria-label={`${task.name}. For example: “${example(task)}”`}
+      {TASKS.map((task, position) => <li key={task.id}><button type="button" className={'showcase-skill' + (task === shown ? ' showcase-skill-on' : '')}
+        aria-label={`${task.name}. Put its example in the message box: “${example(task)}”`} onClick={() => { setIndex(round * TASKS.length + position); onTry(example(task)) }}
         onPointerEnter={() => setPointed(task.id)} onFocus={() => setPointed(task.id)}
         onPointerLeave={(event) => { if (event.pointerType !== 'touch') { setIndex(round * TASKS.length + position); setPointed(null) } }}>
         <span className={'agent-cover mode-' + task.cover} aria-hidden="true"><Glyph mode={task.cover} /></span><span>{task.name}</span>
-      </li>)}
+      </button></li>)}
     </ul>
     <WhatsNew />
   </section>

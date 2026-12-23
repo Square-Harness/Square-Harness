@@ -29,6 +29,9 @@ WORKER_NAMES = {'prove': 'Proof', 'quick_review': 'Proof Check', 'referee': 'Rev
                 'summarize': 'Summary', 'document': 'Document', 'revise': 'Revision', 'notes': 'Notes', 'tikz': 'TikZ Figure',
                 'python_lab': 'Python Lab', 'sanity_check': 'Numerical Check', 'numerics': 'Numerical Check', 'critic': 'Critique',
                 'style': 'Writing Style'}
+# What the harness writes above a proof its reviewer accepted. The write-up knows such a proof by it, also where the
+# text was copied into another conversation.
+SECOND_READER_LINE = 'A second reader, the same model, found no gap in the text below'
 
 
 def call_handle(mode):
