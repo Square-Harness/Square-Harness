@@ -205,7 +205,7 @@ class NumericsSession:
             raise ValueError('Provide nonempty Python source code')
         if not self.policy.escalation and (memory_mb is not None or cpus is not None):
             raise PolicyError('Automatic checks use fixed memory and CPU limits; heavier computations are for '
-                              'the user\'s /python-lab.')
+                              'python_lab.')
         code = normalize_code(code)
         if (error := _syntax_error(code)) is not None:
             # Checked before any approval or container: a typo costs neither a run nor a sandbox start.

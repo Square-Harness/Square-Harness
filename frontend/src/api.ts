@@ -74,7 +74,11 @@ export type MemoryType = 'user' | 'feedback' | 'project' | 'reference'
  * had read files or web pages. */
 export type MemoryNote = { name: string; description: string; type: MemoryType; created: string; modified: string; chat: string; sources: boolean; chars: number; revision: string
   /** Who wrote its current text; '' for a note older than the field. */
-  by: '' | 'user' | 'assistant' | 'review' | 'import' }
+  by: '' | 'user' | 'assistant' | 'review' | 'import'
+  /** Why the note's file cannot be read (edited by hand, damaged): it can only be deleted here. */
+  problem?: string }
+/** A preference file that cannot be read: its path from `.mathagent`, and what that means, said to the user. */
+export type PreferenceProblem = { file: string; text: string }
 export type MemoryRef = { scope: 'user' | 'project'; project: string | null; name: string }
 /** What a "Saved to memory" line of a conversation carries: the note, and the version that change left. With
  * `read`, the line says that the Assistant read the notes of another project (`project`), which it can show, or
@@ -86,7 +90,9 @@ export type MemoryChange = MemoryRef & { action: 'saved' | 'updated' | 'deleted'
   undone?: boolean; review?: boolean; expired?: boolean }
 /** A note proposed from another assistant's memory, which the user ticks to keep. */
 export type MemoryProposal = { description: string; type: MemoryType; text: string }
-export type MemoryOverview = { enabled: boolean; projects_off: string[]; user: MemoryNote[]; projects: { id: string; name: string; notes: MemoryNote[] }[] }
+export type MemoryOverview = { enabled: boolean; projects_off: string[]; user: MemoryNote[]; projects: { id: string; name: string; notes: MemoryNote[] }[]
+  /** The switches cannot be read: notes are paused until the user sets them again. */
+  problem?: string }
 
 export type Personalization = {
   instructions: string
@@ -94,6 +100,8 @@ export type Personalization = {
   /** The typo check's words to keep: words accepted as written, and notes (sentences) its models follow. */
   typo_words: string
   revision: string
+  /** What of the settings could not be read; each part takes its default meanwhile. */
+  problems?: PreferenceProblem[]
 }
 
 export type Project = {
@@ -1199,7 +1207,8 @@ export const api = {
     post<InverseSync>('/api/files/sync/inverse', { path, page, x, y, fraction }),
   /** Save a text file edited in the viewer; refused (409) if it changed since `sha256` was read. */
   saveFile,
-  previewImages: (files: string[]) => post<{ images: ImageRef[] }>('/api/images/preview', { files }),
+  /** One entry per file, in order: its snapshot, or null when it was refused (`errors` then says why, naming it). */
+  previewImages: (files: string[]) => post<{ images: (ImageRef | null)[]; errors?: string[] }>('/api/images/preview', { files }),
   imageUrl: (sha256: string) => `/api/images/${encodeURIComponent(sha256)}`,
 
   proofs: () => get<{ jobs: ProofListItem[] }>('/api/proofs'),
@@ -1233,6 +1242,7 @@ export const api = {
   personalization: () => get<Personalization>('/api/personalization'),
   savePersonalization: (value: Personalization) => post<Personalization>('/api/personalization', value),
   memory: () => get<MemoryOverview>('/api/memory'),
+  memoryProblems: () => get<{ problems: PreferenceProblem[] }>('/api/memory/problems'),
   memorySettings: (value: { enabled: boolean; projects_off: string[] }) => post<{ enabled: boolean; projects_off: string[] }>('/api/memory/settings', value),
   memoryRead: (note: MemoryRef) => post<MemoryNote & { text: string }>('/api/memory/read', note),
   memorySave: (note: MemoryRef & { description: string; type: MemoryType; text: string; revision: string }) => post<MemoryNote & { text: string }>('/api/memory/save', note),

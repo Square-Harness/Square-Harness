@@ -14,7 +14,7 @@ from . import memory
 from .orchestrator import (CHECK_MODES, MAIN_PREDICT, POSTER, REVIEWED_PROOF, SLIDES, TALK_DESIGN, TALK_WORDS, TALK_WRITE,
                            TURN_BUTTONS, WORKER_SUCCESS, Orchestrator, UndesignatedFile, check_calculation_inputs,
                            talk_step)
-from .proof_routing import FILE_WORKERS, execution_matches, input_digest, route_request, ROUTING_PATIENCE, TASK_OPTIONS, WRITERS
+from .proof_routing import FILE_WORKERS, _strand, execution_matches, input_digest, route_request, ROUTING_PATIENCE, TASK_OPTIONS, WRITERS
 from .research import _job_directory, _read_state
 from .review_position import (BRIEF_OUTPUT, BRIEF_POLICY, BRIEF_SCHEMA, position_answer,
                               bounded_json, literature_goal, manuscript_head, missing_position,
@@ -37,7 +37,7 @@ POSITION_NOTE = ('CONTROLLER REVIEW AND LITERATURE: a literature review was star
 NO_POSITION_NOTE = ('CONTROLLER REVIEW AND LITERATURE: no literature review was started beside the referee report ({reason}). '
                     'Say that the position of the results in the literature is missing, and why; never write one from memory.')
 
-# Sandbox modes stay out of general delegation. A scoped, routed execution can also start Python Lab.
+# Python Lab starts when the user selects it, or after a check that the user's words ask for that calculation.
 USER_MODES = ('python_lab', 'sanity_check')
 HELD_RUN = 'Start this computation when you are ready.'
 # Modes a new message can no longer select. The sanity check is the Python check that Explore, Proof and Review run
@@ -338,11 +338,18 @@ def _handoff_statement(query, statement=None):
     return PROOF_HANDOFF + read + '\n\nORIGINAL REQUEST:\n' + query
 
 
+def _granted_calculations(state):
+    """The assignments of the plan, then the calculations that the Assistant started since (_grant_calculation)."""
+    decision = (state or {}).get('proof_routing') or {}
+    planned = _routed_tasks(decision) if decision.get('status') == 'complete' and decision.get('route') == 'workers' else ()
+    return [*planned, *((state or {}).get('calculations') or ())]
+
+
 def routed_python_task(state, args):
     decision = (state or {}).get('proof_routing') or {}
-    if args.get('mode') != 'python_lab' or decision.get('status') != 'complete' or decision.get('route') != 'workers':
+    if args.get('mode') != 'python_lab':
         return False
-    for task in _routed_tasks(decision):
+    for task in _granted_calculations(state):
         if task['mode'] != 'python_lab' or task['request'] != args.get('request'):
             continue
         if task.get('files', []) != args.get('files', []):
@@ -444,7 +451,7 @@ class ModeOrchestrator(Orchestrator):
         deferred = [] if talk_step(args) == TALK_DESIGN else [
             t for t in route.get('later', ()) if t.get('id') and t['mode'] == mode
             and (not self._reconsider() or t.get('request') == args.get('request')
-                 or mode in (*FILE_WORKERS, 'revise', *USER_MODES))]
+                 or mode in (*FILE_WORKERS, 'revise'))]
         roots = route.get('tasks', ())
         def matches(task):
             return (task.get('id') and task['mode'] == mode and task['request'] == args.get('request')
@@ -489,10 +496,9 @@ class ModeOrchestrator(Orchestrator):
             awaiting = preflight and any(t.get('needs_consent') and matches(t) for t in deferred)
             if (mode != (self.required_mode or (self.state or {}).get('required_mode'))
                     and not awaiting and not routed_python_task(self.state, args)):
-                decision = (self.state or {}).get('proof_routing') or {}
-                if any(t.get('mode') == mode for t in _routed_tasks(decision)):
-                    raise ValueError('This computation is bound to the exact arguments of its saved plan.')
-                raise ValueError(f'@{mode} runs only when the user selects it or the routing step plans it for this request.')
+                if mode != 'python_lab' or planned or preflight or self._execution_withheld():
+                    raise ValueError(f'@{mode} runs only when the user selects it or the routing step plans it for this request.')
+                self._grant_calculation(args)
             if mode == 'python_lab' and (self.required_mode or self.state.get('required_mode')) == mode:
                 if args.get('request') != self.state['query'] or args.get('files') != self.state['files']:
                     raise ValueError('Use the exact task selected by the user.')
@@ -500,6 +506,23 @@ class ModeOrchestrator(Orchestrator):
             check.pop('execution_grant', None)
             return super()._validate_delegate(check, planned=planned or preflight)
         super()._validate_delegate(args, planned=planned or preflight)
+
+    def _grant_calculation(self, args):
+        """The Assistant starts a calculation that the plan does not have. The check of the plan's own calculations reads the
+        user's words, earlier and newer messages included."""
+        from .proof_routing import RUN_CHECK, RUN_CHECK_SCHEMA, _execution_grant, _permission, _reference_history
+        args.update(files=args.get('files') or [], effort=args.get('effort') or 'high', reason=args.get('reason') or 'Started by the assistant.')
+        task = {**{key: args[key] for key in ('mode', 'request', 'files', 'effort', 'web_restriction') if key in args},
+                'id': f"calculation{len(self.state.get('calculations') or ()) + 1}"}
+        answer = _permission(self.agent.client, self.agent.model, self.agent.ctx, self.agent.temperature, RUN_CHECK, RUN_CHECK_SCHEMA,
+                             {'conversation_for_reference': _reference_history(self.state.get('history') or []),
+                              'current_user_message': self._user_words(), 'computation': task})
+        if not answer or answer['in_scope'] is not True:
+            raise ValueError("The user's words do not clearly ask for this calculation. Ask the user, or test one step with execute_python.")
+        if answer['calculation_reads_fresh_web_data'] is not False:
+            raise ValueError('A calculation has no web access. Give the values that it needs in request.')
+        task['execution_grant'] = args['execution_grant'] = _execution_grant(self.state['query'], task)
+        self.state.setdefault('calculations', []).append(task)
 
     def _statement_selection(self):
         """None retains implicit attachments for direct @prove and earlier checkpoints."""
@@ -1026,7 +1049,7 @@ class ModeOrchestrator(Orchestrator):
         if args['mode'] == 'python_lab' and args.get('execution_grant') and not pending.get('plan_id'):
             # Scheduled starts bind their own run IDs in _start_planned_child. Synchronous starts
             # read only the validated edges, never an ambient history or another batch's receipts.
-            task = next((t for t in _routed_tasks(route) if t.get('execution_grant') == args['execution_grant']), {})
+            task = next((t for t in _granted_calculations(self.state) if t.get('execution_grant') == args['execution_grant']), {})
             if (not task or not execution_matches(task, task['id'], self.state['query'], saved=True)
                     or ('after' in args['execution_grant'] and args['execution_grant']['after'] != task.get('after', []))):
                 raise ValueError('The approved calculation inputs have changed.')
@@ -2038,7 +2061,6 @@ class ModeOrchestrator(Orchestrator):
                                              question_cards=self._cards(), card_context=current.get('card_context'),
                                              desktop_command=self._desktop(),
                                              source_context=source_context(self.agent, state), prior_roles=prior_roles,
-                                             absent_files=state.get('unavailable_source_files') or (),
                                              prior_review=bool(state.get('review_reference')),
                                              selected_mode=state.get('selected_plan'),
                                              suggested_mode=(state.get('suggested_specialist') or {}).get('mode'),
@@ -2247,7 +2269,7 @@ class ModeOrchestrator(Orchestrator):
                     decision['tasks'] = [t for t in tasks if t.get('id') not in rejected]
                     for d in decision.get('deliverables', ()):
                         if d.get('producer') in rejected and d.get('kind') != 'reply':
-                            d['blocked'] = True
+                            _strand(d, next((t for t in refused if t.get('id') == d['producer']), None))
                 if not runnable and not decision.get('later'):
                     decision['route'] = 'other'
                 state['proof_routing'] = decision

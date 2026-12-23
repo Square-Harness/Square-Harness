@@ -3874,6 +3874,60 @@ def later_restriction(chat, chain, limit=None):
     return limit
 
 
+def _task_of(state):
+    from ..orchestrator import planned_runs
+    return {run: task for task, run in planned_runs(state).items() if task}
+
+
+def current_plan(chat, state):
+    """The plan of a request after the newer messages that change its web limit or add a condition to one of its files. Each
+    message counts once, so that the user can change a condition again (Orchestrator._change_file_plan)."""
+    from ..proof_routing import add_condition
+    plan = copy.deepcopy(state.get('proof_routing') or {})
+    if not plan:
+        return plan
+    if (limit := later_restriction(chat, state['id'], plan.get('web_restriction'))) != plan.get('web_restriction'):
+        plan['web_restriction'] = limit or 'none'
+    ids = _task_of(state)
+    for item in chat['transcript'][chain_user_index(chat, state['id']) + 1:]:
+        if not item.get('current_files') or item.get('discarded') or item['chain'] in plan.get('heard', ()):
+            continue
+        for said in item['current_files']:
+            for row in plan.get('deliverables') or ():
+                if row.get('kind') != 'reply' and said['file'] == (row.get('file') or row.get('what') or 'a file'):
+                    add_condition(row, said, ids, plan.get('changed', ()))
+        plan.setdefault('heard', []).append(item['chain'])
+    return plan
+
+
+def being_answered(chat, child, step):
+    """Whether the user wrote something after this writer started and has no full reply yet. `step`: the request answered now."""
+    newer = {item.get('chain') for item in chat['transcript'][(child.get('card_index') or 0) + 1:]
+             if item.get('role') == 'user' and not item.get('discarded')} - {None, child.get('turn_id')}
+    return step in newer or any(e.get('kind') == 'message' and not e.get('held') and e.get('chain') in newer for e in inbox(chat))
+
+
+def newer_condition(chat, child):
+    """The file of a writer that a newer message made wait for a verdict that no reviewed proof has. Its text was asked for
+    before that message, so the check comes when it is saved."""
+    from ..proof_routing import PROOF_INPUTS, verdict_edges
+    from .runs import evidence_ready
+    state, action = chain_state(chat, child.get('turn_id')), child.get('action') or {}
+    names = {action.get('output_name'), action.get('target'), child.get('save_as')} - {None, ''}
+    said = {d['file'] for item in chat['transcript'][(child.get('card_index') or 0) + 1:] if item.get('role') == 'user'
+            and not item.get('discarded') for d in item.get('current_files') or () if verdict_edges(d.get('inputs'))}
+    if not state or not names & said:
+        return None
+    plan, runs = current_plan(chat, state), chat.get('runs') or {}
+    mine = {task: run for run, task in _task_of(state).items()}
+    for row in plan.get('deliverables') or ():
+        for edge in verdict_edges(row.get('inputs')) if row.get('file') in names else ():
+            proofs = [runs.get(mine.get(edge['task'], edge['task']))] if edge['task'] else runs.values()
+            if not any(r and r.get('skill') == 'prove' and evidence_ready(r, PROOF_INPUTS[edge['if_partial']]) for r in proofs):
+                return row['file']
+    return None
+
+
 def push_event(chat, kind, chain, **fields):
     """Add an event to the inbox in the caller's write; returns it."""
     chat['inbox_seq'] = int(chat.get('inbox_seq') or 0) + 1
@@ -4041,10 +4095,13 @@ def _set_chain(chat, state):
     # Keep persistent scope changes on the owning request when a completed chain is archived.
     plan = (state or {}).get('proof_routing') or {}
     scope = plan.get('web_scope')
-    if ident and scope in ('standing', 'release', 'current_work'):
+    said = {**({'web_scope': scope, 'web_restriction': plan.get('web_restriction')}
+               if scope in ('standing', 'release', 'current_work') else {}),
+            **({'current_files': copy.deepcopy(plan['current_files'])} if plan.get('current_files') else {})}
+    if ident and said:
         index = chain_user_index(chat, ident)
         if index < len(chat.get('transcript', ())) and chat['transcript'][index].get('chain') == ident:
-            chat['transcript'][index].update(web_scope=scope, web_restriction=plan.get('web_restriction'))
+            chat['transcript'][index].update(said)
     chains = _chain_map(chat)
     saved = chain_state(chat, ident)
     if isinstance(state, dict) and isinstance(saved, dict) and saved.get('held') and 'held' not in state:

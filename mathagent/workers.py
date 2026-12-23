@@ -13,7 +13,7 @@ import threading
 import time
 import uuid
 
-from . import briefs, documents, images, memory, notes, revisions, tikz, tools
+from . import briefs, documents, images, memory, notes, revisions, runtime, tikz, tools
 from .agent import AgentError
 from .assistant_budget import AssistantBudget
 from .backends import TokenBudgetError
@@ -36,8 +36,8 @@ from .proof_support import complete_proof_evidence
 from .refcheck import CheckRunner, nested_checker
 from .research import _read_state, _job_directory
 from .review import ReviewBase, runner_class as review_runner, runner_for_state
-from .source_tasks import (assignment_workspace, exclude_urls, excluded_url, explore_sources, named_explore_sources,
-                           paper_candidates, pin_supplied_paper, reader_roles, restrict, stricter, worker_context)
+from .source_tasks import (assignment_workspace, exclude_urls, excluded_url, explore_sources, paper_candidates,
+                           pin_supplied_paper, reader_roles, restrict, stricter, worker_context)
 from .tools import ENCODING_NAMES, source_suffix
 from .worker_errors import WorkerInputError, refusal_error
 from .web_research import data_sources, run_public_web, turn_date
@@ -514,8 +514,6 @@ def run_worker(host, parent, budget, action, child, save):
         if saved_source:
             # Preserve the identity checks of a paused read, including missing documents.
             files = [doc['path'] for doc in saved_source['documents']]
-        elif 'source_roles' not in plan and not files and action['request'].split() == context['query'].split():
-            files, _ = named_explore_sources(workspace, context['query'], parent.state.get('workspace_paths', []))
         selected_files = [*files, *(name for name in selected_files if images.is_image(name))]
     if excluded_files.intersection(selected_files):
         raise WorkerInputError('A task requested a source excluded from this turn.')
@@ -1247,7 +1245,7 @@ def run_worker(host, parent, budget, action, child, save):
                     # request itself left out), in place of the raw history (which would fill the context twice).
                     kwargs.update(host.writeup_inputs(parent.state, previous_markdown, kwargs['source_files']),
                                   previous_markdown=previous_markdown, variant='summary' if mode == 'summarize' else None,
-                                  scoped=True, deliver='download', ask_review=mode == 'writeup')
+                                  scoped=True, deliver='download', output=action.get('output_name') or '', ask_review=mode == 'writeup')
                 if mode not in ('writeup', 'summarize'):
                     kwargs['reference_context'] = {key: value for key, value in context.items()
                                                    if key != 'review_reference'}
@@ -1315,6 +1313,19 @@ def run_worker(host, parent, budget, action, child, save):
                     result['review_offer'] = 'offered'  # its ready message asks the author; the Assistant words the reply from it
                 result['needs'] = [{key: need[key] for key in ('type', 'what', 'concerns')}
                                    for need in runner.state.get('needs') or [] if need.get('blocking')]
+                if result.get('download') and not runtime.desktop:
+                    # The user named this file, now or in an earlier version, so it goes into the folder, as a Document does.
+                    try:
+                        host.check_condition(child)
+                        receipt = host.save_writeup(result['job_id'], child.get('save_as'))
+                        note = ' Saved in the folder as ' + ' and '.join(receipt['outputs'].values()) + '.' if receipt else ''
+                        with state_lock:
+                            child.update({'document_result': receipt} if receipt else {})
+                            save()
+                    except (LookupError, ValueError, OSError) as exc:
+                        note = f' It could not be saved in the folder: {getattr(exc, "strerror", None) or exc}.'
+                    outcome += note
+                    result['answer'] += '\n' + (note.strip() or 'It is on its card, not in the folder.')
             if result_error:
                 result['error'] = result_error
         elif mode in ('document', 'tikz'):
@@ -1584,12 +1595,13 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
             emit('notice', 'Drawing the figure' if figure else 'Writing the document')
         emit(kind, value)
 
-    needs = []
+    needs, declined = [], []
     schemas, execute = agent.workspace.schemas, agent.workspace.execute
     if not figure:
-        agent.workspace.schemas = lambda: schemas() + [documents.missing_schema()]
+        agent.workspace.schemas = lambda: schemas() + [documents.missing_schema(), documents.decline_schema()]
         agent.workspace.execute = lambda name, arguments, **options: (
             documents.report_missing(needs, arguments) if name == 'report_missing_material'
+            else declined.append(arguments) or 'No file will be saved.' if name == 'leave_unwritten'
             else execute(name, arguments, **options))
     try:
         answer = agent.run(goal, steps, fresh=True, recover_empty_tool_answer=True, replay_private=True)
@@ -1611,6 +1623,10 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
             truncated = agent.last_stats.get('done_reason') == 'length'
     finally:
         agent.workspace.schemas, agent.workspace.execute = schemas, execute
+    if declined:
+        return ({'status': 'complete', 'job_id': None, 'warnings': [], 'unchanged': True, 'answer':
+                 f'No file was written, because its condition is not met. The worker said: {json.dumps(declined[-1], ensure_ascii=False)} {answer}'},
+                'No file was written: its condition is not met.')
     agent.workspace.schemas = lambda: []  # repairs only write
     compiled = original_draft = None
     warnings = []
@@ -1676,7 +1692,10 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
         warnings.append(documents.compile_note(compiled))
     if fmt in revisions.PARSED_FORMATS and original_draft is None and valid is not True:
         warnings.append(error if valid is None else f'The saved {fmt} draft failed its syntax check: {error}')
+    host.check_condition(child)  # It can wait for a reply: never under the lock that every conversation shares.
     with _DOCUMENT_SAVE_LOCK:
+        if host.cancel.is_set():
+            raise KeyboardInterrupt
         folder = _check_destination(root, host, child) or Path(root) / host.document_folder()
         path = documents.available_path(folder, requested or documents.file_name(text, fmt),
                                         with_pdf=fmt == 'tex', reserved=reserved)
@@ -1731,6 +1750,14 @@ def _publish_document(root, host, child, record, state_lock, save):
     if record.get('after_pdf_sha'):
         outputs['pdf'] = pdf.relative_to(root).as_posix()
     if record['kind'] == 'creating':
+        if not path.exists():  # else an interrupted step saved it already
+            try:
+                host.check_condition(child)
+            except ValueError:
+                with state_lock:
+                    child.pop('creating_document', None)
+                    save()
+                raise
         try:
             revisions.replace_file(path, data, None)
         except FileExistsError:
@@ -2069,6 +2096,7 @@ def _publish_revision(root, host, record, path, after, pdf, warnings, *, resume=
     if resume and merged:
         warnings.extend(record.get('merge_notes', ()))
     if current != record[side + '_sha']:
+        host.check_condition(host.child)
         revisions.replace_source(root, path, after if source is None else source,
                                  record['before_sha'] if expected is None else expected)
     previous = (record.get('merged_from_sha') if merged else None) or record['before_sha']

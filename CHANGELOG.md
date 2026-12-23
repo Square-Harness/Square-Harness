@@ -13,9 +13,10 @@
   and takes the new message into account. If you want another claim or method
   instead, the Assistant stops the old work and delivers its files itself, under
   the same conditions. A skill that you selected still runs.
-  You can rename or withdraw a file until its writer starts, ask for it even
-  without the verdict it was waiting for, and limit or allow web access while
-  work is running. A change that arrives during a Write-up can be made to it
+  You can rename or withdraw a file until its writer starts, change the verdict
+  it waits for or ask for it without one, and limit or allow web access while
+  work is running. A condition that you add while work is running also holds for
+  the work that replaces it. A change that arrives during a Write-up can be made to it
   once it is finished. Scheduled work does not start
   after a new message until the Assistant has checked that you still want it.
 
@@ -29,12 +30,28 @@
   whose name is taken gets a number and leaves the existing file untouched.
   Every requested edit is reported as saved, unchanged or not verified.
   Work that waits for an incomplete document can start once the document has
-  been completed. When a planned check or search fails, the Assistant can
-  finish the file, workbooks included, with a later result that did the same
-  job, and says so.
+  been completed. When a planned check or search fails, the files planned after
+  it can still be written, unless you made them depend on it. The receipt says
+  what did not succeed. This includes a proof that ends without a verdict.
+  A document that reports on a proof is written whether the claim turns out to
+  be true or false, unless you asked for one of the two.
+  A Write-up or a summary is saved in the folder when you give its file name.
+  It can be written with the reviewed proofs, the literature search and the
+  other results of the conversation, whatever names the first plan suggested.
   A file that you ask for without giving its name keeps its condition too.
+  If you write something while a file is being written, the file is saved only
+  after the reply to your message. So you can still withdraw it, or make it depend
+  on whether a claim is proved.
+  A condition can also concern a calculation or a search. The model that writes
+  the file then checks the result and can leave the file unwritten.
+  This also holds for work that you paused.
   A proof made during the request can be used in any requested file, and
   looking up a reference first no longer prevents an edit.
+
+- If you change the parameters of a calculation, the Assistant can run it again
+  in Python Lab. Before, the new run was refused, and the request could end
+  without its file. The Assistant checks first that you asked for it, and an
+  earlier message such as "never run code" counts.
 
 - The Assistant keeps its tools while planned work runs, so it can start a step
   that the first plan forgot. When a new result arrives it can act again, even
@@ -76,6 +93,51 @@
   the Assistant before the next operation starts. Pending conversations
   require a compatible reader until their work is settled.
 
+- Answers, notes and titles use the interface's font, Atkinson Hyperlegible Next, with its own italic: the Concrete
+  Roman they used drew letters at uneven heights at reading size, and its bold read as another typeface.
+- A hand-edited or damaged instructions file, Personalization file, memory switches file or note no longer breaks the
+  application, whose conversation list, conversations, messages and Memory page all stopped with "Cannot read proof
+  file …" or a bare JSON error. Conversations go on without what cannot be read, and a line above every page names
+  the file and says why until it is fixed. A note that cannot be read is listed on the Memory page, where it can be
+  deleted, and no longer blocks every new note of its scope. Notes stay paused while the switches cannot be read.
+  Instructions and notes saved in an older encoding (Latin-1, Windows-1252) are read.
+- A link to a file in an answer, a Markdown file or a notebook opens the file in the viewer beside the conversation;
+  it opened the start page. A file the answer places as an image (a drawing's PDF) is a link to it instead of
+  disappearing. A footnote scrolls to its place instead of opening a second copy of the application, and a link the
+  interface cannot open, or one inside a conversation's row in a list, is shown as text.
+
+- Images are checked when you send, every time: a message with an image from
+  your folder that goes past the conversation's eight images, an image attached
+  again, or a text-only follow-up in an image conversation with a model that
+  does not read images is now refused at once, and your text stays in the
+  message box. Such a message was accepted, then thrown away when its reply
+  started, and an image attached again could leave a reply that failed at every
+  Resume. A thumbnail of an image from your folder now follows the file when a
+  program rewrites it, so the picture you see is the one that is sent. When one
+  of the images you attach cannot be used, the others keep their thumbnails and
+  the message names the file.
+- A file name written in a message no longer attaches that file. The files of
+  a message are the ones you attach; a file you only name is found by the
+  Assistant in your folder and given to the work that needs it, as a file you
+  describe by its title already was. A message that names an image such as
+  `one.png` ("not needed here") is no longer refused by a model that does not
+  read images, and the image is no longer sent with it or counted in the
+  conversation's eight images. Asking to rename or create a file no longer
+  limits the reply to the files the message names. Attaching a file whose
+  name is already taken in the folder no longer asks you to rewrite your
+  message: the Assistant is told that `notes-2.tex` is the `notes.tex` you
+  attached, so it works on your copy and not on the older file. An image of
+  the folder that the Assistant gives to a job is copied then, as an
+  attachment is. A skill you select yourself (`@explain`, `@tikz`,
+  `@investigate`, `@prove`, `@literature`, `@python_lab`) is given the
+  documents and images your message speaks of too, also when you ask it to use
+  only them, and not the ones you tell it to leave out.
+- A phone photo that keeps more data after the picture, such as the short
+  video of a Motion Photo or a maker's trailer, can now be attached: it was
+  refused as an incomplete JPEG. What follows the end of an image is ignored,
+  as image viewers do, for PNG and WebP too: it is neither sent to the model
+  nor included in a shared conversation. An image that is cut short is still
+  refused.
 - In a conversation, LaTeX's tie reads as a space, as in the PDF
   (`Lemma~\ref{lem:a}` shows "Lemma lem:a"). Two ties in one paragraph no
   longer strike out the text between them, which made a cross-reference look
@@ -92,6 +154,21 @@
   bibliography, the end of the document and your own notation stay as they
   are, the title can be corrected but not removed, and a change it makes to
   the title is reported. An answer that is not the whole document is refused.
+- The AMS classes now put a write-up's title and running heads in capitals by
+  whole characters. A title with a typographic apostrophe or a dash typed as
+  such ("Le théorème d’Arzelà–Ascoli") compiles; it stopped the compile with an
+  error about a character the document does not have. A title with a symbol
+  LaTeX cannot print as text, such as a raw ∞, is now repaired: the error names
+  the symbol, and the repair is shown the line where it is written instead of
+  the first paragraph, where LaTeX prints the title (bug-reports#53).
+- When the repair of the whole write-up clears the error it was given and LaTeX
+  then stops on another (a title with two problems), the whole document is
+  repaired a second time instead of ending with no PDF.
+- A standard command such as `\Z`, or one of your personal or style macros,
+  used in a write-up's title and nowhere else is now defined: it no longer stops
+  the compile with an undefined command. An undefined command inside a
+  heading, a macro argument or the title is now named correctly, so its usual
+  definition is supplied and the repair is told which command it is.
 - The write-up's writer now writes the title itself in LaTeX, with a short
   form for the running heads or the slide footline when the document class
   prints one. The plan's plain-text short title is no longer pasted into the

@@ -304,9 +304,16 @@ Each conversation or job accepts up to eight images, 8 MiB each and 24 MiB
 combined, with at most 8,192 pixels per side and 32 megapixels per image.
 The model receives the actual images. Their immutable private copies
 are kept with the workspace: saved chats, follow-up questions and paused jobs
-retain the original bytes even if the uploaded file changes or is deleted. An
-image from the folder is copied when you send the message, so a message waiting
-for the reply in progress gets the image as it was then.
+retain the original picture even if the uploaded file changes or is deleted.
+Only the picture is copied: the video a phone adds after it in the same file
+(Motion Photo) is neither sent to the model nor shared. An image from the
+folder is copied when you send the message, so a message waiting for the reply
+in progress gets the image as it was then.
+Naming an image of the folder in your message does not attach it: the
+Assistant gives it to the work that needs to see it, and it is copied then, as
+an attachment is. A skill you select, such as `@explain figure.png`, is given it
+too. With a model that does not read images, the reply says so
+instead of the message being refused.
 Images stay with the message where you attached them. Sending a text-only
 follow-up does not attach them again; the model can still refer to them in the
 earlier conversation context. Attach an image again only when you want it on a
@@ -416,6 +423,19 @@ write. A note written in a turn that had read files or web pages is marked
 **sources read**. Notes are left out of feedback reports and of shared
 conversations. The terminal neither keeps nor uses notes; it reads a project's
 notebook when you name the project.
+
+Your instructions, the memory switches and each note are files of the
+`.mathagent/memory/` folder of `--gui-root`, which you may also edit in another
+editor; a file in an older encoding (Latin-1, Windows-1252) is read as it is.
+A file the application cannot read (not text, too large, damaged) stops
+nothing: a line above every page names it and says what it means, shown when you
+come back to the page and gone once the file is fixed. Conversations go on
+without unreadable instructions, notes stay paused while the switches cannot be
+read (switching them on or off writes the file again, without the projects you
+had switched notes off for: switch them off again), and a note that cannot be
+read is listed on the Memory page so that you can delete it. Instructions typed
+on the Memory page replace an instructions file that cannot be read; saving
+anything else there leaves it as it is.
 
 **After the reply.** A turn busy with the mathematics often lets a fact said in
 passing go ("I formalize everything in Lean 4, so keep that in mind"). Once the
@@ -1176,6 +1196,9 @@ refused with a short message and the buttons redraw to the current state.
   name is taken, the new file gets a number. For example, another `Makefile`
   is saved as `Makefile-2`. A further copy can become `Makefile-3`. A name such
   as `Makefile (1)` is not recognised as a build file.
+  In the message you attach it to, you can keep calling the file by its own
+  name: the Assistant knows which copy is yours. To speak of the older file,
+  say so ("the `notes.tex` already in my folder").
   You can also attach UTF-8 source files with other extensions or with no
   extension. Square opens them as text. It keeps the original filename
   when available and lets you edit, download or ask **Revise** to change
@@ -1226,9 +1249,12 @@ refused with a short message and the buttons redraw to the current state.
   **View file**, or a double click on a file attached above the text box or in a
   message, opens the file viewer as a tab of the notebook beside the
   conversation (a document icon, the file's name and its ×); opening the same
-  file again brings its tab forward. The file keeps the notebook's width: resize
-  it by its left edge, up to 75% of the window, and keep writing your message
-  while you read. Going to another tab and back keeps the file as it was: a PDF
+  file again brings its tab forward. A link to a file of the folder in an answer,
+  in a Markdown file or in a Jupyter notebook opens it the same way, and a link
+  to a place in the same text (a footnote) scrolls to it. The file keeps the
+  notebook's width: resize it by its left edge, up to 75% of the window, and
+  keep writing your message while you read. Going to another tab and back keeps
+  the file as it was: a PDF
   is not loaded or drawn again and keeps its page and zoom, and the editor keeps
   your unsaved text, caret and scroll, without asking anything. Closing the
   file's tab returns to the tab that was in front before, and asks first if the
@@ -1945,8 +1971,9 @@ project. Unfinished preparation is not adopted as a proof or task
 brief. Proof's solve and review allowances are unchanged. For new delegated jobs, both solver and reviewer receive the original user
 request, your earlier messages, the Assistant's earlier answers and the same
 pinned source text, so "prove the lemma you stated above" reaches both with its
-statement. Pinned sources are the files attached to or named in your message (a
-PDF as extracted text, which can damage formulas) and the passages that a
+statement. Pinned sources are the files attached to your message, and the
+files of the open folder that the Assistant gives the job, such as one you name
+in your message (a PDF as extracted text, which can damage formulas), and the passages that a
 reference check or a literature review of the same message read; both can
 inspect the cited theorem and check its hypotheses. The Assistant can add
 another file of the open folder on its own. If such a file cannot be read, for
@@ -2891,7 +2918,8 @@ How it works:
    `latexmkrc` is not read. If it does not
    compile, repair calls fix the reported errors: passage by passage, then, if
    that does not help, one call that reads and corrects the whole document,
-   preamble included (a fix to the LaTeX setup is kept; your template, your own
+   preamble included, and a second one if the first cleared its error and
+   another shows (LaTeX reports one error at a time) (a fix to the LaTeX setup is kept; your template, your own
    notation, the abstract, the bibliography and the end of the document are left
    as they are, the title is corrected but never removed, and when the title has
    to change, the reply says so). A repair that changes more than LaTeX (a label, a citation,

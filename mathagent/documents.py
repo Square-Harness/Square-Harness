@@ -112,7 +112,8 @@ def instructions(fmt):
             'introduction, closing remark, file-management notes or code fence around it. '
             'Include a title only when appropriate to the requested content. '
             'Before writing, call report_missing_material for each TODO you need to add. Do not report text the '
-            'user supplied for literal reproduction as a gap. Never append a report to the file.')
+            'user supplied for literal reproduction as a gap. Never append a report to the file. If the file is '
+            'requested only under a condition that is not met, call leave_unwritten instead of writing.')
 
 
 NEED_KINDS = ('proof', 'reference', 'value', 'other')
@@ -123,6 +124,11 @@ def missing_schema():
                   'a TODO in its place. Only for requested material absent from your sources.',
                   {'kind': {'type': 'string', 'enum': list(NEED_KINDS)}, 'what': {'type': 'string'}},
                   ['kind', 'what'])
+
+
+def decline_schema():
+    return schema('leave_unwritten', 'The file is requested only under a condition, and your material shows that it is not met. '
+                  'No file is saved. Then end with one sentence for the Assistant.', {'reason': {'type': 'string'}}, ['reason'])
 
 
 def report_missing(needs, arguments):
@@ -199,7 +205,8 @@ def document_name(action):
     """Revalidate the selected basename before use, including on resumed actions."""
     name = action.get('output_name', action.get('suggested_name'))
     if name is not None and not output_basename(name):
-        raise ValueError('Use a single supported basename without a folder, or omit output_name.')
+        raise ValueError('output_name is one file name without a folder, in a text, Markdown, LaTeX or source format. Word, Excel '
+                         'and form files come from create_office. Omit output_name to let the writer choose.')
     return name
 
 
@@ -208,9 +215,13 @@ def requested_name(query, candidate=None):
     return candidate if output_basename(candidate) and _literal_path(query, candidate) else None
 
 
+# Chinese, Japanese and Thai put no space around a file name, and a Korean particle follows it directly.
+_WORD = r'[^\W\u0e00-\u0e7f\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]'
+
+
 def _literal_path(query, path, *, leaf=False):
-    start = r'(?<![\w.~:-])' if leaf else r'(?<![\w./\\~:-])(?:\./)?'
-    return re.search(start + re.escape(path) + r'(?![\w/\\-]|\.\w)', query)
+    start = rf'(?<!{_WORD})(?<![.~:-])' if leaf else rf'(?<!{_WORD})(?<![./\\~:-])(?:\./)?'
+    return re.search(start + re.escape(path) + rf'(?!{_WORD}|[/\\-]|\.{_WORD})', query)
 
 
 def mentions_basename(query, name):

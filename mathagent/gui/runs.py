@@ -717,7 +717,7 @@ STUB_KEYS = ('id', 'native_id', 'status', 'action', 'job_id', 'batch_id', 'turn_
              'files_left_out', 'source_key', 'result', 'companion', 'manuscript', 'web_retry_of',
              'isolate_sources', 'files_explicit')
 # The chain state keys a run's worker reads from its parent (4.2).
-PARENT_KEYS = ('id', 'query', 'images', 'files', 'pdf_versions', 'required_mode', 'required_effort', 'resumed_checkpoint', 'high_effort',
+PARENT_KEYS = ('id', 'query', 'images', 'files', 'pdf_versions', 'required_mode', 'calculations', 'required_effort', 'resumed_checkpoint', 'high_effort',
                'workspace_paths', 'proof_routing', 'writeup_targets', 'index_view', 'as_of', 'previous_markdown', 'compile_job',
                'conversion_style_mode', 'previous_experiments', 'project_snapshot', 'retrieve_papers')
 

@@ -41,8 +41,10 @@ export type NotesCell = { start: number; end: number; caret?: number }
  * block has an Ask button on hover that opens a writing zone under it. The question goes to the notes' own
  * conversation; it is shown under its block while it is answered.
  */
-export function NotesDocument({ text, onEdit, onToggle, onAsk, asked = [], onDismiss, cell, onCell, onCellText, onCellClose }: {
+export function NotesDocument({ text, linkBase, onEdit, onToggle, onAsk, asked = [], onDismiss, cell, onCell, onCellText, onCellClose }: {
   text: string
+  /** The file's folder, relative to the open folder: where its relative links start. */
+  linkBase?: string
   onEdit: (line: number) => void
   onToggle: (line: number) => void
   onAsk?: (block: NoteBlock, question: string) => Promise<void>
@@ -93,7 +95,7 @@ export function NotesDocument({ text, onEdit, onToggle, onAsk, asked = [], onDis
             {onAsk && !open && <button type="button" className="btn btn-primary notes-ask"
               onClick={() => { if (cell) onCellClose?.(); setAsking(block.start) }}
               title="Ask Square Harness about this block">Ask</button>}
-            <Markdown prepared tasks>{prepared[index]}</Markdown>
+            <Markdown prepared tasks linkBase={linkBase}>{prepared[index]}</Markdown>
             {questions.map((item) => <AskedMarker key={item.id} item={item} onDismiss={onDismiss} />)}
             {onAsk && open && <AskZone onCancel={() => setAsking(null)}
               onSend={async (question) => { await onAsk(block, question); setAsking(null) }} />}
