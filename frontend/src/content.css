@@ -81,6 +81,7 @@
 /* A text being written is several of these, one for each block: only its own first and last lose their margin. */
 .prose:not(:where(.streaming > :not(:first-child))) > :first-child { margin-top: 0; }
 .prose:not(:where(.streaming > :not(:last-child))) > :last-child { margin-bottom: 0; }
+.prose a[role="link"] { cursor: pointer; }
 .prose p, .prose ul, .prose ol, .prose dl { margin: 0 0 0.75em; }
 .prose ul, .prose ol { padding-left: 1.4em; }
 .prose li + li { margin-top: 0.2em; }

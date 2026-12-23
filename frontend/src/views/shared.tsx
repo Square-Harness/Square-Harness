@@ -167,7 +167,7 @@ export function StopPaused({ control }: { control: ReturnType<typeof useJobContr
 export function RunningFor({ owner, shownIn, title }: { owner: string | null; shownIn: string | null; title?: string }) {
   const chats = useApp().chats
   if (!owner || owner === shownIn) return null
-  return <p className="muted small">Running for the Assistant in <a href={href('free', owner)}><Inline mathProse limit={80}>{title || chats?.find((chat) => chat.id === owner)?.title || 'the conversation'}</Inline></a>.</p>
+  return <p className="muted small">Running for the Assistant in <a href={href('free', owner)}><Inline unlinked mathProse limit={80}>{title || chats?.find((chat) => chat.id === owner)?.title || 'the conversation'}</Inline></a>.</p>
 }
 
 /** What went wrong on a skill page: an action refused, and a failed refresh, which keeps the page as it was (it may
@@ -395,6 +395,7 @@ function stepLine(name: string, args: Record<string, unknown>, receipt: Record<s
     case 'read_guide': return 'Read the Square Harness guide'
     case 'design_talk': return 'Started the design of the talk'
     case 'start_writeup': return 'Started the planned write-up'
+    case 'change_file_plan': return 'Noted what your message changes for the file'
     case 'read_file': return 'Read ' + (text('path') || 'a file')
     case 'write_file': return 'Prepared ' + (short(text('path')) || 'a file') + ' for your approval'
     case 'replace_text': return 'Prepared a change to ' + (short(text('path')) || 'a file') + ' for your approval'
@@ -445,7 +446,7 @@ export function stepFound(call: ToolCall, result?: string): { markdown?: string;
 }
 
 /** Bookkeeping steps whose result is internal data: the label is enough, no raw body. */
-export const QUIET_TOOLS = new Set(['read_result', 'propose_run', 'start_run', 'schedule_run', 'cancel_run', 'pause_run', 'stop_run', 'resume_run', 'read_guide', 'design_talk', 'start_writeup', 'read_conversation', 'list_index', 'read_index', 'read_experiment', 'inspect_office', 'create_office'])
+export const QUIET_TOOLS = new Set(['read_result', 'propose_run', 'start_run', 'schedule_run', 'cancel_run', 'pause_run', 'stop_run', 'resume_run', 'read_guide', 'design_talk', 'start_writeup', 'change_file_plan', 'read_conversation', 'list_index', 'read_index', 'read_experiment', 'inspect_office', 'create_office'])
 
 /** The model's reasoning, folded: a brain, its running time (`since`: when the turn began), its length, and its first line
  * in grey to say what it is about. */

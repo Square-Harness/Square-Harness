@@ -21,7 +21,8 @@ const TOOLS: Record<string, string> = {
   replace_text: 'Revising the document', write_file: 'Writing the document',
   read_document: 'Reading the file', search_document: 'Finding a passage in the file', edit_document: 'Changing the file',
   write_document: 'Rewriting the file', check_document: 'Checking the changed file', look_document: 'Looking at the page',
-  report_missing_material: 'Noting what the material lacks',
+  report_missing_material: 'Noting what the material lacks', leave_unwritten: 'Leaving the file unwritten',
+  report_blocker: 'Telling the Assistant what stands in the way', resolve_blocker: 'Noting that the obstacle is gone',
 }
 
 // Only for operational messages from the harness. Never filter a mathematical result or source passage.

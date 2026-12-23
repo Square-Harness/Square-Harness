@@ -13,7 +13,7 @@ import { proofSquare, proofSteps } from './steps/proof'
 import { researchSteps } from './steps/research'
 import { writeupSteps } from './steps/writeup'
 import { activityCaption, taskNotice, workNotice } from './workNotice'
-import { lineOf, stepAt, type RunState, type WorkerSteps } from './workerSteps'
+import { lineOf, REPLACED, stepAt, type RunState, type WorkerSteps } from './workerSteps'
 
 export const agentLabels: Record<AgentStatus, string> = {
   scheduled: 'Scheduled', waiting: 'Waiting', running: 'Working', finished: 'Done', failed: 'Stopped by an error', stopped: 'Stopped',
@@ -169,7 +169,7 @@ export function deriveAgents(chat: Chat, proofs: ProofListItem[] = [], research:
       : run.reason === 'retryable_error' ? 'Paused: ' + (run.error?.message || 'the model stopped answering')
       : neverBegan({ run }) ? 'Paused before it started' : at ? `Paused at “${at}”` : 'Paused with the conversation; Resume continues it'
     // The same words as its page (AgentGroup.tsx, laneSentence): work ended for good has nothing to resume.
-    const stoppedStep = neverBegan({ run }) ? 'Stopped before it started' : at ? `Stopped at “${at}”` : 'Stopped'
+    const stoppedStep = run?.reason === 'retired' ? lineOf(REPLACED) : neverBegan({ run }) ? 'Stopped before it started' : at ? `Stopped at “${at}”` : 'Stopped'
     if (status === 'scheduled') look = { label: run?.reason === 'due' ? 'Due'
       : run?.reason === 'prerequisite_failed' ? 'Blocked by missing evidence'
       : run?.reason === 'predecessor_stopped' || run?.reason === 'proof_not_accepted'

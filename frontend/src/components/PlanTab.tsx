@@ -48,8 +48,10 @@ function taskStep(task: Task, tasks: Task[], state: RunState, lane?: AgentLane):
   switch (task.status === 'running' && state !== 'working' ? 'interrupted' : task.status) {
     case 'complete': return { title, line: lane && lineOf(lane.steps.now), kind: 'done', gap: lane?.result.variant === 'gap' }
     case 'running': return { title, line: lane?.step, kind: 'now' }
-    // While the others go on, a task that broke is over, not under way.
-    case 'failed': return { title, line: because('Stopped by an error'), kind: cut || state === 'done' ? 'failed' : 'skipped' }
+    // The user can stop one worker and let the others go on: that is no error.
+    case 'failed': return lane?.state === 'stopped' ? { title, line: lane.step, kind: 'skipped' }
+      // While the others go on, a task that broke is over, not under way.
+      : { title, line: because('Stopped by an error'), kind: cut || state === 'done' ? 'failed' : 'skipped' }
     case 'skipped': return { title, line: because('Skipped'), kind: cut ? 'next' : 'skipped' }
     case 'interrupted': return { title, line: cut || state === 'done' ? 'Interrupted' : 'Paused', kind: state === 'working' ? 'next' : state === 'done' ? 'skipped' : 'now' }
     default: return { title, line: task.after.length ? 'After ' + task.after.map((id) => taskReference(tasks, id)).join(' and ') : undefined, kind: 'next' }

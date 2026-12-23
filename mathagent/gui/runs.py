@@ -17,6 +17,7 @@ them. An investigation's workers keep their child in its state.
 import collections
 import copy
 from datetime import datetime
+import hashlib
 import time
 import uuid
 
@@ -42,9 +43,10 @@ ENDED_FROZEN = ('transport', 'reasoning_effort')
 # `predecessor_stopped` (one of them was stopped or cancelled by itself: it waits for the user), `proof_not_accepted`
 # (a writer whose Proof ended without a proof its review accepted: it waits for the user's decision),
 # `prerequisite_failed` (an explicit requirement did not succeed and cannot be bypassed). Cancelled records:
-# `expired` (a proposal the user moved past), `skipped` (an investigation task its plan skipped), `user`.
+# `expired` (a proposal the user moved past), `skipped` (a task the plan skipped), `user`.
+# `retired` distinguishes a superseded method from a user stop through shutdown and interruption.
 REASONS = ('slot', 'resume', 'user', 'interrupted', 'retryable_error', 'error', 'file', 'after_turn', 'set_aside',
-           'after', 'due', 'predecessor_stopped', 'proof_not_accepted', 'prerequisite_failed', 'expired', 'skipped')
+           'after', 'due', 'predecessor_stopped', 'proof_not_accepted', 'prerequisite_failed', 'expired', 'skipped', 'retired')
 KINDS = ('delegated', 'card', 'page', 'investigation')
 EVENTS = ('create', 'admit', 'pause', 'stop', 'interrupted', 'finish', 'fail', 'pause_by_itself', 'resume',
           'orphaned', 'reconcile', 'wait_file', 'propose', 'schedule', 'due', 'hold_after', 'start', 'cancel',
@@ -54,7 +56,7 @@ FIELDS = ('id', 'kind', 'skill', 'request', 'effort', 'files', 'model', 'origin'
           'stop_requested', 'boot', 'job', 'value', 'result', 'created_at', 'started_at', 'running_since', 'ended_at',
           'updated_at', 'seconds', 'target', 'checkpoint', 'frozen', 'usage', 'agent_view',
           'after', 'action', 'brief', 'exact', 'offer', 'version', 'plan_id', 'requires', 'proof_override', 'wait_only',
-          'manuscript_run')
+          'manuscript_run', 'proof_outcomes', 'order_only', 'isolate_sources', 'files_explicit', 'reported_blockers')
 
 MESSAGES = {'final': 'This job has already ended.', 'not_paused': 'This job is not paused.',
             'not_running': 'This job is already paused.', 'already_pausing': 'This job is already pausing.',
@@ -119,9 +121,9 @@ def _end(record, state, reason, now, error=None):
 
 
 def _stopped_or(record, state, reason, now, error=None):
-    """A run that stops after Stop asked for it ends stopped by the user; otherwise in ``state``."""
+    """Preserve the reason for a requested stop even when the carrier reports an interruption."""
     if record.get('stop_requested'):
-        _end(record, 'stopped', 'user', now)
+        _end(record, 'stopped', record.get('reason') or 'user', now)
     else:
         _end(record, state, reason, now, error)
 
@@ -136,25 +138,81 @@ def partial_answer(record):
             and result.get('status') in ('incomplete', 'partial') and bool(result.get('answer_id')))
 
 
-def evidence_ready(record):
+def evidence_ready(record, expected='proved'):
     """Only a successful result satisfies a requirement. The compact verdict survives consumption of value."""
-    from ..router import evidence_ready as successful
+    from ..router import accepts_outcome, evidence_ready as successful
     if not record or record.get('state') != 'finished':
         return False
     value = record.get('value')
     if not isinstance(value, dict):
         value = record.get('result') or {}
+        if record.get('skill') == 'prove':
+            if 'reviewed_outcome' not in value:  # Older records kept only that the proof was accepted.
+                return value.get('evidence_ready') is True and expected != 'refuted'
+            return accepts_outcome(value['reviewed_outcome'], expected, value.get('reviewed_claim'))
         if 'evidence_ready' in value:
             # Older Web retries could certify a partial report. Recheck the retained status too.
             return value['evidence_ready'] is True and (
                 record.get('skill') != 'web_research' or successful('web_research', value))
-        if record.get('skill') == 'prove':
-            return False  # A legacy summary alone cannot certify a Proof.
-    return successful(record.get('skill'), value)
+    if record.get('skill') == 'prove':
+        value = proof_value(record, None)
+    return successful(record.get('skill'), value, expected)
+
+
+def proof_digest(value):
+    """Pin the reviewed text and its direction before dropping the full run value."""
+    from ..router import reviewed_proof
+    text = reviewed_proof(value, 'either')
+    if text:
+        # Keep the original digest for unscoped, pre-upgrade results.
+        claim = value.get('reviewed_claim')
+        if claim is not None and not isinstance(claim, str):
+            return None
+        prefix = hashlib.sha256(claim.encode()).hexdigest() if claim else ''
+        return hashlib.sha256((prefix + value['outcome'] + '\n' + text).encode()).hexdigest()
+
+
+def proof_value(record, saved):
+    """A later revision of the same job cannot replace the candidate that satisfied this edge."""
+    value = record.get('value')
+    if not isinstance(value, dict) and saved is not None and record.get('state') == 'finished':
+        value = saved(record)
+    digest = (record.get('result') or {}).get('reviewed_digest')
+    if digest and digest != proof_digest(value):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def proof_inputs(record, records):
+    """Preserve each Proof edge's identity even when a sibling accepts a different result."""
+    if record.get('skill') in WRITERS:
+        for rid in record.get('after') or ():
+            other = records.get(rid) or {}
+            if (other.get('skill') == 'prove' and rid not in record.get('order_only', ())
+                    and (not record.get('plan_id') or rid in (record.get('requires') or ()))):
+                yield rid, other, record.get('proof_outcomes', {}).get(rid, 'proved')
+
+
+def condition_false(record, records):
+    """Only a reviewed opposite verdict is conclusive. Missing evidence can still arrive on retry."""
+    from ..router import OPPOSITE
+    for rid in record.get('after') or ():
+        other = records.get(rid) or {}
+        if rid not in record.get('requires', ()):
+            continue
+        if other.get('state') == 'cancelled' and other.get('reason') == 'skipped':
+            return True
+        outcome = record.get('proof_outcomes', {}).get(rid)
+        opposite = OPPOSITE.get(outcome)
+        if opposite and other.get('skill') == 'prove' and evidence_ready(other, opposite):
+            return True
+    return False
 
 
 def failed_requirements(record, records):
     """Direct edges that cannot deliver evidence, including tasks already blocked upstream."""
+    # A writer states what was proved. For other work a completed review settles the question either way.
+    default = 'proved' if record.get('skill') in WRITERS else 'either'
     missing = []
     for rid in record.get('after') or ():
         other = records.get(rid)
@@ -163,7 +221,8 @@ def failed_requirements(record, records):
             if required or record.get('plan_id'):
                 missing.append(rid)
         elif other.get('reason') == 'prerequisite_failed' or (
-                required and other.get('state') in FINAL and not evidence_ready(other)):
+                required and other.get('state') in FINAL
+                and not evidence_ready(other, record.get('proof_outcomes', {}).get(rid, default))):
             missing.append(rid)
     return missing
 
@@ -176,8 +235,9 @@ def start_blocked(record, records):
     if record.get('reason') == 'prerequisite_failed' or failed_requirements(record, records):
         return True
     before = [records.get(rid) or {} for rid in record.get('after') or ()]
-    proofs = [r for r in before if r.get('skill') == 'prove'] if record.get('skill') in WRITERS else []
-    if record.get('reason') == 'predecessor_stopped' and any(not evidence_ready(r) for r in proofs):
+    proofs = list(proof_inputs(record, records))
+    if record.get('reason') == 'predecessor_stopped' and any(
+            not evidence_ready(r, expected) for _, r, expected in proofs):
         return True  # a stop is not permission to write an unreviewed argument
     if record.get('plan_id') or record.get('requires') or proofs:
         return any(r.get('state') not in FINAL for r in before)
@@ -191,27 +251,25 @@ def bound_proof(record, records, saved=None):
     'text': those proofs (or, when not accepted, what the Proofs returned), 'status': the status of the first one not
     accepted}. A record keeps a Proof's full result only until the conversation has read it; `saved(record)` gives it
     from then on, as the Proof job saved it (without it, such a Proof counts as not accepted: the writer waits)."""
-    from ..router import reviewed_proof
+    from ..router import reviewed_proof, verdict_text
     if not isinstance(record, dict) or record.get('skill') not in WRITERS:
         return None
-    proofs = [(rid, records.get(rid) or {}) for rid in record.get('after') or []]
-    proofs = [(rid, other) for rid, other in proofs if other.get('skill') == 'prove']
+    proofs = list(proof_inputs(record, records))
     if not proofs:
         return None
     texts, status = [], None
-    for rid, other in proofs:
-        value = other.get('value')
-        if not isinstance(value, dict) and saved is not None and other.get('state') == 'finished':
-            value = saved(other)
-        value = value if isinstance(value, dict) else {}
-        text = reviewed_proof(value) if other.get('state') == 'finished' else ''
+    for rid, other, expected in proofs:
+        value = proof_value(other, saved)
+        text = reviewed_proof(value, expected) if other.get('state') == 'finished' else ''
+        text = text and verdict_text(text, value['outcome'], value.get('reviewed_claim'))
         if not text and status is None:
             # What the Proof ended with, as its result says it: the writer and the user are told this, not a guess.
             status = ', '.join(f'{label} {value[key]}' for key, label in (('status', 'status'), ('outcome', 'outcome'),
                                                                          ('review_status', 'review'))
                                if isinstance(value.get(key), str) and value[key]) or str(other.get('state') or 'unknown')
         texts.append(text or (value.get('answer') if isinstance(value.get('answer'), str) else '').strip())
-    return {'runs': [rid for rid, _ in proofs], 'ended': all(other.get('state') in FINAL for _, other in proofs),
+    return {'runs': [rid for rid, _, _ in proofs],
+            'ended': all(other.get('state') in FINAL for _, other, _ in proofs),
             'accepted': status is None,
             'text': '\n\n'.join(text for text in texts if text), 'status': status}
 
@@ -318,10 +376,10 @@ def _transition(record, event, *, reason, error, value, result, target, after, n
             actions = ('cancel',)
     elif event == 'stop':
         if state in ('running', 'pausing'):
-            new.update(state='pausing', reason='user', stop_requested=True, boot=boot)
+            new.update(state='pausing', reason=reason or 'user', stop_requested=True, boot=boot)
             actions = ('kill',)
         else:
-            _end(new, 'stopped', 'user', now)
+            _end(new, 'stopped', reason or 'user', now)
             actions = ('withdraw',)
     elif event == 'interrupted':
         if state == 'pausing':
@@ -387,7 +445,7 @@ def effective(record, boot, live):
                                + _seconds_between(new['running_since'], new.get('updated_at') or new['running_since']), 1)
         new['running_since'] = None
     if new.get('stop_requested'):
-        new.update(state='stopped', reason='user', ended_at=new.get('updated_at'))
+        new.update(state='stopped', reason=new.get('reason') or 'user', ended_at=new.get('updated_at'))
     else:
         new.update(state='paused', reason='interrupted')
     return new
@@ -656,9 +714,10 @@ class RunHandle:
 
 # The keys of a chain's child kept in the chain while its run is open (2.4); the rest lives in the record's checkpoint.
 STUB_KEYS = ('id', 'native_id', 'status', 'action', 'job_id', 'batch_id', 'turn_id', 'card_index', 'run', 'call_id',
-             'files_left_out', 'source_key', 'result', 'companion', 'manuscript', 'web_retry_of')
+             'files_left_out', 'source_key', 'result', 'companion', 'manuscript', 'web_retry_of',
+             'isolate_sources', 'files_explicit')
 # The chain state keys a run's worker reads from its parent (4.2).
-PARENT_KEYS = ('id', 'query', 'images', 'files', 'required_mode', 'required_effort', 'resumed_checkpoint', 'high_effort',
+PARENT_KEYS = ('id', 'query', 'images', 'files', 'pdf_versions', 'required_mode', 'calculations', 'required_effort', 'resumed_checkpoint', 'high_effort',
                'workspace_paths', 'proof_routing', 'writeup_targets', 'index_view', 'as_of', 'previous_markdown', 'compile_job',
                'conversion_style_mode', 'previous_experiments', 'project_snapshot', 'retrieve_papers')
 
@@ -818,7 +877,7 @@ class RunExecutor:
 
     def delegate_blocking(self, turn, chat_id, action, child, *, hold, work):
         """Create or re-attach to the run of a turn's child, admit it, execute it in its own thread and block until it
-        ends. Returns the worker's value, or raises KeyboardInterrupt (paused or stopped) or the worker's exception.
+        ends. Stopping only this worker returns STOPPED_VALUE. Pausing or stopping the turn interrupts the caller.
         Kept for an investigation's workers (their owner is the investigation's carrier, their child stays in its
         state); a step's delegation starts its run with ``start_delegated``."""
         from . import store
@@ -837,6 +896,11 @@ class RunExecutor:
                 registered = True
         if not registered:
             return self._wait(turn, handle)
+
+        def carry(rid):
+            # A waiting run must be cancellable as soon as the store makes it visible.
+            self._carry(handle, rid)
+
         try:
             record = store.run_for_child(self.hub.root, chat_id, child['id'])
             mode = action.get('mode') or (child.get('action') or {}).get('mode') or 'explore'
@@ -857,7 +921,7 @@ class RunExecutor:
                         'skill': mode, 'request': action.get('request') or '', 'effort': action.get('effort'),
                         'files': list(action.get('files') or []), 'model': turn.model, 'action': copy.deepcopy(action),
                         'job': {'kind': job_kind(mode), 'id': child.get('job_id') or child.get('native_id')}}, {},
-                        live=self.live_check)
+                        live=self.live_check, on_id=carry)
                 except Refused:
                     raise KeyboardInterrupt from None  # stopped or cancelled meanwhile (Stop all)
             elif record is None:
@@ -872,20 +936,19 @@ class RunExecutor:
                     'kind': 'delegated', 'skill': mode, 'request': action.get('request') or '',
                     'effort': action.get('effort'), 'files': list(action.get('files') or []), 'model': turn.model,
                     'origin': origin, 'for': turn_id,
-                    'job': {'kind': job_kind(mode), 'id': job_id}}, live=self.live_check)
+                    'job': {'kind': job_kind(mode), 'id': job_id}}, live=self.live_check, on_id=carry)
             else:
                 with self._lock:
                     expected = self._expected.pop((chat_id, record['id']), None)
+                carry(record['id'])
                 if not (record.get('state') == 'waiting' and record.get('boot') == BOOT and expected is not None):
                     # Paused (by the user, a retryable error, a restart) or carried by nothing any more: resume it.
                     record = self._apply(chat_id, record['id'], 'resume', live=self._live_except(record['id'])) or record
             handle.name(record['id'])
-            with self._lock:
-                self._live[(chat_id, record['id'])] = handle
             self.hub._publish_runs(chat_id)
             # Admission: the turn's task slot, as before runs existed.
             try:
-                hold()
+                hold(handle)
             except KeyboardInterrupt:
                 self._stopped_before_start(turn, handle)
                 raise
@@ -908,12 +971,17 @@ class RunExecutor:
             admitted = self._apply(chat_id, record['id'], 'admit')
             if admitted is None or admitted.get('state') != 'running':
                 # Paused or stopped between its creation and its admission.
-                self._forget(handle)
                 raise KeyboardInterrupt
             self._running(handle)
             handle.thread = threading.Thread(target=self._execute, args=(handle, work), name='square-run-' + record['id'],
                                              daemon=True)
             handle.thread.start()
+        except KeyboardInterrupt:
+            if handle.thread is not None:
+                raise
+            # An interruption during admission has no worker thread to notify the waiters.
+            self._forget(handle)
+            handle.done.set()
         except BaseException:
             if handle.thread is None:
                 self._forget(handle)
@@ -980,6 +1048,8 @@ class RunExecutor:
                 record = None
                 if start:
                     planned = (store.load_chat(self.hub.root, chat_id).get('runs') or {}).get(start) or {}
+                    if child.get('amended_request'):
+                        fields['request'] = child['amended_request']
                     saved_request = (planned.get('action') or {}).get('request') or planned.get('request')
                     if (action.get('request') or '') != (saved_request or ''):
                         fields['brief'] = action.get('request') or ''
@@ -993,6 +1063,10 @@ class RunExecutor:
                             live=self.live_check, on_id=carry)
                     except (Refused, store.NotFound) as exc:
                         self._forget(handle)
+                        if isinstance(exc, Refused) and exc.code == 'amendment':
+                            return 'value', {'status': 'invalid_action', 'error': str(exc), 'retry_original': True}
+                        if isinstance(exc, Refused) and exc.code == 'message_pending':
+                            return 'value', {'status': 'deferred', 'run': start, 'note': 'A user message is pending.'}
                         return 'value', {'status': 'invalid_action',
                                          'error': f'Run {start} is no longer startable.',
                                          'detail': str(exc)}
@@ -1194,11 +1268,26 @@ class RunExecutor:
             if turn.cancel.is_set() and not handle.cancel.is_set():
                 self.cancel_from_turn(turn, handle)
         kind, value = handle.outcome or ('interrupt', None)
+        if kind == 'error':
+            raise value
+        error = value.get('error') if kind == 'value' else None
+        if kind == 'value' and not (isinstance(error, dict) and error.get('retryable') is True):
+            return value
+        # A stopped worker is terminal just as on reattachment. A waiting worker is withdrawn
+        # without a kill, and Stop all can reach the records before it reaches the turn.
+        if handle.run_id and not turn.cancel.is_set() and not self.hub._closing:
+            from . import store
+            try:
+                records = run_records(store.load_chat(self.hub.root, handle.chat_id))
+            except (OSError, ValueError, store.NotFound):
+                records = {}
+            carrier = getattr(turn, 'run', None)
+            if (records.get(handle.run_id, {}).get('state') == 'stopped'
+                    and (not carrier or records.get(carrier[1], {}).get('state') == 'running')):
+                return {**copy.deepcopy(STOPPED_VALUE), 'job_id': handle.job_id}
         if kind == 'value':
             return value
-        if kind == 'interrupt':
-            raise KeyboardInterrupt
-        raise value
+        raise KeyboardInterrupt
 
     def cancel_from_turn(self, turn, handle):
         """The turn was paused or stopped (an old endpoint, the Plan tab, shutdown): its run follows."""

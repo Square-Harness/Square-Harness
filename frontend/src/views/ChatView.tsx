@@ -1723,8 +1723,9 @@ function RouteCard({ chatId, chatMode, index, item, run }: { chatId: string; cha
     else status = names.length ? `Starts after ${names.join(' and ')}` : 'Starts after the current work'
   }
   else if (run?.state === 'cancelled') {
-    headline = `${info.label} cancelled`; variant = 'spent'
-    status = run.reason === 'expired' ? 'No longer offered: you moved on.' : 'Cancelled'
+    // `skipped`: what came before it left nothing for it to do. Nobody cancelled it.
+    headline = `${info.label} ${run.reason === 'skipped' ? 'no longer needed' : 'cancelled'}`; variant = 'spent'
+    status = run.reason === 'expired' ? 'No longer offered: you moved on.' : run.reason === 'skipped' ? 'Not started' : 'Cancelled'
   }
   else if (mode === 'critic' && item.status !== 'done' && !queued && !running) { headline = 'Critique retired'; status = ''; variant = 'spent' }
   else if (item.status === 'proposed') { headline = `${info.label} suggested`; status = 'Not started'; variant = 'ready' }

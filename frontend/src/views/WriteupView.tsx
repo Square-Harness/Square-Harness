@@ -12,7 +12,7 @@ import { ago } from '../format'
 import { colouredLines } from '../highlight'
 import '../components/CodeEditor.css'
 import { workerName } from '../modeCalls'
-import { go, useRouteValue, type PdfPlace } from '../router'
+import { go, openFile, useRouteValue, type PdfPlace } from '../router'
 import { ESTIMATED_PLACE, placeOf } from '../resultPlaces'
 import { activeTasks, taskForJob } from '../concurrency'
 import { writeupSteps } from '../steps/writeup'
@@ -40,11 +40,15 @@ function runState(data: ResearchDetail, ours: boolean): RunState {
     : data.phase === 'done' && hasText(data) ? 'done' : 'stopped', data.run)
 }
 
-/** How a finished write-up ended, from its compilation and the controller's gate. */
-function outcome(data: ResearchDetail) {
+/** The write-up's copy in the folder: the user named its file, or edited it in the viewer. */
+type FolderCopy = { tex: string | null; outdated: boolean } | null
+
+/** How a finished write-up ended, from its compilation and the controller's gate, and the file it is in. */
+function outcome(data: ResearchDetail, copy: FolderCopy) {
   const made = data.conversion_source ? 'Converted' : 'Written'
-  if (data.compile?.ok) return `${made} and compiled.` + (data.readiness === 'draft' ? ' It is a draft: some points are left for you.' : '')
-  return !data.compile ? `${made}, not compiled.` : data.compile.available ? `${made}, but it does not compile.` : `${made}, not compiled: the LaTeX compiler was not found.`
+  const ending = data.compile?.ok ? `${made} and compiled.` + (data.readiness === 'draft' ? ' It is a draft: some points are left for you.' : '')
+    : !data.compile ? `${made}, not compiled.` : data.compile.available ? `${made}, but it does not compile.` : `${made}, not compiled: the LaTeX compiler was not found.`
+  return ending + (copy?.tex ? ` ${copy.outdated ? 'An earlier version is' : 'It is'} in your folder as ${copy.tex.split('/').pop()}.` : '')
 }
 
 /** Its mathematical content was not reviewed: the review runs only when the author asks for it. */
@@ -57,6 +61,7 @@ export function WriteupView({ id, tab, embedded }: { id: string; tab: string | n
   const hint = useChatHint(shownIn)
   const { data, error } = useLoad(() => api.research(id, hint), [id, tick, hint])
   const sources = useLoad(() => api.researchSources(id), [id, tick])
+  const { data: copy } = useLoad(() => api.writeupCopy(id), [id, tick], useTick('files'))
   const [artifact, setArtifact] = useState<string | null>(null)
   const [cite, setCite] = useState<string | null>(null)
   const [deciding, setDeciding] = useState(false)
@@ -98,7 +103,7 @@ export function WriteupView({ id, tab, embedded }: { id: string; tab: string | n
   const sentence = stoppedReview ? 'The review stopped. Your original write-up is still available.'
     : waiting ? 'Nothing was written: the material lacks what the document needs.'
     : state === 'working' ? (control.pausing ? haltingAt(control.stopping) : waits ? waitingTo(data.budget.tokens.used > 0) : now)
-    : ready ? 'Ready to start.' : state === 'paused' ? pausedAt(at, data.run?.reason) : state === 'done' ? outcome(data) : stoppedAt(at, hasText(data) || !!data.outline)
+    : ready ? 'Ready to start.' : state === 'paused' ? pausedAt(at, data.run?.reason) : state === 'done' ? outcome(data, copy) : stoppedAt(at, hasText(data) || !!data.outline, data.run?.reason)
   const limit = state === 'stopped' || state === 'failed' ? data.stop_reason
     : state !== 'done' ? undefined : worker === 'writeup' && !unreviewed(data) && data.reviews?.at(-1)?.layers?.fidelity === 'done' ? 'A model reviewed it. That is not a certificate.' : guideOf(worker)?.limit
   // What the author has to settle, as the reply of the conversation says it: why it is a draft (an error of the LaTeX is
@@ -117,7 +122,7 @@ export function WriteupView({ id, tab, embedded }: { id: string; tab: string | n
     sources: data.sources.length ? { count: data.sources.length, content: <SourcesTab data={data} loaded={sources} /> } : null,
     details: { content: <>
       {cite && <div className="ledger"><Passage refText={cite} data={data} sources={sources.data?.sources || null} onClose={() => setCite(null)} /></div>}
-      <WriteupDetails data={data} worker={worker} />
+      <WriteupDetails data={data} worker={worker} copy={copy} />
       <Aside data={data} issues={issues} />
       {data.running && data.live && <Collapse summary="What it is writing now">
         <LiveWriteup id={data.id} role={data.live.role} file={data.live.file} since={callStart} request={data.calls.find((call) => call.stream === data.live!.file)?.request} ours={ours} owner={data.owner_task} /></Collapse>}
@@ -222,11 +227,13 @@ function WriteupResult({ data, onCite, format, onFormat }: { data: ResearchDetai
 }
 
 /** Details: the files to download, what it cost, the style and template, and what was asked. */
-function WriteupDetails({ data, worker }: { data: ResearchDetail; worker: string }) {
+function WriteupDetails({ data, worker, copy }: { data: ResearchDetail; worker: string; copy: FolderCopy }) {
   const { outputs } = data
   return <>
     {(hasPdf(data) || outputs?.source || outputs?.body || outputs?.tex) && <div className="sk-group">
       <p className="sk-label"><span>Files</span></p>
+      {copy?.tex && <Piece name={copy.tex.split('/').pop()} line={copy.outdated ? 'In your folder: an earlier version' : 'In your folder'}>
+        <button type="button" className="btn btn-small" onClick={() => openFile(copy.tex!)}>Open</button></Piece>}
       {hasPdf(data) && <Piece name={typeof outputs?.pdf === 'string' ? outputs.pdf : 'The PDF'} line="Compiled PDF">
         <a className="btn btn-small" href={api.researchPdfDownloadUrl(data.id)} download>Download PDF</a></Piece>}
       {outputs?.source && <Piece name={outputs.source} line="The PDF, the LaTeX and the code, figures and template files it needs, to compile it yourself">

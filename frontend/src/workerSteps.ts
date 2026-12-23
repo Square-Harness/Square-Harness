@@ -51,9 +51,12 @@ export const haltingAt = (stopping: boolean) => (stopping ? 'Stopping' : 'Pausin
 export const pausedAt = (at?: string, reason?: string | null) => (reason === 'interrupted' ? `Paused when the interface stopped${at ? `, at “${at}”` : ''}`
   : `Paused${at ? ` at “${at}”` : ''}`) + '. Resume continues from the last saved point.'
 
-/** The page's sentence for stopped work. `saved`: it had saved something the page still shows. */
-export const stoppedAt = (at: string | undefined, saved: boolean) =>
-  `Stopped${at ? ` at “${at}”` : ''}. ${saved ? 'What it had saved is kept below.' : 'It had saved nothing to show yet.'}`
+/** Work the Assistant ended itself, because something it met made another way better: nobody has to start it again. */
+export const REPLACED = 'Stopped: the Assistant chose another way to do this.'
+
+/** The page's sentence for stopped work. `saved`: it had saved something the page still shows. `reason`: its run's. */
+export const stoppedAt = (at: string | undefined, saved: boolean, reason?: string | null) =>
+  `${reason === 'retired' ? REPLACED : `Stopped${at ? ` at “${at}”` : ''}.`} ${saved ? 'What it had saved is kept below.' : 'It had saved nothing to show yet.'}`
 
 /** Fixed steps in order, from where the work stands: those before `at` are done, `at` is under way, the others are to
  * come. `at` past the last one: all done. */

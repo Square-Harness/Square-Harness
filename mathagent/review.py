@@ -437,13 +437,17 @@ class ReviewBase(ResearchRunner):
             return []  # The reading workflow opens the selected link in its budgeted plan phase.
         if not supporting and not getattr(self, '_pasted', False):
             return []
-        content = self._reference['query'] if supporting else self._goal_text
-        # A short delegated request such as "check the previous proof" is not the proof.
-        # Keep each native message separate so repeated theorem numbers in a chat do not
-        # get merged by the manuscript parser. The selected message stays byte-for-byte.
-        mapping = manuscript.build(content, 'pasted-text.md')
-        has_proof = bool(manuscript.checkable(mapping)) or bool(manuscript.INLINE_PROOF.search(content))
-        has_source = has_proof
+        def checkable(text):
+            mapping = manuscript.build(text, 'pasted-text.md')
+            return bool(manuscript.checkable(mapping) or manuscript.INLINE_PROOF.search(text))
+
+        # The authorized user message can contain the actual submission. A delegation
+        # can paraphrase it, even when the file selection intentionally hides tool history.
+        content = (self._reference or {}).get('query')
+        has_source = bool(content and checkable(content))
+        if not supporting and not has_source:
+            content = self._goal_text
+            has_source = checkable(content)
         if getattr(self.agent, 'image_refs', None) and not has_source:
             return []  # The charged image-reading step supplies a derived manuscript before mapping.
         if self._reference is not None and not has_source:
@@ -1173,9 +1177,11 @@ class ReviewBase(ResearchRunner):
         mapping = self.state['map']
         # The model decides which identifier the user means. It can only cite a literal number.
         original = (self.state.get('reference_context') or {}).get('query') or request
-        numbers = set(re.findall(r'(?<![\w.])' + manuscript.NUMBER, original))
+        numbers = set(re.findall(r'(?<![A-Za-z0-9_.])' + manuscript.NUMBER, original))
         numbers.update(u['number'] for u in mapping['units'] if u.get('number_source') == 'aux'
                        and u['number'] and u['number'] in original)
+        numbers.update(u['number'] for u in mapping['units'] if len(u['number'] or '') == 1 and u['number'].isalpha()
+                       and re.search(rf"(?<![A-Za-z]){u['number']}(?![A-Za-z])", original, re.I))
         schema = P.locate_quick_proof_schema(numbers)
         hints = [(section['line'], f'Heading at L{section["line"]}: {section["title"]}')
                  for section in mapping.get('sections', [])]
@@ -1354,7 +1360,7 @@ class ReviewBase(ResearchRunner):
             raise WorkerInputError('The located proof is in a different section. Nothing was checked. '
                                    'Give its label or quote the statement.', code='target_not_found', details={'checked': False})
         if not qualified:
-            if mapping['format'] == 'tex' and not verified and (requested or len(manuscript.checkable(mapping)) > 1):
+            if mapping['format'] == 'tex' and not verified and requested:
                 raise WorkerInputError('The requested result could not be identified by a verified number in this TeX source. '
                                        'Nothing was checked. Give its label or quote its statement.',
                                        code='target_not_found', details={'checked': False})

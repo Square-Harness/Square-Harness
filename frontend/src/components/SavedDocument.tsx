@@ -4,6 +4,7 @@
 // What a Document, a TikZ Figure or a Revision left in the folder, read on the worker's page. The buttons in the
 // page's head open the same file in the file viewer, where it is edited.
 import { api, type TranscriptItem } from '../api'
+import { folderOf } from '../links'
 import { useApp, useTick } from '../store'
 import { useLoad } from './common'
 import { CodeView } from './CodeEditor'
@@ -56,6 +57,6 @@ function FolderFile({ document, pdf }: { document: string; pdf: string | null })
   return <>
     <p className="sk-quiet">The file as it is now in your folder.{data.unlinked ? ' ' + UNLINKED : data.pdf?.outdated && ' ' + OUTDATED}</p>
     {data.pdf && <div className="writeup-pdf"><PdfView path={data.pdf.path} sha256={data.pdf.sha} name={pdf!} version={data.pdf.sha} /></div>}
-    {file.text !== undefined && (file.kind === 'markdown' ? <Markdown mathProse>{file.text}</Markdown> : <CodeView name={file.name} text={file.text} />)}
+    {file.text !== undefined && (file.kind === 'markdown' ? <Markdown mathProse linkBase={folderOf(file.path)}>{file.text}</Markdown> : <CodeView name={file.name} text={file.text} />)}
   </>
 }

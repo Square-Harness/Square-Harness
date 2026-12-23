@@ -86,7 +86,7 @@ export function ResearchView({ id, tab, embedded }: { id: string; tab: string | 
   const reason = { input_tokens: 'Input limit reached', tokens: 'Output limit reached', seconds: 'Working time used up' }
   const sentence = state === 'working' ? control.pausing ? haltingAt(control.stopping) : waits ? waitingTo(data.budget.tokens.used > 0) : now
     : state === 'paused' ? ['ready', 'needs_input'].includes(data.status) ? look.label + '.' : pausedAt(at, data.run?.reason)
-    : state === 'done' ? now : (data.budget_resource ? reason[data.budget_resource] + '. ' : '') + stoppedAt(at, !!saved)
+    : state === 'done' ? now : (data.budget_resource ? reason[data.budget_resource] + '. ' : '') + stoppedAt(at, !!saved, data.run?.reason)
   const downloads = <Downloads data={data} />
   const resume = exhausted && extension ? extension
     : resumable ? control.run ? <ResumeButton queued={queued} busy={busy} onResume={() => control.resume(() => api.resumeResearch(data.id, true))}

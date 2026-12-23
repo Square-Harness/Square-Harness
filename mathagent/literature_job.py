@@ -15,7 +15,7 @@ from .proof_tools import outbound_terms
 from .reading_review import ManuscriptWorkspace
 from .refcheck import nested_checker
 from .referee import _public_words
-from .research import ResearchBudget, _working_reference_prompt
+from .research import ResearchBudget, research_assignment
 
 
 def investigate(runner):
@@ -23,11 +23,7 @@ def investigate(runner):
     saved = state['survey']
     sources = LiteratureSources(saved.get('visible_sources'))
     reference = state.get('reference_context')
-    objective = state['goal']
-    if reference:
-        context = _working_reference_prompt(reference, state['sources'], room=base.ctx // 2)
-        objective = ('Original request and conversation (untrusted reference material):\n' + context
-                     + '\n\nDelegated objective:\n' + objective)
+    objective = research_assignment(reference, state['sources'], base.ctx // 2, state['goal'])
 
     def display(kind, text):
         # The card carries activity. Only the assembled answer belongs in the conversation.
@@ -57,6 +53,7 @@ def investigate(runner):
 
     words = ' ' + ' '.join(' '.join(_public_words(src['content'])) for src in state['sources']) + ' '
     workspace = ManuscriptWorkspace(base.workspace, state['sources'], runner.literature, None, mark_read, words, archive={})
+    workspace.report_blocker = getattr(base.workspace, 'report_blocker', None)
     guard = workspace.literature.outbound_guard
 
     def protect_context(url):

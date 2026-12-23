@@ -153,6 +153,9 @@ class ProofTurns:
 
     def schemas(self, role):
         schemas = [s for s in self.available() if s['function']['name'] in self.names]
+        # A live coordination channel is neither an evidence source nor part of the verifier's input.
+        if role == 'solver':
+            schemas.extend(s for s in self.desk.workspace.schemas() if s['function']['name'] == 'report_blocker')
         if self.runner.store and (self.state.get('pending') or {}).get(role + '_indexed'):
             schemas.append(READ)
         return [*schemas, EXECUTION_SUBMIT] if schemas and role == 'verifier' else schemas
@@ -571,6 +574,8 @@ class ProofTurns:
                 self._request(entry, args)
                 if self.state['status'] == 'waiting_for_evidence':
                     return True
+            elif name == 'report_blocker':
+                self._reply(entry, self.desk.workspace.execute(name, args))
             elif name == 'read_proof_evidence':
                 self._reply(entry, self.page(role, args))
             else:

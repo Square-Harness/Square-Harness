@@ -8,6 +8,7 @@ import { unified } from 'unified'
 import remarkParse from 'remark-parse'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
+import { GFM } from './mathtext'
 
 /** One top-level block of the notes: its lines in the file (1-based, inclusive) and their text (`source`), the text
  * to render (`text`: the source with the definitions it uses), and the lines of the task items it holds, in document
@@ -18,7 +19,7 @@ type MdNode = { type: string; checked?: boolean | null; identifier?: string; chi
   position?: { start: { line: number }; end: { line: number } } }
 
 // The parser the renderer uses (react-markdown with GFM and math), so that blocks end where the rendering's do.
-const parser = unified().use(remarkParse).use(remarkGfm).use(remarkMath)
+const parser = unified().use(remarkParse).use(remarkGfm, GFM).use(remarkMath)
 
 function walk(node: MdNode, visit: (node: MdNode) => void) {
   visit(node)

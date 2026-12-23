@@ -151,7 +151,7 @@ function SideList({ route, app }: { route: Route; app: AppState }) {
             <a key={job.id} href={href('prove', job.id)} className={'side-item' + (route.id === job.id ? ' side-item-active' : '')}>
               <Square variant={look.variant} label={look.label} />
               <span className="side-body">
-                <span className="side-name"><Inline mathProse limit={110}>{job.title}</Inline></span>
+                <span className="side-name"><Inline unlinked mathProse limit={110}>{job.title}</Inline></span>
                 <span className="side-meta">
                   {job.version === 2
                     ? <><span>Attempt {job.rounds.used} of {job.rounds.limit}</span><CountSquares used={job.rounds.used} limit={job.rounds.limit} running={job.running} /></>
@@ -177,7 +177,7 @@ function SideList({ route, app }: { route: Route; app: AppState }) {
           <a key={job.id} href={href(info.mode, job.id)} className={'side-item' + (route.id === job.id ? ' side-item-active' : '')}>
             <Square variant={look.variant} label={look.label} />
             <span className="side-body">
-              <span className="side-name"><Inline limit={110}>{job.title}</Inline></span>
+              <span className="side-name"><Inline unlinked limit={110}>{job.title}</Inline></span>
               <span className="side-meta">
                 {job.variant && <span className="side-variant">{VARIANT_NAMES[job.variant]}</span>}
                 <span>{job.verdict ? VERDICTS[job.verdict]?.label || look.label : look.label}</span>
@@ -401,13 +401,13 @@ function ChatRows({ route, app, chats, query = '', nested = false, titles = fals
               }}>
               <span className="side-body">
                 <span className="side-name">{chat.notes && <span className="side-notes-mark" title={(/\.md$/i.test(chat.notes) ? 'The conversation of the notes ' : 'The conversation of the file ') + chat.notes}><FileIcon size={14} /></span>}
-                  {query && plainTitle(chat.title) ? <Highlighted text={chat.title} query={query} /> : <Inline mathProse limit={110}>{chat.title}</Inline>}</span>
+                  {query && plainTitle(chat.title) ? <Highlighted text={chat.title} query={query} /> : <Inline unlinked mathProse limit={110}>{chat.title}</Inline>}</span>
                 {!titles && query && chat.match ? <span className="side-match"><Highlighted text={chat.match} query={query} /></span> : null}
                 {!titles && <span className="side-meta">
                   {state ? <><Square variant={state.variant} size={12} label={state.variant === 'running' ? 'Working' : 'Queued'} /><span className="side-status">{state.text}</span></>
                     : <>
                       {chat.kind !== 'free' && <span className="side-kind" title="A conversation from an earlier version">{MODES[chat.kind].label}</span>}
-                      {!(query && chat.match) && <span className="side-preview">{/^\s*(?:##\s*)?Investigation report\b/i.test(chat.preview || '') ? 'Investigation report' : chat.preview ? <Inline mathProse limit={80}>{chat.preview}</Inline> : 'No answer yet'}</span>}
+                      {!(query && chat.match) && <span className="side-preview">{/^\s*(?:##\s*)?Investigation report\b/i.test(chat.preview || '') ? 'Investigation report' : chat.preview ? <Inline unlinked mathProse limit={80}>{chat.preview}</Inline> : 'No answer yet'}</span>}
                     </>}
                 </span>}
               </span>
@@ -766,9 +766,9 @@ function WorkRow({ task, app, queued, onOpen }: { task: TaskSummary; app: AppSta
       <div className="work-name">
         <span className="work-kind">{!queued && <Square variant="running" size={11} />}{task.kind === 'chat' ? 'Assistant' : task.label}<JobModel model={task.model} />{queued && ' · queued'}</span>
         {task.target
-          ? <a href={taskHref(task, app)} onClick={onOpen}><Inline mathProse limit={90}>{title}</Inline></a>
+          ? <a href={taskHref(task, app)} onClick={onOpen}><Inline unlinked mathProse limit={90}>{title}</Inline></a>
           : <span><Inline mathProse limit={90}>{title}</Inline></span>}
-        {origin && <span className="work-origin">For the Assistant in <a href={href('free', task.origin_chat)} onClick={onOpen}><Inline mathProse limit={60}>{origin}</Inline></a></span>}
+        {origin && <span className="work-origin">For the Assistant in <a href={href('free', task.origin_chat)} onClick={onOpen}><Inline unlinked mathProse limit={60}>{origin}</Inline></a></span>}
         {!queued && working.length > 0 && <span className="work-origin">Working: {working.join(', ')}</span>}
         <ErrorNote>{error}</ErrorNote>
       </div>
@@ -830,7 +830,7 @@ function ParallelWork({ onClose }: { onClose: () => void }) {
           {openWork.map(({ chat, runs }) => <li key={chat.id} className="work-row">
             <span className="route-cover mode-free" aria-hidden="true"><Glyph mode="free" /></span>
             <div className="work-name">
-              <a href={href('free', chat.id)} onClick={onClose}><Inline mathProse limit={90}>{chat.title}</Inline></a>
+              <a href={href('free', chat.id)} onClick={onClose}><Inline unlinked mathProse limit={90}>{chat.title}</Inline></a>
               <span className="work-origin">{runs.join(' · ')}</span>
             </div>
           </li>)}

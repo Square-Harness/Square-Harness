@@ -12,6 +12,7 @@ import { useApp } from '../store'
 import { taskNotice } from '../workNotice'
 import { Glyph } from './Glyph'
 import { Markdown } from './Markdown'
+import { ScrollThumb } from './ScrollThumb'
 import { Square } from './Square'
 import './InvestigationReading.css'
 
@@ -71,73 +72,15 @@ const evidenceLabel: Record<string, string> = {
 const stateLabel: Record<string, string> = { complete: 'Finished', skipped: 'Skipped', failed: 'Interrupted', pending: 'Waiting', running: 'In progress', interrupted: 'Paused', stopped: 'Stopped' }
 const stepState = (state: string, over: boolean) => stateLabel[over && state === 'interrupted' ? 'stopped' : state] || state
 
-// Choose a recorded conclusion or result. Old answers often open with their task or
-// tool log. Preserve the author's qualifications and avoid manufacturing a summary.
-function nativeSections(source: string) {
-  const sections: { title: string; body: string }[] = []
-  let section = { title: '', body: '' }
-  sections.push(section)
-  let fence = ''
-  for (const line of source.split('\n')) {
-    const delimiter = /^\s*(`{3,}|~{3,})/.exec(line)?.[1]
-    if (delimiter) { fence = fence ? '' : delimiter; continue }
-    if (fence) continue
-    const heading = /^#{1,6}\s+(.+)$/.exec(line)
-    if (heading) { section = { title: heading[1], body: '' }; sections.push(section) }
-    else section.body += line + '\n'
-  }
-  return sections
-}
-
-function resultPassage(source: string) {
-  const sections = nativeSections(source)
-  const bottomLine = /where (?:the )?.{0,35}question stands|bottom line|conclusions?\b|main (?:answer|finding|result)|^.{0,6}(?:summary|answer)\b/i
-  const meaningful = sections.filter(s => !/references|bibliography|further reading|scope.{0,18}tools|tools used|original (?:task|request|question)$|(?:^|\s)(?:tasks?|objectives?|assignments?|instructions?|methods?|budget|setup|plan|next steps|proposed work|to[- ]?do)(?:$|\s|:)/i.test(s.title))
-  const ordered = [...meaningful.filter(s => bottomLine.test(s.title)),
-    ...meaningful.filter(s => /^.{0,5}(?:results?|findings?)(?:$|\s)/i.test(s.title)), ...meaningful]
-  for (const { body } of new Set(ordered)) {
-    const blocks = body.trim().split(/\n\s*\n|\n(?=\s*(?:[-*]|\d+\.)\s)/).map(p => p.replace(/^\s*(?:[-*]|\d+\.)\s+/, '').trim())
-      .filter(p => p.length > 35 && p.length < 2600 && !/^(?:[>#|`]|!\[|(?:\*{0,2})(?:task|objective|tools? used|scope|validation|references|further reading)\s*[:.])/i.test(p) &&
-        !p.endsWith('?') && !/^(?:Survey|Numerically probe|Investigate|Attempt|Check|Find|Verify|Prove|Compute|Determine|Explore|Test whether|Search for|Your (?:task|objective)|You (?:must|should)|I (?:will|am going to))\b/i.test(p) &&
-        !/(?:exp-\d{8}-\d{6}-|\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3})/.test(p))
-    // A worker may distinguish an exact result from a conjecture about the original question.
-    const explicit = blocks.find(p => /^\*{0,2}(?:headline|bottom line|answer to the original question|conjecture,? (?:not proved|unproved)|original question untouched)\b/i.test(p))
-    const block = explicit || blocks[0]
-    if (!block) continue
-    // The whole paragraph is kept: a caveat or refutation often follows the first sentence.
-    return block
-  }
-  return ''
-}
-
-// Numerical sections can contain inferences as well as measurements. Only surface
-// a self-contained observation with a named quantity, numbers and its stated range.
-function numericalObservation(source: string) {
-  const sections = nativeSections(source).filter(section => /(?:numerical|experimental|computational) (?:results?|observations?|findings?)/i.test(section.title))
-  for (const section of sections) {
-    for (const paragraph of section.body.trim().split(/\n\s*\n/)) {
-      const text = paragraph.trim()
-      if (!text || /^(?:#|[|>`]|validation\b|[-*]\s|\*\*)/i.test(text) || text.includes('\n')) continue
-      if (!/(?:\b(?:min(?:imum)?|max(?:imum)?|mean|median|count)\b|\bobserved\b|\bmeasured\b)/i.test(text) || !/\d/.test(text)) continue
-      // A semicolon often separates measurements from an interpretation. Keep
-      // the scope and exact numbers, including any restriction in the next clause.
-      const split = text.indexOf('; ')
-      const only = split > 0 && !/^(?:but|however|except|although|limited|only|caution)\b/i.test(text.slice(split + 2)) ? text.slice(0, split) + '.' : text
-      if (only.length <= 420 && /\b(?:at|for|among|over|within|between|first)\b/i.test(only) && !/\b(?:exp-|timeout|tool|budget)\b/i.test(only)) return only
-    }
-  }
-  return ''
-}
-
+// The complete worker answer stays in source order. The reader scrolls long results
+// and renders them progressively, without guessing which passages are conclusive.
 function ResultExcerpt({ chatId, step }: { chatId: string; step: Pick<ReportStep, 'mode' | 'job'> & { excerpt?: string } }) {
   const region = useRef<HTMLDivElement>(null)
   const [text, setText] = useState<string | null>(null)
-  const [observation, setObservation] = useState('')
   useEffect(() => {
     const node = region.current
     if (!node || !step.job || !['explore', 'literature'].includes(step.mode)) return
     setText(null)
-    setObservation('')
     const controller = new AbortController()
     const read = async () => {
       const literature = step.mode === 'literature'
@@ -146,10 +89,7 @@ function ResultExcerpt({ chatId, step }: { chatId: string; step: Pick<ReportStep
         const response = await apiFetch(url, { signal: controller.signal })
         if (!response.ok) throw new Error('The native result is unavailable.')
         const body = literature ? await response.text() : (await response.json()).answer
-        if (!controller.signal.aborted) {
-          setText(typeof body === 'string' ? resultPassage(body) : '')
-          if (!literature && typeof body === 'string') setObservation(numericalObservation(body))
-        }
+        if (!controller.signal.aborted) setText(typeof body === 'string' && body.trim() ? body : '')
       } catch { if (!controller.signal.aborted) setText('') }
     }
     const observer = new IntersectionObserver(entries => {
@@ -158,13 +98,16 @@ function ResultExcerpt({ chatId, step }: { chatId: string; step: Pick<ReportStep
     observer.observe(node)
     return () => { observer.disconnect(); controller.abort() }
   }, [chatId, step.mode, step.job])
-  // Older saved chats can outlive their native answer. Offer the original, explicitly
-  // partial lead if it contains a readable paragraph without internal record numbers.
-  const fallback = text === '' && step.excerpt ? resultPassage(step.excerpt) : ''
-  return <div ref={region} className="investigation-excerpt">{text ? <Markdown mathProse>{text}</Markdown> :
-    fallback ? <details className="investigation-sources"><summary>Excerpt from the saved exploration</summary><Markdown mathProse>{fallback}</Markdown></details> :
-    text === '' && <p className="muted small">No finding is available to quote from this step.</p>}
-    {observation && observation !== text && <div className="investigation-measurement"><small>Numerical observation</small><Markdown mathProse>{observation}</Markdown></div>}</div>
+  return <div ref={region} className="investigation-excerpt">
+    {text && <div className="investigation-result" tabIndex={0}>
+      <ScrollThumb />
+      <Markdown mathProse>{text}</Markdown>
+    </div>}
+    {text === '' && (step.excerpt
+      ? <details className="investigation-sources"><summary>Original unavailable · partial saved excerpt</summary>
+          <Markdown mathProse>{step.excerpt}</Markdown></details>
+      : <p className="muted small">The original result is unavailable.</p>)}
+  </div>
 }
 
 export function humanReason(text: string) {
@@ -190,8 +133,8 @@ function ProposedStatement({ statement }: { statement: string }) {
     <Markdown mathProse className="investigation-report-statement">{statement}</Markdown></section>
 }
 
-function CorrectedStatement({ statement, note }: { statement: string; note?: string }) {
-  return <section className="investigation-first-reading"><h3>Corrected statement</h3>
+function VariantStatement({ title, statement, note }: { title: string; statement: string; note?: string }) {
+  return <section className="investigation-first-reading"><h3>{title}</h3>
     <Markdown mathProse className="investigation-report-statement">{statement}</Markdown>
     {note && <Markdown mathProse className="investigation-step-note">{note}</Markdown>}</section>
 }
@@ -233,11 +176,12 @@ function FindingLinks({ steps, chat, covered }: { steps: ReadingStep[]; chat: st
 export function WorkingAnswer({ plan, chatId }: { plan: Plan; chatId: string }) {
   const complete = plan.tasks.filter(task => task.status === 'complete')
   const reviews = plan.target_reviews
-  const corrections = proposalExamined(plan.tasks) ? [] : plan.corrections || []
-  const reviewStatus = corrections.length ? corrections.map((c, i) => reviewLine(c.review ? [c.review] : [],
-      corrections.length > 1 ? 'corrected statement ' + (i + 1) : 'corrected statement')).join(' ')
-    : !reviews || !(reviews.length || plan.tasks.some(task => task.mode === 'prove')) ? '' : reviewLine(reviews, 'proposed statement')
-  const text = answerProse(plan.synthesis, !!reviewStatus)
+  const corrections = plan.corrections || []
+  const showProposal = !corrections.length || proposalExamined(plan.tasks)
+  const hasProof = plan.tasks.some(task => task.mode === 'prove')
+  const reviewStatus = showProposal && reviews && (reviews.length || hasProof) ? reviewLine(reviews, 'proposed statement') : ''
+  const text = answerProse(plan.synthesis, !!reviewStatus || !showProposal || !hasProof,
+    [...corrections.filter(c => c.review), ...(plan.related || [])])
   if (!text && !complete.length) return null
   const covered = plan.synthesis_steps || []
   const names = plan.tasks.filter(task => covered.includes(task.id)).map(task => taskReference(plan.tasks, task.id))
@@ -248,8 +192,9 @@ export function WorkingAnswer({ plan, chatId }: { plan: Plan; chatId: string }) 
     <article className="message-body investigation-reading investigation-report" aria-label="Working answer">
       <div className="investigation-answer-head"><h2>Working answer</h2>
         <small role="status"><Square variant={plan.can_stop ? 'paused' : 'running'} size={13} />{plan.can_stop ? 'Paused' : 'In progress'}</small></div>
-      {corrections.length ? corrections.map(c => <CorrectedStatement key={c.id} statement={c.statement} />)
-        : plan.statement && <ProposedStatement statement={plan.statement} />}
+      {showProposal && plan.statement && <ProposedStatement statement={plan.statement} />}
+      {corrections.map(c => <VariantStatement key={c.id} title="Corrected statement" statement={c.statement}
+        note={reviewLine(c.review ? [c.review] : [], 'corrected statement')} />)}
       {text && <Markdown className="investigation-synthesis" mathProse>{text}</Markdown>}
       {first && <section className="investigation-first-reading"><h3>From the {workerName(first.mode).toLowerCase()}</h3>
         <ResultExcerpt chatId={chatId} step={{ mode: first.mode as RouteMode, job: first.job_id! }} /></section>}
@@ -259,6 +204,8 @@ export function WorkingAnswer({ plan, chatId }: { plan: Plan; chatId: string }) 
         plan.can_stop ? '' : !text ? 'The first findings are ready to read while the investigation brings them together.'
           : waiting ? 'Another finding is ready to read below.' : '',
       ].filter(Boolean).join(' ')}</p>
+      {plan.related?.map(c => <VariantStatement key={c.id} title={'Related statement ' + c.id.slice(1)} statement={c.statement}
+        note={reviewLine([c.review], 'related statement')} />)}
       <FindingLinks steps={plan.tasks.map(task => ({ ...task, job: task.status === 'complete' ? task.job_id || task.child_id : null }))}
         chat={chatId} covered={text ? covered : undefined} />
     </article>
@@ -309,24 +256,27 @@ export function InvestigationReport({ content, chatId, synthesis, covered }: { c
   const reportKey = useId()
   const report = useMemo(() => readInvestigationReport(content), [content])
   if (!report) return <Markdown className="answer">{content}</Markdown>
-  const { reviewed, missingReview, statement, reason, corrected } = report
+  const { reviewed, missingReview, statement, reason, corrected, related } = report
   const finished = report.work.filter(step => step.state === 'complete').length
   const skipped = report.work.filter(step => step.state === 'skipped').length
   const progress = [(finished === 1 ? '1 step finished' : finished + ' steps finished'), skipped ? skipped + ' skipped' : ''].filter(Boolean).join(' · ')
   const activeSteps = report.work.filter(step => step.job)
-  const narrative = answerProse(synthesis || report.synthesis, !!reviewed.length || missingReview)
-  const allReviewed = [...reviewed, ...corrected.flatMap(c => c.reviewed)]
+  const reviewedVariants = [...corrected, ...related].filter(c => c.reviewed.length)
+  const narrative = answerProse(synthesis || report.synthesis, !!reviewed.length || missingReview, reviewedVariants)
+  const allReviewed = [...reviewed, ...reviewedVariants.flatMap(c => c.reviewed)]
   const partial = !!covered && report.work.some(step => !covered.includes(step.id) &&
     (step.state === 'complete' || allReviewed.some(entry => entry.job === step.job)))
   const correctedIds = corrected.map(c => c.id)
   const evidence = <ul className="investigation-steps">{report.work.map(step => <EvidenceStep key={step.id} step={step} chat={chatId}
     tasks={report.work} anchor={reportKey + step.id} corrected={correctedIds} />)}</ul>
-  const corrections = corrected.map(c => <div key={c.id}><CorrectedStatement statement={c.statement} note={c.note} />
+  const corrections = corrected.map(c => <div key={c.id}>
+    <VariantStatement title="Corrected statement" statement={c.statement} note={c.note} />
     <Conclusion reviewed={c.reviewed} missing={c.missingReview} subject="corrected statement" progress={progress} /></div>)
   const onlyCorrected = corrected.length > 0 && !proposalExamined(report.work)
   // The question as it was asked is not printed a second time as the statement proposed for it.
   const asAsked = !!statement && [report.original, report.selected].some(text => text?.trim() === statement.trim())
-  const trust = <Conclusion reviewed={reviewed} missing={missingReview} subject={asAsked ? 'question as you asked it' : 'proposed statement'} progress={progress} />
+  const trust = <Conclusion reviewed={reviewed} missing={missingReview && report.work.some(step => step.mode === 'prove')}
+    subject={asAsked ? 'question as you asked it' : 'proposed statement'} progress={progress} />
   return <article className="investigation-reading investigation-report" aria-label="Investigation report">
     <h2>{narrative ? 'Research answer' : 'Investigation report'}</h2>
     {/* What was asked for comes first: what was checked of it, the answer, then the statement it is about. */}
@@ -354,6 +304,9 @@ export function InvestigationReport({ content, chatId, synthesis, covered }: { c
       }}>{taskReference(report.work, step.id)} <span aria-hidden="true">↓</span></button>)}
     </nav>}
     {reason && !/^The (?:approved )?research plan finished\.$/.test(reason) && <Markdown>{taskNotice(humanReason(reason), report.work)}</Markdown>}
+    {related.map(c => <div key={c.id}>
+      <VariantStatement title={'Related statement ' + c.id.slice(1)} statement={c.statement} note={c.note} />
+      <Conclusion reviewed={c.reviewed} missing={c.missingReview} subject="related statement" progress={progress} /></div>)}
     {report.variants && <section><h3 className="investigation-subhead">Related statements</h3><Markdown mathProse>{report.variants}</Markdown></section>}
     {report.work.length > 0 && (narrative ? <details className="investigation-sources"><summary>Evidence and scope</summary>{evidence}</details>
       : <section><h3 className="investigation-subhead">Findings</h3>{evidence}</section>)}

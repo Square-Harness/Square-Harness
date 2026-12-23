@@ -9,9 +9,14 @@ import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import type { Nodes } from 'mdast'
 
+/** GitHub Markdown as texts written in Markdown and LaTeX are read, by every renderer and parser of them: only ~~text~~
+ * strikes text through. With a single ~ as well, two LaTeX ties in a paragraph (Lemma~\ref{a} … Theorem~\ref{b}) struck
+ * out everything between them. */
+export const GFM = { singleTilde: false }
+
 // Use the same Markdown grammar as the renderer. A shorter fence inside an example
 // is part of the code, and a backslash inserted into a bare link changes its URL.
-const parser = unified().use(remarkParse).use(remarkGfm).use(remarkMath)
+const parser = unified().use(remarkParse).use(remarkGfm, GFM).use(remarkMath)
 function literalRanges(text: string) {
   const ranges: NonNullable<Nodes['position']>[] = []
   const visit = (node: Nodes) => {
@@ -64,12 +69,79 @@ function prose(text: string): string {
   return references(text
     .replace(/\\textbf\{([^{}\n]*)\}/g, '**$1**')
     .replace(/\\(?:emph|textit)\{([^{}\n]*)\}/g, '*$1*')
-    .replace(new RegExp(`\\\\begin\\{(${THEOREM})\\}(?:\\[([^\\]\\n]*)\\])?`, 'g'),
-      (_m, env: string, title?: string) => `**${capitalize(env)}${title ? ` (${title})` : ''}.** `)
-    .replace(new RegExp(`\\\\end\\{(${THEOREM})\\}`, 'g'), '')
-    .replace(/\\begin\{proof\}(?:\[([^\]\n]*)\])?/g, (_m, title?: string) => `*${title || 'Proof'}.* `)
-    .replace(/\\end\{proof\}/g, ' ∎')
     .replace(/\\label\{[^{}\n]*\}/g, ''), PROSE_REF)
+}
+
+/** LaTeX's optional argument starting at `at`, as LaTeX reads it: from [ to the first ] outside braces, within one
+ * paragraph. A ] inside a formula ([Bound on $[0,T]$]) does not end it either, so the formula stays whole. One group
+ * around the whole of it only protects its brackets and is not shown. */
+function optionalArgument(text: string, at: number): { value: string; end: number } | null {
+  while (text[at] === ' ' || text[at] === '\t') at++
+  if (text[at] !== '[') return null
+  let depth = 0
+  for (let i = at + 1; i < text.length; i++) {
+    const c = text[i]
+    if (c === '\\') i++
+    else if (c === '$') {
+      const delimiter = text[i + 1] === '$' ? '$$' : '$'
+      const close = text.indexOf(delimiter, i + delimiter.length)
+      if (close > 0 && !/\n[ \t]*\n/.test(text.slice(i, close))) i = close + delimiter.length - 1
+    } else if (c === '{') depth++
+    else if (c === '}' && --depth < 0) return null
+    else if (c === ']' && !depth) {
+      const value = text.slice(at + 1, i).trim()
+      return { value: oneGroup(value) ? value.slice(1, -1) : value, end: i + 1 }
+    } else if (c === '\n' && /^\n[ \t]*\n/.test(text.slice(i, i + 80))) return null
+  }
+  return null
+}
+
+/** The text is a single {…} group: its first brace closes at its end. */
+function oneGroup(text: string): boolean {
+  if (!text.startsWith('{')) return false
+  let depth = 0
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '\\') i++
+    else if (text[i] === '{') depth++
+    else if (text[i] === '}' && !--depth) return i === text.length - 1
+  }
+  return false
+}
+
+const BEGIN_THEOREM = new RegExp(`\\\\begin\\{(${THEOREM}|proof)\\*?\\}`, 'g')
+const END_THEOREM = new RegExp(`\\\\end\\{(${THEOREM}|proof)\\*?\\}`, 'g')
+
+/** A theorem-like statement or a proof as LaTeX sets it: its heading, with its name in parentheses. This runs before
+ * mathematics is set apart, since a name can hold some ([Bound on $\|u\|$]). Starred (unnumbered) forms read alike. */
+function theoremHeadings(text: string): string {
+  if (!text.includes('\\begin{') && !text.includes('\\end{')) return text
+  let out = '', last = 0
+  for (const match of text.matchAll(BEGIN_THEOREM)) {
+    if (match.index < last) continue
+    const env = match[1], open = match.index + match[0].length
+    const name = optionalArgument(text, open)
+    out += text.slice(last, match.index) + (env === 'proof' ? `*${name?.value || 'Proof'}.* `
+      : `**${capitalize(env)}${name?.value ? ` (${name.value})` : ''}.** `)
+    last = name ? name.end : open
+  }
+  return (out + text.slice(last)).replace(END_THEOREM, (_m, env: string) => (env === 'proof' ? ' ∎' : ''))
+}
+
+// Addresses and link destinations, where text is never changed.
+const ADDRESSES = /(https?:\/\/\S+|\]\([^\n)]*\))/
+const TIE_BEFORE = /[\p{L}\p{N}.,;:)\]}]/u, TIE_AFTER = /[\p{L}\p{N}\\$(]/u
+
+/** LaTeX's tie: a ~ that joins a word to the next word, number, command or formula (Lemma~\ref{a}, of~$f$, Fig.~2)
+ * is a space the line does not break at. `mathBefore` and `mathAfter`: a formula touches the start or the end of this
+ * prose. A ~ that stands on its own (~10 ms, (~5)) or is escaped, doubled or inside an address is kept. */
+function ties(text: string, mathBefore: boolean, mathAfter: boolean): string {
+  if (!text.includes('~')) return text
+  const parts = text.split(ADDRESSES)
+  return parts.map((part, index) => index % 2 ? part : part.replace(/(?<![\\~])~(?!~)/g, (tilde, at: number) => {
+    const joinsBefore = at ? TIE_BEFORE.test(part[at - 1]) : index === 0 && mathBefore
+    const joinsAfter = at + 1 < part.length ? TIE_AFTER.test(part[at + 1]) : index === parts.length - 1 && mathAfter
+    return joinsBefore && joinsAfter ? '\u00A0' : tilde
+  })).join('')
 }
 
 // Some saved planner fields mix prose with undelimited notation such as λ_{n+1} or C_{p^2}.
@@ -79,7 +151,7 @@ const SCRIPT_CHARS = 'a-zA-Z0-9α-ωΑ-Ω+−=<>≤≥ ,-'
 const SCRIPTED_SYMBOL = new RegExp(`(?<![\\p{L}\\p{N}_/\\\\])((?:inf|sup|lim|max|min|[a-zA-Zα-ωΑ-Ω∫∑∏])(?:[_^](?:\\{(?:[${SCRIPT_CHARS}]|[_^](?:[a-zA-Z0-9]|\\{[${SCRIPT_CHARS}]{1,20}\\})){1,35}\\}|[a-zA-Z0-9α-ωΑ-Ω])){1,2})(?![\\p{L}\\p{N}_/]|\\.[a-zA-Z])`, 'gu')
 const OPERATORS: Record<string, string> = { '∫': '\\int', '∑': '\\sum', '∏': '\\prod' }
 function typesetSymbols(text: string): string {
-  return text.split(/(https?:\/\/\S+|\]\([^\n)]*\))/g).map((part, index) => index % 2 ? part :
+  return text.split(ADDRESSES).map((part, index) => index % 2 ? part :
     part.replace(SCRIPTED_SYMBOL, (_, token: string) => {
       const tex = token.replace(/^(inf|sup|lim|max|min)/, '\\$1').replace(/^[∫∑∏]/, (symbol) => OPERATORS[symbol] + ' ')
         .replaceAll('−', '-').replaceAll('≥', '\\ge ').replaceAll('≤', '\\le ')
@@ -213,10 +285,13 @@ function unquoted(body: string, marks: string) {
 }
 
 function normalizeText(text: string, mathProse: boolean, state: Numbering): string {
-  const prepareProse = (part: string) => subscriptUnderscores(prose(mathProse ? typesetSymbols(literalDollars(part)) : literalDollars(part)))
-  text = text
+  const prepareProse = (part: string, mathBefore: boolean, mathAfter: boolean) => {
+    const dollars = literalDollars(ties(part, mathBefore, mathAfter))
+    return subscriptUnderscores(prose(mathProse ? typesetSymbols(dollars) : dollars))
+  }
+  text = theoremHeadings(text
     .replace(/\\\[([\s\S]+?)\\\]/g, (_m, body: string) => `$$${body}$$`)
-    .replace(/\\\(([\s\S]+?)\\\)/g, (_m, body: string) => `$${body.trim()}$`)
+    .replace(/\\\(([\s\S]+?)\\\)/g, (_m, body: string) => `$${body.trim()}$`))
   // A bare display environment on its own lines becomes display math.
   text = text.replace(DISPLAY_ENV, (match, start: string, indent: string, env: string, _n: string, _s: string, offset: number, whole: string) => {
     const before = whole.slice(0, offset + start.length).trimEnd()
@@ -225,7 +300,7 @@ function normalizeText(text: string, mathProse: boolean, state: Numbering): stri
   let out = ''
   let last = 0
   for (const span of mathSpans(text)) {
-    out += prepareProse(text.slice(last, span.index))
+    out += prepareProse(text.slice(last, span.index), last > 0, true)
     const lineStart = text.lastIndexOf('\n', span.index - 1) + 1
     const before = text.slice(lineStart, span.index)
     const marks = QUOTE_MARKS.exec(before)?.[0] || ''
@@ -247,7 +322,7 @@ function normalizeText(text: string, mathProse: boolean, state: Numbering): stri
     }
     last = span.end
   }
-  return out + prepareProse(text.slice(last))
+  return out + prepareProse(text.slice(last), last > 0, false)
 }
 
 function resolveReferences(text: string, labels: Map<string, string>): string {

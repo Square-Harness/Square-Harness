@@ -59,6 +59,11 @@
 - A Python Lab that could not start gives the command that repairs the sandbox.
 - An investigation you paused is no longer said to have paused after a provider
   error, and a worker's time leaves out the time it was paused.
+- A card says when the Assistant replaced a worker by another way of doing the
+  work, when planned work is no longer needed, and when a file was not written
+  because its condition is not met. A worker of an investigation that you stopped
+  is no longer said to have stopped by an error, and the page of a Write-Up says
+  under which name it is in your folder.
 - `@writeup` sent alone is shown as sent, not as the request written for it.
 - A worker's card shows the step under way, its working time and, when the number
   of steps is known, one small square for each.
@@ -86,6 +91,197 @@
 - A card of questions numbers its questions in squares, filled once answered,
   and letters its options: click one or press its letter.
 
+## 1.5.0 — 2026-12-23
+
+- The first plan is easier to change. A second plan can use another method,
+  other tasks or other names. Each file keeps the evidence the user required,
+  and source restrictions still apply. An invalid plan gets one correction,
+  then the Assistant continues with its tools, without public web access for that
+  reply. If you selected a skill yourself, it stops with an error.
+
+- A new message no longer ends a request that has already done some work. The
+  Assistant answers the new message first, then finishes the earlier request
+  and takes the new message into account. If you want another claim or method
+  instead, the Assistant stops the old work and delivers its files itself, under
+  the same conditions. A skill that you selected still runs.
+  You can rename or withdraw a file until its writer starts, change the verdict
+  it waits for or ask for it without one, and limit or allow web access while
+  work is running. A condition that you add while work is running also holds for
+  the work that replaces it. A change that arrives during a Write-up can be made to it
+  once it is finished. Scheduled work does not start
+  after a new message until the Assistant has checked that you still want it.
+
+- The Assistant asks before it creates or changes a file that you did not ask
+  for, or that you allowed only under a condition it cannot verify. A new file
+  that you name can be saved without a second approval, whoever writes it.
+  If the plan missed an edit, the Assistant asks before making it. When checking
+  an extra file or calculation, it reads your messages without previous replies.
+  If the permission check refuses a calculation, the Assistant cannot switch
+  to a direct execution tool in that step. It can schedule a document after running work.
+
+- The Assistant can start or replace the writer of a requested file. It can
+  save an unreviewed argument when the user asks, marked as such. A new file
+  whose name is taken gets a number and leaves the existing file untouched.
+  Every requested edit is reported as saved, unchanged or not verified.
+  Work that waits for an incomplete document can start once the document has
+  been completed. When a planned check or search fails, the files planned after
+  it can still be written, unless you made them depend on it. The receipt says
+  what did not succeed. This includes a proof that ends without a verdict.
+  A document that reports on a proof is written whether the claim turns out to
+  be true or false, unless you asked for one of the two.
+  A Write-up or a summary is saved in the folder when you give its file name.
+  It can be written with the reviewed proofs, the literature search and the
+  other results of the conversation, whatever names the first plan suggested.
+  A file that you ask for without giving its name keeps its condition too.
+  If you write something while a file is being written, the file is saved only
+  after the reply to your message. So you can still withdraw it, or make it depend
+  on whether a claim is proved.
+  A condition can also concern a calculation or a search. The model that writes
+  the file then checks the result and can leave the file unwritten.
+  This also holds for work that you paused.
+  A proof made during the request can be used in any requested file, and
+  looking up a reference first no longer prevents an edit.
+
+- If you change the parameters of a calculation, the Assistant can run it again
+  in Python Lab. Before, the new run was refused, and the request could end
+  without its file. The Assistant checks first that you asked for it, and an
+  earlier message such as "never run code" counts.
+
+- The Assistant keeps its tools while planned work runs, so it can start a step
+  that the first plan forgot. When a new result arrives it can act again, even
+  if its previous reply was empty or repeated an earlier request.
+
+- A quick proof check accepts a result named by its place or content, such as
+  "the second lemma", in LaTeX without printed numbers. A request about "the
+  lemmas" is no longer read as a request for "Lemma S". When a request covers
+  several proofs or files, the Assistant can check them all without asking you
+  to pick one.
+
+- The Assistant can always create or correct a workbook that you ask for, also
+  in a later message. Before, this depended on how the first plan was worded.
+
+- The author of a literature review can reopen earlier search results
+  during revision. Independent index searches can overlap background reads.
+
+- Reference checks distinguish a failed lookup from an empty result.
+  Readers can query independent indexes in parallel. Literature reviews
+  can reopen earlier passages without sending every reading again during
+  verification. The Assistant receives the hosted model identifier.
+
+- The Assistant uses the conversation's reasoning setting when it answers
+  and when it reassesses a result. With a model that is not hosted DeepSeek,
+  reasoning and answer can use up to half of the context. If the reasoning leaves no room for an
+  answer, it answers once without reasoning. It can recover from a rejected assignment
+  without asking the user to debug the plan. Required inputs and source
+  restrictions still apply. Researchers can flag obstacles during a search.
+  Literature review can correct an invalid set of edits before applying it.
+
+- The Assistant can adjust the next step while a worker is still running,
+  retire obsolete assignments and check required results before saving.
+  Correcting a plan can change who does the work while keeping the
+  conditions for each requested file. The Assistant can reuse a reviewed
+  proof or refutation and act on a worker's report before it finishes.
+  Square checks the source and requested PDF separately at delivery.
+  It can inspect individual pages of a selected PDF with a visual model.
+  A progress question or a change of direction can reach
+  the Assistant before the next operation starts. Pending conversations
+  require a compatible reader until their work is settled.
+
+- Answers, notes and titles use the interface's font, Atkinson Hyperlegible Next, with its own italic: the Concrete
+  Roman they used drew letters at uneven heights at reading size, and its bold read as another typeface.
+- A hand-edited or damaged instructions file, Personalization file, memory switches file or note no longer breaks the
+  application, whose conversation list, conversations, messages and Memory page all stopped with "Cannot read proof
+  file …" or a bare JSON error. Conversations go on without what cannot be read, and a line above every page names
+  the file and says why until it is fixed. A note that cannot be read is listed on the Memory page, where it can be
+  deleted, and no longer blocks every new note of its scope. Notes stay paused while the switches cannot be read.
+  Instructions and notes saved in an older encoding (Latin-1, Windows-1252) are read.
+- A link to a file in an answer, a Markdown file or a notebook opens the file in the viewer beside the conversation;
+  it opened the start page. A file the answer places as an image (a drawing's PDF) is a link to it instead of
+  disappearing. A footnote scrolls to its place instead of opening a second copy of the application, and a link the
+  interface cannot open, or one inside a conversation's row in a list, is shown as text.
+
+- Images are checked when you send, every time: a message with an image from
+  your folder that goes past the conversation's eight images, an image attached
+  again, or a text-only follow-up in an image conversation with a model that
+  does not read images is now refused at once, and your text stays in the
+  message box. Such a message was accepted, then thrown away when its reply
+  started, and an image attached again could leave a reply that failed at every
+  Resume. A thumbnail of an image from your folder now follows the file when a
+  program rewrites it, so the picture you see is the one that is sent. When one
+  of the images you attach cannot be used, the others keep their thumbnails and
+  the message names the file.
+- A file name written in a message no longer attaches that file. The files of
+  a message are the ones you attach; a file you only name is found by the
+  Assistant in your folder and given to the work that needs it, as a file you
+  describe by its title already was. A message that names an image such as
+  `one.png` ("not needed here") is no longer refused by a model that does not
+  read images, and the image is no longer sent with it or counted in the
+  conversation's eight images. Asking to rename or create a file no longer
+  limits the reply to the files the message names. Attaching a file whose
+  name is already taken in the folder no longer asks you to rewrite your
+  message: the Assistant is told that `notes-2.tex` is the `notes.tex` you
+  attached, so it works on your copy and not on the older file. An image of
+  the folder that the Assistant gives to a job is copied then, as an
+  attachment is. A skill you select yourself (`@explain`, `@tikz`,
+  `@investigate`, `@prove`, `@literature`, `@python_lab`) is given the
+  documents and images your message speaks of too, also when you ask it to use
+  only them, and not the ones you tell it to leave out.
+- A phone photo that keeps more data after the picture, such as the short
+  video of a Motion Photo or a maker's trailer, can now be attached: it was
+  refused as an incomplete JPEG. What follows the end of an image is ignored,
+  as image viewers do, for PNG and WebP too: it is neither sent to the model
+  nor included in a shared conversation. An image that is cut short is still
+  refused.
+- In a conversation, LaTeX's tie reads as a space, as in the PDF
+  (`Lemma~\ref{lem:a}` shows "Lemma lem:a"). Two ties in one paragraph no
+  longer strike out the text between them, which made a cross-reference look
+  crossed out (bug-reports#8): only `~~text~~` strikes text through now, and a
+  `~` on its own, as in `~10 ms`, is shown as typed. A theorem, lemma or
+  proposition written out in LaTeX keeps its name when the name holds
+  mathematics or brackets (`[Energy bound for $\|u\|$]`,
+  `[{\cite[Theorem~2.1]{Evans}}]`), and a starred one such as
+  `\begin{proposition*}` gets its heading like the others.
+- A write-up that does not compile is repaired with its whole document in
+  view, preamble included, so an error that LaTeX reports far from its cause,
+  such as an unusual character in the running head, can now be fixed. Such a
+  repair changes only the LaTeX setup around the text: the abstract, the
+  bibliography, the end of the document and your own notation stay as they
+  are, the title can be corrected but not removed, and a change it makes to
+  the title is reported. An answer that is not the whole document is refused.
+- The AMS classes now put a write-up's title and running heads in capitals by
+  whole characters. A title with a typographic apostrophe or a dash typed as
+  such ("Le théorème d’Arzelà–Ascoli") compiles; it stopped the compile with an
+  error about a character the document does not have. A title with a symbol
+  LaTeX cannot print as text, such as a raw ∞, is now repaired: the error names
+  the symbol, and the repair is shown the line where it is written instead of
+  the first paragraph, where LaTeX prints the title (bug-reports#53).
+- When the repair of the whole write-up clears the error it was given and LaTeX
+  then stops on another (a title with two problems), the whole document is
+  repaired a second time instead of ending with no PDF.
+- A standard command such as `\Z`, or one of your personal or style macros,
+  used in a write-up's title and nowhere else is now defined: it no longer stops
+  the compile with an undefined command. An undefined command inside a
+  heading, a macro argument or the title is now named correctly, so its usual
+  definition is supplied and the repair is told which command it is.
+- The write-up's writer now writes the title itself in LaTeX, with a short
+  form for the running heads or the slide footline when the document class
+  prints one. The plan's plain-text short title is no longer pasted into the
+  document, which could stop it from compiling. A write-up whose writer gave
+  no title takes the plan's title, as before.
+- A write-up repair answered with a sentence and a fenced block keeps only
+  the corrected LaTeX, and a repair that returns the document unchanged is
+  not compiled again.
+- The same holds for LaTeX documents and figures made by Document: a repair
+  that answers with the whole document replaces the document instead of being
+  pasted into it (when it was asked for one passage, only if it changes nothing
+  else), keeps your text after `\end{document}`, an unchanged answer is not
+  compiled again, and a fenced answer or an empty preamble note no longer ends
+  up in the file.
+- The memory tools now say that a note's description holds at most 200 characters, and a refused description is told
+  its length. The model learned the limit only from the refusal and overshot it again when correcting, so the
+  background memory review could run out of rounds, keep the stretch and send the same too-long note after the next
+  turn (bug-reports#48). The tools also say which characters a note's name may hold: the model learned that from a
+  refusal too, and wrote a name the notes refuse in about one French conversation in three.
 - The typo check's rule step no longer proposes the slips its readings correct anyway: a wrong article, a doubled
   word, a sentence starting in lowercase, "(See" in mid-sentence, a paragraph without its period and fourteen English
   expressions ("depends of", "an other"…). On a test paper the readings corrected each of them 5 times out of 5, and
@@ -171,6 +367,12 @@
   force until you lift it. When a request needs the internet, the Assistant
   asks whether to lift the instruction for that request or for the rest of
   the conversation. Lifting it "from now on" is recorded as such.
+- Investigations show the full exploration or literature review in a scrollable
+  panel. Short answers and qualifications stay together. The research answer
+  keeps the writer's wording, with Proof reviews beside the statements examined.
+- Stopping one investigation worker lets the remaining steps finish and the
+  report appear automatically. Pausing or stopping the investigation no longer
+  produces a provider error notice.
 
 ## 1.4.0 — 2026-12-19
 

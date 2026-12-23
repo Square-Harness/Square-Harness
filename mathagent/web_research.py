@@ -47,9 +47,8 @@ supplies the URL. Put section names outside the brackets. To link a listed resou
 exact handle, e.g. [S1:link-00007]. A listing only supports what it shows.
 Keep web and email addresses used as data in inline code and explain any derivation.
 
-Use Markdown. Keep each claim with its source and qualifications. For a correction, or when
-a material question remains unanswered, hand in the report with report_findings instead of
-writing it. When report_findings is not offered, answer in Markdown."""
+Use Markdown. Keep each claim with its source and qualifications. For independent findings
+or material gaps use report_findings when available."""
 
 
 def _hand_in_schema(require_coverage=False):
@@ -113,11 +112,11 @@ def turn_date():
     return datetime.now(timezone.utc).date().isoformat()
 
 
-def allowed(workspace, query):
+def allowed(workspace, query, *, planned=False):
     library = getattr(workspace, 'literature', None)
     if getattr(library, 'restriction', None) == 'given_sources_only':
         return bool(getattr(workspace, 'web', None) and getattr(library, 'network_available', False)
-                    and getattr(library, 'retrieve_urls', ()))
+                    and getattr(library, 'delegated_urls' if planned else 'retrieve_urls', ()))
     available = bool(getattr(workspace, 'web', None) and library and library.online
                      and getattr(library, 'assigned_sources', None) is None)
     return available and not excludes_outside(library, query)
@@ -250,18 +249,16 @@ def _observed_links(pages, rejected):
 
 
 def _hand_in(arguments, *, require_coverage=False):
-    """The findings and open questions of a report_findings call, or ValueError for any other shape."""
+    """Validate the report envelope. Individual findings are checked separately."""
     data = loads_strict(arguments) if isinstance(arguments, str) else arguments
     if not isinstance(data, dict) or 'findings' not in data or set(data) - {'findings', 'unanswered'}:
         raise ValueError('Expected findings and unanswered questions')
     if require_coverage and 'unanswered' not in data:
         raise ValueError('Declare which requirements remain unverified')
     data = {'unanswered': [], **data}
-    for field in data.values():
-        if not isinstance(field, list) or not all(isinstance(item, str) and item.strip() for item in field):
-            raise ValueError('Expected arrays of nonempty strings')
-        for item in field:
-            item.encode('utf-8')  # Reject isolated surrogate escapes before saving the report.
+    if not all(isinstance(field, list) for field in data.values()):
+        raise ValueError('Expected arrays of findings and open questions')
+    json.dumps(data, ensure_ascii=False).encode('utf-8')  # Reject isolated surrogate escapes.
     return data['findings'], data['unanswered']
 
 
@@ -345,6 +342,7 @@ class WebResearch(Orchestrator):
         # The parent's model/client and budget remain in effect. Its private material and tools
         # are deliberately absent from the source-reading agent, including frozen transport images.
         from .agent import Agent
+        self.report_blocker = getattr(agent, 'report_blocker', None) if broad else None
         parent_client = agent.client
         if isinstance(parent_client, BudgetClient):
             transport = copy.copy(parent_client.client)
@@ -383,6 +381,15 @@ class WebResearch(Orchestrator):
 
     def _policy(self, tools):
         remedy = self.state.get('web_correction', '')
+        if remedy:
+            remedy += ('\nSubmit the full report with report_findings. If tools are unavailable, '
+                       'return only the JSON object {"findings": [...], "unanswered": [...]}. '
+                       'Use Markdown strings. Keep each independent finding with its citation and '
+                       'qualifications. List gaps in unanswered.')
+        if not self.broad:
+            remedy += ('\nThis lookup blocks the Assistant. Return the focused result promptly. '
+                       'If a wider investigation is needed, return the evidence so far and the '
+                       'specific open question so the Assistant can choose how to proceed.')
         if self.require_coverage and tools:
             remedy += ('\nOther work requires successful verification. Use report_findings. In unanswered list '
                        'every required fact or condition the sources did not establish, even when you can '
@@ -516,6 +523,12 @@ class WebResearch(Orchestrator):
             return {'error': 'Open this page in this request before reading it.'}
         row = super()._execute(pending, emit_tool)
         error = row.get('error')
+        # A closed list of permitted pages can be exhausted. Failed searches on the open web
+        # and transient failures still leave the reader a choice of approach.
+        if (self.report_blocker and name == 'open_url' and error and not pages and self.agent.workspace.urls
+                and all(self._blocked(name, url) for url in self.agent.workspace.urls)):
+            self.report_blocker({'blocker': 'None of the permitted pages could be opened. '
+                                            'The reader cannot search beyond them.'})
         if (name == 'open_url' and isinstance(error, dict)
                 and error.get('code') in ('retrieval_failed', 'retrieval_timeout', 'rate_limited')):
             hint = ('Check the opened pages with read_page or search_page first. ' if pages else '')
@@ -639,22 +652,34 @@ class WebResearch(Orchestrator):
 
         reply = {key: value for key, value in message.items() if key != 'tool_calls'}
         draft = message.get('content', '')
+        # A forced final answer has no tools. The same report can be submitted as data,
+        # without reopening the search. Ordinary prose still gets checked as a whole.
+        written_report = self.state.get('web_correction') and not payload.get('tools') and draft.lstrip().startswith('{')
         kept, limitations, problems, affected = [], [], {}, {}
         interrupted = bool(warning)
         if warning:
             problems['generation_incomplete'] = set()
-        elif handed:
+        elif handed or written_report:
             # Each finding is one evidence unit. A failed one is withheld; the others stand on their own.
+            if handed:
+                draft = handed['arguments']
             try:
-                findings, notes = _hand_in(handed['arguments'], require_coverage=self.require_coverage)
+                findings, notes = _hand_in(draft, require_coverage=self.require_coverage)
             except (ValueError, RecursionError):
                 problems['invalid_report'] = set()
                 interrupted = True
-                draft = handed['arguments']
             else:
                 draft = {'findings': findings, 'unanswered': notes}
                 for field, items, unit in (('findings', findings, kept), ('unanswered', notes, limitations)):
                     for index, item in enumerate(items, 1):
+                        # A single Markdown field is lossless. Never strip sibling fields such
+                        # as a qualification or a retraction to extract an apparently valid claim.
+                        if isinstance(item, dict) and set(item) == {'markdown'}:
+                            item = item['markdown']
+                        if not isinstance(item, str) or not item.strip():
+                            problems['invalid_report'] = set()
+                            affected.setdefault(field, []).append(index)
+                            continue
                         part = SOURCE_LABEL.sub(render, item)
                         issues = check(part, note=field == 'unanswered')
                         for code, values in issues.items():
@@ -673,8 +698,9 @@ class WebResearch(Orchestrator):
                 problems.setdefault(code, set()).update(values)
             if not issues:
                 kept.append(part)
-            if self.require_coverage:
-                problems['coverage_undeclared'] = set()
+        if self.require_coverage and not handed and not interrupted:
+            # Only a native hand-in can certify coverage for a strict dependent.
+            problems['coverage_undeclared'] = set()
         # Reference link definitions in one Markdown block can change a different
         # block's destinations when assembled. Never publish an unchecked join.
         if len(kept) + len(limitations) > 1:
@@ -698,7 +724,10 @@ class WebResearch(Orchestrator):
             if pages:
                 remedy = 'Correct the report. Cite an opened page in each finding.'
                 if 'passage_required' in problems:
-                    remedy += ' Use read_page or search_page to inspect the flagged sources before citing them.'
+                    remedy += (' Inspect flagged sources with read_page or search_page if available. '
+                               'Otherwise omit claims depending on them and report the gap.')
+                if 'unknown_label' in problems:
+                    remedy += ' Use the page label for a page citation. Only use link handles supplied for that page.'
                 alternatives = {}
                 if 'unverified_destination' in problems:
                     remedy += (' Remove rejected URLs everywhere, including explanations. Use just the '

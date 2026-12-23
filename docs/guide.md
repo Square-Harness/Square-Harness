@@ -15,7 +15,7 @@ The model runs on your computer or on a GPU in your lab. The assistant proves
 statements and checks the proofs, finds and verifies references, builds reading
 lists, referees manuscripts, explains results, writes up notes in LaTeX and runs
 numerical experiments. You use it in a web app (on a computer or a phone) or in
-the terminal. The current release is version 1.4.0.
+the terminal. The current release is version 1.5.0.
 
 Self-hosting on your own computer or research GPU is the primary setup. For a
 temporary hosted-model test, `--backend openai --api-profile deepinfra`
@@ -203,13 +203,22 @@ of a proof target skip the separate reasoning step. Kimi uses low reasoning
 for these two decisions. When the model checks
 whether independent jobs share a prerequisite, asks to inspect a file,
 receives images or corrects a plan, it uses the
-selected reasoning level. You can still select a skill explicitly or ask for a direct reply.
+selected reasoning level. The Assistant also uses that setting when answering
+and deciding how to continue after a result. Higher levels can take longer.
+You can still select a skill explicitly or ask for a direct reply.
 
 Each file can use different results. For example, when you request two notes with
 separate proofs, each note can start as soon as its own proof passes review.
 A note that needs both proofs waits for both. You can also supply the argument
 yourself or refer to a saved result. Selecting `@revise` or `@document` fixes
 the writing skill while leaving room for the jobs that must run first.
+
+The Assistant can change its approach as findings arrive. If you ask it
+to wait for a result before saving a file, that condition stays with the
+file when the plan changes. You can change or withdraw it in a follow-up.
+When revising a saved Write-up, Square works on a copy. If you requested
+a PDF and Square cannot verify it against the revised source, it reports
+what is missing.
 
 You can limit research to the supplied sources, rule out online lookup for
 one answer, or keep that restriction for the conversation. A worker can have
@@ -226,10 +235,20 @@ the named paper while other searches stay off. Include the arXiv version
 when the edition matters. If you have disabled online access, or if the
 publisher requires further navigation, attach a readable copy.
 
-The Assistant can answer elementary questions itself. A nontrivial proof
+You can send a message while work is running, for example to correct the
+request, rename a file or withdraw part of it. The Assistant answers it
+first, then finishes the earlier request with your change. If you ask for
+another claim or method instead, it stops the work that no longer applies and
+starts the new work at once. Each file keeps its conditions, and the limits
+you placed on sources still apply, until you say otherwise. If it wants to change or create a file that your
+request does not ask for, it asks you first. During a long series of
+lookups it can work with the first results while the remaining sources are
+retrieved. Only completed checks provide evidence.
+
+A nontrivial proof
 request goes to Proof. The decision and its usage are saved with the turn.
-If the plan remains invalid after correction, the work pauses before an
-unchecked proof can be given. You can see which jobs wait for which results
+If the plan remains invalid after correction, the Assistant continues without
+it. An argument was reviewed only if its Proof card says so. You can see which jobs wait for which results
 under [Following agents in a conversation](#following-agents-in-a-conversation).
 
 When the model provider is busy and the routing call cannot get an answer within
@@ -286,9 +305,16 @@ Each conversation or job accepts up to eight images, 8 MiB each and 24 MiB
 combined, with at most 8,192 pixels per side and 32 megapixels per image.
 The model receives the actual images. Their immutable private copies
 are kept with the workspace: saved chats, follow-up questions and paused jobs
-retain the original bytes even if the uploaded file changes or is deleted. An
-image from the folder is copied when you send the message, so a message waiting
-for the reply in progress gets the image as it was then.
+retain the original picture even if the uploaded file changes or is deleted.
+Only the picture is copied: the video a phone adds after it in the same file
+(Motion Photo) is neither sent to the model nor shared. An image from the
+folder is copied when you send the message, so a message waiting for the reply
+in progress gets the image as it was then.
+Naming an image of the folder in your message does not attach it: the
+Assistant gives it to the work that needs to see it, and it is copied then, as
+an attachment is. A skill you select, such as `@explain figure.png`, is given it
+too. With a model that does not read images, the reply says so
+instead of the message being refused.
 Images stay with the message where you attached them. Sending a text-only
 follow-up does not attach them again; the model can still refer to them in the
 earlier conversation context. Attach an image again only when you want it on a
@@ -398,6 +424,19 @@ write. A note written in a turn that had read files or web pages is marked
 **sources read**. Notes are left out of feedback reports and of shared
 conversations. The terminal neither keeps nor uses notes; it reads a project's
 notebook when you name the project.
+
+Your instructions, the memory switches and each note are files of the
+`.mathagent/memory/` folder of `--gui-root`, which you may also edit in another
+editor; a file in an older encoding (Latin-1, Windows-1252) is read as it is.
+A file the application cannot read (not text, too large, damaged) stops
+nothing: a line above every page names it and says what it means, shown when you
+come back to the page and gone once the file is fixed. Conversations go on
+without unreadable instructions, notes stay paused while the switches cannot be
+read (switching them on or off writes the file again, without the projects you
+had switched notes off for: switch them off again), and a note that cannot be
+read is listed on the Memory page so that you can delete it. Instructions typed
+on the Memory page replace an instructions file that cannot be read; saving
+anything else there leaves it as it is.
 
 **After the reply.** A turn busy with the mathematics often lets a fact said in
 passing go ("I formalize everything in Lean 4, so keep that in mind"). Once the
@@ -615,7 +654,10 @@ working time, tokens and external requests. Saved jobs retain their original all
 answers cannot change what the harness is allowed to do:
 
 <!-- server -->
-- writing a file needs your approval;
+- If the Assistant proposes an edit missing from the plan, it asks you to confirm.
+  When the plan misses a new file, Square can save it directly if you named it
+  and a separate check confirms the request. An unrequested new file needs your approval,
+  except for a Write-up, a summary or a figure that the Assistant prepares for your request;
 - research tools can consult online sources. Referees use public bibliographic queries to look up cited papers;
 - generated Python runs in a locked-down sandbox. Unsandboxed Python exists
   only as an opt-in launch option (`--allow-python`): the
@@ -1107,10 +1149,10 @@ refused with a short message and the buttons redraw to the current state.
   of spaces or tabs can also stay plain. You can still copy the full text.
 - **The text box always works** in a conversation with the Assistant: jobs run in
   the background and never block it. A message sent while the Assistant is writing
-  a reply is saved at once: it waits at the bottom of the conversation, marked
-  **Queued**, and is read as soon as that reply ends; it then takes its place after
-  that reply, with its own answer below it. If you ask about a paper and then queue
-  a different paper, the earlier question still refers to the first paper. While
+  a reply is saved at once. It may appear as **Queued**. The Assistant can
+  take it into account before starting the next operation. You can ask for
+  progress or change direction while jobs run. A completed change stays
+  on disk. Check the job cards to see what actually ran. While
   work runs, the empty box says you can still chat. When you refer to an
   earlier or running job, the Assistant can use the whole request to tell
   apart jobs that start with the same words.
@@ -1180,6 +1222,9 @@ refused with a short message and the buttons redraw to the current state.
   name is taken, the new file gets a number. For example, another `Makefile`
   is saved as `Makefile-2`. A further copy can become `Makefile-3`. A name such
   as `Makefile (1)` is not recognised as a build file.
+  In the message you attach it to, you can keep calling the file by its own
+  name: the Assistant knows which copy is yours. To speak of the older file,
+  say so ("the `notes.tex` already in my folder").
   You can also attach UTF-8 source files with other extensions or with no
   extension. Square opens them as text. It keeps the original filename
   when available and lets you edit, download or ask **Revision** to change
@@ -1230,9 +1275,12 @@ refused with a short message and the buttons redraw to the current state.
   **View file**, a click on a file in one of your messages, or a double click on a
   file attached above the text box, opens the file viewer as a tab of the notebook beside the
   conversation (a document icon, the file's name and its ×); opening the same
-  file again brings its tab forward. The file keeps the notebook's width: resize
-  it by its left edge, up to 75% of the window, and keep writing your message
-  while you read. Going to another tab and back keeps the file as it was: a PDF
+  file again brings its tab forward. A link to a file of the folder in an answer,
+  in a Markdown file or in a Jupyter notebook opens it the same way, and a link
+  to a place in the same text (a footnote) scrolls to it. The file keeps the
+  notebook's width: resize it by its left edge, up to 75% of the window, and
+  keep writing your message while you read. Going to another tab and back keeps
+  the file as it was: a PDF
   is not loaded or drawn again and keeps its page and zoom, and the editor keeps
   your unsaved text, caret and scroll, without asking anything. Closing the
   file's tab returns to the tab that was in front before, and asks first if the
@@ -1671,6 +1719,18 @@ workers can run at the same time on an OpenAI-compatible server
 background workers have their own run budgets. The conversation reports their
 combined usage. A worker cannot start other workers.
 
+If you ask for a file alongside a proof or manuscript check, say when
+you want it saved. The Assistant records the conditions it identifies
+for each file in its first decision. A completed review can find an error.
+If you require a positive verdict, the writer waits for a reviewed proof
+of the claim. An independent document can proceed during that check.
+You can change the request or withdraw a file while work is pending.
+The Assistant can replace an abandoned approach and keep working on
+independent tasks while it waits for clarification. If you limit access to
+an original, the replacement still has to respect that restriction.
+The model can still misunderstand a condition or miss an output. Check
+the reported files and the verdict before relying on them.
+
 You can limit a request to supplied material or rule out online lookups.
 The Assistant records the restriction with its plan. A direct job without a
 plan may make a separate call to the chosen model to interpret the restriction.
@@ -1833,11 +1893,32 @@ it, and what you change in it.
    A revision that finishes with no changes can pass that outcome to a later
    job. A missing or unreadable result cannot stand in for a successful revision.
 
-   A writer waiting for a proof receives the reviewed text when the review
-   found no issue and Proof established the claim. Otherwise the file stays
-   unchanged. If the job allows unreviewed findings, you can choose **Run now**
-   to include them, labelled as unreviewed. If it requires an accepted proof,
-   that option is unavailable.
+   A file can depend on a reviewed proof, a refutation, or either outcome.
+   A refutation does not establish the original claim. When unreviewed
+   findings are allowed, **Run now** can include them with a warning.
+   A required reviewed result cannot be waived that way. The Assistant
+   can also prepare a file directly. Check the exact proposed change
+   before approving it and look for the actual saved file or download.
+
+   A worker can report an obstacle while it runs. For example, Python Lab
+   can report missing data even if it successfully listed the available
+   files. A calculation with an unresolved obstacle remains incomplete.
+   The Assistant can
+   change course and drop jobs that depend on the old method. The card of a
+   job it replaced says so, and keeps what that job had saved. A planned job
+   that has nothing left to do is marked **no longer needed**. If a
+   job still needs a decision, its card offers **Run now** or **Cancel**.
+   A formatted summary or write-up creates downloads. Ask for a reply
+   in chat when that is all you need.
+
+   With a model that can read images, the Assistant can inspect the layout
+   of a page in a PDF attached to your request. If the file changes,
+   attach the current version again. Text extraction can lose fractions
+   and other layout information. Check which pages were actually read.
+
+   Name any restrictions on who may read an original. Square must interpret
+   those instructions and can make mistakes. Keep sensitive material outside the workspace
+   when a mistake would disclose it.
 
    Pausing a job keeps dependent work waiting. **Stop** also stops scheduled
    work and leaves proposals open. A job you start keeps its original card,
@@ -1845,7 +1926,8 @@ it, and what you change in it.
    questions in the queue. The queue and Up-arrow history show only your messages.
 7. **Files.** Two jobs that write the same file take turns.
 
-When several jobs contribute to one answer, the Assistant waits for those
+Independent jobs can continue while the Assistant changes course. When
+several jobs contribute to one answer, the Assistant waits for their
 results before giving its conclusion. You can still follow the jobs on their
 cards. Independent answers can arrive separately. When a reply could still
 delegate work, its text may appear all at once after the model finishes.
@@ -1962,8 +2044,9 @@ project. Unfinished preparation is not adopted as a proof or task
 brief. Proof's solve and review allowances are unchanged. For new delegated jobs, both solver and reviewer receive the original user
 request, your earlier messages, the Assistant's earlier answers and the same
 pinned source text, so "prove the lemma you stated above" reaches both with its
-statement. Pinned sources are the files attached to or named in your message (a
-PDF as extracted text, which can damage formulas) and the passages that a
+statement. Pinned sources are the files attached to your message, and the
+files of the open folder that the Assistant gives the job, such as one you name
+in your message (a PDF as extracted text, which can damage formulas), and the passages that a
 reference check or a literature review of the same message read; both can
 inspect the cited theorem and check its hypotheses. The Assistant can add
 another file of the open folder on its own. If such a file cannot be read, for
@@ -2085,7 +2168,12 @@ experiments are available through Exploration when the numerical sandbox is enab
 An investigation that explicitly asks for prior literature includes a
 reference check or literature review in its plan.
 
-Pause saves the investigation. If Exploration has already run a numerical check,
+To stop just one worker, ask the Assistant to stop that step. Independent
+steps can finish and the investigation writes its report automatically.
+The **Stop** button ends all work in the conversation. The investigation
+reports what it found using the evidence saved so far.
+
+**Pause** saves the investigation. If Exploration has already run a numerical check,
 its result remains available on Resume, including checks without figures. **Resume** continues the saved plan. **Stop and
 report** finishes a paused run using its existing evidence, even when the model
 is offline. If the model does not answer while the plan is being prepared, the
@@ -2105,11 +2193,14 @@ direction for later work. As findings arrive, the investigation drafts an answer
 in the conversation and revises it using the newer evidence. A draft that is
 finished when another step completes is shown at once and revised next. A
 report requested while a revision was pending says which finished steps its
-answer was written without. Finished findings
-are readable immediately, including while a revision is being written. The
-right-hand notebook lets you read a literature review or an exploration alongside
-the answer. If the writing allowance runs out, the completed findings and the
-latest saved answer remain available. Select **@writeup** with nothing after it for a separate LaTeX summary.
+answer was written without. You can read each finding as soon as it is ready.
+Scroll within an exploration or literature review to read the whole result.
+If the original is unavailable, the panel identifies any partial excerpt
+kept in an older report. The right-hand notebook also lets you read the
+result alongside the answer. Proof reviews appear beside the statements
+examined, separately from the research answer. If the writing allowance runs
+out, the completed findings and the latest saved answer remain available.
+Select **@writeup** with nothing after it for a separate LaTeX summary.
 
 When a Proof solver or verifier asks for literature, it can use papers already
 read in the same investigation. It checks the relevant passages against the new
@@ -2343,6 +2434,11 @@ in mind, include it in the question. An explicit arXiv PDF link requests
 that PDF. If an arXiv HTML page has no usable article text, the reader can
 try the corresponding PDF.
 
+The reader can check several independent indexes at once. A failed
+lookup leaves the question open. A record can confirm a title or a DOI
+without establishing what a theorem covers. For an exact statement, it
+helps to include a copy of the original paper.
+
 A citation search can read papers linked to the work. A topic search
 returns a list for the reader to choose from. The reader can search a
 particular attachment and follow another lead if a link fails. When a
@@ -2419,6 +2515,8 @@ and checks the draft against the sources. The author can inspect the
 passages behind each suggested change and accept, revise or decline it.
 Both readers share the job's allowances. You see one **Literature Review**
 in the conversation. Its page's **Details** list the two readers' calls.
+During verification the readers can reopen indexed passages from their
+earlier searches. The saved readings remain available in **Sources**.
 
 The chat displays the saved review. **Matched sources** lists the records
 that could be linked to the answer. The numbers in this list are separate
@@ -2897,8 +2995,13 @@ How it works:
 4. The document is compiled with `latexmk` when it is installed, in a temporary
    folder, without shell escape and with restricted file access; your own
    `latexmkrc` is not read. If it does not
-   compile, one repair call fixes the reported errors (passage by passage for a
-   long document). A repair that changes more than LaTeX (a label, a citation,
+   compile, repair calls fix the reported errors: passage by passage, then, if
+   that does not help, one call that reads and corrects the whole document,
+   preamble included, and a second one if the first cleared its error and
+   another shows (LaTeX reports one error at a time) (a fix to the LaTeX setup is kept; your template, your own
+   notation, the abstract, the bibliography and the end of the document are left
+   as they are, the title is corrected but never removed, and when the title has
+   to change, the reply says so). A repair that changes more than LaTeX (a label, a citation,
    a figure, a listing, a theorem or a display) is refused, and the errors are
    left on the document's page.
    Missing supported commands are supplied within one bounded compile allowance;

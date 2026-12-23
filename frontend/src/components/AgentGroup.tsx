@@ -113,6 +113,9 @@ function LaneTimer({ lane }: { lane: AgentLane }) {
   return Number.isFinite(seconds) ? <time className="timer">{duration(seconds)}</time> : null
 }
 
+/** What a finished worker's result is worth, as its page says it. A document that was not written has none. */
+const limitOf = (lane: AgentLane) => lane.mode === 'document' && !lane.documents ? undefined : guideOf(lane.mode)?.limit
+
 /** One skill the assistant delegated: its icon, its name, one status line with its state square and, while it works,
  * its working time, its steps in squares, and one way into the notebook (plus the document buttons a write-up has).
  * The model and the other figures (tokens, attempts) are in the Details of the skill's notebook tab. */
@@ -120,8 +123,8 @@ function SkillCard({ lane, chatId }: { lane: AgentLane; chatId?: string }) {
   const route = useRoute()
   const shown = notebookShowing(route, lane)
   const writeup = writeupJob(lane)
-  // What the result is worth, as its page says it. A changed file's says how to put it back: its buttons do that.
-  const limit = lane.state === 'done' && lane.mode !== 'revise' ? guideOf(lane.mode)?.limit : undefined
+  // A changed file's says how to put it back: its buttons do that.
+  const limit = lane.state === 'done' && lane.mode !== 'revise' ? limitOf(lane) : undefined
   return <><section className={'skill-card' + (activeAgent(lane) ? ' skill-card-active' : '')} aria-label={skillName(lane.mode) + ' activity'}>
     <div className="skill-card-row">
       <SkillCover mode={lane.mode} />
@@ -584,7 +587,7 @@ function laneSentence(lane: AgentLane, saved: boolean) {
       : lane.using ? lane.step : lane.steps.now
     // A pause nobody asked for says why.
     case 'paused': return reason === 'retryable_error' ? lane.step : neverBegan(lane) ? 'Paused before it started. Resume starts it.' : pausedAt(at, reason)
-    case 'stopped': return neverBegan(lane) ? 'Stopped before it started.' : stoppedAt(at, saved)
+    case 'stopped': return neverBegan(lane) && reason !== 'retired' ? 'Stopped before it started.' : stoppedAt(at, saved, reason)
     case 'failed': return sandboxFailed(lane) ? lane.steps.now : stoppedAt(at, saved)
     case 'done': return lane.webDetails ? lane.result.label : lane.steps.now
   }
@@ -682,7 +685,7 @@ function LaneTab({ lane, chat: conversation, events }: { lane: AgentLane; chat: 
   return <SkillTab mode={lane.mode} variant={lane.status === 'running' ? 'running' : lane.result.variant}
     word={state === 'working' && lane.status !== 'running' ? lane.stateLabel : state === 'stopped' ? lane.result.label : unstarted ? 'Could not start' : STATE_WORDS[state]}
     seconds={Number.isFinite(seconds) ? seconds : undefined} now={laneSentence(lane, !!answerId || !!documents || !!lane.result.outputId)}
-    limit={state === 'done' && (lane.mode !== 'revise' || revertable) ? guideOf(lane.mode)?.limit : undefined}
+    limit={state === 'done' && (lane.mode !== 'revise' || revertable) ? limitOf(lane) : undefined}
     action={<>
       {open && <LaneControls lane={lane} chat={chat} title={title} onError={setError} />}
       {documents?.outputs.document ? <DocumentActions outputs={documents.outputs} brief lead={documents.outputs.revision && later === undefined && <button type="button" className="btn"
@@ -691,12 +694,12 @@ function LaneTab({ lane, chat: conversation, events }: { lane: AgentLane; chat: 
       {!open && saved?.answer && <DownloadText text={saved.answer} name={checkId ? 'literature-check.md' : 'answer.md'}
         title={checkId ? 'Download the full report, with the record of its search (.md)' : 'Download the answer (.md)'} />}
       {lane.notebook && !activeAgent(lane) && <NotebookAction lane={lane} primary={!open} />}
-      {(state === 'failed' || state === 'stopped') && lane.card_index !== null && <AskAgainButton chat={chat} card={lane.card_index} />}
+      {(state === 'failed' || state === 'stopped') && lane.run?.reason !== 'retired' && lane.card_index !== null && <AskAgainButton chat={chat} card={lane.card_index} />}
     </>}
     notes={<>
       {state === 'stopped' && lane.error?.code === 'worker_budget_exhausted' && <p className="sk-limit">{workNotice(lane.error.message || '')}</p>}
       {state === 'failed' && !unstarted && reason && <p className="sk-limit"><Reported text={reason} /></p>}
-      {state === 'done' && outcome && !routine.includes(outcome) && <p className="sk-limit">{outcome}</p>}
+      {state === 'done' && outcome && outcome !== lane.steps.now && !routine.includes(outcome) && <p className="sk-limit">{outcome}</p>}
       <WebIssues lane={lane} />
       {error && <ErrorNote>{error}</ErrorNote>}
     </>} views={views} view={view} onView={show} />

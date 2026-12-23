@@ -76,7 +76,7 @@ function AgentList({ chat }: { chat: Chat }) {
           <SkillCover mode={lane.mode} />
           <span className="contents-text">
             <span className="contents-name">{skillName(lane.mode)}{number > 0 && ' ' + number}{number > 0 && lane.objective
-              ? <>: <Inline mathProse limit={90}>{lane.objective}</Inline></> : null}</span>
+              ? <>: <Inline unlinked mathProse limit={90}>{lane.objective}</Inline></> : null}</span>
             <span className="contents-status"><LaneMark lane={lane} /><span>{laneStatus(lane)}</span><LaneAttempts lane={lane} /></span>
           </span>
           {Number.isFinite(seconds) && <time className="contents-time">{elapsed(seconds)}</time>}

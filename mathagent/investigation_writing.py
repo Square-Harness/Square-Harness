@@ -117,15 +117,6 @@ def _examined_statement(finding):
     return statement
 
 
-def _with_reviews(answer, verdicts, cases):
-    """Report the exact native scope without editing the mathematical text."""
-    target = ', '.join(dict.fromkeys(verdicts)) if verdicts else 'no model-reviewed proof or refutation recorded'
-    records = [f'**Saved Proof records**\n\nProposed statement — {target}.']
-    for case in cases:
-        records.append('**' + case['review'].capitalize() + ' of the related statement**\n\n' + _examined_statement(case))
-    return '\n\n'.join([answer, *records, 'Model review does not certify a formal proof.'])
-
-
 def _source_fallback(evidence):
     """Quote whole attributed findings. A fragment cannot represent a possibly retracted result."""
     labels = {'explore': 'Exploration’s proposed argument', 'literature': 'From the literature review',
@@ -438,8 +429,6 @@ class ProgressiveAnswer:
         if settled and writing_budget is not None and prior_steps and set(prior_steps).issubset(complete_findings):
             draft = ''
         findings = [finding for _, finding in evidence]
-        verdicts = [f['review'] for f in findings if f.get('scope') == 'proposed statement' and f.get('review')]
-        cases = [f for f in findings if f.get('scope') == 'related statement' and f.get('review')]
         context = {**run.request_context(), 'proposed statement': inv['target']['statement'],
                    'findings': findings, 'previous draft': draft}
         def compose():
@@ -466,10 +455,7 @@ class ProgressiveAnswer:
                 answer, covered = _source_fallback((key, dict(row, finding=originals[key])) for key, row in evidence)
             if not answer:
                 raise AgentError('Read the individual findings for their original statements and scope.')
-        else:
-            # Synthesis is model prose, including any discussion of gaps. Only
-            # the recorded identity and hash can confer a review on a statement.
-            answer = _with_reviews(answer, verdicts, cases)
+        # The report derives reviews from the latest receipts, separately from this draft.
         with run._state_lock:
             # A draft finished while another task completed, or while a pause was requested, is
             # kept: it covers the steps it names, and the revision already scheduled corrects it.

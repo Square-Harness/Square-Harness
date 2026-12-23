@@ -108,7 +108,7 @@ export function ProofView({ id, tab, embedded }: { id: string; tab: string | nul
   const title = stepAt(steps)
   const now = ours && control.pausing ? haltingAt(control.stopping) : waits ? waitingTo(data.budget.tokens.used > 0)
     : state === 'paused' ? (asking ? 'Waiting for a reference it asked for. Resume looks it up.' : pausedAt(title, data.run?.reason))
-    : recorded === 'paused' && state !== 'working' ? stoppedAt(title, !!saved) : doing
+    : recorded === 'paused' && state !== 'working' ? stoppedAt(title, !!saved, data.run?.reason) : doing
   const variant: Variant = waits ? 'waiting' : state === 'working' ? 'running' : state === 'paused' ? 'paused' : state === 'stopped' ? 'spent' : state === 'failed' ? 'error'
     : proofSquare(record)
   const action = ours ? <PauseStop control={control} />

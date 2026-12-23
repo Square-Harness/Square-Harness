@@ -33,11 +33,11 @@ function restored(draft: string, questions: AskedQuestion[], returned?: Question
 }
 
 /** A description can be what distinguishes two options with the same label. Keep it after the card closes. */
-function Option({ option, chosen }: { option: AskedQuestion['options'][number]; chosen?: boolean }) {
+function Option({ option, chosen, unlinked }: { option: AskedQuestion['options'][number]; chosen?: boolean; unlinked?: boolean }) {
   return <span className="question-option-body">
-    <span className="question-option-label"><Inline>{option.label}</Inline>
+    <span className="question-option-label"><Inline unlinked={unlinked}>{option.label}</Inline>
       {!chosen && option.recommended && <span className="question-recommended">Recommended</span>}</span>
-    {option.description && <span className="question-option-description"><Inline>{option.description}</Inline></span>}
+    {option.description && <span className="question-option-description"><Inline unlinked={unlinked}>{option.description}</Inline></span>}
   </span>
 }
 
@@ -114,7 +114,7 @@ export function QuestionCard({ draft, reply, questions, returned, onSend }: {
                 <button type="button" role={single ? 'radio' : 'checkbox'} aria-checked={on} aria-keyshortcuts={letter(index)} disabled={sending}
                   className={'question-option' + (on ? ' question-option-on' : '')} onClick={() => pick(index)}>
                   <span className={'question-key' + (on ? ' question-key-on' : '')} aria-hidden="true">{letter(index)}</span>
-                  <Option option={option} />
+                  <Option option={option} unlinked />
                 </button>
               </li>
             })}

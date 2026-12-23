@@ -4,8 +4,8 @@
 """A document the user asked for, saved as a new file in the workspace (the Document worker).
 
 The worker composes the whole file as its final answer, from the delegated objective, the conversation and the
-files it reads. This module tells it how (instructions), takes the file out of its answer, names the file after
-its title and saves it without ever replacing an existing file. A LaTeX document is compiled and its reported
+files it reads. This module tells it how (instructions), takes the file out of its answer, derives a default
+name when needed and saves it without replacing an existing file. A LaTeX document is compiled and its reported
 errors are repaired, passage by passage, before it is saved with its PDF, as a write-up's are.
 
 Write-Up remains the skill for mathematics typeset as a mathematical text in the user's style (an article, a
@@ -18,11 +18,12 @@ import json
 import re
 import time
 import unicodedata
+from difflib import SequenceMatcher
 from pathlib import Path
 
 from . import notes, texcheck
 from .tools import CODE, TEXT, generic_source_name, numbered_name, schema, source_suffix
-from .writeup import compile_latex, renewing
+from .writeup import compile_latex, document_reply, fenced_reply, renewing
 
 # Formats with existing workspace support. Other text sources are admitted per file, never per extension.
 FORMATS = frozenset(suffix.lstrip('.') for suffix in TEXT if suffix not in ('.sty', '.cls'))
@@ -92,10 +93,12 @@ def instructions(fmt):
              'where it supports a sentence and list it in a thebibliography environment before \\end{document} '
              '(one \\bibitem{key} with the authors, the title, the year and the address as \\url{...} when given, '
              'with \\usepackage{url}); never list sources in an itemize or enumerate list. ') if fmt in (None, 'tex') else ''
-    markdown = ('Write Markdown ' + notes.STRUCTURE) if fmt in (None, 'md') else ''
+    markdown = ('For free-form Markdown, write ' + notes.STRUCTURE) if fmt in (None, 'md') else ''
     return ('\n\nDOCUMENT TO WRITE: the user asked for a document. Write it as a file that the harness saves in their '
-            'folder. The controller handles names and preserves existing files by numbering new ones. An existing output '
-            'filename is not an input source or an obstacle. Never put file-management notes in the file. '
+            'folder. The controller handles the requested filename and protects existing files. '
+            'Keep the requested contents and format exact. For prose, use the language requested for the file, '
+            'otherwise the language of the original user message, even if the delegated brief differs. '
+            'Never read the destination as a source. '
             + chosen + latex + markdown +
             'It is the detailed version of the answer: give everything the objective asks for, in full (every point, '
             'every remark, the whole code), never "etc." or a reference to the conversation for the details. Read the '
@@ -106,10 +109,11 @@ def instructions(fmt):
             'conversation and the files: never add a proof, even an elementary one, a computed value or a '
             'citation that they do not give; where the objective asks for one that is missing, write a short TODO '
             'note in its place. Your final answer is the complete content of the file and nothing else: no '
-            'introduction, no closing remark, no code fence around it. Give the document a title in its own syntax '
-            '(a # heading, \\title, a comment line) when the format has one: the file is named after it. '
+            'introduction, closing remark, file-management notes or code fence around it. '
+            'Include a title only when appropriate to the requested content. '
             'Before writing, call report_missing_material for each TODO you need to add. Do not report text the '
-            'user supplied for literal reproduction as a gap. Never append a report to the file.')
+            'user supplied for literal reproduction as a gap. Never append a report to the file. If the file is '
+            'requested only under a condition that is not met, call leave_unwritten instead of writing.')
 
 
 NEED_KINDS = ('proof', 'reference', 'value', 'other')
@@ -120,6 +124,11 @@ def missing_schema():
                   'a TODO in its place. Only for requested material absent from your sources.',
                   {'kind': {'type': 'string', 'enum': list(NEED_KINDS)}, 'what': {'type': 'string'}},
                   ['kind', 'what'])
+
+
+def decline_schema():
+    return schema('leave_unwritten', 'The file is requested only under a condition, and your material shows that it is not met. '
+                  'No file is saved. Then end with one sentence for the Assistant.', {'reason': {'type': 'string'}}, ['reason'])
 
 
 def report_missing(needs, arguments):
@@ -196,7 +205,8 @@ def document_name(action):
     """Revalidate the selected basename before use, including on resumed actions."""
     name = action.get('output_name', action.get('suggested_name'))
     if name is not None and not output_basename(name):
-        raise ValueError('Use a single supported basename without a folder, or omit output_name.')
+        raise ValueError('output_name is one file name without a folder, in a text, Markdown, LaTeX or source format. Word, Excel '
+                         'and form files come from create_office. Omit output_name to let the writer choose.')
     return name
 
 
@@ -205,9 +215,13 @@ def requested_name(query, candidate=None):
     return candidate if output_basename(candidate) and _literal_path(query, candidate) else None
 
 
+# Chinese, Japanese and Thai put no space around a file name, and a Korean particle follows it directly.
+_WORD = r'[^\W\u0e00-\u0e7f\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]'
+
+
 def _literal_path(query, path, *, leaf=False):
-    start = r'(?<![\w.~:-])' if leaf else r'(?<![\w./\\~:-])(?:\./)?'
-    return re.search(start + re.escape(path) + r'(?![\w/\\-]|\.\w)', query)
+    start = rf'(?<!{_WORD})(?<![.~:-])' if leaf else rf'(?<!{_WORD})(?<![./\\~:-])(?:\./)?'
+    return re.search(start + re.escape(path) + rf'(?!{_WORD}|[/\\-]|\.{_WORD})', query)
 
 
 def mentions_basename(query, name):
@@ -244,7 +258,11 @@ def direct_target(query, path):
     return bool(name and _literal_path(query, path))
 
 
-def available_path(folder, name, with_pdf, *, extra_suffixes=()):
+def destination_key(name):
+    return unicodedata.normalize('NFC', str(name)).casefold()
+
+
+def available_path(folder, name, with_pdf, *, extra_suffixes=(), reserved=()):
     """Choose one available stem for all the outputs of a document."""
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
@@ -253,7 +271,7 @@ def available_path(folder, name, with_pdf, *, extra_suffixes=()):
         paths = [candidate]
         if with_pdf:
             paths.extend(candidate.with_suffix(ext) for ext in ('.pdf', *extra_suffixes))
-        if all(not p.exists() and not p.is_symlink() for p in paths):
+        if all(not p.exists() and not p.is_symlink() and destination_key(p.name) not in reserved for p in paths):
             return candidate
     raise ValueError('Too many documents with this name in the folder')
 
@@ -317,16 +335,33 @@ def _renewed(text):
 
 
 def _parse_repair(reply):
-    """(preamble additions, passage) from a repair reply: "PREAMBLE:" ... "PASSAGE:" ..., or the passage alone."""
+    """(preamble additions, passage) from a repair reply: "PREAMBLE:" ... "PASSAGE:" ... (in any case), or the passage
+    alone. Each part is read without the Markdown fence around it (writeup.fenced_reply); a preamble part with no LaTeX
+    command in it adds nothing. The passage is None when it cannot be told apart (several fenced blocks)."""
     text = reply.replace('\r\n', '\n')
-    fenced = _FENCE.match(text)
-    if fenced:
-        text = fenced.group('body')
-    match = re.search(r'^PREAMBLE:\s*\n(?P<pre>.*?)^PASSAGE:\s*\n(?P<passage>.*)\Z', text, re.S | re.M)
+    marker = lambda name: rf'^[ \t]*(?:`{{3,}}[^\n`]*\n[ \t]*)?{name}:[ \t]*\n'
+    match = re.search(marker('PREAMBLE') + r'(?P<pre>.*?)' + marker('PASSAGE') + r'(?P<passage>.*)\Z', text, re.S | re.M | re.I)
     if match:
-        return match.group('pre').strip(), match.group('passage').rstrip('\n')
-    passage = re.sub(r'\A\s*PASSAGE:\s*\n', '', text)
-    return '', passage.rstrip('\n')
+        pre, passage = fenced_reply(match.group('pre')) or '', fenced_reply(match.group('passage'))
+    else:
+        alone = re.search(marker('PASSAGE') + r'(?P<passage>.*)\Z', text, re.S | re.M | re.I)
+        pre, passage = '', fenced_reply(alone.group('passage') if alone else text)
+    return (pre if '\\' in pre else ''), (passage.rstrip('\n') if passage is not None else None)
+
+
+def _whole_document(answer, text):
+    """The corrected document a reply gives in place of `text` (writeup.document_reply: without a fence or the words
+    around it), followed by what follows \\end{document} in `text` (a note of the user's is not the model's to drop).
+    None when the reply is not a whole document, drops much of it, or gives it back unchanged (compiling it again
+    would give the same errors)."""
+    fixed = document_reply(answer, text)
+    if fixed is None:
+        return None
+    lines = text.split('\n')
+    last = max((i for i, line in enumerate(lines) if line.strip() == '\\end{document}'), default=len(lines) - 1)
+    fixed += '\n' + '\n'.join(lines[last + 1:])
+    same = [line.rstrip() for line in fixed.strip().split('\n')] == [line.rstrip() for line in text.strip().split('\n')]
+    return None if same or len(fixed) < 0.8 * len(text) else fixed
 
 
 def repair(text, errors, call):
@@ -355,7 +390,18 @@ def repair(text, errors, call):
         if not reply:
             return None
         additions, fixed = _parse_repair(reply)
-        if not fixed.strip() or len(fixed) < 0.5 * len(passage) or len(fixed) > 3 * len(passage) + 2000:
+        whole = lambda t: '\\begin{document}' in t and '\\end{document}' in t
+        if fixed is not None and whole(fixed) and not whole(passage):
+            # The whole document instead of the passage: it replaces the document, never the passage, and only when
+            # it changes nothing but the passage and the preamble (the lines around the error were all it was asked for).
+            document = _whole_document(fixed, text)
+            if document is None:
+                return None
+            codes = SequenceMatcher(None, lines, document.split('\n'), autojunk=False).get_opcodes()
+            outside = any(tag != 'equal' and not (begin is not None and i2 <= begin or start <= i1 and i2 <= end)
+                          for tag, i1, i2, _, _ in codes)
+            return None if outside else document
+        if not fixed or not fixed.strip() or len(fixed) < 0.5 * len(passage) or len(fixed) > 3 * len(passage) + 2000:
             return None
         lines[start:end] = fixed.split('\n')
         if additions and begin is not None:
@@ -366,12 +412,7 @@ def repair(text, errors, call):
     reply = call('This LaTeX document does not compile. Fix these errors and change nothing else: the same text, '
                  'mathematics and notation. Reply with the whole corrected document and no other text.\n\nERRORS:\n'
                  + messages + '\n\nDOCUMENT:\n' + text)
-    if not reply:
-        return None
-    fixed = _parse_repair(reply)[1]
-    if len(fixed) < 0.8 * len(text) or '\\begin{document}' not in fixed:
-        return None
-    return fixed + '\n'
+    return _whole_document(reply, text) if reply else None
 
 
 def compile_document(text, call, emit=lambda kind, value: None, cancel=None, deadline=None):

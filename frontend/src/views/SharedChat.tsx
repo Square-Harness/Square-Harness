@@ -16,7 +16,7 @@ import { EmailDraft, emailFence } from '../components/EmailDraft'
 import { KATEX, MathMacros, MathMacrosProvider } from '../components/MathMacros'
 import { bytes } from '../format'
 import { continuedList, useSectionCount } from '../components/MarkdownSections'
-import { literalUnderscores, LONG_TEXT, normalizeMath, splitSections, type Section } from '../mathtext'
+import { GFM, literalUnderscores, LONG_TEXT, normalizeMath, splitSections, type Section } from '../mathtext'
 import { isSharedFigure, SharedFigure } from './SharedFigure'
 import './SharedChat.css'
 
@@ -65,7 +65,7 @@ const SharedSection = memo(function SharedSection({ section, role, files, katex 
     }} />
   }
   const tree = ReactMarkdown({
-    children: section.text, remarkPlugins: [remarkGfm, remarkMath],
+    children: section.text, remarkPlugins: [[remarkGfm, GFM], remarkMath],
     urlTransform: (url, key) => {
       if (fileFromMarkdown(url, files)) return url
       return key === 'href' && /^(https?:\/\/|mailto:)/i.test(url) ? url : ''

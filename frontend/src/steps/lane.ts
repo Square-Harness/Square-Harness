@@ -8,7 +8,7 @@ import { plural } from '../format'
 import { stepsAt, type Step, type WorkerSteps } from '../workerSteps'
 
 /** `partial`: it kept a result it could not finish. */
-type Lane = Pick<Agent, 'mode' | 'status' | 'stage' | 'tools' | 'timeline'> & { error?: Agent['error']; outputs?: TranscriptItem['outputs'] | null; partial?: boolean; run?: Agent['run'] }
+type Lane = Pick<Agent, 'mode' | 'status' | 'stage' | 'tools' | 'timeline'> & { error?: Agent['error']; outcome?: string; outputs?: TranscriptItem['outputs'] | null; partial?: boolean; run?: Agent['run'] }
 
 // A kind of tool work: its step, the sentence while it is under way, and what one call of it counts as. A call is
 // counted when it is made: the words say what was tried, never that it was found or read.
@@ -29,6 +29,8 @@ const WORK = {
   results: { title: 'Reread a calculation', now: 'Rereading a calculation.', one: 'reading' },
   entries: { title: 'Judge each entry', now: 'Going through the entries of the bibliography.', one: 'pass', many: 'passes' },
   missing: { title: 'Note what is missing', now: 'Noting what the material lacks.', one: 'note' },
+  obstacle: { title: 'Report an obstacle', now: 'Telling the Assistant what stands in the way.', one: 'message' },
+  unwritten: { title: 'Leave the file unwritten', now: 'Leaving the file unwritten: its condition is not met.', one: 'note' },
   other: { title: 'Use other tools', now: 'Consulting a research tool.', one: 'call' },
 } satisfies Record<string, Work>
 type Kind = keyof typeof WORK
@@ -43,6 +45,7 @@ const KIND_OF: Record<string, Kind> = {
   list_files: 'look', search_text: 'look', search_document: 'look', read_file: 'files', view_pdf_page: 'files', read_document: 'files',
   list_index: 'earlier', read_index: 'earlier', read_proof_evidence: 'earlier', read_research_evidence: 'earlier',
   execute_python: 'python', read_experiment: 'results', report_missing_material: 'missing',
+  report_blocker: 'obstacle', resolve_blocker: 'obstacle', leave_unwritten: 'unwritten',
 }
 const kindOf = (tool: string): Kind => KIND_OF[tool] || 'other'
 
@@ -169,12 +172,14 @@ function finishedSteps(lane: Lane): WorkerSteps {
   switch (mode) {
     case 'explain': return { steps: done, free, now: 'The explanation is ready.' }
     case 'document': return file ? { steps: lines(undefined, file), now: `Saved in your folder: ${file}` }
+      // The file was wanted under a condition that is not met: its closing sentence says so.
+      : lane.outcome ? { steps: [{ title: 'Write it', line: 'Not needed', kind: 'skipped' }], now: lane.outcome }
       : { steps: done, now: 'The document is finished.' }
     case 'tikz': return outputs?.pdf ? { steps: lines(undefined, 'Compiled'), now: 'Drawn and compiled.' }
       : { steps: [done[0], { title: 'Compile it', line: 'No PDF was saved', kind: 'skipped' }], now: 'The figure is drawn. No PDF was saved.' }
     case 'revise': case 'notes': {
       if (file && outputs?.reverted) return { steps: lines(file, 'Reverted').slice(0, 2), now: `The changes to ${file} were reverted: it is back to your version.` }
-      if (!file || !(outputs?.revision || outputs?.notes)) return { steps: [done[0], { title: 'Change it', line: 'No change was saved', kind: 'skipped' }], now: 'No change was made to the file.' }
+      if (!file || !(outputs?.revision || outputs?.notes)) return { steps: [done[0], { title: 'Change it', line: 'No change was saved', kind: 'skipped' }], now: (!outputs && lane.outcome) || 'No change was made to the file.' }
       const changed = outputs.added === undefined && outputs.removed === undefined ? undefined
         : `+${outputs.added || 0} −${outputs.removed || 0} lines`
       const read = lines(file, changed).slice(0, 2)
