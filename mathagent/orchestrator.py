@@ -5481,6 +5481,10 @@ class Orchestrator:
             if item.get('declined') == 'withdrawn':
                 gaps.append(f'{name} was withdrawn.')  # The model read that in a newer message. The user can correct it.
                 continue
+            if self._linked_file(item) and name in getattr(self.desktop_command, 'landed_paths', ()):
+                # The native receipt describes the applied hunks. A missing
+                # workspace receipt says nothing about the linked file.
+                continue
             child = children.get(producer) or next((c for c in reversed(self.state['children']) if name and c['action'].get('output_name')
                                                     == name and (c.get('result') or {}).get('download')), {})
             if not child and (not name or item.get('named')) and item['kind'] == 'new_file' and not any(
