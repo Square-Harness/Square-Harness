@@ -62,7 +62,72 @@
             <img src="mistral.svg" width="24" height="24" alt="">
             <span>Mistral AI<small>API key</small></span>
           </label>
+          <label><input type="radio" name="provider" value="compatible">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5 1 12l7 7M16 5l7 7-7 7M14 3l-4 18"/></svg>
+            <span>OpenAI-compatible<small>Custom endpoint or local server</small></span>
+          </label>
         </fieldset>
+        <div id="compatible" hidden>
+          <label id="profile-picker">Connection
+            <select id="profiles"></select>
+          </label>
+          <form id="endpoint" autocomplete="off">
+            <label>Connection name
+              <input id="endpoint-name" placeholder="Research server" required>
+            </label>
+            <label>API base URL
+              <input id="base-url" type="url" required spellcheck="false" autocapitalize="off"
+                placeholder="https://example.org/v1" aria-describedby="destination">
+            </label>
+            <small id="destination" aria-live="polite"></small>
+            <label class="inline" id="local-option" hidden>
+              <input type="checkbox" id="no-key"> Use without a key for this session
+            </label>
+            <div id="endpoint-auth">
+              <label>API key
+                <input id="endpoint-key" type="password" required autocomplete="off" autocapitalize="off" spellcheck="false">
+              </label>
+              <label>API key storage
+                <select id="endpoint-storage" aria-describedby="endpoint-storage-note"></select>
+              </label>
+              <small id="endpoint-storage-note"></small>
+            </div>
+            <small id="local-note" hidden>Local connections without a key use Ask for commands.</small>
+            <button type="submit" class="primary forward">Connect</button>
+          </form>
+          <div id="profile-info" hidden>
+            <strong id="profile-name"></strong>
+            <small id="profile-destination"></small>
+            <small id="profile-description"></small>
+            <div class="row">
+              <button id="change-model">Change or retest model</button>
+              <button id="forget-profile">Disconnect</button>
+              <button id="cancel-test" hidden>Back</button>
+            </div>
+          </div>
+          <form id="probe" autocomplete="off" hidden>
+            <label>Model ID
+              <input id="endpoint-model" required list="model-list" spellcheck="false"
+                placeholder="Search or type a model ID" aria-describedby="model-hint">
+            </label>
+            <datalist id="model-list"></datalist>
+            <small id="model-hint"></small>
+            <div class="row">
+              <label>Context tokens<input type="number" id="context" min="2048" required></label>
+              <label>Output tokens<input type="number" id="output" min="128" required></label>
+            </div>
+            <small>Confirm both limits with your provider. Testing sends up to seven synthetic requests, which may incur charges. It sends no files or chat history.</small>
+            <button type="submit" class="primary">Test model</button>
+          </form>
+          <div id="probe-result" role="status" hidden>
+            <div id="probe-checks"></div>
+            <small id="probe-note"></small>
+          </div>
+          <div id="use-profile" hidden>
+            <small id="consent"></small>
+            <button id="open-profile" class="primary forward">Confirm and open workspace</button>
+          </div>
+        </div>
         <div id="account" hidden>
           <strong id="access-status"></strong>
           <small id="access-details"></small>
@@ -134,7 +199,7 @@
       <section data-view="pausing" role="status" hidden>
         <div class="pulse"></div>
         <h2>Saving your progress…</h2>
-        <p>Running jobs pause at a checkpoint so you can resume them later. This can take up to half a minute.</p>
+        <p>Running jobs pause at a checkpoint. This can take up to half a minute. Resuming requires the same connection. Session-only compatible connections expire on quit.</p>
       </section>
       <section data-view="crashed" hidden>
         <h2>Square Harness stopped</h2>
@@ -151,5 +216,6 @@
     </div>
   </main>
   <script src="app.js"></script>
+  <script src="compatible.js"></script>
 </body>
 </html>

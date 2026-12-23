@@ -66,10 +66,11 @@ export function QuestionCard({ draft, reply, questions, returned, onSend }: {
     change({ ...answer, choices: chosen ? answer.choices.filter((choice) => choice !== option)
       : single ? [option] : [...answer.choices, option].sort((a, b) => a - b) })
   }
+  const response = { reply, items: answers.map((item) => ({ choices: item.choices, text: item.text.trim() })) }
   const send = () => {
     setSending(true)
     setError('')
-    void onSend({ reply, items: answers.map((item) => ({ choices: item.choices, text: item.text.trim() })) }).then((failure) => {
+    void onSend(response).then((failure) => {
       // Once saved, the conversation closes this card; it stays as sent until then.
       if (failure === null) saveDraftAnswers(draft, null)
       else { setError(failure); setSending(false) }
@@ -103,7 +104,8 @@ export function QuestionCard({ draft, reply, questions, returned, onSend }: {
           <button type="button" className={last ? 'btn' : 'btn btn-primary'} disabled={last} onClick={() => setAt(at + 1)}>Next</button>
           <span className="muted small">{done} of {questions.length} answered</span>
         </>}
-        {last && <button type="button" className="btn btn-primary" disabled={sending || !done} onClick={send}>Send</button>}
+        {last && <button type="button" className="btn btn-primary" disabled={sending || !done} onClick={send}
+          data-square-answers={'squareDesktopAnswer' in window ? JSON.stringify(response) : undefined}>Send</button>}
         {error && <ErrorNote>{error}</ErrorNote>}
       </div>
     </div>

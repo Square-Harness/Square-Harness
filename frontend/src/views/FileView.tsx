@@ -29,6 +29,13 @@ import { filePagesUrl } from '../api'
 // Unsaved edits of a file the viewer left without a decision (the browser's Back button): reopening the file
 // brings them back while the file on disk is unchanged.
 const drafts = new Map<string, { base: ViewedFile; text: string }>()
+// Only the desktop bridge needs the paths of open and parked drafts. Never
+// include editor contents or virtual document tabs in a folder write check.
+if (globalThis.customElements?.get('square-commands')) {
+  Object.defineProperty(window, 'squareUnsavedPaths', {
+    value: () => [...drafts.keys()].filter(path => !path.startsWith('writeup:')),
+  })
+}
 // Switching to a PDF parks the source draft. It still needs protection if the tab closes on the PDF.
 window.addEventListener('beforeunload', (event) => { if (drafts.size) event.preventDefault() })
 /** A file was deleted: the unsaved edits kept for it go with it. */

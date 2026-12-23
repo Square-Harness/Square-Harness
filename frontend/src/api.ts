@@ -126,6 +126,9 @@ export type ThinkingLevel = 'low' | 'high' | 'max'
 export type ModelChoice = {
   id: string
   name: string
+  provider_label?: string
+  required_tool_choice?: boolean
+  named_tool_choice?: boolean
   image_support: boolean
   /** Word and Excel files can be shown as pages (the server has LibreOffice). */
   office_pages?: boolean
@@ -369,7 +372,8 @@ export type CardRunState = {
 
 export type LiveStep =
   | { type: 'call'; thinking: string; text: string }
-  | { type: 'tool' | 'result' | 'notice'; text: string; progress?: boolean; command_phase?: 'pending' | 'running' }
+  | { type: 'code'; code_event: unknown }
+  | { type: 'tool' | 'result' | 'notice'; text: string; progress?: boolean; command_phase?: 'pending' | 'running' | 'changes' }
   | { type: 'experiment'; item: TranscriptItem }  // a sandbox run's files, shown as soon as they exist
 
 export type LiveTurn = { chat: string; chain?: string; kind: 'message' | 'review'; user: string; steps: LiveStep[]; mode?: 'explore' | 'free' | 'check' }
@@ -806,6 +810,7 @@ export type TranscriptItem = AgentOrigin & {
   thinking?: string
   stats?: { eval_count?: number; prompt_eval_count?: number; done_reason?: string }
   tool_calls?: ToolCall[]
+  code_event?: unknown
   tool_name?: string
   tool_call_id?: string
   discarded?: boolean
@@ -1314,10 +1319,13 @@ export const api = {
   /** Send a message to an Assistant conversation: saved at once and read by the conversation's next step, never
    * refused because work is going on. */
   route: (id: string, message: ChatSubmission, mode_call?: { mode: RouteMode; start: number; effort?: EffortLevel }, desktop_submission?: string) =>
-    post<{ ok: boolean; task?: TaskSummary | null; chain?: string; waiting_for_reply?: boolean }>(`/api/chats/${id}/route`, { ...message, mode_call, desktop_submission }),
+    post<{ ok: boolean; task?: TaskSummary | null; chain?: string; waiting_for_reply?: boolean }>(`/api/chats/${id}/${'desktop_inspection' in message ? 'route-code' : 'route'}`, { ...message, mode_call, desktop_submission }),
+  repositoryPassage: (id: string, ref: string) =>
+    post<{ path: string; first_line: number; last_line: number; digest: string; text: string; view: string }>(
+      `/api/chats/${id}/repository-passage`, { ref }),
   /** Send what the user gave on the open card of questions of an Assistant conversation: it is the whole message. */
-  answer: (id: string, answers: CardAnswers, settings: { model?: string; reasoning_effort?: ThinkingLevel | 'none' }) =>
-    post<{ ok: boolean; task?: TaskSummary | null; chain?: string; waiting_for_reply?: boolean }>(`/api/chats/${id}/route`, { answers, ...settings }),
+  answer: (id: string, answers: CardAnswers, settings: { model?: string; reasoning_effort?: ThinkingLevel | 'none' }, desktop_submission?: string) =>
+    post<{ ok: boolean; task?: TaskSummary | null; chain?: string; waiting_for_reply?: boolean }>(`/api/chats/${id}/route`, { answers, ...settings, desktop_submission }),
   index: (scope: { chat?: string; project?: string }) => indexPage('/api/index?' + new URLSearchParams(scope).toString()),
   chatExperiment: (chat: string, job: string) => get<{ answer: string; status: string; run_status?: string; error?: unknown; stop_reason?: string; limits?: unknown; stdout_tail?: string; seconds?: number }>(`/api/chats/${chat}/experiments/${job}`),
   chatCheck: (chat: string, job: string) => get<{ answer: string; status: string }>(`/api/chats/${chat}/checks/${job}`),

@@ -164,18 +164,21 @@ fn supervise(
     let mut streams: [(&str, &mut dyn Read); 2] =
         [("stdout", &mut stdout), ("stderr", &mut stderr)];
     let mut buffer = [0; 16 * 1024];
+    let mut stopping = false;
     loop {
-        if cancel.load(Ordering::Acquire) {
+        let finished = exited(child)?;
+        if !finished && !stopping && cancel.load(Ordering::Acquire) {
             // Keep the session leader unreaped until after the final signal.
             // Its PID cannot be reused as another process group's ID meanwhile.
             let group = -(child.id() as i32);
             unsafe { libc::kill(group, libc::SIGTERM) };
             std::thread::sleep(Duration::from_millis(250));
             unsafe { libc::kill(group, libc::SIGKILL) };
-            child.wait()?;
-            return Err(io::Error::other("Command cancelled."));
+            // Still drain queued output. A late stop or a TERM handler can
+            // leave us with an ordinary exit code, which is authoritative.
+            stopping = true;
+            continue;
         }
-        let finished = exited(child)?;
         if !finished {
             let ready = unsafe { libc::poll(pipes.as_mut_ptr(), pipes.len() as _, 40) };
             if ready < 0 {
@@ -223,6 +226,9 @@ fn supervise(
             // leader, whose zombie keeps the group ID from being reused.
             unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
             let status = child.wait()?;
+            if stopping && matches!(status.signal(), Some(libc::SIGTERM | libc::SIGKILL)) {
+                return Err(io::Error::other("Command cancelled."));
+            }
             return Ok(status
                 .code()
                 .unwrap_or_else(|| 128 + status.signal().unwrap_or(0)));

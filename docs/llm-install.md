@@ -607,11 +607,32 @@ request and, when the delegated objective differs, Prepared task.
 
 The [desktop preview](guide.md#the-desktop-app) bundles the same application
 and Python runtime. A package for the target system must be available first.
-Use a fresh work folder or a backup. The launcher offers OpenRouter sign-in
-and direct Mistral keys. Never ask the user to paste a key into chat.
+Use a fresh work folder or a backup. The launcher offers OpenRouter sign-in,
+direct Mistral keys and OpenAI-compatible Chat Completions endpoints.
+Never ask the user to paste a key into chat.
 On Mistral, validate the key, choose a starting model and open the workspace.
 For a missing or retired model, use **Workspace → Model Provider… → Refresh models**.
-The app has no arbitrary endpoint field.
+
+For **OpenAI-compatible**, enter a name and the API base URL including its
+path prefix (for example `https://gateway.example.org/team/v1`). Check the
+displayed destinations before entering a key. HTTP and **Use without a key**
+are available only on loopback. A connection without a key lasts until quit
+and uses Ask for commands. Finish session-only work before quitting.
+Checkpoints on those connections cannot resume after quitting.
+Select **Connect** to request the model list.
+If the endpoint does not list models, enter the exact model ID manually.
+Confirm the context and output limits in tokens with the provider.
+
+**Test model** sends up to seven synthetic requests which may incur charges.
+Square needs chat, streaming with usage, structured routing and a tool round
+trip. Some steps also require forced or named tool calls. Inspect the results and
+confirm the destination before opening the workspace. The selected provider
+can receive existing chat history, files and tool output.
+To change the model, use **Workspace → Model Provider… → OpenAI-compatible**
+and **Change or retest model**. To rotate a key or change the address, choose
+**Connect a new endpoint…**, test it, then **Disconnect** the old connection
+to remove its local key. Disconnecting leaves chats intact. It does not
+revoke the key at the provider.
 
 To check file delivery in a fresh desktop workspace, request a text file
 in a named subfolder. Check the actual path and content on disk against
@@ -641,8 +662,9 @@ When asked to help with an installed app:
   let the user choose whether to unlock it, keep a key until quit or
   explicitly save an unencrypted private file. All modes use a temporary
   private key file for the running backend.
-- **Files:** settings, optional private keys (`openrouter/credential` or
-  `mistral/credential`, mode 0600), the app's LaTeX (`tinytex/`, with
+- **Files:** settings, optional private keys (`openrouter/credential`,
+  `mistral/credential` or `compatible-<profile digest>/credential`, mode 0600),
+  the app's LaTeX (`tinytex/`, with
   `downloads/` holding its archive until it is ready) and `logs/harness.log` are in
   `~/Library/Application Support/org.squareharness.desktop/` (macOS) or
   `~/.local/share/org.squareharness.desktop/` (Linux). Never print any
@@ -667,21 +689,47 @@ When asked to help with an installed app:
   `~/Library/Application Support/org.squareharness.desktop/sandbox` (macOS),
   emptied after each run. `multiprocessing` pools do not work there (no shared
   memory); this is expected.
+- **Linked folder inspection.** For local Git history, comparisons and
+  Git ignore checks, install Git at `/usr/bin/git` on Linux or use the
+  Apple Command Line Tools or Xcode on macOS. The reader uses a local
+  projection. External Git directories, including linked worktrees,
+  cannot supply Git evidence. Missing Git metadata or unsupported layouts
+  can limit the results. No GitHub account or network fetch is required.
+- **Coding cards.** Desktop ships the presentation tools with its private
+  Python runtime. Rebuild both the web interface and the desktop bundle.
+  Link a disposable checkout, ask for a plan and reopen the conversation.
+  The plan should still expand if the model presented one. Confirm a
+  request under **Focus next message…** → **Plan** cannot run a command.
+  Local coding needs no GitHub connector.
+- **Repository checks.** Use the project's own toolchain for commands
+  on the host. Linking a folder installs nothing. Missing dependencies
+  can prevent a check from running. The isolated Auto test runner uses
+  the bundled Python environment.
+- **Reversible edits.** Linked text edits require a filesystem supporting
+  atomic exchange and exclusive creation. Use regular UTF-8 files.
+  Symlinks, hard links and unsupported permissions or extended metadata
+  can prevent edits. Square creates new files readable and writable only
+  by their owner. Allow disk space for private checkpoints in the
+  desktop profile. These include file contents and survive restarts.
+  Protect them along with the rest of the profile.
 - **Desktop commands.** Open ordinary chat in the native macOS or Linux
-  app. The control next to the message box starts on **Ask**. Leave it
-  there for manual review. For routine workflows, select **Auto** and
-  **Enable Auto** in a visible project folder. This saves Auto for the
-  workspace. Filtered reads cover hidden and visible workspace files
+  app. Each new desktop profile starts in **Ask**. Leave it there
+  for manual review. For routine workflows, select **Auto** and
+  **Enable Auto** in a visible project folder. This saves Auto for all
+  chats and workspaces in this profile. Filtered reads cover hidden and visible workspace files
   and visible files elsewhere under your home folder. Auto also permits
   supported read-only queries through the GitHub CLI.
-  Earlier grants require one new selection. Check the workspace, home
-  folder, model provider and API key if Auto fails to restore. Changes
+  Older folder choices require one new selection. Check the desktop
+  profile, home folder and provider key availability if Auto fails to
+  restore. Changes
   to the GitHub CLI login file require review or renewal for GitHub reads.
   GitHub reads need a standard system or Homebrew `gh` installation
   and a github.com login in the user's default configuration.
   **Full access** enables unrestricted host commands on new eligible
-  turns for this session. It clears remembered Auto permissions. Switching
-  workspaces or quitting ends Full access. Never enable it for a user.
+  turns. Both Auto and Full persist across restarts, provider changes
+  and key replacements. Keyless connections temporarily use Ask.
+  Select Ask to clear saved access everywhere in the profile. Never
+  enable Full for a user.
 - **If a command still asks.** Read the explanation above the message box.
   Automatic file operations, Git inspections and tests need the sandbox
   check under **Workspace → Python Lab Status**. Tests use bundled Python.

@@ -384,6 +384,8 @@ class ProofRunner:
             'harness_version': __version__,
         }
         profile = getattr(self.agent.client, 'profile', 'default')
+        if recipient := getattr(self.agent.client, 'provider_id', None):
+            value['provider_id'] = recipient
         if profile in HOSTED_DS4:
             value['transport_sha256']['repetition.py'] = hashlib.sha256(Path(__file__).with_name('repetition.py').read_bytes()).hexdigest()
         if profile != 'default':
@@ -391,8 +393,11 @@ class ProofRunner:
             # The hosted transport (deepinfra.py), plus the provider's own module for another hosted profile.
             modules = {'deepinfra': ('deepinfra.py',), 'openrouter': ('deepinfra.py', 'openrouter.py'),
                        'mistral': ('deepinfra.py', 'mistral.py')}.get(profile, ('api_profiles.py',))
-            value['profile_transport_sha256'] = hashlib.sha256(b''.join(Path(__file__).with_name(m).read_bytes()
-                                                                         for m in modules)).hexdigest()
+            if digest := getattr(self.agent.client, 'profile_transport_digest', None):
+                value['profile_transport_sha256'] = digest()
+            else:
+                value['profile_transport_sha256'] = hashlib.sha256(b''.join(Path(__file__).with_name(m).read_bytes()
+                                                                             for m in modules)).hexdigest()
             if routing_for := getattr(self.agent.client, 'routing_for', None):
                 value['provider_routing'] = routing_for(model or self.agent.model)
         if profile in HOSTED_DS4:
@@ -585,8 +590,8 @@ class ProofRunner:
             raise ProviderChanged(f'This proof was started with --api-profile {saved.get("api_profile", "default")}; '
                                   'select it again to resume. Saved artifacts remain readable.')
         current_provenance = self._provenance(saved['model'])
-        for key in ('host', 'backend'):
-            if saved.get(key) != current_provenance[key]:
+        for key in ('host', 'backend', 'provider_id'):
+            if saved.get(key) != current_provenance.get(key):
                 raise ProviderChanged(f'Cannot resume with changed {key}; use the original model endpoint. Saved artifacts remain readable.')
         self._previous_routing = False
         if 'provider_routing' in saved:

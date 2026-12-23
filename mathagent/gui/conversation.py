@@ -99,7 +99,7 @@ class ConversationLoop:
         self._lock = threading.Lock()
         self._steps = {}        # chat id -> the live step Task
         self._commands = {}     # (chat, chain) -> live native observation, never restored from disk
-        self._command_resumes = set()  # (chat, event) awaiting admission after a native observation
+        self._command_resumes = {}  # (chat, event) -> native wait, only until step admission
         self._deciding = set()  # chat ids whose decision thread runs
         self._again = set()     # chat ids poked while their decision ran
         self._closed = threading.Condition(self._lock)
@@ -141,7 +141,15 @@ class ConversationLoop:
     def clear_command_resumes(self, chat_id):
         """A pause or stop has held or removed this conversation's events."""
         with self._lock:
-            self._command_resumes = {key for key in self._command_resumes if key[0] != chat_id}
+            self._command_resumes = {k: v for k, v in self._command_resumes.items() if k[0] != chat_id}
+
+    def command_resume(self, chat_id, chain, event_ids):
+        """A saved resume event alone cannot recreate a live command handoff."""
+        with self._lock:
+            for event_id in event_ids:
+                wait = self._command_resumes.get((chat_id, event_id))
+                if wait is not None and wait.turn == chain and not wait.closed.is_set():
+                    return wait
 
     def observe(self, chat_id, chain, wait):
         with self._lock:
@@ -152,7 +160,7 @@ class ConversationLoop:
             if self._commands.get((chat_id, chain)) is wait:
                 del self._commands[chat_id, chain]
                 if resume is not None:
-                    self._command_resumes.add((chat_id, resume))
+                    self._command_resumes[chat_id, resume] = wait
                 return True
             return False
 
@@ -203,7 +211,8 @@ class ConversationLoop:
             # chain may already have finished, so retire only the selected events.
             if any(event.get('command_ready') for event in events):
                 with self._lock:
-                    self._command_resumes.difference_update((chat_id, event['id']) for event in events)
+                    for event in events:
+                        self._command_resumes.pop((chat_id, event['id']), None)
         if self.step_task(chat_id) is None:
             # A drop, hold or investigation handoff leaves the conversation free immediately.
             # Continue only when the head changed: a busy or unavailable request must not spin.

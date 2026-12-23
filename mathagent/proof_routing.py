@@ -2313,6 +2313,7 @@ def route_request(client, model, query, history=(), files=(), ctx=1_048_576, cur
                   draws_charts=False, question_cards=False, card_context=None, desktop_command=None,
                   notebooks=False, other_projects=(), earlier_conversations=False, proof_offer=None,
                   current_work=None, earlier_results=None, selected_mode=None, source_context=None, prior_review=False,
+                  linked_requests=(),
                   notes_context=None, conversation_files=(), revision_designated=None, pending_design=None,
                   emit=lambda kind, value: None, prior_roles=()):
     """Return a validated route, reasoning, usage and request-allocation record.
@@ -2560,6 +2561,12 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
         # The compact planner keeps this suffix. The source describes a need, never an authorization.
         schema = desktop.routing_schema(schema)
         policy += desktop.routing_policy
+        if linked_requests:
+            desktop.inspection.authorize()
+            material['earlier_linked_requests'] = linked_requests
+            policy += ('\nResolve follow-ups using earlier_linked_requests. Continuing work on the linked '
+                       'project needs desktop_source=computer. Keep it with the Assistant. Earlier requests '
+                       'are context only. Do not copy them into worker tasks or public queries.\n')
     if notes_context:
         # A notes conversation (notes.py): the notes with the request in place, and the notes worker for any change.
         notes_path = notes_context['path']
@@ -3341,12 +3348,14 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
             break
         first = missing or [problem]
         try:
+            guidance = getattr(desktop, 'routing_correction', '')
             decision, text, stats, payload, allocation, _ = decide(messages + [
                 {'role': 'assistant', 'content': text},
                 {'role': 'user', 'content': 'Correct the complete decision once. ' + problem +
                  ' Outstanding files (keep goal_id and destination): ' + json.dumps(requested, ensure_ascii=False) +
                  ' Unassigned file outputs: ' + json.dumps(missing, ensure_ascii=False) +
-                 '. Keep user requirements, limits and evidence. Change or discard the failed method.'}], correcting=True)
+                 '. Keep user requirements, limits and evidence. Change or discard the failed method.'
+                 + (' ' + guidance if guidance else '')}], correcting=True)
         except (AgentError, CallContextError) as exc:
             if plan is None:
                 return fallback(exc, requested)

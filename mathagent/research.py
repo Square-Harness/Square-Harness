@@ -448,6 +448,8 @@ class ResearchRunner:
                         source_scope=getattr(self.literature, 'restriction', None),
                         online=bool(self.literature and self.literature.online))
         settings['api_profile'] = getattr(self.agent.client, 'profile', 'default')
+        if recipient := getattr(self.agent.client, 'provider_id', None):
+            settings['provider_id'] = recipient
         settings['model_limits_sha256'] = hashlib.sha256(Path(__file__).with_name('model_limits.py').read_bytes()).hexdigest()
         if settings['api_profile'] in HOSTED_DS4:
             settings['reasoning_effort'] = self.agent.client.reasoning_effort
@@ -549,9 +551,11 @@ class ResearchRunner:
         if settings.get('api_profile', 'default') != profile:
             raise ProviderChanged(f'This job was started with --api-profile {settings.get("api_profile", "default")}; '
                                   'select it again to resume. Saved work is unchanged')
-        if profile == 'mistral':
+        if settings.get('provider_id') != getattr(self.agent.client, 'provider_id', None):
+            raise ProviderChanged('Reconnect the original desktop provider to resume. Saved work is unchanged.')
+        if profile == 'mistral' or getattr(self.agent.client, 'provider_id', None):
             if settings.get('reasoning_effort') is not None:
-                raise ValueError('Mistral uses provider-controlled reasoning. Saved work is unchanged.')
+                raise ValueError('This model uses provider-controlled reasoning. Saved work is unchanged.')
         elif profile in HOSTED_DS4:
             effort = settings.get('reasoning_effort')
             if effort not in {'none', 'low', 'high', 'max'}:

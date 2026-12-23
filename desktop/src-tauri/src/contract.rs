@@ -29,6 +29,8 @@ pub struct LaunchContract {
     pub key_file_env: String,
     pub mistral_arguments: Vec<String>,
     pub mistral_key_file_env: String,
+    pub compatible_arguments: Vec<String>,
+    pub compatible_key_file_env: String,
     pub credential_environment: Vec<String>,
     pub hosted_environment: Vec<String>,
     pub desktop_environment: BTreeMap<String, String>,
@@ -57,12 +59,21 @@ impl LaunchContract {
         if contract.bind_host.trim().is_empty() || contract.ready_prefix.trim().is_empty() {
             return Err("desktop_launch.json must define bind_host and ready_prefix.".into());
         }
-        for provider in [Provider::OpenRouter, Provider::Mistral] {
+        for provider in [
+            Provider::OpenRouter,
+            Provider::Mistral,
+            Provider::Compatible,
+        ] {
             let (args, env) = contract.profile(provider);
             let name = provider.id();
+            let expected = if provider == Provider::Compatible {
+                "SQUARE_COMPATIBLE_KEY_FILE".to_owned()
+            } else {
+                format!("{}_API_KEY_FILE", name.to_ascii_uppercase())
+            };
             if args.iter().any(String::is_empty)
                 || !args.windows(2).any(|pair| pair == ["--api-profile", name])
-                || env != format!("{}_API_KEY_FILE", name.to_ascii_uppercase())
+                || env != expected
                 || !contract.credential_environment.iter().any(|key| key == env)
             {
                 return Err(format!("Invalid {name} profile in desktop_launch.json."));
@@ -75,6 +86,7 @@ impl LaunchContract {
         match provider {
             Provider::OpenRouter => (&self.harness_arguments, &self.key_file_env),
             Provider::Mistral => (&self.mistral_arguments, &self.mistral_key_file_env),
+            Provider::Compatible => (&self.compatible_arguments, &self.compatible_key_file_env),
         }
     }
 
@@ -97,19 +109,20 @@ impl LaunchContract {
 }
 
 #[derive(Deserialize)]
-struct HelperReply {
+struct HelperReply<T> {
     ok: bool,
     key: Option<String>,
-    info: Option<AccountInfo>,
+    info: Option<T>,
     error: Option<String>,
 }
 
-fn invoke_helper(
+fn invoke_helper<T: serde::de::DeserializeOwned>(
     paths: &Paths,
     path_env: &str,
     ssl_cert_file: Option<PathBuf>,
+    module: &str,
     payload: serde_json::Value,
-) -> Result<HelperReply, String> {
+) -> Result<HelperReply<T>, String> {
     let interpreter = paths.interpreter();
     if !interpreter.is_file() {
         return Err(format!(
@@ -120,7 +133,7 @@ fn invoke_helper(
     let contract = LaunchContract::load(&paths.launch_contract())?;
     let mut command = Command::new(&interpreter);
     command
-        .args(["-I", "-B", "-m", "mathagent.desktop_launch"])
+        .args(["-I", "-B", "-m", module])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -132,6 +145,12 @@ fn invoke_helper(
     let mut child = command
         .spawn()
         .map_err(|e| format!("Could not start the bundled Python helper: {e}"))?;
+    // The test executes up to six sequential requests with independent deadlines.
+    let timeout = if payload["action"] == "probe" {
+        HELPER_TIMEOUT * 6
+    } else {
+        HELPER_TIMEOUT
+    };
     let request = payload.to_string();
     drop(payload);
     {
@@ -152,7 +171,7 @@ fn invoke_helper(
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if started.elapsed() < HELPER_TIMEOUT => {
+            Ok(None) if started.elapsed() < timeout => {
                 std::thread::sleep(Duration::from_millis(50));
             }
             _ => {
@@ -168,7 +187,7 @@ fn invoke_helper(
         .join()
         .map_err(|_| "Cannot read the provider reply.")?
         .map_err(|e| format!("Cannot read the provider reply: {e}"))?;
-    let reply: HelperReply = serde_json::from_slice(&stdout)
+    let reply: HelperReply<T> = serde_json::from_slice(&stdout)
         .map_err(|_| format!("The provider helper failed ({status})."))?;
     if !reply.ok {
         return Err(reply
@@ -178,6 +197,17 @@ fn invoke_helper(
     Ok(reply)
 }
 
+pub fn compatible<T: serde::de::DeserializeOwned>(
+    paths: &Paths,
+    path_env: &str,
+    ssl_cert_file: Option<PathBuf>,
+    payload: serde_json::Value,
+) -> Result<T, String> {
+    invoke_helper(paths, path_env, ssl_cert_file, "square_compatible", payload)?
+        .info
+        .ok_or_else(|| "No result from the provider helper.".to_string())
+}
+
 pub fn exchange_code(
     paths: &Paths,
     path_env: &str,
@@ -185,10 +215,11 @@ pub fn exchange_code(
     code: &str,
     verifier: &str,
 ) -> Result<(String, AccountInfo), String> {
-    let reply = invoke_helper(
+    let reply = invoke_helper::<AccountInfo>(
         paths,
         path_env,
         ssl_cert_file,
+        "mathagent.desktop_launch",
         serde_json::json!({
             "action": "exchange",
             "code": code,
@@ -212,11 +243,13 @@ pub fn validate_key(
     let action = match provider {
         Provider::OpenRouter => "key-info",
         Provider::Mistral => "mistral-info",
+        Provider::Compatible => return Err("Connect and test this endpoint first.".into()),
     };
-    let reply = invoke_helper(
+    let reply = invoke_helper::<AccountInfo>(
         paths,
         path_env,
         ssl_cert_file,
+        "mathagent.desktop_launch",
         serde_json::json!({
             "action": action,
             "key": key.trim(),

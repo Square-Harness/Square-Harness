@@ -83,15 +83,16 @@ FALLBACK = b'''<!doctype html><meta charset="utf-8"><title>Square Harness</title
 <code>npm install &amp;&amp; npm run build</code> inside <code>frontend/</code>, then reload.</p>'''
 
 ROUTES = []
+DESKTOP_ROUTES = []
 
 
-def route(method, pattern, auth=True, raw=False, body_limit=MAX_BODY):
+def route(method, pattern, auth=True, raw=False, body_limit=MAX_BODY, *, desktop=False):
     """`raw`: the body as bytes, or as a file on disk when `raw` is a function of the query that says so (a large
     upload). `body_limit` can also be a function of the query."""
     def register(function):
         function.raw_body = raw
         function.body_limit = body_limit
-        ROUTES.append((method, re.compile(pattern + r'\Z'), function, auth))
+        (DESKTOP_ROUTES if desktop else ROUTES).append((method, re.compile(pattern + r'\Z'), function, auth))
         return function
     return register
 
@@ -927,17 +928,42 @@ def chat_message(h, body, id):
     return {'task': task.summary()}
 
 
+@route('POST', '/api/chats/' + UUID + '/repository-passage', desktop=True)
+def repository_passage(h, body, id):
+    return h.server.hub.desktop_command.passage(id, _text(body, 'ref'))
+
+
+@route('POST', '/api/chats/' + UUID + '/repository-changes', desktop=True)
+def repository_changes(h, body, id):
+    return h.server.hub.desktop_command.changes.redeem(id, _text(body, 'ticket'))
+
+
+@route('POST', '/api/chats/' + UUID + '/route-code', desktop=True)
+def code_route(h, body, id):
+    if not (body.get('desktop_submission') and isinstance(body.get('desktop_inspection'), dict)
+            and body['desktop_inspection'].get('intent') in ('inspect', 'plan', 'review', 'edit', 'edit_only')
+            and not any(body.get(k) is not None for k in ('answers', 'mode_call', 'button', 'notes'))):
+        raise ValueError('Send Code requests from the linked folder with a fresh selection.')
+    return chat_route(h, body, id, code=True)
+
+
 @route('POST', '/api/chats/' + UUID + '/route')
-def chat_route(h, body, id):
+def chat_route(h, body, id, *, code=False):
+    if 'desktop_inspection' in body and not code and h.server.hub.desktop_command is not None:
+        raise ValueError('Use the selected Code request.')
     answers = questions.checked(body.get('answers'))
     if answers is not None:
-        # What the user gave on a card of questions (questions.py) is the whole message: the selected model goes with
-        # it, nothing else does.
-        if set(body) - {'answers', 'model', 'reasoning_effort'}:
+        # A Desktop receipt covers the original, unnormalized answers and model settings.
+        native = h.server.hub.desktop_command is not None and 'desktop_submission' in body
+        allowed = {'answers', 'model', 'reasoning_effort'}
+        if native:
+            allowed.add('desktop_submission')
+        if set(body) - allowed:
             raise ValueError('The answers to a card of questions are sent alone.')
         store.admit(h.server.hub.root, id)
         posted = h.server.hub.post_message(id, '', model=body.get('model'),
-                                           reasoning_effort=body.get('reasoning_effort'), answers=answers)
+                                           reasoning_effort=body.get('reasoning_effort'), answers=answers,
+                                           **({'desktop_submission': body} if native else {}))
         return {'ok': True, 'chain': posted['chain'], 'task': posted['task'].summary(),
                 'waiting_for_reply': posted['waiting_for_reply']}
     content, mode = validated_mode_call(_text(body, 'content'), body.get('mode_call'), _files(body, 'files'))
@@ -2054,10 +2080,11 @@ class Handler(BaseHTTPRequestHandler):
         return data
 
     def _api(self, method, path):
-        allowed = [(fn, match, auth) for m, pattern, fn, auth in ROUTES
+        routes = ROUTES if self.server.hub.desktop_command is None else ROUTES + DESKTOP_ROUTES
+        allowed = [(fn, match, auth) for m, pattern, fn, auth in routes
                    if m == method and (match := pattern.match(path))]
         if not allowed:
-            known = any(pattern.match(path) for _, pattern, _, _ in ROUTES)
+            known = any(pattern.match(path) for _, pattern, _, _ in routes)
             return self.error(405 if known else 404, 'Method not allowed' if known else 'Unknown endpoint')
         function, match, auth = allowed[0]
         if auth and not self._authorized():

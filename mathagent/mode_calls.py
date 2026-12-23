@@ -3,6 +3,7 @@
 
 """Durable explicit calls, source selection and bounded hosted-model proof routing."""
 import copy
+from functools import partial
 import json
 from pathlib import Path
 
@@ -1666,6 +1667,14 @@ class ModeOrchestrator(Orchestrator):
         return super()._document_answer()
 
     def _complete_pending(self, allow_tools=True):
+        # A signed read-only or edits-only selection cannot start a workflow.
+        # Handoffs and scheduled workers can bypass the Assistant's own tool menu.
+        if self._restricted_selection():
+            self.state['proof_routing'] = {
+                'status': 'complete', 'route': 'direct', 'tasks': [], 'web_restriction': 'no_web',
+                'reason': 'Restricted desktop selection.',
+                **({'execution_withheld': True} if self._execution_withheld() else {})}
+            return super()._complete_pending(allow_tools=allow_tools)
         handoff = self._complete_routing(allow_tools)
         if handoff is None and allow_tools and not self.state['force_final'] and self._action_room():
             later = (self.state.get('proof_routing') or {}).get('later', [])
@@ -2054,13 +2063,14 @@ class ModeOrchestrator(Orchestrator):
                 office = getattr(self.agent, 'office', None)
                 # Routing has a fallback (the answer call, which can still delegate), so it waits only briefly
                 # for a busy provider; the answer call then waits the full patience, visibly.
-                with busy_patience(ROUTING_PATIENCE):
-                    decision = route_request(self.agent.client, self.agent.model, state['query'], emit=self.emit,
-                                             history=state['history'], files=state['files'], ctx=self.agent.ctx,
+                with busy_patience(ROUTING_PATIENCE), self._inspection_guard(routing=True):
+                    desktop = self._desktop()
+                    plan_route = partial(route_request, self.agent.client, self.agent.model, state['query'], emit=self.emit,
+                                             history=self._dialogue_history(state['history']), files=state['files'], ctx=self.agent.ctx,
                                              current_images=current.get('images'), temperature=self.agent.temperature,
                                              draws_charts=getattr(self.agent, 'draws_charts', False),
                                              question_cards=self._cards(), card_context=current.get('card_context'),
-                                             desktop_command=self._desktop(),
+                                             desktop_command=desktop,
                                              source_context=source_context(self.agent, state), prior_roles=prior_roles,
                                              prior_review=bool(state.get('review_reference')),
                                              selected_mode=state.get('selected_plan'),
@@ -2089,6 +2099,18 @@ class ModeOrchestrator(Orchestrator):
                                                  'other_projects': self.agent.memory.other_names(),
                                                  'earlier_conversations': self.agent.memory.conversations is not None}
                                                 if getattr(self.agent, 'memory', None) is not None else {}))
+                    dialogue = getattr(desktop, 'dialogue', None)
+                    if dialogue and dialogue.goals:
+                        # A planner can paraphrase the private objective anywhere
+                        # in a decision. Only a local Assistant may use that plan.
+                        candidate = plan_route(linked_requests=dialogue.goals, inspect=None)
+                        if dialogue.activate(candidate):
+                            state['desktop_private'] = True
+                            decision = candidate
+                        else:
+                            decision = plan_route()
+                    else:
+                        decision = plan_route()
             except AgentError as exc:
                 state['proof_routing'].update(status='error', error=str(exc))
                 self._save()

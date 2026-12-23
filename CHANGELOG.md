@@ -2,6 +2,47 @@
 
 ## Unreleased
 
+- Square Desktop can now connect to an OpenAI-compatible Chat Completions
+  endpoint. Check the destination, select or enter a model and test it
+  with synthetic requests before sharing any conversation with it.
+- Link a folder to one desktop conversation without moving your notebooks
+  or switching the workspace for other chats. See the folder's command
+  permissions before linking it. If the folder moves, reconnect it.
+- Desktop can show plans, progress checklists and review findings on any
+  topic, even without a linked folder.
+- Desktop keeps the selected command mode when you answer a question card
+  or send a follow-up during a command.
+- Ask for project work in ordinary desktop chat. Link a folder for
+  repository inspection, source links and proposed edits.
+  Open **Changes** for edits and checks by request. Choose **Focus next
+  message…** from the folder menu to limit a single message.
+  Browse and select files or folders directly. When you send a follow-up,
+  a running command can finish before Square reassesses the remaining work.
+  Saved checklists distinguish the last update from live progress.
+- Apply or skip a requested edit and the Assistant continues in the same
+  turn. Follow up in the same linked chat to pick up earlier project work.
+  Full and eligible Auto edits check for unsaved changes in Square's editor
+  before writing inside the workspace.
+- Match the Mac Dock icon size to nearby apps.
+- Inspect a linked folder, plan a change or review local Git differences
+  in Square Desktop. Open source citations to see the lines behind an
+  answer. These three tasks are read-only even with Full command access.
+- Preview edits to linked text files in Square Desktop, export a patch
+  or apply selected changes. Review and undo Square’s edits in the chat.
+  Auto can apply routine edits in all linked folders if you opt in.
+  Turn off shell commands in **Focus next message…** → **Edit** for one message. Check
+  the changed text in the proposal before you apply it or undo an edit.
+- Open **Files** directly from the desktop message box. Click a linked
+  folder's name to show it in the file manager. Expand a command count
+  to see the individual commands.
+- Choose **Ask**, **Auto** or **Full access** once for all desktop chats
+  and workspaces. The choice survives restarts and provider changes.
+  Select your mode again if you previously saved it for one folder.
+- Expand a desktop check to see its exit status and the files Square
+  tracked. Pause leaves launched commands running. Choose **Review
+  changes…** on an applied edit for a fresh read-only review.
+  An empty or invalid review requires a fresh confirmation to try again.
+
 ## 1.5.0 — 2026-12-23
 
 - The first plan is easier to change. A second plan can use another method,
