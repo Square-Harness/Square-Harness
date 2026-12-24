@@ -39,6 +39,7 @@ _VERIFIER = re.compile(r'^[A-Za-z0-9._~-]{43,128}$')  # RFC 7636 section 4.1
 TIMEOUT = 30
 _FIELDS = {'schema_version': int, 'bind_host': str, 'ready_prefix': str, 'harness_arguments': list,
            'key_file_env': str, 'mistral_arguments': list, 'mistral_key_file_env': str,
+           'compatible_arguments': list, 'compatible_key_file_env': str,
            'credential_environment': list, 'hosted_environment': list,
            'desktop_environment': dict}
 
@@ -62,12 +63,13 @@ def load(path=None):
             raise ValueError(f'desktop_launch.json: {name} must be a {kind.__name__}')
     if contract['schema_version'] != SCHEMA_VERSION:
         raise ValueError(f'desktop_launch.json: schema version {contract["schema_version"]} is not {SCHEMA_VERSION}')
-    for name in ('harness_arguments', 'mistral_arguments', 'credential_environment', 'hosted_environment'):
+    for name in ('harness_arguments', 'mistral_arguments', 'compatible_arguments',
+                 'credential_environment', 'hosted_environment'):
         if not all(isinstance(item, str) and item for item in contract[name]):
             raise ValueError(f'desktop_launch.json: {name} must list nonempty strings')
     if not all(isinstance(k, str) and isinstance(v, str) for k, v in contract['desktop_environment'].items()):
         raise ValueError('desktop_launch.json: desktop_environment maps names to strings')
-    for name in ('key_file_env', 'mistral_key_file_env'):
+    for name in ('key_file_env', 'mistral_key_file_env', 'compatible_key_file_env'):
         if contract[name] not in contract['credential_environment']:
             raise ValueError(f'desktop_launch.json: {name} must be among the removed credential variables')
     return contract

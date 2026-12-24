@@ -9,6 +9,7 @@ import { FeedbackButton } from './components/Feedback'
 import { ShareButton } from './components/Share'
 import { Login, Reconnect } from './components/Login'
 import { JobNavigation } from './components/JobNavigation'
+import { PreferenceWarning } from './components/Memory'
 import { BrandMark, SideSpine, Sidebar, TopBar, useHostedAccount } from './components/Shell'
 import { MODES } from './modes'
 import { chatViewKey } from './pageMotion'
@@ -134,6 +135,7 @@ export function App() {
         {app.connection === 'reconnecting' && (
           <div className="connection" role="status">Reconnecting to the harness. Saved work is safe; live updates resume when it answers.</div>
         )}
+        <PreferenceWarning />
         {app.folderNotice && (
           <div className="connection connection-notice" role="status">
             <span>Another tab opened the folder {app.folderNotice.split('/').filter(Boolean).pop() || app.folderNotice}. This tab now shows it too: conversations and jobs belong to the folder they started in.</span>

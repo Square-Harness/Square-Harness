@@ -83,15 +83,16 @@ FALLBACK = b'''<!doctype html><meta charset="utf-8"><title>Square Harness</title
 <code>npm install &amp;&amp; npm run build</code> inside <code>frontend/</code>, then reload.</p>'''
 
 ROUTES = []
+DESKTOP_ROUTES = []
 
 
-def route(method, pattern, auth=True, raw=False, body_limit=MAX_BODY):
+def route(method, pattern, auth=True, raw=False, body_limit=MAX_BODY, *, desktop=False):
     """`raw`: the body as bytes, or as a file on disk when `raw` is a function of the query that says so (a large
     upload). `body_limit` can also be a function of the query."""
     def register(function):
         function.raw_body = raw
         function.body_limit = body_limit
-        ROUTES.append((method, re.compile(pattern + r'\Z'), function, auth))
+        (DESKTOP_ROUTES if desktop else ROUTES).append((method, re.compile(pattern + r'\Z'), function, auth))
         return function
     return register
 
@@ -451,9 +452,22 @@ def image_preview(h, body):
     paths = _files(body, 'files')
     if any(not images.is_image(path) for path in paths):
         raise ValueError('Image previews accept only PNG, JPEG or WebP files')
+    if len(paths) > images.MAX_IMAGES:
+        raise ValueError('Attach at most eight images to one task')
     hub = h.server.hub
+    # One file at a time: a refused file (its message names it) leaves the others' thumbnails, in the order asked.
+    shown, errors = [], []
     with hub.uploads.publication:
-        return {'images': images.snapshot(hub.root, paths)}
+        for path in paths:
+            try:
+                shown.append(images.snapshot(hub.root, [path])[0])
+            except (AgentError, ValueError, OSError) as exc:
+                shown.append(None)
+                errors.append(str(exc) if isinstance(exc, (AgentError, ValueError)) else _os_message(exc))
+    watcher = getattr(h.server, 'watcher', None)
+    if watcher is not None:
+        watcher.follow([ref['name'] for ref in shown if ref])
+    return {'images': shown, 'errors': errors}
 
 
 @route('GET', r'/api/images/(?P<sha>[a-f0-9]{64})')
@@ -914,17 +928,42 @@ def chat_message(h, body, id):
     return {'task': task.summary()}
 
 
+@route('POST', '/api/chats/' + UUID + '/repository-passage', desktop=True)
+def repository_passage(h, body, id):
+    return h.server.hub.desktop_command.passage(id, _text(body, 'ref'))
+
+
+@route('POST', '/api/chats/' + UUID + '/repository-changes', desktop=True)
+def repository_changes(h, body, id):
+    return h.server.hub.desktop_command.changes.redeem(id, _text(body, 'ticket'))
+
+
+@route('POST', '/api/chats/' + UUID + '/route-code', desktop=True)
+def code_route(h, body, id):
+    if not (body.get('desktop_submission') and isinstance(body.get('desktop_inspection'), dict)
+            and body['desktop_inspection'].get('intent') in ('inspect', 'plan', 'review', 'edit', 'edit_only')
+            and not any(body.get(k) is not None for k in ('answers', 'mode_call', 'button', 'notes'))):
+        raise ValueError('Send Code requests from the linked folder with a fresh selection.')
+    return chat_route(h, body, id, code=True)
+
+
 @route('POST', '/api/chats/' + UUID + '/route')
-def chat_route(h, body, id):
+def chat_route(h, body, id, *, code=False):
+    if 'desktop_inspection' in body and not code and h.server.hub.desktop_command is not None:
+        raise ValueError('Use the selected Code request.')
     answers = questions.checked(body.get('answers'))
     if answers is not None:
-        # What the user gave on a card of questions (questions.py) is the whole message: the selected model goes with
-        # it, nothing else does.
-        if set(body) - {'answers', 'model', 'reasoning_effort'}:
+        # A Desktop receipt covers the original, unnormalized answers and model settings.
+        native = h.server.hub.desktop_command is not None and 'desktop_submission' in body
+        allowed = {'answers', 'model', 'reasoning_effort'}
+        if native:
+            allowed.add('desktop_submission')
+        if set(body) - allowed:
             raise ValueError('The answers to a card of questions are sent alone.')
         store.admit(h.server.hub.root, id)
         posted = h.server.hub.post_message(id, '', model=body.get('model'),
-                                           reasoning_effort=body.get('reasoning_effort'), answers=answers)
+                                           reasoning_effort=body.get('reasoning_effort'), answers=answers,
+                                           **({'desktop_submission': body} if native else {}))
         return {'ok': True, 'chain': posted['chain'], 'task': posted['task'].summary(),
                 'waiting_for_reply': posted['waiting_for_reply']}
     content, mode = validated_mode_call(_text(body, 'content'), body.get('mode_call'), _files(body, 'files'))
@@ -1128,13 +1167,21 @@ def _note(function, hub, body):
 
 @route('GET', '/api/memory')
 def memory_overview(h, body):
-    """The Assistant's notes: the user's, then each listed project's, with whether notes are switched on."""
+    """The Assistant's notes: the user's, then each listed project's, with whether notes are switched on. Notes that
+    cannot be read are listed too, with `problem`, so that the user can delete them; `problem` on the whole says the
+    switches themselves cannot be read (memory.load_settings)."""
     hub = h.server.hub
     settings = memory.load_settings(hub.base)
-    return {**settings, 'user': memory.notes(memory.user_notes(hub.base)),
+    return {**settings, 'user': memory.notes(memory.user_notes(hub.base), unreadable=True),
             'projects': [{'id': project['id'], 'name': project['name'],
-                          'notes': memory.notes(memory.project_notes(hub.root, project['id']))}
+                          'notes': memory.notes(memory.project_notes(hub.root, project['id']), unreadable=True)}
                          for project in projects.list_projects(hub.root)]}
+
+
+@route('GET', '/api/memory/problems')
+def memory_problems(h, body):
+    """What of the user's preferences cannot be read (Hub.preference_problems): the interface warns until it is fixed."""
+    return {'problems': h.server.hub.preference_problems()}
 
 
 @route('POST', '/api/memory/settings')
@@ -1189,7 +1236,10 @@ def _mark_removed(hub, body, chat, revision=None):
 @route('POST', '/api/memory/delete')
 def memory_delete(h, body):
     hub = h.server.hub
-    note = _note(memory.read, hub, body)
+    try:
+        note = _note(memory.read, hub, body)
+    except memory.Unreadable:
+        note = {'chat': ''}  # a note that cannot be read (Memory page, `problem`) is deleted all the same
     # The user's own Delete erases the text at once: nothing of it is kept for an undo.
     _note(lambda folder, name: memory.remove(folder, name, revision=_revision(body), keep=False), hub, body)
     _mark_removed(hub, body, note['chat'])
@@ -1212,6 +1262,11 @@ def memory_promote(h, body):
     if _revision(body) not in (None, note['revision']):
         raise memory.StaleNote('This note changed in the meantime. Reopen it to load the saved version.')
     if scope == 'user':
+        try:
+            memory.read_instructions(hub.base)
+        except memory.Unreadable as exc:
+            # Adding to a file that cannot be read would replace it with this note alone.
+            raise ValueError(f'{exc}. Fix or remove it before moving a note into your instructions.') from None
         current = personalization.load(hub.base)
         personalization.save(hub.base, macros=current['macros'], revision=current['revision'],
                              instructions='\n\n'.join(part for part in (current['instructions'].rstrip(), note['text'].strip()) if part))
@@ -2025,10 +2080,11 @@ class Handler(BaseHTTPRequestHandler):
         return data
 
     def _api(self, method, path):
-        allowed = [(fn, match, auth) for m, pattern, fn, auth in ROUTES
+        routes = ROUTES if self.server.hub.desktop_command is None else ROUTES + DESKTOP_ROUTES
+        allowed = [(fn, match, auth) for m, pattern, fn, auth in routes
                    if m == method and (match := pattern.match(path))]
         if not allowed:
-            known = any(pattern.match(path) for _, pattern, _, _ in ROUTES)
+            known = any(pattern.match(path) for _, pattern, _, _ in routes)
             return self.error(405 if known else 404, 'Method not allowed' if known else 'Unknown endpoint')
         function, match, auth = allowed[0]
         if auth and not self._authorized():

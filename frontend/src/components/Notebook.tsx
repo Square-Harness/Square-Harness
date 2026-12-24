@@ -50,7 +50,7 @@ function parse(text: string): { cells: Json[]; language: Language | null } | { e
   return { cells: notebook.cells.map(record), language: kernelLanguage(record(notebook.metadata)) }
 }
 
-function Output({ output }: { output: Json }) {
+function Output({ output, linkBase }: { output: Json; linkBase: string }) {
   const kind = output.output_type
   if (kind === 'stream') {
     return <pre className={'nb-output' + (output.name === 'stderr' ? ' nb-stderr' : '')}>{plain(joined(output.text))}</pre>
@@ -67,16 +67,16 @@ function Output({ output }: { output: Json }) {
     return <img className="nb-picture" src={'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(joined(data['image/svg+xml']))} alt="Output picture" />
   }
   for (const type of ['text/markdown', 'text/latex']) {
-    if (data[type] !== undefined) return <div className="nb-rich"><Markdown>{joined(data[type])}</Markdown></div>
+    if (data[type] !== undefined) return <div className="nb-rich"><Markdown linkBase={linkBase}>{joined(data[type])}</Markdown></div>
   }
   if (data['text/plain'] !== undefined) return <pre className="nb-output">{plain(joined(data['text/plain']))}</pre>
   const kinds = Object.keys(data)
   return kinds.length ? <p className="muted small nb-hidden">An output of kind {kinds.join(', ')} is not shown here.</p> : null
 }
 
-function Cell({ cell, language }: { cell: Json; language: Language | null }) {
+function Cell({ cell, language, linkBase }: { cell: Json; language: Language | null; linkBase: string }) {
   const source = joined(cell.source)
-  if (cell.cell_type === 'markdown') return <div className="nb-cell nb-markdown"><Markdown>{source}</Markdown></div>
+  if (cell.cell_type === 'markdown') return <div className="nb-cell nb-markdown"><Markdown linkBase={linkBase}>{source}</Markdown></div>
   if (cell.cell_type !== 'code') return <div className="nb-cell"><pre className="nb-output">{source}</pre></div>
   const count = typeof cell.execution_count === 'number' ? cell.execution_count : null
   const outputs = Array.isArray(cell.outputs) ? cell.outputs.map(record) : []
@@ -88,20 +88,21 @@ function Cell({ cell, language }: { cell: Json; language: Language | null }) {
           <pre><code dangerouslySetInnerHTML={{ __html: colour(source, language) }} /></pre>
           <div className="code-actions"><CopyButton className="code-copy" label="Copy" title="Copy this cell's code" text={source} /></div>
         </div>
-        {outputs.map((output, index) => <Output key={index} output={output} />)}
+        {outputs.map((output, index) => <Output key={index} output={output} linkBase={linkBase} />)}
       </div>
     </div>
   )
 }
 
-export function NotebookDocument({ text }: { text: string }) {
+/** `linkBase`: the file's folder, relative to the open folder, where its relative links start. */
+export function NotebookDocument({ text, linkBase }: { text: string; linkBase: string }) {
   const notebook = useMemo(() => parse(text), [text])
   if ('error' in notebook) return <ErrorNote>{notebook.error}</ErrorNote>
   if (!notebook.cells.length) return <p className="muted">This notebook has no cells.</p>
   return (
     <div className="notebook">
       <p className="muted small nb-note">The outputs are those saved in the file by its last run in Jupyter: the notebook is not run here.</p>
-      {notebook.cells.map((cell, index) => <Cell key={index} cell={cell} language={notebook.language} />)}
+      {notebook.cells.map((cell, index) => <Cell key={index} cell={cell} language={notebook.language} linkBase={linkBase} />)}
     </div>
   )
 }

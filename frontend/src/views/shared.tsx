@@ -165,7 +165,7 @@ export function PauseStop({ control }: { control: ReturnType<typeof useJobContro
 export function RunningFor({ owner, shownIn, title }: { owner: string | null; shownIn: string | null; title?: string }) {
   const chats = useApp().chats
   if (!owner || owner === shownIn) return null
-  return <p className="muted small">Running for the Assistant in <a href={href('free', owner)}><Inline mathProse limit={80}>{title || chats?.find((chat) => chat.id === owner)?.title || 'the conversation'}</Inline></a>.</p>
+  return <p className="muted small">Running for the Assistant in <a href={href('free', owner)}><Inline unlinked mathProse limit={80}>{title || chats?.find((chat) => chat.id === owner)?.title || 'the conversation'}</Inline></a>.</p>
 }
 
 /** What went wrong on a skill page: an action refused, and a failed refresh, which keeps the page as it was (it may

@@ -16,6 +16,7 @@ import collections
 from contextlib import ExitStack, contextmanager
 import copy
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -28,7 +29,7 @@ import uuid
 from ..agent import Agent, AgentError, ModelNotDispatched, Ollama
 from ..assistant_budget import AssistantBudget, BudgetClient
 from ..call_policy import CallContextError, wire_output_cap
-from ..conversation_sources import check_upload_mentions, conversation_sources, review_paper_urls
+from ..conversation_sources import review_paper_urls
 from ..deepinfra import DeepInfraGenerationError, DeepInfraRefusal, TesterAllowanceInsufficient, generation_deadline
 from ..format_request import (can_recover_previous_markdown, compile_followup_request, markdown_conversion_request,
                               package_removal_target, previous_markdown_request)
@@ -50,12 +51,12 @@ from ..workers import REVIEW_MODES, run_worker
 from ..refcheck import CheckRunner, nested_checker
 from ..review import ReviewBase, runner_class as review_runner, runner_for_state
 from ..style import StyleRunner, load_choice, style_path
-from ..source_tasks import (RESTRICTIONS, apply_source_plan, exclude_file, explore_sources,
-                            named_explore_sources, restrict, source_context, stricter)
+from ..source_tasks import (RESTRICTIONS, apply_source_plan, explore_sources, named_attachments, restrict,
+                            source_context, stricter)
 from ..explore_samples import MAX_EXPLORE_SAMPLES, combined_reading
-from ..proof_routing import resolve_source_scope
+from ..proof_routing import conditional_files, resolve_source_scope, take_over, unwritten_files
 from ..mode_calls import ModeOrchestrator
-from ..router import JOB_MODES, reviewed_proof
+from ..router import JOB_MODES, input_ids, reviewed_proof
 from ..orchestrator import (DEFAULT_ACTIONS, MAIN_PREDICT, TALK_DESIGN, WRITEUP_NEEDS, WorkerInterrupted, assistant_transport,
                             check_assistant_transport, talk_kind, talk_step, web_report_fields)
 from ..numerics import PythonSandbox
@@ -65,7 +66,7 @@ from ..writeup import WriteupRunner, requested_package_removal
 from ..worker_errors import WorkerInputError
 from .. import briefs, images, memory, notes, questions, quotes as reply_quotes, revisions, runtime, texcheck
 from . import effort, memory_review, office, personalization, projects, store, thinking
-from .uploads import PendingUploads
+from .uploads import PendingUploads, with_renamed
 from .inference import MAX_CAPACITY, InferencePool
 from . import conversation, runs
 from .runs import Busy, RunExecutor
@@ -94,6 +95,14 @@ class _ChatWorkerHost:
         # With a run (runs.RunHandle) the worker stops on the run's own cancel; the turn stays its owner.
         self.run = run
         self.args, self.base, self.cancel = hub.model_args(task.model), hub.base, (run.cancel if run else task.cancel)
+
+    def report_blocker(self, report):
+        if self.cancel.is_set():
+            raise KeyboardInterrupt
+        if not self.run or not store.report_blocker(self.root, self.chat_id, self.run.run_id, report):
+            return 'No new report recorded.'
+        self.hub.loop.poke(self.chat_id)
+        return 'Your report was saved. Continue independent work within your assignment.'
 
     def check_files(self, files, image_refs=()):
         return self.hub.check_files(files, image_refs=image_refs, model=self.task.model)
@@ -145,6 +154,27 @@ class _ChatWorkerHost:
             raise WorkerInputError('The working copy is outside the open folder.')
         return copy['tex'], path.relative_to(self.root).as_posix()
 
+    def check_condition(self, child):
+        # The reply to a newer message can stop this writer, or change what its file waits for.
+        while self.run and store.being_answered(store.load_chat(self.root, self.chat_id), child,
+                                                getattr(self.hub.loop.step_task(self.chat_id), 'chain', None)):
+            if self.cancel.wait(.5):
+                raise KeyboardInterrupt
+        if name := store.newer_condition(store.load_chat(self.root, self.chat_id), child):
+            raise ValueError(f'{name} was not saved. A newer message makes it wait for a verdict that no reviewed proof has.')
+
+    def save_writeup(self, job_id, name=None):
+        """Put a finished Write-up into the folder under the name that the user gave, and return its receipt. Without a name:
+        bring the copy that was saved so up to date, if there is one."""
+        copy = self.hub.update_saved_writeup(job_id, self.chat_id) if not name else self.hub.writeup_to_folder(
+            job_id, self.chat_id, update=True, name=name)
+        if not copy:
+            return None
+        paths = {key: (self.base / copy[kind]).relative_to(self.root).as_posix()
+                 for key, kind in (('document', 'tex'), ('pdf', 'pdf')) if copy[kind]}
+        digest = {key: revisions.sha256((Path(self.root) / path).read_bytes()) for key, path in paths.items()}
+        return {'outputs': paths, 'after_sha': digest['document'], 'after_pdf_sha': digest.get('pdf')}
+
     def previous_writeup(self):
         return self.hub._previous_writeup(self.root, self.chat_id, getattr(self, 'child', {}).get('turn_id'))
 
@@ -168,15 +198,10 @@ class _ChatWorkerHost:
         saved = store.load_chat(root, chat)
         transcript = saved['transcript']
         start = store.chain_user_index(saved, state.get('id'))  # the request this chain answers
-        # A selected workspace file can come from a filename in the request or a delegate.
+        # A selected workspace file can also be one the planners found in the folder (a file the user named).
         # Only user attachments (including one selected again on a later turn) have this provenance.
         attached = {Path(name) for item in transcript[:start + 1] if item.get('role') == 'user' and not item.get('discarded')
                     for name in item.get('attached_files', [])}
-        if (not material_files and not previous and state.get('images') and start < len(transcript)
-                and (state.get('proof_routing') or {}).get('route') != 'workers'):
-            # A follow-up uses the frozen picture already in history. It is not re-attached on this turn.
-            chosen = conversation_sources(state['query'], [], transcript[:start], mode='writeup')
-            material_files = [name for name in chosen if images.is_image(name)]
         material = store.turn_material(saved, start)
         return dict(attached_files=[name for name in material_files if Path(name) in attached],
                     reference_records=[] if previous else store.conversation_references(root, material),
@@ -580,7 +605,7 @@ class ChatCapture:
         steps = self.task.live['steps']
 
         def mutate():
-            if kind in ('start', 'progress'):
+            if kind in ('start', 'progress', 'code'):
                 # Only one transient phase is current. Empty progress explicitly ends it.
                 steps[:] = [step for step in steps if not step.get('progress')]
             if kind == 'start':
@@ -598,6 +623,8 @@ class ChatCapture:
                 if step is not None:
                     step['thinking'] += data.get('thinking', '')
                     step['text'] += data.get('text', '')
+            elif kind == 'code':
+                steps.append({'type': 'code', **data})
             elif kind in ('tool', 'result', 'notice'):
                 steps.append({'type': kind, 'text': data['text']})
         self.hub.bus.publish('chat', mutate=mutate, chat=self.chat_id, task=self.task.id, kind=kind, **data)
@@ -612,11 +639,16 @@ class ChatCapture:
         # The launcher reports this transition after the job exists, including on resume.
         self._flush()
         text = {'pending': 'Review the command in this conversation…',
+                'reading': 'Choose whether Square can read the linked folder…',
+                'changes': 'Review the proposed edits in Changes…',
                 'running': 'Running the command…', None: ''}[phase]
         self._publish('progress', text=text, command_phase=phase)
 
     def emit(self, kind, value):
-        if kind == 'start':
+        if kind == 'code':
+            self._flush()
+            self._publish(kind, code_event=value)
+        elif kind == 'start':
             self._flush()
             self.calls.append({'thinking': '', 'stats': {}})
             self._publish('start')
@@ -661,6 +693,9 @@ class Hub:
         if 'SH_DEEPINFRA_QUOTA_FILE' in os.environ and (native or getattr(args, 'allow_python', False)):
             raise ValueError('Hosted instances cannot enable the desktop runtime or unsandboxed Python.')
         self.desktop_command = desktop_command
+        # A saved job ID is a receipt, never authority to control another process.
+        # Keep the originating model through Pause and detached waits only in this Hub.
+        self._desktop_turns = {}
         self.args = args
         # Programmatic GUI callers may bypass the CLI. Never infer their sandbox from the environment.
         self.sandbox = PythonSandbox.from_args(args, backend='local' if native else 'docker')
@@ -697,6 +732,10 @@ class Hub:
         provider = HOSTED_PROFILES.get(getattr(args, 'api_profile', None))
         self.thinking = thinking.load(self.base) if provider and not provider.provider_reasoning else None
         self._catalog = SUPPORTED_MODELS if provider is OpenRouter else None
+        self._desktop_client = None
+        if getattr(args, 'desktop_runtime', False) and hasattr(provider, 'desktop_catalog'):
+            self._catalog = provider.desktop_catalog
+            self._desktop_client = type('DesktopClient', (Interruptible, provider), {})
         if provider is Mistral:
             try:
                 self._mistral = Mistral.start_session(args.host)
@@ -719,6 +758,7 @@ class Hub:
         if getattr(self.args, 'api_profile', None) == 'openrouter':
             return openrouter_choices()
         return [{'id': key, 'name': key, 'image_support': choice.image_support,
+                 **(self._desktop_client.model_info if self._desktop_client else {}),
                  'note': f'{choice.context_tokens:,} context tokens' + (' · Images' if choice.image_support else ''),
                  'reasoning_efforts': []} for key, choice in (self._catalog or {}).items()]
 
@@ -747,15 +787,9 @@ class Hub:
         choice = self._catalog[model]
         return for_model(self.args, choice.context_tokens, choice.output_tokens)
 
-    def _publish_uploads(self, chat, content, files, upload_ids, model):
+    def _publish_uploads(self, chat, files, upload_ids, model):
         def validate(selected, pending):
             staged = {item.path: item for item in pending}
-            renamed = []
-            for item in pending:
-                original = Path(item.path).with_name(item.original_name)
-                if original.as_posix() != item.path and (self.root / original).is_file():
-                    renamed.append((original.as_posix(), item.path))
-            check_upload_mentions(content, selected, renamed)
             self.check_files([name for name in selected if name not in staged and not images.is_image(name)])
             self._capture_images(selected, chat, explicit=selected, draft=staged, model=model)
         return self.uploads.publish(self.root, files, upload_ids, validate)
@@ -973,6 +1007,11 @@ class Hub:
             chat = store.load_chat(self.root, task.target)
         except (OSError, ValueError, store.NotFound):
             return
+        if self.desktop_command is not None:
+            chain = store.chain_state(chat, task.chain)
+            if not task.killed and (not chain or chain.get('status') in store.CLOSED_CHAIN):
+                with self._lock:
+                    self._desktop_turns.pop((task.target, task.chain), None)
         taken = set(getattr(task, 'events', ()) or ())
         pending = [event for event in store.inbox(chat) if event['id'] in taken]
         if not pending:
@@ -980,7 +1019,7 @@ class Hub:
         try:
             if store.chain_state(chat, task.chain) is not None:
                 # A wake-up that stopped before its first checkpoint: the run ends wait (held) for Resume all.
-                keep = [e['id'] for e in pending if e.get('kind') in conversation.RUN_EVENTS]
+                keep = [e['id'] for e in pending if e.get('kind') in (*conversation.RUN_EVENTS, 'continue')]
                 store.hold_events(self.root, task.target, task.chain, [e['id'] for e in pending if e['id'] not in keep], keep)
                 self.bus.publish('chat_saved', chat=task.target)
                 return
@@ -1439,6 +1478,8 @@ class Hub:
         if task.kind == 'run':  # an old task endpoint on a run's carrier: the run pauses (its record first)
             self.runs.control_handle(task, kill=False)
             return task
+        if task.kind == 'chat':
+            self._command_control(task.target, getattr(task, 'chain', None), 'pause')
         self._publish_task(task)
         self._live_change(task)
         return task
@@ -1470,6 +1511,8 @@ class Hub:
         if task.kind == 'run':
             self.runs.control_handle(task, kill=True)
             return task
+        if task.kind == 'chat':
+            self._command_control(task.target, getattr(task, 'chain', None), 'stop')
         self._publish_task(task)
         self._live_change(task)
         return task
@@ -1609,11 +1652,11 @@ class Hub:
                 except (ValueError, store.NotFound, Busy):
                     pass  # it ended meanwhile: its own end is recorded by its carrier
 
-    def control_run(self, chat_id, run, action):
+    def control_run(self, chat_id, run, action, reply=None):
         """The Assistant's pause_run / stop_run / resume_run (7.3), called from its live step: `run` a run id or
         'all'. 'all' is Pause all / Stop all / Resume all without a version, except that the calling step itself goes
         on; one run gets the same transition alone. Returns a short fact for the model; a refusal raises ValueError
-        (a tool error)."""
+        (a tool error). `reply`: the state of the calling step. It takes over the files that waited for a run it stops."""
         if action not in ('pause', 'stop', 'resume'):
             raise ValueError('Unknown run action')
         with self._lock:
@@ -1629,10 +1672,16 @@ class Hub:
                 getattr(self, '_' + action + '_all')(chat_id, state, step=False)
                 fact = {'run': 'all', 'state': 'pausing' if action == 'pause' else 'stopping'}
             else:
-                fact = self._control_one(chat_id, run, action)
+                while True:
+                    try:
+                        fact = self._control_one(chat_id, run, action, reply)
+                        break
+                    except runs.Refused as exc:  # work ended between the read and the write
+                        if exc.code != 'stale':
+                            raise
                 if action == 'stop':
-                    fact['state'] = 'stopped' if fact.get('state') == 'stopped' else 'stopping'
-                fact.update(self._dependents(chat_id, [run], action))
+                    fact['state'] = fact['state'] if fact['state'] in runs.FINAL else 'stopping'
+                fact = {**self._dependents(chat_id, [run], action), **fact}
             try:
                 saved = store.bump_state_version(self.root, chat_id)
             except (OSError, ValueError, store.NotFound):
@@ -1702,6 +1751,7 @@ class Hub:
         except (OSError, ValueError, KeyError, TypeError, store.NotFound):
             return None
         return {'status': detail.get('status'), 'review_status': detail.get('selected_review_status'),
+                'reviewed_claim': detail.get('reviewed_claim'),
                 'outcome': detail.get('claim_outcome'), 'answer': detail.get('answer') or ''}
 
     def _planned_runs(self, chat):
@@ -1742,6 +1792,7 @@ class Hub:
             if spec.get('after') is None:
                 after = [other for other, r in seen.items()
                          if r.get('state') in ('waiting', 'running', 'pausing', 'paused')]
+                after += spec.get('requires') or []
                 after += [other for other in spec.get('batch') or [] if other in seen]
             else:
                 after = []
@@ -1753,9 +1804,11 @@ class Hub:
                         raise ValueError(f'Run {other} is {found.get("state")}: name runs that are waiting, running, '
                                          'paused or scheduled.')
                     after.append(other)
+                after += spec.get('requires') or []
             after = [other for other in dict.fromkeys(after) if other != rid]
             if not after:
-                raise ValueError('Nothing is running: start it now with delegate or start_run.')
+                raise ValueError('Scheduling needs an active predecessor. Timed starts are unavailable. '
+                                 'Nothing was scheduled or started. Respect the requested delay.')
             if rid is not None:
                 try:
                     _, record, _ = store.run_change(self.root, chat_id, rid, 'schedule', kwargs={'after': after},
@@ -1768,6 +1821,9 @@ class Hub:
             else:
                 _, made = store.create_planned(self.root, chat_id, [{
                     'event': 'schedule', 'action': spec['action'], 'after': after, 'for': chain_id, 'settings': settings,
+                    'files_explicit': spec.get('files_explicit'),
+                    **({'plan_id': spec['call'], 'plan_runs': {other: other for other in after}, 'requires': spec['requires'],
+                        'proof_outcomes': spec.get('proof_outcomes', {})} if 'requires' in spec else {}),
                     'origin': {'by': 'schedule', 'chain': chain_id, 'call': spec.get('call')},
                     'card': {'chain': chain_id}}], live=self.runs.live_check)
                 record = made[0]
@@ -1794,17 +1850,24 @@ class Hub:
             'event': spec.get('event', 'schedule'), 'action': spec['action'],
             'after': list(spec.get('after') or []), 'for': chain_id,
             'settings': settings, 'exact': bool(spec.get('exact')),
-            **{key: spec[key] for key in ('plan_id', 'plan_runs', 'after_tasks', 'requires', 'manuscript') if key in spec},
+            **{key: spec[key] for key in ('plan_id', 'plan_runs', 'after_tasks', 'requires', 'manuscript',
+                                              'order_only', 'isolate_sources', 'files_explicit', 'proof_outcomes') if key in spec},
             'origin': {'by': 'routing', 'chain': chain_id, 'task': spec.get('task')},
             'card': {'chain': chain_id}} for spec in specs], live=self.runs.live_check)
         self.bus.publish('chat_saved', chat=chat_id)
         self._publish_runs(chat_id)
         return [record['id'] for record in made]
 
-    def cancel_planned(self, chat_id, rid):
-        """The Assistant's cancel_run: a proposed or scheduled record is cancelled (W13, no version). Started work is
-        stopped with stop_run. Raises ValueError (a tool error) on a refusal."""
+    def cancel_planned(self, chat_id, rid, chain_id, *, replacing=False, own=False):
+        """Cancel a planned record on user request. A blocker wake may also retire
+        its own reporting method and obsolete scheduled consumers."""
         with self._control_lock(chat_id):
+            if replacing:
+                applied, result = store.retire_method(self.root, chat_id, chain_id, rid, live=self.runs.live_check)
+                self._run_actions(chat_id, applied)
+                self.bus.publish('chat_saved', chat=chat_id)
+                self._publish_runs(chat_id)
+                return result
             chat, seen = self._seen_runs(chat_id)
             record = seen.get(rid)
             if record is None:
@@ -1814,8 +1877,11 @@ class Hub:
                                  'cancelled; stop started work with stop_run.')
             if (record.get('origin') or {}).get('by') == 'investigation':
                 raise ValueError(f'Run {rid} belongs to the investigation plan.')
+            if own and record.get('for') != chain_id:
+                raise ValueError(f'Run {rid} belongs to another request.')
             try:
                 _, saved, actions = store.run_change(self.root, chat_id, rid, 'cancel', kwargs={'reason': 'user'},
+                                                     decided_by=chain_id,
                                                      card={'status': 'cancelled'}, live=self.runs.live_check)
                 self._run_actions(chat_id, [(rid, saved, actions)])
             except runs.Refused as exc:
@@ -1882,7 +1948,7 @@ class Hub:
             planned = store.planned_action(record)
             task = record.get('plan_id') or rid
             after = list(record.get('after') or ())
-            planned['execution_grant'] = card_grant(task, planned, after)
+            planned['execution_grant'] = card_grant(task, planned, input_ids(record))
             fields = {'action': planned, 'plan_id': task}
             if not record.get('frozen'):
                 fields.update(self._scheduled_settings(model, reasoning_effort))
@@ -1938,6 +2004,8 @@ class Hub:
         chat, seen = self._seen_runs(chat_id)
         step = self.loop.step_task(chat_id)
         live_chain = getattr(step, 'chain', None) if step is not None else None
+        if any(c['id'] != live_chain and (action == 'stop' or not c.get('held')) for c in self._yielded(chat)):
+            return True
         if action == 'pause':
             # The command may have returned while the follow-up was deciding to pause.
             ready = self._command_ready(chat)
@@ -1949,13 +2017,72 @@ class Hub:
                     and not (r.get('state') == 'pausing' and r.get('stop_requested')) for r in seen.values())
                 or any(c.get('status') in store.PAUSED and c['id'] != live_chain for c in store.open_chains(chat)))
 
-    def _control_one(self, chat_id, run, action):
+    @staticmethod
+    def _waiting_files(chat, seen, run):
+        """What a stopped run leaves behind: its unfinished request, the files that waited for it, the runs that cannot go
+        on without it, and whether the request goes on. If it does not, all its files are left. Last, the files that stay."""
+        from ..orchestrator import planned_runs
+        owner = seen[run].get('for')
+        state = next((s for s in store.open_chains(chat) if s['id'] == owner and not s.get('investigation')), None)
+        if state is None:
+            return None, [], set(), True, []
+        state = {**state, 'proof_routing': store.current_plan(chat, state)}
+        own = {rid: r for rid, r in seen.items() if r.get('for') == owner and r['state'] not in (*runs.FINAL, 'proposed')}
+        gone = {run, *(rid for rid, r in own.items() if r.get('stop_requested'))}
+        while more := {rid for rid, r in own.items() if rid not in gone and r['state'] == 'scheduled'
+                       and gone & set(r.get('after') or ())}:
+            gone |= more
+        named, live = planned_runs(state), own.keys() - gone
+        goes_on = bool(live) or any(e.get('chain') == owner and e.get('run') not in gone for e in store.inbox(chat))
+        def needs(row):
+            return {named.get(t, t) for t in (row.get('producer'), *(e.get('task') for e in row.get('inputs') or ()))} | {
+                rid for rid, r in own.items() if row.get('file') and row['file'] in (
+                    (r.get('action') or {}).get('output_name'), (r.get('action') or {}).get('target'))}
+        rows, lost = [d for d in unwritten_files(state, unnamed=True) if not needs(d) & live], set(gone)
+        while more := {d['file'] for d in rows if d.get('file') and needs(d) & lost} - lost:
+            lost |= more  # a file can wait for another file
+        moved = [d for d in rows if needs(d) & lost or not goes_on]
+        return state, moved, gone, goes_on, [d.get('file') or d['what'] for d in unwritten_files(state, unnamed=True)
+                                             if not any(d is m for m in moved)]
+
+    def _control_one(self, chat_id, run, action, reply=None):
         """pause_run / stop_run on one run of the conversation: one write, then its carrier is cancelled or killed."""
         chat, seen = self._seen_runs(chat_id)
         record = seen.get(run)
         if record is None:
             raise ValueError(f'There is no run {run} in this conversation.')
         current = record.get('state')
+        chains, changes, take, more = {}, [], [], {}
+        if action == 'stop' and reply and record.get('for') != reply['id']:
+            state, files, gone, goes_on, stay = self._waiting_files(chat, seen, run)
+            if files or stay:
+                from ..orchestrator import planned_runs, user_words
+                plan, named = state['proof_routing'], planned_runs(state)
+                stopped = gone | {task for task, rid in named.items() if rid in gone}
+                chains[state['id']] = {'proof_routing': {
+                    **plan, 'deliverables': [d for d in plan['deliverables'] if not any(d is f for f in files)],
+                    **({'changed': sorted({*plan.get('changed', ()), *stopped})} if stay else {})}}
+            if stay:
+                more.update(stays_with_its_request=stay, note='Their request goes on. It reads this exchange when its running '
+                            'work ends, and does the new work for these files. Do not start that work here.')
+            if files:
+                taken = {'proof_routing': take_over(
+                    reply.get('proof_routing') or {}, plan, files, named, gone,
+                    {rid for rid in named.values() if rid in seen and rid not in gone and runs.evidence_ready(seen[rid], 'either')},
+                    state.get('files') or ()),
+                    'earlier_request': '\n'.join(filter(None, [reply.get('earlier_request'), user_words(state)]))}
+                chains[reply['id']] = more['taken'] = taken
+                changes = [(rid, 'cancel', {'reason': 'user'}, {'status': 'cancelled'})
+                           for rid in {named.get(row.get('producer')) for row in files} & gone - {run}]
+            if current in runs.FINAL and not goes_on:
+                # Its result is no longer wanted, and nothing else of its request is left to report.
+                chains.setdefault(state['id'], {}).update(status='stopped', held=None)
+                take = [e['id'] for e in store.inbox(chat) if e.get('chain') == state['id']]
+        if chains and current in runs.FINAL:
+            _, applied, _ = store.apply_runs(self.root, chat_id, changes, live=self.runs.live_check, chains=chains, take=take,
+                                             expected_version=chat.get('state_version') or 0)
+            self._run_actions(chat_id, applied)
+            return {'run': run, 'state': current, **more}
         if current in runs.FINAL:
             raise ValueError(f'Run {run} has already ended ({current}).')
         if current in runs.PLANNED:
@@ -1973,11 +2100,12 @@ class Hub:
             if not delegated and current in ('waiting', 'paused'):
                 card = {'status': 'cancelled' if current == 'waiting' else 'stopped'}
             change = (run, 'stop', {}, card)
-        _, applied, refused = store.apply_runs(self.root, chat_id, [change], live=self.runs.live_check)
+        _, applied, refused = store.apply_runs(self.root, chat_id, [change, *changes], live=self.runs.live_check, chains=chains,
+                                               expected_version=(chat.get('state_version') or 0) if chains else None)
         if refused or not applied:
             raise ValueError(f'Run {run} cannot be {"paused" if action == "pause" else "stopped"} now.')
         self._run_actions(chat_id, applied)
-        return {'run': run, 'state': applied[0][1].get('state')}
+        return {'run': run, 'state': applied[0][1].get('state'), **more}
 
     def _pause_all(self, chat_id, state, step=True):
         """Pause every waiting or running run, hold every open chain and every message waiting for its turn (one
@@ -1989,9 +2117,11 @@ class Hub:
                     and r.get('state') == 'waiting' else None)
                    for rid, r in seen.items() if r.get('state') in ('waiting', 'running')]
         held = {chain['id']: {'held': True} for chain in store.open_chains(chat)}
+        notices = [{'role': 'notice', 'content': self.COMMAND_PAUSE_NOTICE, 'chain': chain, 'time': store._now()}
+                   for chain, job in self.loop.commands(chat_id).items() if job.submitting]
         _, applied, _ = store.apply_runs(self.root, chat_id, changes, live=self.runs.live_check, chains=held,
-                                         hold=step)
-        self._stop_command_waits(chat_id)
+                                         hold=step, items=notices)
+        self._stop_command_waits(chat_id, pause=True)
         live = self.loop.step_task(chat_id) if step else None
         if live is not None and live.state in ('starting', 'running'):
             try:
@@ -2155,7 +2285,7 @@ class Hub:
             items=[{'role': 'notice', 'discarded': True, 'time': store._now(), 'content': self.STOP_NOTICE,
                     'chain': ident} for ident in [*(c['id'] for c in closing), *held]], discard=held,
             release=queued)
-        self._stop_command_waits(chat_id)
+        self._stop_command_waits(chat_id, closing=ids)
         for chain in investigations:
             self._stop_investigation(chat_id, chain)
         if live and not keep_step:
@@ -2435,6 +2565,13 @@ class Hub:
         and the downloads of its write-ups; its jobs stay."""
         self._erase_kept(self.root, chat['transcript'])  # its lines were the only way to the texts kept for an Undo
         store.delete_chat(self.root, chat['id'])
+        if self.desktop_command is not None:
+            self._desktop_turns = {key: model for key, model in self._desktop_turns.items() if key[0] != chat['id']}
+            try:
+                self.desktop_command.forget(chat['id'])
+            except (OSError, ValueError):
+                # Deletion already succeeded. Never retry it or touch the linked files.
+                print('Desktop: could not clear a deleted conversation’s folder link.', file=sys.stderr)
         for item in chat['transcript']:
             if item.get('role') == 'route':
                 downloads = list(item.get('previous_downloads') or [])
@@ -2552,6 +2689,7 @@ class Hub:
                     lock = switching.enter_context(folder_lock(target))
                 if target != self.root and self.desktop_command is not None:
                     self.desktop_command.set_workspace(target)
+                    self._desktop_turns.clear()
                 # The background review resumes with the next turn in the folder being left.
                 self._review_queue.clear()
                 self._cancel_review()
@@ -2583,6 +2721,16 @@ class Hub:
             raise ValueError('This conversation exceeds the eight-image or 24 MiB limit. Start a new conversation for more images.')
         return list(refs.values())
 
+    @staticmethod
+    def _sent_images(chat, attached):
+        """The limits counted as the model call counts them (images.message_images): every image on every earlier
+        message of the conversation, so an image attached again counts again, and this message's. A message still
+        waiting for its reply holds its images in queued_images until its step. Refused at send, not after."""
+        sent = [ref for item in chat.get('transcript', ()) if item.get('role') == 'user' and not item.get('discarded')
+                for ref in item.get('images') or item.get('queued_images') or ()] + list(attached)
+        if len(sent) > images.MAX_IMAGES or sum(ref['bytes'] for ref in sent) > images.MAX_TOTAL_BYTES:
+            raise ValueError('This conversation exceeds the eight-image or 24 MiB limit. Start a new conversation for more images.')
+
     def _capture_images(self, selected, chat, *, explicit=(), saved=None, draft=None, queued=(), model=None):
         """Freeze new selections now, retaining original bytes for follow-ups."""
         known = copy.deepcopy(saved if saved is not None else store.chat_images(chat))
@@ -2602,50 +2750,19 @@ class Hub:
         selected_refs = [next((ref for ref in fresh if ref['name'] == name), by_name.get(name)) for name in paths]
         refs = self._combined_images(known, fresh)
         attached = [ref for ref in selected_refs if ref and (ref['name'] in explicit or ref['name'] not in by_name)]
+        self._sent_images(chat, attached)
         if draft is not None:
             for ref in known:
                 images.validate(self.root, ref)
             return refs, attached
         return [images.validate(self.root, ref) for ref in refs], attached
 
-    def _turn_sources(self, content, supplied, chat, *, mode=None):
-        selected = [name for name in conversation_sources(content, list(supplied), chat['transcript'], mode=mode)
-                    if not is_project_notebook(name)]
-        workspace = Workspace(self.root, read_types=store.read_types(self.root))
-        allowed = workspace.allowed_types
-        if not supplied:
-            if not selected:
-                return selected
-            attached = {name for row in chat['transcript'] if row.get('role') == 'user'
-                        for name in row.get('attached_files', row.get('files', []))}
-            # A bare PROJECT.md can refer to the active notebook. Keep it as an ordinary
-            # source only when the user actually has such a file at the workspace root.
-            return [name for name in selected if (name in attached or images.is_image(name) or source_suffix(name) in allowed)
-                    and (name != 'PROJECT.md' or (self.root / name).is_file())]
-        # Naming a second document alongside an attachment selects that document
-        # among the readable kinds. Never discover sibling files.
-        suffixes = tuple(allowed) + (('.tgz', '.tar', '.gz') if '.tex' in allowed else ())
-        # Include the displayed basenames as well as their stored relative paths:
-        # the last word of "draft notes.tex" does not also select "notes.tex".
-        attached_names = set(supplied) | {Path(name).name for name in supplied}
-        named = conversation_sources(content, [], chat['transcript'], inherit=False, suffixes=suffixes,
-                                     known_names=attached_names)
-        if not named:
-            return selected
-        for name in named:
-            if name in attached_names or is_project_notebook(name) or source_suffix(name) not in allowed:
-                continue
-            paths = [name]
-            if chat.get('project_id') and not name.startswith('projects/'):
-                paths.insert(0, f"projects/{chat['project_id']}/{name}")
-            for candidate in paths:
-                if is_project_notebook(candidate):
-                    continue
-                path = workspace.path(candidate, pdf=True)
-                if path.is_file() and source_suffix(path) in allowed:
-                    selected.append(path.relative_to(self.root).as_posix())
-                    break
-        return list(dict.fromkeys(selected))
+    @staticmethod
+    def _turn_sources(supplied):
+        """The files of a message: the ones the user attached. A file the user only names in the text is not
+        selected here; the routing step and the Assistant find it in the folder listing and give it to the work
+        that needs it. A project notebook comes with the conversation's project, never as an attachment."""
+        return [name for name in supplied if not is_project_notebook(name)]
 
     def revert_revision(self, chat_id, revision_id, force=False, block=None, expected=None):
         """Put back a file as it was before a Revise worker changed it, right after the turn that changed it: the
@@ -2750,9 +2867,14 @@ class Hub:
         workspace = Workspace(self.root, lambda preview: self._approve(task, preview),
                               args.allow_python, literature=library, read_types=store.read_types(self.root),
                               numerics=numerics)
+        # Reuse the automatic session's availability probe. Manual-only setups may still run Lab.
+        if mode in ('explore', 'prove'):
+            workspace.lab_unavailable = not self.sandbox.enabled or (self.sandbox.automatic and numerics is None)
         workspace.cancelled = library.cancelled = task.cancel.is_set
         client_class = INTERRUPTIBLE[args.backend]
-        if args.backend == 'openai':
+        if self._desktop_client:
+            client_class = self._desktop_client
+        elif args.backend == 'openai':
             profile = resolve_api_profile(getattr(args, 'api_profile', None))
             client_class = {'default': InterruptibleOpenAI, 'mlx': InterruptibleMLX,
                             'deepinfra': InterruptibleDeepInfra, 'openrouter': InterruptibleOpenRouter,
@@ -2955,12 +3077,18 @@ class Hub:
         raise Busy(f'A conversation is running this {noun} ({one_line(title or "untitled", 60)}). '
                    f'Pause that conversation, or wait for it, before resuming the {noun} here.')
 
+    def _saved_session_model(self, model):
+        if not isinstance(model, str) or model not in self._catalog:
+            label = 'Mistral model' if self.args.api_profile == 'mistral' else 'model'
+            raise ProviderChanged(f'The saved {label} is unavailable. Reconnect its account to resume.')
+        return model
+
     def _saved_job_model(self, state):
         settings = state.get('settings') or {}
         if self._catalog is not None and settings.get('api_profile') == self.args.api_profile:
             model = settings.get('model')
-            if self.args.api_profile == 'mistral' and (not isinstance(model, str) or model not in self._catalog):
-                raise ProviderChanged('The saved Mistral model is unavailable. Reconnect its account to resume.')
+            if self.args.api_profile == 'mistral' or self._desktop_client:
+                return self._saved_session_model(model)
             return model
         return None
 
@@ -3169,8 +3297,11 @@ class Hub:
             runner.cancel = task.cancel
             runner.sandbox = self.sandbox
             runner.emit = self._job_emit(task, runner, 'research')
-            return runner.resume(job_id, additional_seconds=additional_seconds, additional_tokens=additional_tokens,
-                                 additional_input_tokens=additional_input_tokens, remove_input_limit=remove_input_limit)
+            result = runner.resume(job_id, additional_seconds=additional_seconds, additional_tokens=additional_tokens,
+                                   additional_input_tokens=additional_input_tokens, remove_input_limit=remove_input_limit)
+            if owner is not None:
+                self.update_saved_writeup(job_id, owner[0])
+            return result
         label = (LABELS['summarize'] if state.get('variant') == 'summary' else
                  VARIANT_LABELS.get(store._variant(state)) or LABELS.get(state['kind'], LABELS['writeup']))
         task = self._begin('research', job_id, label, state['goal'], work, queue=queue, on_update=on_update,
@@ -3300,12 +3431,17 @@ class Hub:
                 raise WorkerInputError('The saved Write-up source bundle could not be verified.') from exc
             return {}
 
-    def writeup_to_folder(self, job_id, chat_id=None, update=False, text=None, *, for_revision=None):
+    def update_saved_writeup(self, job_id, chat_id):
+        """A repair or a review changed a Write-up that the user wanted in a file of the folder: put its new version there."""
+        if self._writeup_copies().get(job_id, {}).get('requested') and (self.writeup_copy(job_id) or {}).get('outdated'):
+            return self.writeup_to_folder(job_id, chat_id, update=True)
+
+    def writeup_to_folder(self, job_id, chat_id=None, update=False, text=None, *, for_revision=None, name=None):
         """Copy a write-up kept with its job (a conversation's write-up is not written into the folder) into the
-        folder, under a name from its title, where the file viewer edits and compiles it: the folder of the
+        folder, under `name` or a name from its title, where the file viewer edits and compiles it: the folder of the
         conversation's project, otherwise the open folder. A write-up whose LaTeX needs other files to compile
         (_writeup_assets) goes with them into a new folder of that name, so that it compiles there and its files meet
-        no other document's. The copy made earlier for this job, while it is still there (edited or not), is opened
+        no other document's. Under a `name` that the user gave, they go beside it if no other file has their names. The copy made earlier for this job, while it is still there (edited or not), is opened
         again instead of a second one (.mathagent/writeup-copies.json). With `update`, when the job's document changed
         since that copy, the new version replaces the copy if the user has not changed it (compare and replace), and
         goes to a new file beside it otherwise: the user's edits are never overwritten. `text`: the user's edit of the
@@ -3330,7 +3466,7 @@ class Hub:
         folder = self._chat_folder(chat_id)
         document = state['document'].encode('utf-8')
         edit = text if text is not None and text != state['document'] else None
-        stem = _slug(state.get('title'))[:60].rstrip('-') or 'writeup'
+        stem = Path(name).stem if name else _slug(state.get('title'))[:60].rstrip('-') or 'writeup'
         relative = lambda path: path.relative_to(self.base).as_posix()
         replaced, kept, fresh = False, None, True
         with self._copies_lock:
@@ -3370,19 +3506,28 @@ class Hub:
                                            'The original source bundle remains available.')
                 if for_revision and not set((state.get('compile') or {}).get('figure_inputs') or {}).issubset(assets):
                     raise WorkerInputError('A verified figure is missing from the saved Write-up bundle.')
+                def free(name, data):
+                    path = folder / name
+                    return path.is_file() and path.read_bytes() == data or not path.exists() and not path.is_symlink()
+                if name and all(free(*asset) for asset in assets.items()):
+                    for asset, data in assets.items():
+                        if not (folder / asset).exists():
+                            (folder / asset).parent.mkdir(parents=True, exist_ok=True)
+                            create_new(folder / asset, data)
                 # Never compile an automatic copy against unrelated neighbours, even with no bundled assets.
-                if assets or for_revision:
+                elif assets or for_revision:
                     # Its own folder, new: the files it needs keep their names beside it.
                     home = available_path(folder, stem, with_pdf=False)
                     home.mkdir()
-                    for name, data in assets.items():
-                        (home / name).parent.mkdir(parents=True, exist_ok=True)
-                        create_new(home / name, data)
+                    for asset, data in assets.items():
+                        (home / asset).parent.mkdir(parents=True, exist_ok=True)
+                        create_new(home / asset, data)
                     folder = home
                 tex = create_new(available_path(folder, stem + '.tex', with_pdf=True), document)
             if fresh:
                 copies[job_id] = {'tex': relative(tex), 'source_sha': revisions.sha256(document),
-                                  'copy_sha': revisions.sha256(document)}
+                                  'copy_sha': revisions.sha256(document),
+                                  **({'requested': True} if name or (copies.get(job_id) or {}).get('requested') else {})}
                 if for_revision:
                     copies[job_id].update(revision_child=for_revision, version_id=revisions.new_id())
                 self._save_writeup_copies(copies)
@@ -3537,8 +3682,9 @@ class Hub:
         turn_mode = 'free' if legacy else mode
 
         def prepare():
-            with self._publish_uploads(session, content, files, upload_ids, model) as supplied:
-                return self._chat_work(chat_id, session, content, supplied, legacy, turn_mode, echo_user, model)
+            renamed = self.uploads.renamed(upload_ids, self.root)
+            with self._publish_uploads(session, files, upload_ids, model) as supplied:
+                return self._chat_work(chat_id, session, content, supplied, legacy, turn_mode, echo_user, model, renamed)
 
         live = {'chat': chat_id, 'kind': 'message', 'user': content if echo_user else '', 'steps': [], 'mode': turn_mode}
         label = 'Conversation' if legacy else 'Exploration'
@@ -3548,12 +3694,10 @@ class Hub:
             self.bus.publish('files')
         return task
 
-    def _chat_work(self, chat_id, session, content, files, legacy, turn_mode, echo_user, model):
+    def _chat_work(self, chat_id, session, content, files, legacy, turn_mode, echo_user, model, renamed):
         attached_files = list(files)
-        selected = self._turn_sources(content, files, session)
+        selected = self._turn_sources(files)
         selected_documents = any(not images.is_image(name) for name in selected)
-        if not files:
-            selected = [name for name in selected if (self.root / name).is_file()]
         image_refs, attached_images = self._capture_images(selected, session, explicit=files, model=model)
         files = self.check_files(selected, image_refs=image_refs, model=model)
         files = [name for name in files if not images.is_image(name) or any(ref['name'] == name for ref in attached_images)]
@@ -3561,14 +3705,13 @@ class Hub:
         source_scope = Workspace(self.root, read_types=store.read_types(self.root))
         attached = set(attached_files) | {name for row in session['transcript'] if row.get('role') == 'user'
                                           for name in row.get('attached_files', row.get('files', []))}
-        authorized = [name for name in text_files if name in attached or source_suffix(name) in source_scope.allowed_types]
-        named, excluded = named_explore_sources(source_scope, content, text_files, authorized)
-        text_files = authorized if legacy else named
+        text_files = [name for name in text_files if name in attached or source_suffix(name) in source_scope.allowed_types]
         if not legacy:
             files = [*text_files, *(name for name in files if images.is_image(name))]
         project_snapshot = projects.snapshot(self.root, session.get('project_id'))
         personal_context = personalization.context(personalization.load(self.base))
-        prompt = content + (('\n\nFiles provided by the user (read them with read_file): ' + ', '.join(text_files)) if text_files else '')
+        asked = with_renamed(content, renamed, attached_files, self.root)
+        prompt = asked + (('\n\nFiles provided by the user (read them with read_file): ' + ', '.join(text_files)) if text_files else '')
 
         def work(task):
             # The previous turn may have just been saved before this slot opened.
@@ -3588,8 +3731,6 @@ class Hub:
                 agent.project_context = '\n\n'.join(part for part in (
                     projects.context(project_snapshot), agent.workspace.notes.others_context()) if part)
                 images.bind(agent, image_refs)
-                for name in excluded:
-                    exclude_file(agent.workspace, name)
                 agent.workspace.pin_files(text_files, selected_only=selected_documents or scope == 'given_sources_only')
                 restrict(agent.workspace.literature, scope, text_files)
                 self._show_experiments(agent.workspace, self.root, chat_id, task, persist=False)
@@ -3639,14 +3780,14 @@ class Hub:
                             if other.seed is not None:
                                 other.seed += index  # Identical seeds would give identical readings.
                             return other
-                        answer, coverage, readings = combined_reading(agent, reader, paths, content, capture.emit,
+                        answer, coverage, readings = combined_reading(agent, reader, paths, asked, capture.emit,
                                                                       samples, history=history)
                     else:
-                        answer, coverage = explore_sources(agent, paths, content, capture.emit, reading, remember,
+                        answer, coverage = explore_sources(agent, paths, asked, capture.emit, reading, remember,
                                                            requested=content, history=history)
                     # Save the actual exchange. Private paging prompts and temporary
                     # cumulative findings do not become the next user's conversation.
-                    user = {'role': 'user', 'content': content, 'images': attached_images}
+                    user = {'role': 'user', 'content': asked, 'images': attached_images}
                     agent.history = [*history, user, {'role': 'assistant', 'content': answer}]
                 else:
                     answer = agent.run(prompt, capture.emit, instruction='' if legacy else None)
@@ -3724,6 +3865,8 @@ class Hub:
             if not history or history[-1].get('role') != 'assistant':
                 raise ValueError('Ask a question and receive an answer first')
             chain = history[-1].get('chain')
+            if chain in store.desktop_private_chains(session):
+                raise ValueError('This answer uses private folder evidence. Choose Focus next message in the folder menu.')
             user = next((m for m in reversed(history) if m['role'] == 'user' and m.get('chain') == chain), None)
             if user is None:
                 raise ValueError('The preceding answer has no matching user request.')
@@ -3749,8 +3892,8 @@ class Hub:
             agent.source_history = fresh['transcript']
             standing = agent.standing_restriction = source_context(agent).get('standing_restriction')
             decision = state.get('proof_routing') or {}
-            roles = {row['source']: row['role'] for row in decision.get('source_roles', ())}
-            from ..source_tasks import exclude_urls
+            from ..source_tasks import exclude_urls, reader_roles
+            roles = reader_roles(decision, None)
             exclude_urls(library, roles)
             names = state.get('files', item.get('files', ()))
             files = [name for name in names if roles.get(name) != 'excluded' and not images.is_image(name)
@@ -3828,7 +3971,17 @@ class Hub:
             content = questions.given(chat['transcript'][answers['reply']]['questions'], answers['items'])
         if not isinstance(content, str) or not content.strip():
             raise ValueError('Write a nonempty message.')
+        if self.desktop_command is not None and desktop_submission and (files or upload_ids or quotes):
+            selection = desktop_submission.get('desktop_inspection')
+            if isinstance(selection, dict) and selection.get('review_token'):
+                raise ValueError('A snapshot review uses the selected changes and your question. '
+                                 'Remove the attachments or quotes, or send them in a separate message.')
         reply_quotes.check_replies(chat.get('transcript') or [], quotes)
+        if self.desktop_command is not None and (quotes or answers):
+            protected = store.desktop_private_chains(chat)
+            for entry in [*(quotes or ()), *([answers] if answers else [])]:
+                if 'reply' in entry and chat['transcript'][entry['reply']].get('chain') in protected:
+                    raise ValueError('This answer uses private folder evidence. Choose Focus next message in the folder menu.')
         model = self.selected_model(model)
         reasoning_effort = self._reasoning_effort(reasoning_effort)
         self._notes_request(chat, notes_anchor, required_mode)
@@ -3862,11 +4015,23 @@ class Hub:
             task.live = {'chat': chat_id, 'kind': 'message', 'user': '', 'steps': [], 'mode': 'free'}
             if self.desktop_command is not None:
                 task.live['chain'] = chain_id
-                # Verify the exact composer submission with the native session before the
-                # first step can run. Neither the receipt nor this marker survives on disk.
-                if (desktop_submission and answers is None and not (starts or notes_anchor or required_mode or button)
-                        and self.desktop_command.admit(chat_id, chain_id, desktop_submission)):
+                # Pin the folder even for a queued message without a signed receipt. Only
+                # a verified composer gesture can grant automatic access to this turn.
+                eligible = not (starts or notes_anchor or required_mode or button)
+                admitted, revision = self.desktop_command.admit(
+                    chat_id, chain_id, desktop_submission if eligible else None)
+                if desktop_submission and 'desktop_inspection' in desktop_submission:
+                    if not admitted:
+                        raise ValueError('The linked folder or Code permission changed. Review it and send again.')
+                    # This marker can only restrict a turn. Native scope never comes from disk.
+                    item['desktop_intent'] = desktop_submission['desktop_inspection']['intent']
+                # This value can veto a stale turn after restart. It contains
+                # neither a path nor any authority to choose a folder.
+                item['desktop_folder_revision'] = revision
+                task.desktop_owner = chain_id
+                if admitted:
                     task.desktop_turn = chain_id
+                    task.desktop_intent_text = content
             task.chain = chain_id
             with self._lock:
                 self._message_tasks[chain_id] = task
@@ -3876,16 +4041,19 @@ class Hub:
                 with ExitStack() as admission:
                     if upload_ids:
                         admission.enter_context(self._lock)
-                    accepted = admission.enter_context(self._publish_uploads(chat, content, files, upload_ids, model))
+                    renamed = self.uploads.renamed(upload_ids, self.root)
+                    accepted = admission.enter_context(self._publish_uploads(chat, files, upload_ids, model))
                     image_paths = [name for name in accepted if images.is_image(name)]
                     if image_paths and not upload_ids:
                         # Uploaded images already have this transaction. Freeze existing images outside the hub lock.
                         admission.enter_context(images.snapshot_transaction())
                     frozen = images.snapshot(self.root, image_paths) if image_paths else []
-                    during_step = self.loop.step_task(chat_id) is not None
+                    step = self.loop.step_task(chat_id)
+                    during_step = step is not None
                     # A card or schedule supplies job inputs, never a new user attachment.
                     item.update(files=accepted, attached_files=[] if starts else accepted,
-                                queued_images=frozen, during_step=during_step)
+                                queued_images=frozen, during_step=during_step,
+                                **({'renamed_files': renamed} if renamed else {}))
                     if getattr(task, 'desktop_turn', None) == chain_id:
                         task.desktop_message = copy.deepcopy(item)
                     settings = self._scheduled_settings(model, reasoning_effort) if starts else None
@@ -4010,12 +4178,96 @@ class Hub:
         if step is not None and step.chain != chain and hasattr(step, 'desktop_followup'):
             step.desktop_followup.set()
 
-    def _stop_command_waits(self, chat_id):
-        """Under the control lock. Only live submissions own cancellation, never IDs read from a chat."""
+    @staticmethod
+    def _wait_fingerprint(state, user):
+        # Compare the exact checkpoint handed to the store, not another
+        # snapshot taken after elapsed time or the shared budget has changed.
+        return hashlib.sha256(json.dumps([state, user], sort_keys=True).encode()).digest()
+
+    COMMAND_PAUSE_NOTICE = ('Work paused. Commands already running can continue. Check their status in this '
+                            'chat. Stop requests cancellation. Background jobs have separate controls.')
+
+    def _command_control(self, chat_id, chain, action):
+        """Only live bindings own controls. Resume lifts a dispatch hold, never a permission check."""
+        if self.desktop_command is None:
+            return
+        with self._lock:
+            if (chat_id, chain) not in self._desktop_turns:
+                return
+            if action == 'stop':
+                self._desktop_turns.pop((chat_id, chain))
+        try:
+            getattr(self.desktop_command, action + '_turn')(chat_id, chain)
+        except (OSError, ValueError):
+            # Keep the Assistant control even if the command connection was lost.
+            if action == 'stop':
+                try:
+                    store.append_items(self.root, chat_id, [{'role': 'notice', 'chain': chain, 'time': store._now(),
+                        'content': 'Cannot confirm command cancellation. Check the process before running it again.'}])
+                except (OSError, ValueError, store.NotFound):
+                    pass
+
+    def _stop_command_waits(self, chat_id, *, pause=False, closing=()):
+        """Detach watchers. A paused process still belongs to the turn even after the watcher leaves."""
         self.loop.clear_command_resumes(chat_id)
+        turns = set(closing)
         for chain, job in self.loop.commands(chat_id).items():
             if self.loop.release(chat_id, chain, job):
-                job.cancel()
+                job.closed.set()
+                turns.add(chain)
+        for chain in turns:
+            self._command_control(chat_id, chain, 'pause' if pause else 'stop')
+
+    def _command_jobs(self, chat_id, chain, recipient=None):
+        with self._lock:
+            model = self._desktop_turns.get((chat_id, chain))
+        if model and (recipient is None or model == recipient):
+            try:
+                return self.desktop_command.turn_status(chat_id, chain, model)
+            except (OSError, ValueError):
+                pass
+        return []
+
+    def _resume_private_command(self, chat_id, chain, ids):
+        """A private source grant ends with the live step. Reconcile receipts locally, without a model."""
+        with self._control_lock(chat_id):
+            chat = store.load_chat(self.root, chat_id)
+            state = store.chain_state(chat, chain) or {}
+            if (not state.get('desktop_private') or state.get('status') in store.CLOSED_CHAIN
+                    or not set(ids).issubset(e['id'] for e in store.inbox(chat))):
+                return
+            if state.get('held'):
+                store.hold_events(self.root, chat_id, chain,
+                                  [e['id'] for e in store.inbox(chat) if e['id'] in ids and e['kind'] == 'resume'], [])
+                return
+            expected = {p['desktop_job_id'] for p in state.get('pending_calls', ())
+                        if isinstance(p, dict) and isinstance(p.get('desktop_job_id'), str) and not p.get('result')}
+            jobs = self._command_jobs(chat_id, chain)
+            missing = expected.difference(job['id'] for job in jobs)
+            statuses = []
+            active = bool(missing or not jobs)
+            for job in jobs:
+                status = job['status']
+                code = job.get('exit_code')
+                if job.get('released'):
+                    status += ' in the background'
+                elif status not in ('denied', 'blocked', 'finished', 'cancelled', 'failed'):
+                    active = True
+                statuses.append(f'{status} (exit code {code})' if type(code) is int else status)
+            if missing or not jobs:
+                statuses.append('unknown')
+            notice = ('Command status at Resume: ' + ', '.join(statuses) + '. Private folder access expired. '
+                      'Choose Focus next message in the folder menu and send a new request to continue. No command was repeated.')
+            if active:
+                notice += ' Check the command in this chat. Resume checks status again.'
+            fields = {'held': True} if active else {'held': None, 'status': 'stopped'}
+            store.apply_runs(self.root, chat_id, [], live=self.runs.live_check, chains={chain: fields}, take=ids,
+                             items=[{'role': 'notice', 'chain': chain, 'time': store._now(), 'content': notice}])
+            if not active:
+                with self._lock:
+                    self._desktop_turns.pop((chat_id, chain), None)
+        self.bus.publish('chat_saved', chat=chat_id)
+        self._publish_runs(chat_id)
 
     def _watch_command(self, task, job):
         """Observe outside the model slot. Only the original chain can consume the tool receipt."""
@@ -4091,7 +4343,7 @@ class Hub:
                     queued_images=item.get('queued_images') or (),
                     button=None if item.get('starts') else item.get('button'),
                     chain_id=chain_id, events=ids, during_step=bool(item.get('during_step')), starts=item.get('starts'),
-                    quotes=None if item.get('starts') else item.get('quotes'),
+                    quotes=None if item.get('starts') else item.get('quotes'), renamed_files=item.get('renamed_files'),
                     notes_anchor=None if item.get('starts') else item.get('notes_anchor'))
             except (Busy, ValueError, OSError, AgentError, store.NotFound) as exc:
                 store.drop_message(self.root, chat_id, chain_id, ids, str(exc))
@@ -4111,6 +4363,8 @@ class Hub:
             return None
         if state.get('pending_commit'):
             return self._retry_commit(chat_id, chain_id, events)
+        if self.desktop_command is not None and state.get('desktop_private') and state.get('desktop_command_started'):
+            return self._resume_private_command(chat_id, chain_id, ids)
         if state.get('investigation') or store.investigation_run(chat, chain_id):
             # An investigation is a run, not a step (5.10): its events leave the inbox; a `resume` event (the old
             # resume route) resumes it as Resume all does. Only the events are written: its carrier may be saving it.
@@ -4135,7 +4389,8 @@ class Hub:
                 # A saved chain is not sent to another endpoint (or an image to a model without images) unasked: its
                 # events are held with a line that says why, and Resume all tries again (after a change back).
                 store.hold_message(self.root, chat_id, chain_id, [e for e in ids if e not in resumes],
-                                   notice=f'The work of an earlier message is waiting: {exc} Resume tries again.',
+                                   notice=f'The work of an earlier message is waiting: {exc}'
+                                          + ('' if state.get('desktop_private') else ' Resume tries again.'),
                                    taking=resumes)
             else:
                 # Retain an undeliverable worker update for Resume and let other messages through.
@@ -4218,9 +4473,10 @@ class Hub:
         return state
 
     def _review_reference(self, chat, content, files):
-        # Only a conversation's own review cards can select a saved manuscript.
-        # An explicit source starts from that source instead of an older snapshot.
-        if files or review_paper_urls(content) or conversation_sources(content, [], chat['transcript'], inherit=False):
+        # Only a conversation's own review cards can select a saved manuscript. A message that attaches, links or
+        # names a file of the folder starts from that file as it is now instead of an older snapshot. Naming it
+        # selects nothing here: the routing step gives the named file to the review.
+        if files or review_paper_urls(content) or named_attachments(content, self.workspace_files()):
             return None
         reviews = []
         for item in reversed(chat['transcript']):
@@ -4317,7 +4573,7 @@ class Hub:
     def _assistant_turn(self, chat_id, content, files=(), resume=False, required_mode=None, required_effort=None, task=None,
                         reasoning_effort=None, upload_ids=(), queued_images=(), model=None, button=None, *,
                         chain_id=None, events=(), during_step=False, wake=False, carrier=None, starts=None, quotes=None,
-                        notes_anchor=None):
+                        renamed_files=None, notes_anchor=None):
         """One step of a chain, started by the conversation loop (`chain_id`, the inbox `events` it takes): the first
         step of a saved message, a resume step of a paused chain (`resume`), or a wake-up of a waiting chain (`resume`
         and `wake`). `during_step`: the message was sent while another reply was being written.
@@ -4335,6 +4591,8 @@ class Hub:
         saved = (store.chain_state(chat, chain_id) if resume and chain_id else chat.get('assistant_state')) or {}
         resumable = ('interrupted', 'running', 'incomplete') + (('waiting',) if wake else ())
         if resume:
+            if saved.get('desktop_private'):
+                raise ProviderChanged('This turn used the linked folder, so it cannot resume. Send a new message to continue.')
             if saved.get('status') not in resumable:
                 raise ValueError('This Assistant turn is not paused or recoverable.')
             current_transport = assistant_transport(self.args)
@@ -4345,10 +4603,8 @@ class Hub:
             if current_transport['api_profile'] == 'openrouter':
                 # Before the picker this profile served a single model, even in migrated chats.
                 model = saved.get('model', LEGACY_OPENROUTER_MODEL)
-            elif current_transport['api_profile'] == 'mistral':
-                model = saved.get('model')
-                if not isinstance(model, str) or model not in self._catalog:
-                    raise ProviderChanged('The saved Mistral model is unavailable. Reconnect its account to resume.')
+            elif current_transport['api_profile'] == 'mistral' or self._desktop_client:
+                model = self._saved_session_model(saved.get('model'))
             if saved.get('images') and not self.image_support(model):
                 raise ProviderChanged(images.UNSUPPORTED)
             content, files = saved['query'], saved.get('files', ())
@@ -4365,6 +4621,9 @@ class Hub:
             if not resume:
                 card_context = questions.context(query, chat['transcript'], user_at)
             answering = user_at < len(chat['transcript']) and bool(chat['transcript'][user_at].get('answers'))
+        if renamed_files:
+            # Also context for the model: the folder's file it names is not designated by the user.
+            card_context = with_renamed(card_context or query, renamed_files, files, self.root)
         model = self.selected_model(task.model if task is not None else model)
         reasoning_effort = task.reasoning_effort if task is not None else self._reasoning_effort(reasoning_effort)
         if not isinstance(content, str) or not content.strip():
@@ -4410,7 +4669,9 @@ class Hub:
         selected_mode = required_mode or (saved.get('required_mode') if resume else None)
         investigating = carrier is not None or (not resume and selected_mode == 'investigate')
         compile_job = saved.get('compile_job') if resume else None
-        commands = not answering and selected_mode in (None, 'writeup')
+        code = (self.desktop_command is not None and chain_id and not required_mode and user_at < len(chat['transcript'])
+                and chat['transcript'][user_at].get('desktop_intent'))
+        commands = not code and not answering and selected_mode in (None, 'writeup')
         if commands and not resume and not (files or upload_ids or queued_images):
             remove_package = package_removal_target(content)
             if compile_followup_request(content) or remove_package:
@@ -4441,15 +4702,13 @@ class Hub:
             if upload_ids:
                 admission.enter_context(self._lock)
                 current = admission_chat()
-                files = admission.enter_context(self._publish_uploads(current, content, files, upload_ids, model))
+                files = admission.enter_context(self._publish_uploads(current, files, upload_ids, model))
             attached_files = list(files) if not resume else []
-            selected = ([name for name in files if not is_project_notebook(name)] if resume else
+            selected = ([name for name in files if not is_project_notebook(name)] if resume or code else
                         [] if review_reference or previous_markdown or previous_experiments or compile_job else
-                        self._turn_sources(content, files, material, mode=required_mode))
+                        self._turn_sources(files))
+            # Files named in a request saved before attachments alone made up its files, missing when it was sent.
             unavailable_sources = saved.get('unavailable_source_files', []) if resume else []
-            if not files and not resume:
-                unavailable_sources = [name for name in selected if not (self.root / name).is_file()]
-                selected = [name for name in selected if name not in unavailable_sources]
             local_conversion = bool(previous_markdown) or (commands
                                and markdown_conversion_request(content, selected, style_mode=initial_style))
             if not resume and commands:
@@ -4525,6 +4784,8 @@ class Hub:
                 task.step_kind = 'wake' if wake else 'resume' if resume else 'first'
                 if self.desktop_command is not None:
                     task.desktop_followup = threading.Event()
+                    if task.step_kind == 'resume':
+                        task.command_wait = self.loop.command_resume(chat_id, chain_id, task.events)
                 self._register(task)
                 if not investigating:
                     self.runs.register_step(task)
@@ -4553,19 +4814,37 @@ class Hub:
 
         def run_turn(task):
             fresh = store.load_chat(root, chat_id)
+            if wake and events:
+                # The worker may have finished, stopped or been preempted since selection.
+                # A changed batch stays in the inbox for the next decision, before any model call.
+                ready = conversation.startable(fresh, waiting=self.loop.commands(chat_id))
+                if not ready or ready[0] != chain_id or [e['id'] for e in ready[1]] != list(events):
+                    task.events = []  # No claim. Step completion must leave this batch eligible.
+                    return {'status': 'cancelled'}
             start_info = self._starts_info(fresh, starts, self._saved_proof) if starts else None
             if starts and not start_info:
                 # Cancel won during admission. Never turn a withdrawn start into an ordinary skill request.
                 return {'status': 'cancelled'}
             previous = store.chain_state(fresh, chain_id) if resume else None
+            wait = getattr(task, 'command_wait', None)
+            if wait is not None:
+                task.command_wait = None
+                at = store.chain_user_index(fresh, chain_id)
+                if (not previous or at >= len(fresh['transcript'])
+                        or wait.fingerprint != self._wait_fingerprint(previous, fresh['transcript'][at])):
+                    wait = None
             if previous:
                 previous = copy.deepcopy(previous)
                 for key in ('history', 'messages'):
                     previous[key] = store.image_history(fresh, previous[key])
+                if previous.get('proof_routing'):
+                    previous['proof_routing'] = store.current_plan(fresh, previous)
+                elif (limit := store.later_restriction(fresh, chain_id, previous.get('source_scope'))) != previous.get('source_scope'):
+                    previous['source_scope'] = limit or 'none'
             source_request = previous['query'] if previous else query
             # The controller resolves unplanned requests inside the turn budget and saves their scope.
             scope = (previous or {}).get('proof_routing') or start_info or {}
-            main, library = self._engine(task, mode='explore', think=False,
+            main, library = self._engine(task, mode='explore', think=fresh['settings'].get('think'),
                                          source_request=None,
                                          restriction=scope.get('web_restriction') or (previous or {}).get('source_scope'))
             earlier = store.turn_material(fresh, store.chain_user_index(fresh, chain_id))
@@ -4687,7 +4966,19 @@ class Hub:
                         **({'error': item['error']} if item.get('error') else {}),
                         **{name: text[:room] for name, text in saved.items()},
                         **({'cut': cut, 'note': 'The saved text is longer than one result.'} if cut else {})}
-            main.earlier_result = earlier_result
+            def read_result(job_id, *, run=None):
+                # An external predecessor that only sets timing grants no read by
+                # either run ID or job ID. An independent input edge still grants it.
+                route = parent.state.get('proof_routing') or {}
+                tasks = [*route.get('tasks', ()), *route.get('later', ())]
+                waiting = {r for t in tasks for r in t.get('order_only', ()) if r in t.get('active_runs', ())}
+                if waiting:
+                    records = self._model_runs(fresh)
+                    for rid in waiting.difference(r for t in tasks for r in input_ids(t)):
+                        if rid == run or job_id and job_id == ((records.get(rid) or {}).get('job') or {}).get('id'):
+                            raise ValueError('The request waits for this run without reading its result.')
+                return earlier_result(job_id, run=run)
+            main.earlier_result = read_result
 
             def used_result(run):
                 """What a task planned on an earlier run of this conversation receives (routing's `uses`): its skill,
@@ -4737,7 +5028,7 @@ class Hub:
                 if saved.get('cut'):
                     text += '\n[Only part of this saved result is shown.]'
                 found = {'run': run, 'skill': store.ROUTE_NAMES.get(record.get('skill'), record.get('skill') or 'Work'),
-                         'mode': record.get('skill'), 'text': text, 'evidence_ready': runs.evidence_ready(record),
+                         'mode': record.get('skill'), 'text': text, 'evidence_ready': runs.evidence_ready(record, 'either'),
                          'outcome': (record.get('result') or {}).get('outcome') or saved.get('status') or 'finished'}
                 if record.get('skill') == 'writeup':
                     found['status'] = saved.get('status') or (record.get('result') or {}).get('status')
@@ -4749,9 +5040,14 @@ class Hub:
                             found.update(web_sources_only=True,
                                          text='The web worker returned source records without a written summary.')
                 if record.get('skill') == 'prove':
-                    proof = record.get('value') or self._saved_proof(record) or {}
-                    accepted = reviewed_proof(proof)
-                    found.update(accepted=bool(accepted), text=accepted or proof.get('answer') or text,
+                    proof = runs.proof_value(record, self._saved_proof)
+                    if not proof and (record.get('result') or {}).get('reviewed_digest'):
+                        return None
+                    accepted = reviewed_proof(proof, 'either') if record.get('state') == 'finished' else ''
+                    if accepted:
+                        found['reviewed_outcome'] = proof['outcome']
+                        found['reviewed_claim'] = proof.get('reviewed_claim')
+                    found.update(text=accepted or proof.get('answer') or text,
                                  status=', '.join(f'{label} {proof[key]}' for key, label in (
                                      ('status', 'status'), ('outcome', 'outcome'), ('review_status', 'review'))
                                      if isinstance(proof.get(key), str) and proof[key]) or found['outcome'])
@@ -4773,8 +5069,9 @@ class Hub:
                 if commands:
                     main.current_work = [*(main.current_work or ()), *commands]
             # Its own finished work, and that of other conversations given a file of this message (_linked_results).
+            finished = self._routing_results(fresh, main.writeup_targets, main.writeup_documents) or ()
             main.earlier_results = None if resume else (
-                [*(self._routing_results(fresh, main.writeup_targets, main.writeup_documents) or ()),
+                [*finished,
                  *self._linked_results(fresh, [*attached_files, *([notes_turn['context']['path']] if notes_turn else [])])]
                 or None)
             main.project_context = projects.context(project_snapshot)
@@ -4814,7 +5111,7 @@ class Hub:
             # plan may need (a source named in the message, a file this conversation wrote). Reads are limited to
             # the given files only when one of them cannot be opened, or under the user's standing limit.
             selected_only = bool(unavailable_sources or main.workspace.standing_selection)
-            if selected_only and not unavailable_sources:
+            if selected_only:
                 main.workspace.selection_can_expand = main.workspace.readable.copy()
             main.workspace.pin_files(text_files, selected_only=selected_only)
             # The checkpoint may predate the first application of its completed plan. Keep its original
@@ -4825,9 +5122,10 @@ class Hub:
             restrict(library, scope.get('web_restriction'), selection.get('files') or ())
             # This interface draws ```chart blocks, chart files of sandbox runs and ```email blocks.
             main.draws_charts = True
-            if selected_mode is None:
+            if selected_mode in (None, 'investigate'):
                 main.office = office.OfficeTurn(main.workspace, chat_id, store.chain_user_index(fresh, chain_id),
                                                source_request, text_files, task.cancel.is_set)
+                main.office.chain = chain_id
                 if previous is not None:
                     main.office.apply_operation((previous.get('proof_routing') or {}).get('office_operation'))
             self._show_experiments(main.workspace, root, chat_id, task)
@@ -4876,7 +5174,7 @@ class Hub:
             expire_before = None if user_item.get('starts') else user_item.get('time')
 
             def step_notices(state):
-                if state['status'] != 'complete':
+                if state['status'] != 'complete' and not any(e.get('needs_decision') for e in state.get('due') or ()):
                     return []
                 # A later write-up may have delivered the document.
                 return [n for n in capture.notices if n != WRITEUP_NEEDS or n in state.get('warnings', [])]
@@ -4917,6 +5215,7 @@ class Hub:
                         store.save_assistant(root, chat_id, state, taking=taking, ending=ending)
                         taking.clear()
                     self.bus.publish('chat_saved', chat=chat_id)
+                    return state
 
             concurrency = getattr(self.args, 'assistant_concurrency', 2) if self.args.backend == 'openai' else 1
             configured, initial_seconds, adaptive, investigation_seconds = self._assistant_limits(
@@ -4941,6 +5240,8 @@ class Hub:
             def capture_main(kind, value):
                 if kind == 'tool':
                     name = str(value).split(' ', 1)[0]
+                    if self.desktop_command is not None and name in ('update_plan', 'present_plan', 'report_code_findings'):
+                        return
                     message = ('Starting the requested task…' if name in ('delegate', 'start_run', 'design_talk',
                                                                             'start_writeup') else
                                'Proposing work…' if name == 'propose_run' else
@@ -4952,6 +5253,8 @@ class Hub:
                                'Waiting for your approval to save a file…' if name == 'write_file' else
                                'Preparing the command…' if name in ('run_shell', 'github_read') else
                                'Checking a desktop command…' if name == 'shell_status' else
+                               'Inspecting the linked folder…' if name == 'inspect_repository' else
+                               'Preparing changes…' if name == 'propose_changes' else
                                'Reading the selected Office file…' if name == 'inspect_office' else
                                'Reading the Square Harness guide…' if name == 'read_guide' else
                                'Preparing questions…' if name == 'ask_user' else
@@ -5000,6 +5303,7 @@ class Hub:
                 parent = ModeOrchestrator(main, delegate, required_mode=required_mode,
                                           required_effort=required_effort or (previous or {}).get('required_effort'),
                                           local_markdown_conversion=local_conversion, button=button, **options)
+            parent.card_context = card_context
             if not resume:
                 parent.chain_id = chain_id  # the state takes the id its user item already carries
                 if starts:
@@ -5008,18 +5312,51 @@ class Hub:
             if selected_mode != 'investigate':
                 parent.background_runs = True  # delegate returns at once (5.1)
                 parent.ask_questions = True  # this interface draws the card of ask_user (questions.py)
-                parent.card_context = card_context
                 step_kind = getattr(task, 'step_kind', None)
-                if (self.desktop_command is not None and step_kind in ('first', 'resume')
+                if (self.desktop_command is not None and step_kind in ('first', 'resume', 'wake')
                         and not (selected_mode or starts or main.notes)):
                     parent.desktop_command = self.desktop_command.bind(
                         chat_id, f'{self.args.api_profile} · {task.model or self.args.model}', task.cancel,
                         capture.command_progress, title=fresh.get('title'), turn_id=chain_id,
+                        folder_revision=user_item.get('desktop_folder_revision', 'workspace'),
                         fresh=(step_kind == 'first' and not button and bool(chain_id)
                                and getattr(task, 'desktop_turn', None) == chain_id))
-                    parent.desktop_command.followup = task.desktop_followup
-                    parent.desktop_command.observed_jobs = frozenset(
-                        job.id for owner, job in self.loop.commands(chat_id).items() if owner != chain_id)
+                    command = parent.desktop_command
+                    command.followup = task.desktop_followup
+                    command.interactive_changes = True
+                    command.paused = lambda: task.cancel.is_set() and not task.killed and not self._closing
+
+                    def on_submit():
+                        with self._lock:
+                            if not task.killed:
+                                self._desktop_turns[chat_id, chain_id] = command.model
+
+                    command.on_submit = on_submit
+                    if command.binding and getattr(task, 'desktop_owner', None) == chain_id:
+                        on_submit()
+                        if command.fresh:
+                            command.user_intent = task.desktop_intent_text
+                    elif step_kind == 'resume':
+                        # Only an in-memory wait can carry the original submission
+                        # through a side question. Poll its exact job before continuing.
+                        with self._lock:
+                            if (previous and not previous.get('held') and not previous.get('desktop_private')
+                                    and self._desktop_turns.get((chat_id, chain_id)) == command.model):
+                                command.command_wait = wait
+                        with self._control_lock(chat_id):
+                            if not task.cancel.is_set():
+                                self._command_control(chat_id, chain_id, 'resume')
+
+                    def recipient():
+                        route = getattr(main.client, 'routing_for', None)
+                        return (assistant_transport(main.client), main.model,
+                                copy.deepcopy(route(main.model)) if route else None)
+
+                    command.configure_inspection(main.workspace, user_item.get('desktop_intent'), recipient)
+                    command.prepare_dialogue(fresh, user_at, main.model, main.client)
+                    command.observed_jobs = frozenset(
+                        job.id for owner, job in self.loop.commands(chat_id).items() if owner != chain_id
+                    ).union(info['job_id'] for info in (main.current_work or ()) if info.get('job_id'))
                     if any((e.get('kind') == 'message' or e.get('command_ready'))
                            and e.get('chain') != chain_id and not e.get('held')
                            for e in store.inbox(fresh)):
@@ -5029,7 +5366,7 @@ class Hub:
                     # a wake-up
                     # or resume step; _tools leaves them out with an @skill.
                     def run_controls(run, action):
-                        fact = self.control_run(chat_id, run, action)
+                        fact = self.control_run(chat_id, run, action, parent.state)
                         # The work status line was read at the step's start: without this it went on saying
                         # "paused by the user" after a resume_run, and the model resumed again, then told the user
                         # the work was still paused (seen live).
@@ -5038,8 +5375,7 @@ class Hub:
                             refresh()
                         return fact
                     parent.run_controls = run_controls
-                # The run-state tools (6.2 of the stage-3 specification): schedule_run and cancel_run only in a step
-                # that answers the user's message; start_run may then start any planned record listed here. Routing's
+                # schedule_run only in a step that answers the user. Wakes can reconsider their own methods. Routing's
                 # later tasks (not a model tool) also in a resume step, which may finish the routing of a first step.
                 def scheduled_settings():
                     # Routing may still be pending when these tools are installed.
@@ -5048,21 +5384,68 @@ class Hub:
                     if stated in RESTRICTIONS:
                         settings['frozen']['web_restriction'] = stated
                     plan = parent.state.get('proof_routing') or {}
-                    excluded = [row['source'] for row in plan.get('source_roles', ())
+                    restrictions = [row for row in plan.get('source_roles', ())
+                                    if row.get('readers') or row['role'] == 'excluded']
+                    if restrictions:
+                        settings['frozen']['source_roles'] = restrictions
+                    excluded = [row['source'] for row in restrictions
                                 if row['role'] == 'excluded' and '://' in row['source']]
                     if excluded:
                         settings['frozen']['excluded_urls'] = excluded
                     return settings
 
-                parent.run_tools = {'step_kind': step_kind,
+                def message_planned():
+                    # A selected skill, a Start button, notes or a scoped Code request runs as given.
+                    # It neither takes over another request nor joins one.
+                    item = store.next_message(store.load_chat(self.root, chat_id), chain_id, waiting=self.loop.commands(chat_id))
+                    return not any(message.get(k) for message in (item or {}, user_item)
+                                   for k in ('required_mode', 'starts', 'notes_anchor', 'button', 'desktop_intent'))
+
+                def file_state(name, run):
+                    """saved: another request wrote it; open: a run or another request will; cancelled; none."""
+                    chat = store.load_chat(self.root, chat_id)
+                    others = {r['id'] for r in (chat.get('runs') or {}).values()
+                              if r.get('for') != chain_id and r.get('state') == 'finished'}
+                    if any(card.get('run') in others and name in map((card.get('outputs') or {}).get, ('document', 'download'))
+                           for card in chat['transcript'][user_at:]):
+                        return 'saved'
+                    made = [item['message_index'] for item in office.outputs(self.root, chat_id) if item['name'] == name]
+                    if made and min(made) > user_at:
+                        return 'saved'
+                    records = chat.get('runs') or {}
+                    if any(state['id'] != chain_id and name in files for state, _, files in self._unfinished_requests(chat)
+                           ) or any(r.get('state') not in runs.FINAL and r.get('state') != 'proposed'
+                                    and r.get('reason') != 'prerequisite_failed'  # it cannot start any more
+                                    and (r.get('action') or {}).get('output_name') == name for r in records.values()):
+                        return 'open'
+                    return 'cancelled' if (records.get(run) or {}).get('state') == 'cancelled' else 'none'
+
+                def run_state(run, expected):
+                    """What a run of another message settles for a file that waits for it. See Orchestrator._input_state."""
+                    record = (store.load_chat(self.root, chat_id).get('runs') or {}).get(run)
+                    if not record or record.get('for') == chain_id and record.get('state') != 'cancelled':
+                        return None
+                    if record.get('state') not in runs.FINAL:
+                        return 'pending'
+                    return ('ready' if runs.evidence_ready(record, expected) else
+                            'unproved' if record.get('skill') == 'prove' else 'failed')
+
+                parent.run_tools = {'step_kind': step_kind, 'message_planned': message_planned, 'file_state': file_state,
+                                    'run_state': run_state,
+                                    'conditional_files': lambda: sorted({
+                                        name for chat in [store.load_chat(self.root, chat_id)] for state in store.open_chains(chat)
+                                        if state['id'] != chain_id
+                                        for name in conditional_files({**state, 'proof_routing': store.current_plan(chat, state)})}),
+                                    'message_pending': lambda: store.message_pending(
+                                        store.load_chat(self.root, chat_id), chain_id, waiting=self.loop.commands(chat_id)),
                                     'schedule_later': lambda specs, **kw: self.schedule_later(
                                         chat_id, chain_id, specs, settings=scheduled_settings(), **kw),
                                     # in every step: a due record its step cannot start is closed (bug 45)
                                     'unstartable': lambda run, reason: self.close_unstartable(
                                         chat_id, chain_id, run, reason),
-                                    **({'schedule': lambda spec: self.schedule_runs(
-                                        chat_id, chain_id, spec, settings=scheduled_settings()),
-                                        'cancel': lambda run: self.cancel_planned(chat_id, run)} if step_kind == 'first' else {})}
+                                    'cancel': lambda run, **kw: self.cancel_planned(chat_id, run, chain_id, **kw),
+                                    'schedule': lambda spec: self.schedule_runs(
+                                        chat_id, chain_id, spec, settings=scheduled_settings())}
                 parent.planned_runs = self._planned_runs(fresh) if step_kind == 'first' else []
             parent.seen_history = len(fresh.get('history') or [])
             wake_inputs = (self._wake_inputs(fresh, chain_id, previous, task.events)
@@ -5072,8 +5455,10 @@ class Hub:
                                                    updates=(wake_inputs or {}).get('updates') or ())
             checkpoint_lock = parent._state_lock
             # More messages may have arrived since file selection. The controller adds this request once.
-            context = fresh if resume else store.turn_material(fresh, user_at)
-            history = store.image_history(context)
+            context = (fresh if resume and not store.desktop_private_chains(fresh)
+                       else store.turn_material(fresh, len(fresh['transcript']) if resume else user_at))
+            visible = getattr(getattr(parent, 'desktop_command', None), 'visible_history', None)
+            history = store.image_history(context, visible(context.get('history', [])) if visible else None)
             if not history:
                 # Legacy chats remain useful, without the old character-capped summaries.
                 history = [{'role': i['role'], 'content': i.get('content', ''),
@@ -5081,9 +5466,13 @@ class Hub:
                            for i in context['transcript'] if i.get('role') in ('user', 'assistant') and not i.get('discarded')]
 
             def paused():
+                if getattr(parent, 'desktop_command', None) is not None and parent.state:
+                    parent.state.update(desktop_calls=capture.calls, desktop_notices=capture.notices)
                 checkpoint()
                 if not task.killed:  # Hub._run closes a stopped investigation with its report.
                     notice = 'Investigation paused.' if parent.state.get('investigation') else self.PAUSE_NOTICE
+                    if self.desktop_command is not None and (parent.state or {}).get('desktop_command_started'):
+                        notice = self.COMMAND_PAUSE_NOTICE
                     store.append_items(root, chat_id, [{'role': 'notice', 'content': notice,
                                                         'time': store._now(), 'chain': chain_id}])
                 self.bus.publish('chat_saved', chat=chat_id)
@@ -5109,11 +5498,17 @@ class Hub:
                 job, = deferred.args
                 with self._control_lock(chat_id):
                     if self._closing or task.cancel.is_set():
-                        job.cancel()
+                        if self._closing or task.killed:
+                            job.cancel()
+                        else:
+                            job.closed.set()
+                        paused()
                         raise KeyboardInterrupt
                     try:
                         parent.state.update(desktop_calls=capture.calls, desktop_notices=capture.notices)
-                        checkpoint()
+                        wait_state = checkpoint()
+                        wait_user = {**user_item, **store.plan_annotations(wait_state)}
+                        job.fingerprint = self._wait_fingerprint(wait_state, wait_user)
                         self.loop.observe(chat_id, chain_id, job)
                         threading.Thread(target=self._watch_command, args=(task, job),
                                          name='square-command-wait', daemon=True).start()
@@ -5352,6 +5747,28 @@ class Hub:
                 print(f'Memory: the lines of conversation {chat_id} could not be marked: {type(exc).__name__}: {exc}',
                       file=sys.stderr, flush=True)
 
+    def preference_problems(self):
+        """What of the user's own preferences cannot be read, each as {'file', 'text'}: the instructions file and the
+        Personalization settings, the memory switches and the notes. These files may be edited by hand; none of
+        them stops a conversation, which goes on without what it cannot read, and the interface shows these until
+        the files are fixed."""
+        found = list(personalization.load(self.base, migrate=False)['problems'])
+        settings = memory.load_settings(self.base)
+        if settings.get('problem'):
+            found.append({'file': settings['file'], 'text': settings['problem']})
+        root = self.root
+        for folder in [memory.user_notes(self.base),
+                       *(memory.project_notes(root, project['id']) for project in projects.list_projects(root))]:
+            try:
+                broken = [note for note in memory.notes(folder, unreadable=True) if note.get('problem')]
+            except (OSError, ValueError):
+                continue
+            for note in broken:
+                path = memory.shown(folder / (note['name'] + '.md'))
+                found.append({'file': path, 'text': f'The note {path} {note["problem"]}. The Assistant does not see '
+                                                    'it: fix the file, or delete the note on the Memory page.'})
+        return found
+
     def start_memory(self):
         """When the application starts or opens another folder: erase every text kept for an Undo (what the user
         removed or replaced does not stay on disk from one session to the next), and bring back the reviews that
@@ -5408,6 +5825,7 @@ class Hub:
         run that already ended returns its value (nothing runs twice)."""
         explicit = child.get('start')
         with parent._state_lock:
+            parent._pdf_versions()  # A dependent reader inherits editions observed by completed siblings.
             chain = _copy(parent.state)
             child.setdefault('turn_id', chain.get('id'))
             child.setdefault('batch_id', child['turn_id'])
@@ -5434,14 +5852,23 @@ class Hub:
         return {'status': 'started', 'run': handle.run_id}
 
     def _command_status(self, chat, model, observed=None):
+        if self.desktop_command is None:
+            return
         destination = assistant_transport(self.args)
+        recipient = f'{self.args.api_profile} · {model or self.args.model}'
         if observed is None:
             observed = self.loop.commands(chat['id'])
         for chain, job in observed.items():
             state = store.chain_state(chat, chain) or {}
-            if (not job.closed.is_set() and job.model == f'{self.args.api_profile} · {model or self.args.model}'
+            if (not state.get('desktop_private') and not job.closed.is_set() and job.model == recipient
                     and state.get('transport', destination) == destination):
                 yield dict(job_id=job.id, status=job.phase, purpose=job.purpose, request=state.get('query'))
+        for state in store.open_chains(chat):
+            if (state.get('held') and state.get('desktop_command_started') and not state.get('desktop_private')
+                    and state.get('transport') == destination and state['id'] not in observed):
+                for job in self._command_jobs(chat['id'], state['id'], recipient):
+                    if not job.get('released'):
+                        yield dict(job_id=job['id'], status=job['status'], paused=True, request=state.get('query'))
 
     def _routing_work(self, chat):
         """The conversation's work not ended, for the routing step (proof_routing.CURRENT_WORK): run id, skill, state
@@ -5450,12 +5877,54 @@ class Hub:
         for record in self._model_runs(chat).values():
             if record.get('state') in runs.FINAL or (record.get('origin') or {}).get('by') == 'investigation':
                 continue
-            action = store.planned_action(record) if record.get('state') in runs.PLANNED else {}
-            found.append({'run': record.get('id'), 'mode': record.get('skill'),
+            link = record.get('origin') or {}
+            origin = store.chain_state(chat, link.get('chain')) or {}
+            action = (store.planned_action(record) if record.get('state') in runs.PLANNED else
+                      next((c['action'] for c in origin.get('children', ()) if link.get('child')
+                            and c['id'] == link['child']), {}))
+            destination = action.get('output_name') or action.get('target')
+            route = origin.get('proof_routing') or {}
+            limits = [row for row in route.get('source_roles', ())
+                      if row.get('role') == 'excluded' or row.get('readers')]
+            level = store.later_restriction(chat, origin.get('id'), route.get('web_restriction')) if origin else None
+            found.append({'run': record.get('id'), 'mode': record.get('skill'), 'limits': (level, limits),
                           'skill': store.ROUTE_NAMES.get(record.get('skill'), record.get('skill') or 'Work'),
                           'state': 'blocked' if record.get('reason') == 'prerequisite_failed' else record.get('state'),
-                          'request': (action or {}).get('request') or record.get('request') or ''})
+                          **({'writer': link['child']} if record.get('skill') == 'document'
+                             and link.get('child') else {}),
+                          **({'destination': destination} if destination else {}),
+                          'request': record.get('request') or action.get('request') or ''})
+        for state, when, files in self._unfinished_requests(chat, held=True):
+            route = state.get('proof_routing') or {}
+            found.append({'skill': 'Assistant', 'state': f'continues {when}', **({'files': files} if files else {}),
+                          'limits': (store.later_restriction(chat, state['id'], route.get('web_restriction')),
+                                     [row for row in route.get('source_roles', ()) if row.get('role') == 'excluded' or row.get('readers')]),
+                          'request': state.get('query') or ''})
         return found or None
+
+    @staticmethod
+    def _yielded(chat):
+        """The requests the Assistant set aside to answer a newer message first (commit_step)."""
+        waiting = {e.get('chain') for e in store.inbox(chat) if e.get('kind') == 'continue'}
+        return [state for state in store.open_chains(chat) if state.get('id') in waiting]
+
+    @staticmethod
+    def _unfinished_requests(chat, held=False):
+        """Requests that the Assistant takes up again by itself: (state, when, files still to write). `held`: also those that
+        the user paused."""
+        ready = {state['id'] for state in Hub._yielded(chat)}
+        events = {e.get('chain') for e in store.inbox(chat)}
+        for state in store.open_chains(chat):
+            if state.get('desktop_private'):
+                continue  # A pause does not grant another turn access to the private request.
+            own = [r for r in (chat.get('runs') or {}).values() if r.get('for') == state['id'] and r.get('state') not in runs.FINAL]
+            if state.get('investigation') or (not held if state.get('held') else (
+                    state['id'] not in ready and state.get('status') != 'waiting') or (
+                    own and state['id'] not in events and all(r.get('stop_requested') for r in own))):
+                continue
+            yield (state, 'when the user resumes it' if state.get('held') else
+                   'after this reply' if state['id'] in ready else 'when its runs end',
+                   [row.get('file') or row.get('what') or 'a file' for row in unwritten_files(state, unnamed=True)])
 
     @staticmethod
     def _delivered_writeup(chat, record):
@@ -5477,7 +5946,9 @@ class Hub:
         it is (_writeup_document), which `writeup_documents` also gets by edit target, for the Assistant."""
         found = {}
         copies = None
-        for record in self._model_runs(chat).values():
+        records = self._model_runs(chat)
+        timing = {rid for task in records.values() for rid in task.get('order_only', ())}
+        for record in records.values():
             if ((record.get('state') != 'finished' and not runs.partial_answer(record))
                     or (record.get('origin') or {}).get('by') == 'investigation'):
                 continue
@@ -5493,6 +5964,14 @@ class Hub:
                 'request': record.get('request') or '',
                 'outcome': result.get('outcome') or result.get('status') or (continued or {}).get('outcome') or 'finished',
                 'job': job}
+            if record.get('id') in timing:
+                # The short outcome can quote private result text. A later selection can
+                # retrieve that result through the ordinary scoped reader.
+                row['outcome'] = record['state']
+            elif record.get('skill') == 'prove' and (proof := record.get('value') or result).get('reviewed_claim'):
+                if proof['reviewed_claim'] != row['request']:
+                    row['reviewed_claim'] = proof['reviewed_claim']
+                row['reviewed_outcome'] = proof.get('reviewed_outcome') or proof.get('outcome')
             if writeup_targets is not None and (job := self._delivered_writeup(chat, record)):
                 if copies is None:
                     copies = self._writeup_copies()
@@ -5580,13 +6059,24 @@ class Hub:
             if event.get('kind') == 'due':
                 due = self._due_update(records, event.get('run'), self._saved_proof)
                 if due is not None:
+                    due['run_now'] = event.get('run_now_at') == store.user_messages(chat)
                     updates.append(due)
                 continue
             if event.get('kind') not in conversation.RUN_EVENTS:
                 continue
             record = records.get(event.get('run')) or {}
             origin = record.get('origin') or {}
+            if event['kind'] == 'blocker':
+                if (event.get('chain') == record.get('for') == origin.get('chain') == chain_id
+                        and record.get('kind') == 'delegated' and origin.get('by') == 'step' and origin.get('child')
+                        and record.get('id') == event.get('run') and not record.get('stop_requested')
+                        and record.get('state') in ('waiting', 'running', 'finished', 'failed')):
+                    updates.append({'kind': 'blocker', 'run': record['id'], 'child_id': origin['child'],
+                                    'state': record['state'], 'report': event['report']})
+                continue
             updates.append({'kind': event['kind'], 'run': record.get('id'), 'child_id': origin.get('child'),
+                            'reported_blocker': bool(record.get('reported_blockers') and
+                                                     record.get('for') == origin.get('chain') == chain_id),
                             'call': origin.get('call'), 'value': copy.deepcopy(record.get('value')),
                             'checkpoint': copy.deepcopy(record.get('checkpoint')),
                             'error': copy.deepcopy(record.get('error'))})
@@ -5599,6 +6089,12 @@ class Hub:
         plan_id = record.get('plan_id')
         scope = (record.get('frozen') or {}).get('web_restriction')
         entry = {'exact': bool(record.get('exact') or proof or plan_id), 'reason': record.get('reason')}
+        from ..source_tasks import reader_roles
+        roles = reader_roles(record.get('frozen') or {}, plan_id if plan_id != 'assistant' else None)
+        if denied := [name for name, role in roles.items() if role == 'excluded']:
+            entry['excluded_sources'] = denied
+        if record.get('files_explicit'):
+            entry['files_explicit'] = True
         if proof:
             entry['proof'] = proof
             if record.get('proof_override'):
@@ -5611,9 +6107,13 @@ class Hub:
                 result = writer.get('value') or writer.get('result') or {}
                 entry['manuscript'] = {'job_id': (writer.get('job') or {}).get('id'),
                                        'sha256': result.get('document_sha256')}
-            entry['inputs'] = [rid for rid in record.get('after') or ()
+            entry['inputs'] = [rid for rid in input_ids(record)
                                if rid != manuscript and rid not in (proof or {}).get('runs', ())]
             entry['requires'] = list(record.get('requires') or ())
+            if record.get('proof_outcomes'):
+                entry['proof_outcomes'] = dict(record['proof_outcomes'])
+            if record.get('isolate_sources') or record.get('order_only'):
+                entry['isolate_sources'] = True
             if record.get('skill') == 'web_research':
                 # A start from the card can belong to a new turn without the original plan.
                 entry['require_coverage'] = any(record['id'] in (r.get('requires') or ()) for r in records.values())
@@ -5642,6 +6142,10 @@ class Hub:
         waited = []
         for other in record.get('after') or []:
             before = records.get(other) or {}
+            if other in record.get('order_only', ()):
+                # The parent receives the same timing-only boundary as the scheduled consumer.
+                waited.append({'run': other, 'skill': before.get('skill'), 'state': before.get('state')})
+                continue
             result = before.get('result') if isinstance(before.get('result'), dict) else {}
             error = before.get('error') if isinstance(before.get('error'), dict) else None
             waited.append({'run': other, 'skill': before.get('skill'), 'state': before.get('state') or 'finished',
@@ -5657,7 +6161,7 @@ class Hub:
         records = self._model_runs(chat)
         destination = assistant_transport(self.args)
         chains = {state.get('id'): state for state in store.all_chains(chat)
-                  if state.get('transport', destination) == destination}
+                  if not state.get('desktop_private') and state.get('transport', destination) == destination}
         transcript = chat.get('transcript') or []
         index = store.chain_user_index(chat, chain_id)
         item = transcript[index] if index < len(transcript) else {}
@@ -5733,8 +6237,10 @@ class Hub:
             def named(other):
                 found = records.get(other) or {}
                 return f'{other} {name_of(found)} ({found.get("state") or "finished"})'
-            if record.get('reason') == 'due':
-                where = 'due now: start it with start_run'
+            if record.get('reason') == 'due' and owner not in (chain_id, None):
+                where = 'due. That request continues by itself and starts it. Do not do or cancel its work here'
+            elif record.get('reason') == 'due':
+                where = 'due now if still requested'
             elif record.get('reason') == 'predecessor_stopped':
                 stopped = [other for other in waited if (records.get(other) or {}).get('state') in ('stopped', 'cancelled')]
                 where = ('waiting for the user: ' + ', '.join(stopped or waited)
@@ -5742,8 +6248,9 @@ class Hub:
                             else ', which it waited for, were stopped'))
             elif record.get('reason') == 'prerequisite_failed':
                 missing = runs.failed_requirements(record, records)
-                where = ('blocked: ' + ', '.join(missing or waited) + ' did not supply the required evidence. '
-                         'Tell the user what remains unverified. Do not start the dependent work')
+                where = ('blocked: ' + ', '.join(missing or waited) + ' did not supply what the plan required. Do its work in '
+                         'a new run if other work has supplied it since, or if the user wants the result without it. Say what '
+                         'is missing')
             elif record.get('reason') == 'proof_not_accepted':
                 where = ('waiting for the user: the proof it waited for (' + ', '.join(waited) + ') was not validated by '
                          'its review, and the file is unchanged')
@@ -5762,9 +6269,11 @@ class Hub:
         def text():
             lines = []
             if woke and item:
-                lines.append(f'You are replying about the request sent at {clock(item.get("time"))}: '
-                             f'"{(item.get("content") or "")[:300]}".'
-                             + (' Later messages in the conversation were answered separately.' if later else ''))
+                lines.append(f'You are replying about the request sent at {clock(item.get("time"))}. '
+                             'Use the full original request above.'
+                             + (' Newer messages can change or withdraw it. Do only what the user still wants, and '
+                                'do not answer those messages again. If they changed a claim, its earlier verdict no '
+                                'longer counts.' if later else ''))
             open_runs = [describe(r) for r in records.values()
                          if r.get('state') not in runs.FINAL and r.get('state') not in runs.PLANNED]
             if open_runs:
@@ -5774,7 +6283,7 @@ class Hub:
             planned_later = [scheduled(r) for r in records.values() if r.get('state') == 'scheduled'
                              and (r.get('origin') or {}).get('by') != 'investigation']
             if planned_later:
-                lines.append('Scheduled work (only ready tasks start automatically, cancel_run only when the user asks):')
+                lines.append('Scheduled work:')
                 lines.extend(planned_later)
             proposals = [proposal(r) for r in records.values() if r.get('state') == 'proposed']
             if proposals:
@@ -5783,7 +6292,22 @@ class Hub:
                 lines.extend(proposals)
             for info in self._command_status(chat, model, commands):
                 lines.append('Desktop job in this chat (data only): ' + json.dumps(info, ensure_ascii=False)
-                             + '. It will report its own result. Do not repeat the command.')
+                             + ('. Resume checks this job.' if info.get('paused') else '. It will report its own result.')
+                             + ' Do not repeat the command.')
+            for state, when, files in self._unfinished_requests(chat):
+                if state['id'] != chain_id:
+                    started = [r['id'] for r in records.values() if r.get('for') == state['id'] and r.get('state')
+                               not in (*runs.PLANNED, 'stopped', 'cancelled') and not r.get('stop_requested')]
+                    lines.append(f'The request "{(state.get("query") or "")[:300]}" is not finished. '
+                                 + (f'It still has to write {", ".join(files)}. ' if files else '')
+                                 + f'It continues by itself {when}, and reads this exchange first. It then applies a new '
+                                 'name, language or detail to its own files, and drops what the user withdraws. Do not do '
+                                 'its work here. '
+                                 + (f'If the user wants another claim or method instead, or none of it, call stop_run with '
+                                    f'{" or ".join(started)}, even if it has ended. This reply then takes over the files '
+                                    'that waited for it, with their conditions. ' if started and files else
+                                    'If the user withdraws it, stop or cancel its runs listed here. ')
+                                 + 'The request is not a run and needs nothing else.')
             for ident, state in chains.items():
                 if ident in commands or ident in ready and not state.get('held'):
                     continue
@@ -5804,13 +6328,16 @@ class Hub:
             return 'CONTROLLER WORK STATUS (from the controller, not from the user):\n' + '\n'.join(lines)
 
         def refresh():
-            """The runs as they are now, after a pause_run / stop_run / resume_run of this very step."""
+            """The runs and requests as they are now, after a pause_run / stop_run / resume_run of this very step."""
+            nonlocal chat
             try:
-                now = self._model_runs(store.load_chat(self.root, chat['id']))
+                now = store.load_chat(self.root, chat['id'])
+                found = self._model_runs(now)
             except (OSError, ValueError, KeyError, store.NotFound):
                 return
+            chat = now
             records.clear()
-            records.update(now)
+            records.update(found)
         text.refresh = refresh
         return text
 

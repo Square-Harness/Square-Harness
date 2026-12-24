@@ -933,7 +933,7 @@ def mentions_label(text, label):
     return bool(label and re.search(r'(?<![\w:./-])' + re.escape(label) + r'(?![\w:/-]|\.\w)', text))
 
 
-RESULT_KEY = re.compile(r'\b(' + TYPE_WORDS + r'|Thm|Lem|Prop|Cor)\.?\s*~?\s*(' + NUMBER + r')\b', re.I)
+RESULT_KEY = re.compile(r'\b(' + TYPE_WORDS + r'|Thm|Lem|Prop|Cor)\.?\s*~?\s*(?!(?<=[a-z])[a-z])((?-i:' + NUMBER + r'))\b', re.I)
 
 
 def result_key(match):

@@ -63,6 +63,7 @@ ARXIV_HOSTS = frozenset({'arxiv.org', 'www.arxiv.org', 'export.arxiv.org'})
 UNLIMITED_SOURCE = (1 << 53) - 1  # JSON-safe integer for fresh jobs without an operator quota.
 TOOL_NAMES = {'search_papers', 'search_web', 'find_quotes', 'open_paper', 'read_paper', 'search_paper', 'lookup_identifier'}
 PROVIDERS = ('arxiv', 'semantic_scholar', 'zbmath', 'crossref', 'openlibrary')
+QUOTE_SOURCES = ('auto', 'topic', 'chain')
 API_HOSTS = frozenset({'api.crossref.org', 'api.opencitations.net', 'api.search.brave.com',
                       'api.semanticscholar.org', 'api.zbmath.org', 'export.arxiv.org'})
 ARXIV_ID = re.compile(r'(?:\d{4}\.\d{4,5}|[a-z][a-z.\-]*/\d{7})(?:v\d+)?', re.I)
@@ -1057,14 +1058,15 @@ class LiteratureTools:
                     'Use freshness for a publication window; it does not filter on event dates.' + offline,
                     {'query': string, 'limit': integer, 'offset': integer,
                      'freshness': {'type': 'string', 'description': 'Optional UTC calendar window: day, week, month, year, or inclusive YYYY-MM-DD/YYYY-MM-DD.'}}, ['query']),
-            _schema('find_quotes', 'Find how other papers cite a work. Give a surname, the title and a numbered '
-                    'locator or topic. Auto and chain open indexed citing papers on arXiv and look for citations. '
+            _schema('find_quotes', 'Find how other papers cite a work. Give a surname and either a topic phrase '
+                    'in topic or a title with a numbered locator. Auto and chain open indexed citing papers on arXiv. '
                     'Check the work and passage before relying on a match. For discovery, search_source=topic '
                     'requires a topic and returns only arXiv records. Select relevant papers with open_paper. '
                     'Use next_offset for more quotes, or next_search_offset as search_offset for the next page '
                     'of the same source with offset reset. search_limit controls the topic page size.' + offline,
                     {'author': string, 'locator': string, 'topic': string, 'title': string, 'offset': integer, 'limit': integer,
-                     'search_offset': integer, 'search_source': string, 'search_limit': integer}, ['author']),
+                     'search_offset': integer, 'search_source': {'type': 'string', 'enum': list(QUOTE_SOURCES)},
+                     'search_limit': integer}, ['author']),
             _schema('lookup_identifier', 'Registry record of one DOI (Crossref, else the DOI registry) or arXiv ID (arXiv API: '
                     'title, authors, journal reference, comments, latest version, withdrawal notice). found=false means the '
                     'registry has no such identifier. Use it before a topic search when an identifier is given.' + offline,
@@ -2003,8 +2005,8 @@ class LiteratureTools:
         # A theorem-like number wins over a section number when the locator names both.
         number = place_number(locator)
         if not number and not topic:
-            raise LiteratureError('Give a numbered locator (e.g. "Theorem 9.26") or a topic phrase')
-        if search_source not in ('auto', 'topic', 'chain'):
+            raise LiteratureError('Give a numbered locator (e.g. "Theorem 9.26") or a topic phrase', code='invalid_arguments')
+        if search_source not in QUOTE_SOURCES:
             raise LiteratureError('Choose auto, topic or chain for search_source', code='invalid_arguments')
         if search_source == 'topic':
             if not topic:

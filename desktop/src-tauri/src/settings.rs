@@ -41,6 +41,7 @@ pub enum Provider {
     #[default]
     OpenRouter,
     Mistral,
+    Compatible,
 }
 
 impl Provider {
@@ -48,7 +49,14 @@ impl Provider {
         match self {
             Self::OpenRouter => "openrouter",
             Self::Mistral => "mistral",
+            Self::Compatible => "compatible",
         }
+    }
+}
+
+impl AsRef<str> for Provider {
+    fn as_ref(&self) -> &str {
+        self.id()
     }
 }
 
@@ -141,6 +149,10 @@ pub struct Settings {
     pub openrouter: Option<AccountInfo>,
     #[serde(default)]
     pub mistral: Option<AccountInfo>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub compatible: Vec<crate::compatible::Entry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_compatible: Option<String>,
     #[serde(default)]
     pub provider: Provider,
     // Older versions wrote "managed" by default. That value alone is not consent.
@@ -148,6 +160,9 @@ pub struct Settings {
     tex: crate::tex::Choice,
     #[serde(default)]
     tex_downloads: bool,
+    /// Settings of a newer version, kept for when the user returns to it.
+    #[serde(flatten)]
+    newer: serde_json::Map<String, Value>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -169,10 +184,10 @@ impl Paths {
     pub fn settings(&self) -> PathBuf {
         self.data.join("settings.json")
     }
-    pub fn account_dir(&self, provider: Provider) -> PathBuf {
-        self.data.join(provider.id())
+    pub fn account_dir(&self, provider: impl AsRef<str>) -> PathBuf {
+        self.data.join(provider.as_ref())
     }
-    pub fn credential(&self, provider: Provider) -> PathBuf {
+    pub fn credential(&self, provider: impl AsRef<str>) -> PathBuf {
         self.account_dir(provider).join("credential")
     }
     pub fn runtime_dir(&self) -> PathBuf {
@@ -288,6 +303,7 @@ impl Settings {
         match provider {
             Provider::OpenRouter => self.openrouter.as_ref(),
             Provider::Mistral => self.mistral.as_ref(),
+            Provider::Compatible => None,
         }
     }
 
@@ -295,14 +311,30 @@ impl Settings {
         match provider {
             Provider::OpenRouter => self.openrouter = info,
             Provider::Mistral => self.mistral = info,
+            Provider::Compatible => {
+                unreachable!("compatible endpoints use per-profile credentials")
+            }
         }
     }
 
     pub fn load(paths: &Paths) -> Settings {
-        fs::read(paths.settings())
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+        let bytes = fs::read(paths.settings()).unwrap_or_default();
+        if let Ok(settings) = serde_json::from_slice(&bytes) {
+            return settings;
+        }
+        // After a rollback, one value can be unknown to this version. Keep the others, above
+        // all the workspace, and leave the original where the next save cannot reach it.
+        let mut known = serde_json::Map::new();
+        if let Ok(Value::Object(saved)) = serde_json::from_slice(&bytes) {
+            let _ = write_private(&paths.data.join("settings.unreadable.json"), &bytes);
+            for (name, value) in saved {
+                known.insert(name.clone(), value);
+                if serde_json::from_value::<Settings>(Value::Object(known.clone())).is_err() {
+                    known.remove(&name);
+                }
+            }
+        }
+        serde_json::from_value(Value::Object(known)).unwrap_or_default()
     }
 
     pub fn save(&self, paths: &Paths) -> std::io::Result<()> {

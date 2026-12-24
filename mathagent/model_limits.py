@@ -120,7 +120,8 @@ def effort_presets(args):
 
 
 # Profiles using the shared hosted transport and DS4 budget policy. Each model supplies its own capacity.
-HOSTED_DS4 = frozenset({'deepinfra', 'openrouter', 'mistral'})
+# The isolated desktop entry point can register one additional adapter at startup.
+HOSTED_DS4 = {'deepinfra', 'openrouter', 'mistral'}
 
 
 class ProviderChanged(ValueError):

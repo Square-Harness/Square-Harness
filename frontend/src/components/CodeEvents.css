@@ -1,0 +1,57 @@
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors */
+
+.code-card {
+  margin: .75rem 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--sheet);
+  overflow-wrap: anywhere;
+  color: var(--text);
+  font: var(--ui);
+  box-shadow: var(--shadow-sm);
+}
+.code-card > header, .code-card summary {
+  display: flex;
+  align-items: baseline;
+  padding: .8rem 1rem;
+  gap: .6rem;
+}
+.code-card summary { cursor: pointer; list-style: none }
+.code-card summary::-webkit-details-marker { display: none }
+.code-card summary::after {
+  content: '';
+  border: solid var(--text-3);
+  border-width: 0 1.5px 1.5px 0;
+  width: .38rem;
+  height: .38rem;
+  flex: none;
+  align-self: center;
+  transform: rotate(-45deg);
+}
+.code-card[open] > summary::after, .code-finding[open] > summary::after { transform: rotate(45deg) }
+.code-card summary:hover strong { color: var(--ink) }
+.code-card strong { flex: 1 }
+.code-read { font: var(--ui); overflow-wrap: anywhere }
+.code-card :is(strong, p, li, footer) code { background: var(--code-bg); padding: 0 .18em; border-radius: 3px; font-family: var(--font-mono) }
+.code-card > :is(header, summary) span { color: var(--text-2); font-size: .9em; flex: none }
+.code-card ol, .code-card ul { margin: 0; padding: 0 1.1rem .75rem 2.4rem }
+.code-card li { padding: .2rem 0 .2rem .25rem }
+.code-card li::marker { color: var(--ink); font-weight: bold }
+.code-card footer, .code-finding { border-top: 1px solid var(--line) }
+.code-card footer { padding: .8rem 1rem }
+.code-reuse { display: flex; justify-content: flex-end; font-size: .92em; color: var(--text-2) }
+.code-card footer div + .code-reuse { margin-top: .6rem }
+.code-card b { margin-right: .25rem }
+.code-progress progress { display: block; width: calc(100% - 2rem); margin: 0 1rem .5rem; accent-color: var(--ink); height: 5px }
+.code-progress ul { padding-left: .85rem }
+.code-progress li { display: flex; gap: .55rem; color: var(--text-2) }
+.code-progress li span { width: 1rem; text-align: center; flex: none }
+.code-progress .in_progress { color: var(--ink); font-weight: bold }
+.code-progress .completed span { color: var(--green-text) }
+.code-finding[open] { padding-bottom: .85rem }
+.code-finding > :is(p, code, span) { display: block; margin: .35rem 1rem 0 }
+.code-finding > code { font: .9em var(--font-mono); color: var(--text-2) }
+.code-rank { font-size: .88em; font-weight: bold; text-transform: capitalize; padding: 0 .5rem; border-radius: 5px; background: var(--paper-2) }
+.code-rank.high { color: var(--red); background: var(--red-soft) }
+.code-rank.medium { color: var(--ochre); background: var(--ochre-soft) }

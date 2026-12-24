@@ -25,6 +25,8 @@ const SERVED_IMAGE = new RegExp(`^/api/artifacts/${RUN}/${NAME}\\.(?:png|svg)$`)
 // A chart a run saved as data: <name>.chart.json, drawn by the interface (components/Chart).
 const WORKSPACE_CHART = new RegExp(`^(?:\\./)?\\.mathagent/experiments/(${RUN})/(${NAME}\\.chart\\.json)$`)
 const SERVED_CHART = new RegExp(`^/api/artifacts/${RUN}/${NAME}\\.chart\\.json$`)
+const WORKSPACE_FILE = new RegExp(`^(?:\\./)?\\.mathagent/experiments/(${RUN})/(${NAME})$`)
+const SERVED_FILE = new RegExp(`^/api/artifacts/${RUN}/${NAME}$`)
 
 /** The served URL of a file saved by a sandbox run. */
 export const artifactUrl = (run: string, name: string) => `/api/artifacts/${encodeURIComponent(run)}/${encodeURIComponent(name)}`
@@ -39,6 +41,13 @@ export const experimentImage = (url: string) => {
 export const experimentChart = (url: string) => {
   const match = WORKSPACE_CHART.exec(url)
   return match ? artifactUrl(match[1], match[2]) : SERVED_CHART.test(url) ? url : ''
+}
+
+/** Any file a sandbox run saved, named by its workspace path or its served URL, as a served URL; '' otherwise. The
+ * server serves only the run's own outputs, and only types it can keep inert. */
+export const experimentFile = (url: string) => {
+  const match = WORKSPACE_FILE.exec(url)
+  return match ? artifactUrl(match[1], match[2]) : SERVED_FILE.test(url) ? url : ''
 }
 
 /** The served URLs of the run files an answer places in its own text, with ![caption](path). */

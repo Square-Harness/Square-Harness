@@ -117,16 +117,25 @@ SOURCE_SCHEMA = {
     'source_roles': {'type': 'array', 'items': {
         'type': 'object', 'additionalProperties': False, 'required': ['source', 'role'],
         'properties': {'source': {'type': 'string'},
-                       'role': {'type': 'string', 'enum': ['primary', 'supporting', 'preamble', 'excluded']}}}},
+                       'role': {'type': 'string', 'enum': ['primary', 'supporting', 'preamble', 'excluded'],
+                                'description': 'Excluded forbids every actor. Optional material is supporting.'},
+                       'exclusive_readers': {'type': 'array', 'minItems': 1, 'items': {'type': 'string'},
+                                             'description': 'Only for a user-imposed restriction on who may read the original. Omit for ordinary task assignments.'}}}},
     'prior_source_instruction': {'type': 'string'},
-    'web_scope': {'type': 'string', 'enum': ['turn', 'standing', 'release', 'exception']},
+    'web_scope': {'type': 'string', 'enum': ['turn', 'current_work', 'standing', 'release', 'exception']},
     'web_scope_instruction': {'type': 'string'},
 }
 
 SOURCE_POLICY = """
-Use source_roles for source choices, including on inspection turns. Each source is an exact listed path,
+Give each source one role across all tasks, including on inspection turns. Use an exact listed path,
 a prior user attachment in source_context, or a literal URL in the current request. Distinguish the primary
-manuscript from supporting material, which is read for what it says, and mark every excluded source. A file the
+manuscript from supporting material, which is read for what it says, and mark as excluded only sources no one may use.
+Keep a conditional source available to its permitted readers, who must wait for the user's condition.
+Use task files for ordinary assignments. Only if the user explicitly reserves an original, put the
+source in exclusive_access with the verbatim restriction and permitted readers (task IDs or "assistant",
+including preparation and investigation). This restriction survives replanning. Other actors may use a
+permitted report but cannot open the original.
+A file the
 request gives only for its look, so that a new document reuses its LaTeX preamble (its class or theme, its
 packages and macros), is read for nothing it says: its role is preamble, never supporting. An earlier version of
 a document that is written anew is read: it is primary or supporting. Include the relevant paths in each task's files. For a reference to an earlier attachment, select it only if unambiguous. Otherwise ask which one.
@@ -183,6 +192,29 @@ def source_identities(query, files, known_files):
     return set(files) | set(known_files) | set(review_paper_urls(query))
 
 
+def source_readers(item):
+    """Keep the saved readers format. A conflicting declaration cannot release a restriction."""
+    if 'exclusive_readers' in item:
+        if 'readers' in item or not item['exclusive_readers']:
+            raise ValueError('Use one nonempty list for exclusive readers.')
+        return item['exclusive_readers']
+    return item.get('readers', [])
+
+
+def quoted_clause(value, query):
+    """The clause that a decision quotes from the message, or ''."""
+    if not isinstance(value, str) or not any(c.isalnum() for c in value) or value not in query:
+        return ''
+    # A substring from the middle of a clause could silently omit a negation.
+    value, prose = value.strip(), instruction_prose(query)
+    for match in re.finditer(re.escape(value), prose):
+        before, after = prose[:match.start()].rstrip(' \t'), prose[match.end():].lstrip(' \t')
+        boundary = '.,;:!?\n。！？；，'
+        if (not before or before[-1] in boundary) and (not after or after[0] in boundary or value[-1] in boundary):
+            return value
+    return ''
+
+
 def source_flags(decision, source_context, query, files, known_files=()):
     """Validate identities against supplied evidence. A role is never a grant to open an arbitrary path."""
     context = source_context or {}
@@ -201,25 +233,17 @@ def source_flags(decision, source_context, query, files, known_files=()):
         name = item.get('source')
         if not isinstance(name, str) or name not in listed or name in seen:
             raise ValueError('Give each source one role using its exact listed name or URL')
+        readers = source_readers(item)
+        if not isinstance(readers, list) or not all(isinstance(uid, str) and uid.strip() for uid in readers):
+            raise ValueError('List only the permitted readers for each restricted source.')
         seen.add(name)
-    prose = instruction_prose(query)
     def evidence(key):
-        value = decision.get(key)
-        if not isinstance(value, str) or not any(c.isalnum() for c in value) or value not in query:
-            return ''
-        # A substring from the middle of a clause could silently omit a negation.
-        value = value.strip()
-        for match in re.finditer(re.escape(value), prose):
-            before, after = prose[:match.start()].rstrip(' \t'), prose[match.end():].lstrip(' \t')
-            boundary = '.,;:!?\n。！？；，'
-            if (not before or before[-1] in boundary) and (not after or after[0] in boundary or value[-1] in boundary):
-                return value
-        return ''
+        return quoted_clause(decision.get(key), query)
     if (files and any(item['role'] != 'excluded' and item['source'] in prior and item['source'] not in files
                       for item in roles) and not evidence('prior_source_instruction')):
         raise ValueError('Quote the current instruction to combine a prior attachment with this selection')
     scope = decision.get('web_scope', 'turn')
-    if scope not in ('turn', 'standing', 'release', 'exception'):
+    if scope not in ('turn', 'current_work', 'standing', 'release', 'exception'):
         raise ValueError('Invalid web scope')
     restriction = decision.get('web_restriction')
     if restriction not in RESTRICTIONS:
@@ -228,13 +252,16 @@ def source_flags(decision, source_context, query, files, known_files=()):
         # Under an inherited standing restriction, a standing scope with no restriction records the choice a release
         # records (from now on, nothing is restricted). It is one: held to the same quoted clause, and saved as one.
         scope = 'release'
+    elif scope == 'current_work' and restriction == 'none' and evidence('web_scope_instruction'):
+        scope = 'exception'  # The quoted clause lifts a limit for this work.
     if scope in ('release', 'exception') and not evidence('web_scope_instruction'):
         scope = 'turn'
     if scope not in ('release', 'exception'):
         restriction = stricter(restriction, context.get('standing_restriction'))
     # A file given for its LaTeX preamble only (the template of a write-up: proof_routing._validated_tasks reads the
     # role from the decision) is, for everything else, a source that is read and never changed.
-    flags = {'source_roles': [{'source': item['source'], 'role': 'supporting' if item['role'] == 'preamble' else item['role']}
+    flags = {'source_roles': [{'source': item['source'], 'role': 'supporting' if item['role'] == 'preamble' else item['role'],
+                              **({'readers': readers} if (readers := source_readers(item)) else {})}
                               for item in roles],
              'web_scope': scope, 'web_restriction': restriction}
     return flags
@@ -293,6 +320,49 @@ def exclude_file(workspace, name):
         pass
 
 
+def reader_roles(decision, reader='assistant'):
+    """An assignment can narrow but never grant access beyond the turn's selection."""
+    return {row['source']: ('excluded' if row.get('readers') and reader not in row['readers'] else row['role'])
+            for row in decision.get('source_roles', ())}
+
+
+def assignment_workspace(workspace, excluded=()):
+    """Validate inputs against the turn and the receiving actor without changing a sibling's reader."""
+    reserved = getattr(workspace, 'delegated_files', ())
+    if not (reserved or excluded):
+        return workspace
+    selected = copy(workspace)
+    selected.excluded_files = workspace.excluded_files.difference(reserved)
+    for name in excluded:
+        if '://' not in name:
+            exclude_file(selected, name)
+    return selected
+
+
+def worker_context(child, action, files):
+    """What a worker knows of the conversation. A list of files limits the files, not the results of this request."""
+    context = child['context']
+    if action.get('mode') in ('python_lab', 'web_research'):
+        return context  # These already have their own restricted input format.
+    isolated = child.get('isolate_sources')
+    images = [ref for ref in context.get('images', ()) if ref['name'] in files]
+    if not (isolated or child.get('excluded_sources')):
+        return dict(context, files=files, images=images) if child.get('files_explicit') else context
+    if isolated:
+        return {'query': action['request'], 'history': [], 'messages': [], 'messages_scope': 'current_turn',
+                'files': files, 'images': images}
+    history = [{'role': m['role'], 'content': m['content']} for m in context.get('history', ())
+               if m.get('role') in ('user', 'assistant') and m.get('content') and not m.get('tool_calls')]
+    return dict(context, history=history, messages=[], messages_scope='current_turn', files=files, images=images)
+
+
+def _names_only_outputs(state, decision):
+    """Whether every missing file the message names is one to write, not a source that could not be opened."""
+    missing = set(state.get('unavailable_source_files') or ())
+    return bool(missing) and missing <= {
+        row.get('file') for row in decision.get('deliverables') or () if row.get('kind') == 'new_file'}
+
+
 def apply_source_plan(agent, state, decision, *, inspection=False):
     """Install validated restrictions before preflight, inspection or resumed work."""
     workspace = getattr(agent, 'workspace', None)
@@ -301,16 +371,21 @@ def apply_source_plan(agent, state, decision, *, inspection=False):
     context = state.get('source_context') or source_context(agent)
     roles = {row['source']: row['role'] for row in decision.get('source_roles', ())
              if not row['source'].startswith('writeup://')}  # saved runs have no path or external URL
+    # Restore the common selection before reapplying this actor's narrower view on resume.
+    workspace.excluded_files.difference_update(getattr(workspace, 'delegated_files', ()))
+    permitted = reader_roles(decision)
     if not inspection:
         library = getattr(workspace, 'literature', None)
-        exclude_urls(library, roles)
+        exclude_urls(library, permitted)
         if library is not None:
             pages = decision.get('retrieve_urls')
-            library.retrieve_urls = ()
-            if (decision.get('web_restriction') == 'given_sources_only' and isinstance(pages, list) and pages
+            # Keep turn authority separate from each reader's narrower view.
+            library.delegated_urls = ()
+            if (decision.get('web_restriction') in ('given_sources_only', 'none') and isinstance(pages, list) and pages
                     and not context.get('standing_restriction') and getattr(library, 'restriction', None) != 'no_web'):
-                supplied = page_candidates(state.get('query', ''))
-                library.retrieve_urls = tuple(u for u in supplied if u in pages and not excluded_url(library, u))
+                library.delegated_urls = tuple(u for u in page_candidates(state.get('query', '')) if u in pages)
+            library.retrieve_urls = (tuple(u for u in library.delegated_urls if not excluded_url(library, u))
+                                     if decision.get('web_restriction') == 'given_sources_only' else ())
     prior = {name for group in context.get('prior_attachments', ()) for name in group}
     files = list(state.get('files') or ())
     for name, role in roles.items():
@@ -325,7 +400,7 @@ def apply_source_plan(agent, state, decision, *, inspection=False):
     saved = (state.get('review_reference') or {}).get('source')
     if saved:
         original = saved.get('source_archive') or saved.get('path')
-        if (roles.get(original) in ('excluded', 'supporting') or
+        if (permitted.get(original) in ('excluded', 'supporting') or
                 any(role == 'primary' and name != original for name, role in roles.items())):
             state.pop('review_reference', None)
     workspace.pinned.difference_update(workspace.excluded_files)
@@ -339,20 +414,28 @@ def apply_source_plan(agent, state, decision, *, inspection=False):
                    for name in [*(task.get('files') or ()), task.get('target')]
                    if isinstance(name, str) and '://' not in name and not images.is_image(name)]
         workspace.pin_files(list(dict.fromkeys([*documents, *planned])), selected_only=True)
-    elif (getattr(workspace, 'standing_selection', False) and decision.get('web_scope') in ('exception', 'release')
-          and getattr(workspace, 'selection_can_expand', False)):
+    elif getattr(workspace, 'selection_can_expand', False) and (
+            decision.get('web_scope') in ('exception', 'release') if getattr(workspace, 'standing_selection', False)
+            else _names_only_outputs(state, decision)):
         workspace.selected_files_only = False
         workspace.readable.update(workspace.selection_can_expand)
         workspace.pin_files(documents)
     elif any(name in prior for name in roles if roles[name] != 'excluded'):
         workspace.pin_files(documents)  # an earlier attachment joins the request's files; nothing else is hidden
 
+    # A worker may use a reserved input but cannot override a turn-wide exclusion.
+    shared = workspace.excluded_files.copy()
+    for name in roles:
+        if permitted[name] == 'excluded' and '://' not in name:
+            exclude_file(workspace, name)
+    workspace.delegated_files = workspace.excluded_files - shared
+
 
 def plan_inspection(inspect, decision, source_context, query, files, known_files=()):
     """Bind this draft's inspection without letting a discarded draft change the final plan."""
     def checked(tool, arguments):
         scope = source_flags(decision, source_context, query, files, known_files)
-        excluded = {item['source'] for item in scope['source_roles'] if item['role'] == 'excluded'}
+        excluded = {name for name, role in reader_roles(scope).items() if role == 'excluded'}
         if tool == 'read_file' and arguments.get('path') in excluded:
             raise ValueError('The requested source is excluded')
         agent = getattr(getattr(inspect, '__self__', None), 'agent', None)
@@ -361,6 +444,7 @@ def plan_inspection(inspect, decision, source_context, query, files, known_files
             if tool == 'search_text' and excluded:
                 raise ValueError('Cannot search while a source is excluded')
             return inspect(tool, arguments)
+        delegated = getattr(workspace, 'delegated_files', set())
         saved = workspace.pinned.copy(), workspace.readable.copy(), workspace.excluded_files.copy(), workspace.selected_files_only
         try:
             apply_source_plan(agent, {'files': files, 'source_context': source_context}, scope, inspection=True)
@@ -372,6 +456,7 @@ def plan_inspection(inspect, decision, source_context, query, files, known_files
                     pass
             return inspect(tool, arguments)
         finally:
+            workspace.delegated_files = delegated
             workspace.pinned, workspace.readable, workspace.excluded_files, workspace.selected_files_only = saved
     return checked
 

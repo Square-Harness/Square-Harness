@@ -2,10 +2,11 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 // Markdown with typeset mathematics. Model and source text is untrusted:
-// no raw HTML, no external images, KaTeX with trust disabled, and only http(s)/mailto links.
+// no raw HTML, no external images, KaTeX with trust disabled, and links only where links.ts sends them
+// (web and mail addresses, files of this folder in the viewer, a sandbox run's files, places in the same text).
 // The one image source allowed is an image saved by a sandbox run in this folder, which the
 // authenticated /api/artifacts endpoint serves after validating its id and name.
-import { Fragment, memo, useContext, useEffect, useMemo, useRef, type ReactNode, type RefObject } from 'react'
+import { Fragment, memo, useContext, useEffect, useMemo, useRef, useState, type ComponentProps, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from 'react'
 import { continuedList, useSectionCount } from './MarkdownSections'
 import { renderToString } from 'katex'
 import { KATEX, MathMacros, macrosKey } from './MathMacros'
@@ -16,13 +17,14 @@ import rehypeKatex from 'rehype-katex'
 import 'katex/dist/katex.min.css'
 // Copying a selection that contains typeset mathematics puts its LaTeX source, between $ or $$, in plain text.
 import 'katex/contrib/copy-tex'
-import { GFM, LONG_TEXT, normalizeMath, remarkCitations, remarkDocumentLines, remarkPaperLinks, snippet, splitBlocks, splitSections, type PaperLinks, type Section } from '../mathtext'
+import { GFM, LONG_TEXT, normalizeMath, remarkCitations, remarkDocumentLines, remarkPaperLinks, remarkRepositoryLinks, snippet, splitBlocks, splitSections, type PaperLinks, type Section } from '../mathtext'
 import type { PluggableList } from 'unified'
 import { experimentChart, experimentImage } from '../artifacts'
 import { ChartBlock, RunChart, chartFence, hasChartImage } from './Chart'
 import { EmailDraft, emailFence } from './EmailDraft'
 import { api, REFRESH_CITATIONS, type DocumentCitation } from '../api'
-import { citationChat, citationTarget, openViewer, useRoute, viewerHref } from '../router'
+import { citationChat, citationTarget, openViewer, useRoute, viewerHref, type ViewerTarget } from '../router'
+import { fileName, linkTarget } from '../links'
 import { CopyButton, useLoad } from './common'
 import { CreateFile } from './BlockFile'
 import { FileIcon } from './Icons'
@@ -36,7 +38,78 @@ export { MathMacrosProvider } from './MathMacros'
 
 // -- rendering ---------------------------------------------------------------------
 
-const safeUrl = (url: string) => (/^(https?:|mailto:)/i.test(url) ? url : experimentImage(url) || experimentChart(url))
+export const sourceLink = (url: string) => globalThis.customElements?.get('square-commands') && /^#square-source-([0-9a-f]{32})$/.exec(url)?.[1]
+
+/** Image sources drawn in the text: a figure or a chart a sandbox run saved. Other sources and link targets are kept
+ * when links.ts can send them somewhere (MarkdownLink); '' otherwise, and a link's text is shown alone. */
+const safeUrl = (base: string) => (url: string, key: string) =>
+  (key === 'href' && sourceLink(url) && url) ||
+  (key === 'src' && (experimentImage(url) || experimentChart(url))) || (linkTarget(url, base).kind === 'text' ? '' : url)
+
+type AnchorProps = ComponentProps<'a'>
+
+/** A link of the text, where links.ts sends it. `base`: the folder its relative links start from. */
+function MarkdownLink({ href, base, children, ...props }: AnchorProps & { base: string }) {
+  const target = href ? linkTarget(href, base) : null
+  if (!target || target.kind === 'text') return <>{children}</>
+  if (target.kind === 'file') return <FileLink {...props} path={target.path}>{children}</FileLink>
+  if (target.kind === 'anchor') {
+    // A place in the same text (a footnote and its way back). The app's address is its own: following the link
+    // scrolls to the place instead of changing the address.
+    const jump = (event: MouseEvent<HTMLAnchorElement> | KeyboardEvent<HTMLAnchorElement>) => {
+      event.preventDefault()
+      const text = event.currentTarget.closest('.prose, .prose-inline')
+      text?.querySelector('#' + CSS.escape(target.id))?.scrollIntoView({ block: 'center' })
+    }
+    return <a {...props} role="link" tabIndex={0} onClick={jump}
+      onKeyDown={event => { if (event.key === 'Enter') jump(event) }}>{children}</a>
+  }
+  return <a {...props} href={target.href} target="_blank"
+    rel={target.kind === 'web' ? 'noopener noreferrer nofollow' : 'noopener noreferrer'}>{children}</a>
+}
+
+/** A file of the open folder, opened in the viewer beside the text as a citation is. Its address can still be opened
+ * in another tab or copied. In a reply, the desktop app looks for data-file in the conversation's linked folder first. */
+function FileLink({ path, title, children, ...props }: AnchorProps & { path: string }) {
+  const route = useRoute()
+  const target: ViewerTarget = { kind: 'file', path }
+  return <a {...props} href={viewerHref(route, target)} data-file={path} title={title || path} onClick={event => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+    event.preventDefault()
+    event.stopPropagation()
+    openViewer(target)
+  }}>{children}</a>
+}
+
+export function SourceLink({ token, label }: { token: string; label: ReactNode }) {
+  const chat = citationChat(useRoute())
+  return <SourcePassage key={JSON.stringify([chat, token])} chat={chat} token={token} label={label} />
+}
+
+// Switching conversations must also close the previous passage and discard its text.
+function SourcePassage({ chat, token, label }: { chat: ReturnType<typeof citationChat>; token: string; label: ReactNode }) {
+  const [open, setOpen] = useState(false)
+  const [excerpt, setExcerpt] = useState<Awaited<ReturnType<typeof api.repositoryPassage>>>()
+  const [error, setError] = useState(false)
+  useEffect(() => {
+    if (!chat || !open) return
+    let active = true
+    api.repositoryPassage(chat, token).then(data => { if (active) setExcerpt(data) })
+      .catch(() => { if (active) setError(true) })
+    return () => { active = false }
+  }, [chat, token, open])
+  return <span>
+    <button type="button" className="document-cite" aria-expanded={open} onClick={() => {
+      setExcerpt(undefined); setError(false); setOpen(!open)
+    }}><FileIcon size={13} />{label}</button>
+    {open && <span className="source-passage" role="status">
+      {!chat || error ? 'This version is unavailable. Ask Square to inspect it again.' : !excerpt ? 'Opening version…' :
+        <><strong>{excerpt.path} · {excerpt.first_line}–{excerpt.last_line}</strong>
+          <small>{excerpt.view} · {excerpt.digest}</small><code>{excerpt.text}</code></>}
+    </span>}
+  </span>
+}
+
 const inlineText = ({ children }: { children?: ReactNode }) => <>{children}</>
 type HastNode = { type: string; value?: string; children?: HastNode[] }
 const hastText = (node?: HastNode): string => node ? (node.value ?? (node.children || []).map(hastText).join('')) : ''
@@ -204,6 +277,11 @@ type Props = {
   prepared?: boolean
   /** Task list boxes can be clicked (Markdown notes: the viewer ticks the box in the file). */
   tasks?: boolean
+  /** The folder, relative to the open folder, that the text's relative links start from: a Markdown file's or a
+   * notebook's own folder. By default the open folder, from which answers name files. */
+  linkBase?: string
+  /** The text is itself inside a link (a conversation's row): its own links are shown as their text. */
+  unlinked?: boolean
   /** A long text appears from its end (a conversation, read from its end) instead of from its start. */
   fromEnd?: boolean
   /** Typeset and keep one section of the text (or the whole of a short one, 0) without drawing anything: Warmup. */
@@ -218,20 +296,30 @@ type Props = {
 
 const FIRST_CHARS = 1200
 
-export const Markdown = memo(function Markdown({ children, className, onCite, flagged, inline, mathProse, papers, quiet, live, only, fromEnd, prepared, tasks, ticks, tickRows, onSendTicked }: Props) {
+export const Markdown = memo(function Markdown({ children, className, onCite, flagged, inline, mathProse, papers, quiet, live, only, fromEnd, prepared, tasks, linkBase = '', unlinked, ticks, tickRows, onSendTicked }: Props) {
   const macros = useContext(MathMacros)
   const katex = useMemo(() => ({ ...KATEX, macros: { ...macros }, ...(quiet ? { errorColor: 'currentColor' } : {}) }), [macros, quiet])
   const components = useMemo<Components>(() => ({
-    a: ({ href, title, children: label }) => (
-      <a href={href} title={title} target="_blank" rel="noopener noreferrer nofollow">{label}</a>
-    ),
+    a: unlinked ? inlineText : ({ node: _node, href, children: label, ...props }) => {
+      const token = href && sourceLink(href)
+      return token ? <SourceLink token={token} label={label} />
+        : <MarkdownLink {...props} href={href} base={linkBase}>{label}</MarkdownLink>
+    },
     // A figure or a chart a sandbox run saved, placed in the text where it supports the argument.
-    img: ({ src, alt }) => (typeof src === 'string' && experimentChart(src) ? (inline ? <span className="img-alt">(chart{alt ? `: ${alt}` : ''})</span>
-        : <RunChart url={src} caption={alt || undefined} />)
-      : typeof src === 'string' && experimentImage(src)
-      ? <img className="experiment-inline" src={src} alt={alt || 'Sandbox figure'} loading="lazy" />
+    img: ({ src, alt }) => {
       // An image with no source is a slip of the writer, not something the reader should be told about.
-      : src ? <span className="img-alt">(image{alt ? `: ${alt}` : ''} not loaded)</span> : null),
+      if (typeof src !== 'string' || !src) return null
+      if (experimentChart(src)) return inline ? <span className="img-alt">(chart{alt ? `: ${alt}` : ''})</span>
+        : <RunChart url={src} caption={alt || undefined} />
+      if (experimentImage(src)) return <img className="experiment-inline" src={src} alt={alt || 'Sandbox figure'} loading="lazy" />
+      // A file of this folder or of a run that the text does not draw (a PDF, an image of the folder): a link opens it.
+      const kind = linkTarget(src, linkBase).kind
+      if (kind === 'file' || kind === 'run') {
+        const label = alt || fileName(src)
+        return unlinked ? <>{label}</> : <MarkdownLink href={src} base={linkBase}>{label}</MarkdownLink>
+      }
+      return <span className="img-alt">(image{alt ? `: ${alt}` : ''} not loaded)</span>
+    },
     // A ```chart block is drawn and an ```email block is a letter; any other code block keeps its exact text one click
     // away, coloured as in the file viewer when its fence names a language the viewer knows, and in a reply can be
     // saved as a file (BlockFile.tsx).
@@ -287,7 +375,7 @@ export const Markdown = memo(function Markdown({ children, className, onCite, fl
         </button>
       )
     },
-  }), [onCite, flagged, inline, live, quiet, tasks])
+  }), [onCite, flagged, inline, live, quiet, tasks, linkBase, unlinked])
   const source = useMemo(() => {
     const text = tickRows ? numberTicks(children || '', tickRows) : children || ''
     return prepared ? text : normalizeMath(text, mathProse)
@@ -295,6 +383,7 @@ export const Markdown = memo(function Markdown({ children, className, onCite, fl
   const plugins = useMemo<PluggableList>(() => {
     const list: PluggableList = [[remarkGfm, GFM], remarkMath]
     if (!inline && !quiet) list.push(remarkDocumentLines)
+    if (!inline && !quiet && globalThis.customElements?.get('square-commands')) list.push(remarkRepositoryLinks)
     if (onCite) list.push(remarkCitations)
     if (papers?.size) list.push([remarkPaperLinks, papers])
     return list
@@ -322,12 +411,12 @@ export const Markdown = memo(function Markdown({ children, className, onCite, fl
   const count = useSectionCount(sections && only === undefined ? sections.length : 0, first, box, fromEnd)
   const tree = useMemo(() => {
     const make = (text: string) => ReactMarkdown({
-      remarkPlugins: plugins, components, urlTransform: safeUrl, children: text,
+      remarkPlugins: plugins, components, urlTransform: safeUrl(linkBase), children: text,
       rehypePlugins: [rehypeNumericColumns, ...(ticks ? [[rehypeTickTables, { bound: !!tickRows }] as [typeof rehypeTickTables, { bound: boolean }]] : []),
         [rehypeUnknownMacros, katex], [rehypeKatex, katex]],
     })
     if (whole) return only === undefined ? make(source) : null
-    const key = (text: string, cont = false) => [inline ? 'i' : 'b', quiet ? 'q' : '', cont ? 'c' : '', ticks ? (tickRows ? 'tb' : 't') : '', macrosKey(macros), text].join('\u0000')
+    const key = (text: string, cont = false) => [inline ? 'i' : 'b', quiet ? 'q' : '', cont ? 'c' : '', ticks ? (tickRows ? 'tb' : 't') : '', linkBase, unlinked ? 'u' : '', macrosKey(macros), text].join('\u0000')
     if (!sections) return only === undefined || only === 0 ? typesetOnce(key(source), source.length, () => make(source)) : null
     const one = (section: Section) => typesetOnce(key(section.text, section.cont), section.text.length,
       () => (section.cont ? continuedList(make(section.text)) : make(section.text)))
@@ -336,7 +425,7 @@ export const Markdown = memo(function Markdown({ children, className, onCite, fl
     const hidden = sections.length - Math.min(count, sections.length)
     return sections.map((section, index) => (fromEnd ? index >= hidden : index < sections.length - hidden)
       ? <Fragment key={index}>{one(section)}</Fragment> : null)
-  }, [plugins, components, source, sections, only, count, fromEnd, katex, whole, inline, quiet, macros, ticks])
+  }, [plugins, components, source, sections, only, count, fromEnd, katex, whole, inline, quiet, macros, ticks, linkBase, unlinked])
   if (only !== undefined) return null
   return (
     <Wrapper ref={box as RefObject<HTMLDivElement & HTMLSpanElement>} className={(inline ? 'prose-inline' : 'prose') + (className ? ' ' + className : '')}>
@@ -364,10 +453,10 @@ function typesetOnce(key: string, size: number, make: () => ReactNode) {
   return tree
 }
 
-/** One line of text with its mathematics typeset, shortened safely. */
-export function Inline({ children, limit, className, mathProse }: { children: string; limit?: number; className?: string; mathProse?: boolean }) {
+/** One line of text with its mathematics typeset, shortened safely. `unlinked`: the line is itself inside a link. */
+export function Inline({ children, limit, className, mathProse, unlinked }: { children: string; limit?: number; className?: string; mathProse?: boolean; unlinked?: boolean }) {
   const text = limit ? snippet(children, limit) : children.replace(/\s+/g, ' ').trim()
-  return <Markdown inline mathProse={mathProse} className={className}>{text}</Markdown>
+  return <Markdown inline mathProse={mathProse} unlinked={unlinked} className={className}>{text}</Markdown>
 }
 
 export function StreamingMarkdown({ text, className }: { text: string; className?: string }) {

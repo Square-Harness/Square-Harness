@@ -27,6 +27,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import unicodedata
 
 from .ledger import _ID, _atomic_write, _directory, _now, _read, _regular
@@ -218,6 +219,50 @@ class Full(ValueError):
     """The folder holds as many notes as it can."""
 
 
+class Unreadable(ValueError):
+    """A file the user may edit by hand (instructions, a note, the settings) that cannot be read as text. `path`
+    names it from the folder that holds `.mathagent`, never with the server's absolute path; `reason` says why."""
+
+    def __init__(self, path, reason):
+        super().__init__(f'{path} {reason}')
+        self.path, self.reason = path, reason
+
+
+def shown(path):
+    """A file of the private storage as the user finds it: from the folder that holds `.mathagent`."""
+    parts = Path(path).parts
+    return '/'.join(parts[parts.index('.mathagent'):]) if '.mathagent' in parts else Path(path).name
+
+
+def _text(path, limit):
+    """A file the user may edit by hand, read as the application reads any user text file (tools.decode_text: a
+    byte-order mark, then UTF-8, then Windows-1252 for older accented bytes). Raises Unreadable."""
+    from .tools import decode_text
+    name = shown(path)
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        raise
+    except OSError as exc:
+        raise Unreadable(name, f'cannot be opened ({exc.strerror or type(exc).__name__})') from None
+    if not stat.S_ISREG(info.st_mode):
+        raise Unreadable(name, 'is a link, which is not followed' if stat.S_ISLNK(info.st_mode) else 'is not a file')
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise Unreadable(name, 'is not a file')
+            data = stream.read(limit + 1)
+    except OSError as exc:
+        raise Unreadable(name, f'cannot be opened ({exc.strerror or type(exc).__name__})') from None
+    if len(data) > limit:
+        raise Unreadable(name, f'is larger than {limit:,} bytes')
+    try:
+        return decode_text(data, name)[0]
+    except ValueError:
+        raise Unreadable(name, 'is not a text file') from None
+
+
 # What the model reads when a folder is full. It once read "Merge or delete notes before adding one", and did: to
 # keep one preference it deleted or rewrote unrelated notes, the user's own included (live, 3 runs of 5).
 FULL = ('This folder is full and the note was not saved. Say so to the user, who can make room on the Memory page. '
@@ -244,11 +289,12 @@ def instructions_file(base):
 
 
 def read_instructions(base):
-    """The user's standing instructions, or None while the file does not exist."""
+    """The user's standing instructions, or None while the file does not exist. The user may edit the file by
+    hand: one that cannot be read raises Unreadable."""
     path = instructions_file(base)
     if not _folder(path.parent) or not (path.exists() or path.is_symlink()):
         return None
-    return _read(path, limit=64000)
+    return _text(path, 64000)
 
 
 def write_instructions(base, text):
@@ -274,15 +320,32 @@ def project_notes(root, project_id):
 
 
 def load_settings(base):
-    """Notes are on unless the user switched them off, for everything or for one project."""
+    """Notes are on unless the user switched them off, for everything or for one project. A settings file that cannot
+    be read leaves notes paused, with `problem` saying why, until the user sets the switch again (save_settings
+    rewrites the file): the user may have switched notes off, and nothing is noted against that choice."""
     path = Path(base) / '.mathagent' / 'memory' / _FILE
     value = {}
     if path.exists() or path.is_symlink():
-        value = json.loads(_read(path, limit=64000))
-    off = value.get('projects_off') if isinstance(value, dict) else None
-    return {'enabled': not isinstance(value, dict) or value.get('enabled') is not False,
+        try:
+            value = json.loads(_text(path, 64000))
+        except Unreadable as exc:
+            return _paused(path, exc.reason)
+        except json.JSONDecodeError as exc:
+            return _paused(path, f'is not valid JSON (line {exc.lineno}, column {exc.colno})')
+        if not isinstance(value, dict):
+            return _paused(path, 'does not hold the memory switches')
+    off = value.get('projects_off')
+    return {'enabled': value.get('enabled') is not False,
             'projects_off': [p for p in off if isinstance(p, str) and _ID.fullmatch(p)] if isinstance(off, list) else [],
-            'explained': isinstance(value, dict) and value.get('explained') is True}
+            'explained': value.get('explained') is True}
+
+
+def _paused(path, reason):
+    # `explained`: the file existed, so the user has met the notes; nothing writes it while it cannot be read.
+    return {'enabled': False, 'projects_off': [], 'explained': True, 'file': shown(path),
+            'problem': f'The memory switches ({shown(path)}) cannot be read: the file {reason}. Notes are paused '
+                       'until you switch them on or off on the Memory page, which writes the file again. If you had '
+                       'switched notes off for a project, switch them off there again.'}
 
 
 def save_settings(base, *, enabled, projects_off, explained=None):
@@ -326,8 +389,8 @@ def forget_project(base, project_id):
     with _locked(folder):
         current = load_settings(base)
         if project_id in current['projects_off']:
-            _atomic_write(folder / _FILE, json.dumps({**current, 'projects_off': [
-                project for project in current['projects_off'] if project != project_id]}).encode())
+            _atomic_write(folder / _FILE, json.dumps({'enabled': current['enabled'], 'explained': current['explained'],
+                'projects_off': [project for project in current['projects_off'] if project != project_id]}).encode())
 
 
 def discard(folder):
@@ -399,9 +462,7 @@ def _format(meta, body):
 
 
 def _load(folder, name):
-    path = folder / name
-    _regular(path)
-    raw = _read(path, limit=4 * NOTE_CHARS + 2000)
+    raw = _text(folder / name, 4 * NOTE_CHARS + 2000)  # a note may have been edited by hand
     meta, body = _parse(raw)
     meta = {'name': name[:-3], 'description': _line(meta.get('description', ''), DESCRIPTION_CHARS),
             'type': meta.get('type') if meta.get('type') in TYPES else 'user',
@@ -411,19 +472,27 @@ def _load(folder, name):
     return meta, body, hashlib.sha256(raw.encode()).hexdigest()
 
 
-def notes(folder):
-    """The notes of one scope, oldest first, so that a new note changes only the end of the list."""
+def notes(folder, *, unreadable=False):
+    """The notes of one scope, oldest first, so that a new note changes only the end of the list. A note that cannot
+    be read is left out; with `unreadable` (the user's Memory page, where it can be deleted) it is listed first, with
+    `problem` saying why."""
     if not _folder(folder):
         return []
-    found = []
+    found, broken = [], []
     for path in sorted(folder.iterdir()):
         if _NAME.fullmatch(path.name) and not path.is_symlink() and path.is_file():
             try:
                 meta, body, revision = _load(folder, path.name)
+            except Unreadable as exc:
+                if unreadable:
+                    broken.append({'name': path.name[:-3], 'description': '', 'type': 'user', 'created': '',
+                                   'modified': '', 'chat': '', 'sources': False, 'by': '', 'chars': 0, 'revision': '',
+                                   'problem': exc.reason})
+                continue
             except (OSError, ValueError):
                 continue
             found.append({**meta, 'chars': len(body), 'revision': revision})
-    return sorted(found, key=lambda note: (note['created'], note['name']))
+    return broken + sorted(found, key=lambda note: (note['created'], note['name']))
 
 
 def read(folder, name):
@@ -548,7 +617,7 @@ def _store(folder, name, meta, body):
     """Publish one version and keep the one it replaces (or the fact that there was none) for undo."""
     path, previous = folder / name, _previous(folder, name)
     if path.exists():
-        _atomic_write(previous, _read(path, limit=4 * NOTE_CHARS + 2000).encode())
+        _atomic_write(previous, _text(path, 4 * NOTE_CHARS + 2000).encode())
     else:
         _atomic_write(previous, b'')
     _atomic_write(path, _format(meta, body).encode())
@@ -580,10 +649,11 @@ def write(folder, name, *, description, kind, text, revision=None, chat='', sour
                 same = ' '.join(text.split())
                 for other in held:
                     try:
-                        if ' '.join(_load(folder, other)[1].split()) == same:
-                            raise Duplicate(f'{other} already holds this text: nothing was saved again.')
-                    except (OSError, UnicodeDecodeError):
-                        continue
+                        body = _load(folder, other)[1]
+                    except (OSError, ValueError):
+                        continue  # a note that cannot be read holds no text to compare: it blocks nothing
+                    if ' '.join(body.split()) == same:
+                        raise Duplicate(f'{other} already holds this text: nothing was saved again.')
         stamp = _now()
         meta = {'name': name[:-3], 'description': _line(description, DESCRIPTION_CHARS), 'type': kind,
                 'created': old[0]['created'] if old and old[0]['created'] else stamp, 'modified': stamp,
@@ -633,8 +703,14 @@ def remove(folder, name, revision=None, *, keep=True):
         path = folder / name
         if not path.is_file():
             raise FileNotFoundError('No such note')
-        _regular(path)
-        raw = _read(path, limit=4 * NOTE_CHARS + 2000)
+        try:
+            raw = _text(path, 4 * NOTE_CHARS + 2000)
+        except Unreadable:
+            if keep or revision:
+                raise  # only the user's own Delete (Memory page) removes a note that cannot be read: it keeps nothing
+            _atomic_write(_previous(folder, name), ERASED.encode())
+            path.unlink()
+            return _gone('')
         if revision is not None and revision != hashlib.sha256(raw.encode()).hexdigest():
             raise StaleNote('This note changed in the meantime. Reopen it to load the saved version.')
         _atomic_write(_previous(folder, name), (raw if keep else ERASED).encode())
@@ -786,9 +862,15 @@ def archive(base, root, projects):
 
         def folder(prefix, path):
             for note in notes(path):
-                _regular(path / (note['name'] + '.md'))
-                add(f'{prefix}/notes/{note["name"]}.md', _read(path / (note['name'] + '.md'), limit=4 * NOTE_CHARS + 2000))
-        add(f'user/{OWN["user"]}', read_instructions(base) or '')
+                try:
+                    add(f'{prefix}/notes/{note["name"]}.md', _text(path / (note['name'] + '.md'), 4 * NOTE_CHARS + 2000))
+                except (OSError, ValueError):
+                    continue  # changed into something unreadable since it was listed
+
+        try:
+            add(f'user/{OWN["user"]}', read_instructions(base) or '')
+        except Unreadable:
+            pass  # the Memory page names the file and why it cannot be read
         folder('user', user_notes(base))
         slugs = [_slug(project['name']) for project in projects]
         for slug, project in zip(slugs, projects):

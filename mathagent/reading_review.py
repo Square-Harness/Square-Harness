@@ -91,6 +91,9 @@ class ManuscriptWorkspace(Workspace):
                 if any(copies_manuscript(term, source_words) for term in outbound_terms(url)):
                     raise LiteratureError('Public lookups must use bibliographic details or a query in your own words.')
             self.literature.outbound_guard = guard
+            # The frozen input and guard can be shared. A custom executor (e.g. a
+            # bibliography audit) may change its own records as each result arrives.
+            self.parallel_metadata = type(self).execute is Workspace.execute
             if self.literature.assigned_sources is not None:
                 self.web = None
 
@@ -516,7 +519,7 @@ class ReadingReviewRunner(PaperReviewRunner):
                     coverage = dict.fromkeys(c for row in s['readings']['readings'] for c in row['coverage'])
                     if coverage:
                         report += '\n\n' + '\n'.join(coverage)
-            if s.get('source_incomplete'):
+            if s.get('source_incomplete') or s.get('after_endinput'):
                 report += '\n\n' + '\n'.join(s['warnings'])
             if s['draft'] and s['sources'] and s['sources'][0].get('line_map'):
                 report += '\n' + '\n'.join(self._assembly_note(s['sources'][0]['id']))

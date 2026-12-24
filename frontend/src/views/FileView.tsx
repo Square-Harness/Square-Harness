@@ -22,12 +22,20 @@ import { useDraftQuotes } from '../quoteDrafts'
 import { ESTIMATED_LINE, ESTIMATED_PLACE, placeOf, showResultPlace, type ResultPlace } from '../resultPlaces'
 import { assistantChat, citationChat, citationTarget, closeFile, closeGoneTabs, filesDeleted, href, leaveFile, openResult, openViewer, parse, REVEAL_LINES, setUnsavedFile, useRouteValue, type LineRange, type ViewerTarget } from '../router'
 import { useInFront } from '../keptTabs'
+import { folderOf } from '../links'
 import { useApp, useTick } from '../store'
 import { filePagesUrl } from '../api'
 
 // Unsaved edits of a file the viewer left without a decision (the browser's Back button): reopening the file
 // brings them back while the file on disk is unchanged.
 const drafts = new Map<string, { base: ViewedFile; text: string }>()
+// Only the desktop bridge needs the paths of open and parked drafts. Never
+// include editor contents or virtual document tabs in a folder write check.
+if (globalThis.customElements?.get('square-commands')) {
+  Object.defineProperty(window, 'squareUnsavedPaths', {
+    value: () => [...drafts.keys()].filter(path => !path.startsWith('writeup:')),
+  })
+}
 // Switching to a PDF parks the source draft. It still needs protection if the tab closes on the PDF.
 window.addEventListener('beforeunload', (event) => { if (drafts.size) event.preventDefault() })
 /** A file was deleted: the unsaved edits kept for it go with it. */
@@ -923,12 +931,12 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
         {file?.kind === 'markdown' && (editing
           ? <CodeEditor name={file.name} value={draft} onChange={setDraft} lines={lines} caret={caret} autoFocus={!caret}
               overlay={quoteMargin} margin={!!quoteMargin} />
-          : <NotesDocument text={draft} onEdit={(line) => { setCaret({ line }); setEditing(true) }} onToggle={tick}
+          : <NotesDocument text={draft} linkBase={folderOf(file.path)} onEdit={(line) => { setCaret({ line }); setEditing(true) }} onToggle={tick}
               cell={cell} onCell={file.editable ? (block, line) => setCell({ start: block.start, end: block.end, caret: line }) : undefined}
               onCellText={editCell} onCellClose={leaveCell}
               onAsk={notesPath ? ask : undefined} asked={asked}
               onDismiss={(id) => updateAsked(path, (list) => list.filter((item) => item.id !== id))} />)}
-        {file?.kind === 'text' && (jupyter && !editing ? <NotebookDocument text={draft} />
+        {file?.kind === 'text' && (jupyter && !editing ? <NotebookDocument text={draft} linkBase={folderOf(file.path)} />
           : <CodeEditor name={file.name} value={draft} onChange={setDraft} lines={lines} errorLines={errorLines}
           onSyncClick={file.pair ? (line) => void toPdf(line) : undefined} overlay={quoteMargin} margin={!!quoteMargin} />)}
         {quoting}

@@ -36,8 +36,7 @@ SOURCE_SUFFIXES = frozenset({'.tex', '.ltx', '.latex', '.bib', '.bbl', '.sty', '
 TEX_SUFFIXES = frozenset({'.tex', '.ltx', '.latex'})
 _CHUNK = 32_768
 # Python's splitlines also breaks at these characters. An editor, grep -n and TeX do not count them as line ends.
-# The last two keep their identity, in the notation TeX reads as the same character: a file name may hold them.
-_NOT_LINE_ENDS = str.maketrans({'\f': ' ', '\x85': ' ', '\u2028': '^^^^2028', '\u2029': '^^^^2029'})
+_NOT_LINE_ENDS = str.maketrans(dict.fromkeys('\f\x85\u2028\u2029', ' '))
 _TEX_SIGNATURE = re.compile(r'\\(?:documentclass|documentstyle|begin|end|input|include|section|chapter|def|newcommand|bye)\b')
 
 
@@ -185,6 +184,11 @@ def _safe_name(name, directory=False):
     return name
 
 
+def _name_key(name):
+    """One key for the spellings of a member name: a Mac decomposes accents, and _source_text replaces separators."""
+    return unicodedata.normalize('NFC', name.translate(_NOT_LINE_ENDS))
+
+
 def _source_text(data, name):
     if len(data) > MAX_SOURCE_FILE_BYTES:
         raise SourceArchiveError(repr(name) + ' exceeds the 2 MB limit for one source file')
@@ -280,12 +284,12 @@ def extract_source(body, *, deadline=None, cancelled=lambda: False):
                 parts = name.split('/')
                 for index in range(1, len(parts) + 1):
                     path = '/'.join(parts[:index])
-                    key = unicodedata.normalize('NFC', path).casefold()
+                    key = _name_key(path).casefold()
                     if key in spellings and spellings[key] != path:
                         raise SourceArchiveError('Archive paths collide after case or Unicode normalization')
                     spellings[key] = path
-                key = unicodedata.normalize('NFC', name).casefold()
-                parent_keys = [unicodedata.normalize('NFC', '/'.join(parts[:index])).casefold() for index in range(1, len(parts))]
+                key = _name_key(name).casefold()
+                parent_keys = [_name_key('/'.join(parts[:index])).casefold() for index in range(1, len(parts))]
                 if key in seen or any(seen.get(parent) == 'file' for parent in parent_keys) or member.isfile() and key in parents:
                     raise SourceArchiveError('Duplicate or conflicting archive path: ' + repr(name))
                 seen[key] = 'directory' if member.isdir() else 'file'
@@ -356,11 +360,6 @@ MAX_INCLUDE_DEPTH = 12
 MAX_INCLUSIONS = 512
 
 
-def _written_name(name):
-    """The file name an include gives, with the separators _source_text rewrote."""
-    return name.replace('^^^^2028', '\u2028').replace('^^^^2029', '\u2029').strip(' \t').strip('"')
-
-
 def main_document(members):
     """The member that compiles the paper: a TeX file with \\documentclass and \\begin{document}, not a
     `subfiles`/`standalone` child; ties go to the file no other member includes, then to a usual name.
@@ -371,8 +370,8 @@ def main_document(members):
             continue
         clean = '\n'.join(_active_tex(text.split('\n')))
         for inclusion in _INCLUDE.finditer(clean):
-            name = _written_name(inclusion.group(3) or inclusion.group(2) or inclusion.group(4) or '')
-            included.add(PurePosixPath(unicodedata.normalize('NFC', name)).stem)
+            name = (inclusion.group(3) or inclusion.group(2) or inclusion.group(4) or '').strip()
+            included.add(PurePosixPath(_name_key(name)).stem)
         match = _DOCUMENTCLASS.search(clean)
         if not match or '\\begin{document}' not in clean or match.group(2).strip() in ('subfiles', 'standalone'):
             continue
@@ -380,7 +379,7 @@ def main_document(members):
     if not candidates:
         return None, []
     usual = ('main', 'ms', 'paper', 'article', 'manuscript')
-    candidates.sort(key=lambda p: (PurePosixPath(unicodedata.normalize('NFC', p)).stem in included,
+    candidates.sort(key=lambda p: (PurePosixPath(_name_key(p)).stem in included,
                                    PurePosixPath(p).stem.lower() not in usual,
                                    p.count('/'), -len(members[p])))
     return candidates[0], candidates[1:]
@@ -389,9 +388,9 @@ def main_document(members):
 def _member_name(directory, name, members, equivalent):
     """The archive member an include names, resolved lexically among the members only (never on disk).
 
-    `equivalent` lists the members by NFC name: a Mac stores decomposed accents that the source does not
-    use. The exact name wins; an equivalent one counts only when a single member has it."""
-    name = _written_name(name)
+    `equivalent` lists the members by _name_key. The exact name wins; an equivalent one counts only when a
+    single member has it."""
+    name = name.strip().strip('"')
     if not name or '\\' in name or ':' in name or name.startswith('/') or '\0' in name:
         return None
     parts = []
@@ -411,7 +410,7 @@ def _member_name(directory, name, members, equivalent):
             continue
         if candidate in members:
             return candidate
-        same = equivalent.get(unicodedata.normalize('NFC', candidate), ())
+        same = equivalent.get(_name_key(candidate), ())
         if len(same) == 1:
             return same[0]
     return None
@@ -433,7 +432,7 @@ def assemble_tex(members, main, *, deadline=None, cancelled=lambda: False):
     size = [0, 0]  # bytes, inclusions
     equivalent = {}
     for path in members:
-        equivalent.setdefault(unicodedata.normalize('NFC', path), []).append(path)
+        equivalent.setdefault(_name_key(path), []).append(path)
 
     def emit(text, member, number):
         size[0] += len(text.encode('utf-8')) + 1
@@ -480,7 +479,7 @@ def assemble_tex(members, main, *, deadline=None, cancelled=lambda: False):
         if two:
             folder, name = (match.group(2) or ''), (match.group(3) or '')
             relative = command.startswith('sub')
-            target_base = ((directory + '/' if relative and directory else '') + _written_name(folder)).strip('/')
+            target_base = ((directory + '/' if relative and directory else '') + folder.strip()).strip('/')
             searches = [target_base]
         else:
             name = match.group(2) if match.group(2) is not None else match.group(4) or ''

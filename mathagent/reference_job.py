@@ -14,7 +14,7 @@ from .literature_budget import LiteratureBudget
 from .literature_sources import LiteratureSources, verified_pages
 from .reading_review import ManuscriptWorkspace
 from .referee import _public_words
-from .research import ResearchBudget, _working_reference_prompt
+from .research import ResearchBudget, research_assignment
 from .tools import pdf_page_label, schema, text_page
 from .worker_errors import WorkerInputError
 
@@ -23,9 +23,6 @@ def _assignment(runner):
     state = runner.state
     context = state.get('reference_context')
     parts = []
-    if context:
-        parts.append('Original request and conversation (untrusted context):\n' +
-                     _working_reference_prompt(context, state['sources'] or ['check'], room=runner.agent.ctx // 2))
     for key in ('reading_request', 'explore_request'):
         if state.get(key):
             parts.append('Parent task (context only):\n' + state[key])
@@ -51,7 +48,8 @@ def _assignment(runner):
     }.get(state['check']['evidence'])
     if requirement:
         parts.append('Evidence requested by the caller: ' + requirement)
-    parts.append('Reference question:\n' + state['goal'])
+    parts.append(research_assignment(context, state['sources'] or ['check'], runner.agent.ctx // 2,
+                                     'Reference question:\n' + state['goal']))
     return '\n\n'.join(parts)
 
 
@@ -61,7 +59,7 @@ def _search_feedback():
 
     def observation(message):
         name = message['tool_name']
-        if name not in _SEARCH and name not in ('find_quotes', 'open_paper', 'open_url'):
+        if name not in _SEARCH and name not in ('find_quotes', 'open_paper', 'open_url', 'lookup_identifier'):
             return
         try:
             data = json.loads(message['content'])
@@ -69,11 +67,17 @@ def _search_feedback():
             return
         if not isinstance(data, dict):
             return
-        if name in ('open_paper', 'open_url'):
-            return 'unavailable' if data.get('error') else None
-        if name == 'find_quotes' and (data.get('quotes') or data.get('papers_opened')):
+        if data.get('error'):
+            return 'unavailable'
+        if name in ('open_paper', 'open_url', 'lookup_identifier'):
             return
-        rows = data.get('results', [] if data.get('error') or name == 'find_quotes' else None)
+        if name == 'find_quotes':
+            if data.get('quotes') or data.get('papers_opened'):
+                return
+            chain = data.get('citation_chain')
+            if data.get('unreadable_papers') or isinstance(chain, dict) and chain.get('error'):
+                return 'unavailable'
+        rows = data.get('results', [] if name == 'find_quotes' else None)
         if not isinstance(rows, list):
             return
         repeated = True
@@ -95,12 +99,12 @@ def _search_feedback():
     def feedback(messages):
         # Observe every search in a mixed batch. A failed open alone says nothing about other leads.
         results = {observation(message) for message in messages}
-        if results == {'unavailable'}:
-            return ('These sources could not be opened. Check any relevant source supplied by the user that you '
-                    'have not tried. Otherwise follow a concrete lead or state what remains unverified.')
+        if 'unavailable' in results and None not in results:
+            return ('Some lookups failed. A failed request gives no evidence about the claim. '
+                    'Correct the request or try an independent source if it could settle an open point.')
         if results == {'no_new_records'}:
-            return ('These searches returned no new records. Give the supported answer now, '
-                    'including the correction and any uncertainty, unless a concrete lead could resolve it.')
+            return ('These searches returned no new records. Which part of the question is still open? '
+                    'Pursue a lead that could settle it or leave it explicitly open in the conclusion.')
 
     return feedback
 
@@ -128,7 +132,6 @@ def _observe(runner):
                 if (not isinstance(result, str) or not name or name == 'read_research_evidence' or (name, result) in seen
                         or ExploreTasks.pending_receipts([m])):
                     continue
-                seen.add((name, result))
                 args = fn.get('arguments', {}) if fn.get('name') == name else {}
                 if isinstance(args, str):
                     try:
@@ -137,6 +140,18 @@ def _observe(runner):
                         args = {}
                 if not isinstance(args, dict):
                     args = {}
+                if name == 'await_background_check':
+                    # A late wait can replay the exact tool output already seen at its
+                    # original call. Keep waits that are the only visible reading.
+                    try:
+                        data = json.loads(result)
+                    except (ValueError, RecursionError):
+                        data = None
+                    if (isinstance(data, dict) and isinstance(data.get('background_tool'), str)
+                            and isinstance(args.get('check_id'), str) and args['check_id'] == data.get('background_check_id')
+                            and (data['background_tool'], result) in seen):
+                        continue
+                seen.add((name, result))
                 eid = f'E{len(state["evidence"]) + 1}'
                 artifact = runner._artifact('evidence-' + eid, result)
                 state['evidence'].append(dict(id=eid, tool=name, arguments=args, result=result,
@@ -504,6 +519,7 @@ def investigate(runner):
     state = runner.state
     check = state['check']
     agent, workspace = reader(runner)
+    workspace.report_blocker = getattr(runner.agent.workspace, 'report_blocker', None)
     workspace.check_answer = _quote_check(runner, workspace)
     query = _resume_readings(runner, agent, _assignment(runner))
 

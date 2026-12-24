@@ -253,8 +253,11 @@ def _held_secrets(root=None, extra=()):
     from ..deepinfra import read_api_key
     from . import feedback_slack
     token = Path(root or os.devnull) / '.mathagent' / 'gui-token'
+    # The native connection removes its key-file variable before starting the GUI.
+    # Redact the active in-memory credential, never a later file at the same path.
+    connected = HOSTED_PROFILES.get('compatible') if runtime.desktop else None
     readers = [partial(read_api_key, profile.key_file_env, profile.key_env, profile.display)
-               for profile in HOSTED_PROFILES.values()]
+               for profile in HOSTED_PROFILES.values() if profile is not connected]
     if not runtime.desktop:
         readers.extend((_webhook, lambda: (feedback_slack.settings() or ('',))[0]))
     if root and token.exists():
@@ -264,7 +267,10 @@ def _held_secrets(root=None, extra=()):
             values.add(read() or '')
         except Exception:  # A missing or invalid credential is simply not held.
             pass
-    return tuple(sorted({value.strip() for value in values if len(value.strip()) >= 8}, key=len, reverse=True))
+    held = {value.strip() for value in values if len(value.strip()) >= 8}
+    if connected and connected._api_key:
+        held.add(connected._api_key)
+    return tuple(sorted(held, key=len, reverse=True))
 
 
 @contextlib.contextmanager
@@ -302,7 +308,9 @@ def secret_in(text, *, root=None):
     names the kind and never quotes the match: it goes to the model, to a conversation line and to the server's log.
     The wider patterns of a report (a value after a name such as token or key, a long identifier after such a word)
     stay out: they refused ordinary mathematical notes."""
-    if any(held in text for held in _held_secrets(root)):
+    # A short local credential should not block every note containing that substring.
+    if any(held in text if len(held) >= 8 else re.search(r'(?<!\w)' + re.escape(held) + r'(?!\w)', text)
+           for held in _held_secrets(root)):
         return 'a key this application uses'
     for pattern, _, kind, real in _KEYS:
         if any(real is None or real(found) for found in pattern.finditer(text)):
@@ -310,7 +318,7 @@ def secret_in(text, *, root=None):
     return 'a password inside an address' if _address_passwords(text) else ''
 
 
-_DESKTOP_TOOLS = ('run_shell', 'shell_status', 'github_read')
+_DESKTOP_TOOLS = ('run_shell', 'shell_status', 'github_read', 'inspect_repository')
 
 
 def _redact(value):
@@ -427,6 +435,8 @@ def _trace(root, chat_id):
         raise ValueError('Cannot export an invalid saved conversation') from None
     if not isinstance(chat, dict) or chat.get('id') != chat_id or not isinstance(chat.get('transcript'), list):
         raise ValueError('Cannot export an invalid saved conversation')
+    if store.desktop_private_chains(chat):
+        raise ValueError('This conversation contains a private desktop inspection. Send feedback without the trace.')
     if size > MAX_TRACE_BYTES:
         raise ValueError('Full trace exceeds the 32 MiB export limit; send without the trace or choose a smaller conversation')
     remaining = MAX_TRACE_BYTES - size

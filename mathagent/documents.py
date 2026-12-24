@@ -4,8 +4,8 @@
 """A document the user asked for, saved as a new file in the workspace (the Document worker).
 
 The worker composes the whole file as its final answer, from the delegated objective, the conversation and the
-files it reads. This module tells it how (instructions), takes the file out of its answer, names the file after
-its title and saves it without ever replacing an existing file. A LaTeX document is compiled and its reported
+files it reads. This module tells it how (instructions), takes the file out of its answer, derives a default
+name when needed and saves it without replacing an existing file. A LaTeX document is compiled and its reported
 errors are repaired, passage by passage, before it is saved with its PDF, as a write-up's are.
 
 Write-Up remains the skill for mathematics typeset as a mathematical text in the user's style (an article, a
@@ -93,10 +93,12 @@ def instructions(fmt):
              'where it supports a sentence and list it in a thebibliography environment before \\end{document} '
              '(one \\bibitem{key} with the authors, the title, the year and the address as \\url{...} when given, '
              'with \\usepackage{url}); never list sources in an itemize or enumerate list. ') if fmt in (None, 'tex') else ''
-    markdown = ('Write Markdown ' + notes.STRUCTURE) if fmt in (None, 'md') else ''
+    markdown = ('For free-form Markdown, write ' + notes.STRUCTURE) if fmt in (None, 'md') else ''
     return ('\n\nDOCUMENT TO WRITE: the user asked for a document. Write it as a file that the harness saves in their '
-            'folder. The controller handles names and preserves existing files by numbering new ones. An existing output '
-            'filename is not an input source or an obstacle. Never put file-management notes in the file. '
+            'folder. The controller handles the requested filename and protects existing files. '
+            'Keep the requested contents and format exact. For prose, use the language requested for the file, '
+            'otherwise the language of the original user message, even if the delegated brief differs. '
+            'Never read the destination as a source. '
             + chosen + latex + markdown +
             'It is the detailed version of the answer: give everything the objective asks for, in full (every point, '
             'every remark, the whole code), never "etc." or a reference to the conversation for the details. Read the '
@@ -107,10 +109,11 @@ def instructions(fmt):
             'conversation and the files: never add a proof, even an elementary one, a computed value or a '
             'citation that they do not give; where the objective asks for one that is missing, write a short TODO '
             'note in its place. Your final answer is the complete content of the file and nothing else: no '
-            'introduction, no closing remark, no code fence around it. Give the document a title in its own syntax '
-            '(a # heading, \\title, a comment line) when the format has one: the file is named after it. '
+            'introduction, closing remark, file-management notes or code fence around it. '
+            'Include a title only when appropriate to the requested content. '
             'Before writing, call report_missing_material for each TODO you need to add. Do not report text the '
-            'user supplied for literal reproduction as a gap. Never append a report to the file.')
+            'user supplied for literal reproduction as a gap. Never append a report to the file. If the file is '
+            'requested only under a condition that is not met, call leave_unwritten instead of writing.')
 
 
 NEED_KINDS = ('proof', 'reference', 'value', 'other')
@@ -121,6 +124,11 @@ def missing_schema():
                   'a TODO in its place. Only for requested material absent from your sources.',
                   {'kind': {'type': 'string', 'enum': list(NEED_KINDS)}, 'what': {'type': 'string'}},
                   ['kind', 'what'])
+
+
+def decline_schema():
+    return schema('leave_unwritten', 'The file is requested only under a condition, and your material shows that it is not met. '
+                  'No file is saved. Then end with one sentence for the Assistant.', {'reason': {'type': 'string'}}, ['reason'])
 
 
 def report_missing(needs, arguments):
@@ -197,7 +205,8 @@ def document_name(action):
     """Revalidate the selected basename before use, including on resumed actions."""
     name = action.get('output_name', action.get('suggested_name'))
     if name is not None and not output_basename(name):
-        raise ValueError('Use a single supported basename without a folder, or omit output_name.')
+        raise ValueError('output_name is one file name without a folder, in a text, Markdown, LaTeX or source format. Word, Excel '
+                         'and form files come from create_office. Omit output_name to let the writer choose.')
     return name
 
 
@@ -206,9 +215,13 @@ def requested_name(query, candidate=None):
     return candidate if output_basename(candidate) and _literal_path(query, candidate) else None
 
 
+# Chinese, Japanese and Thai put no space around a file name, and a Korean particle follows it directly.
+_WORD = r'[^\W\u0e00-\u0e7f\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]'
+
+
 def _literal_path(query, path, *, leaf=False):
-    start = r'(?<![\w.~:-])' if leaf else r'(?<![\w./\\~:-])(?:\./)?'
-    return re.search(start + re.escape(path) + r'(?![\w/\\-]|\.\w)', query)
+    start = rf'(?<!{_WORD})(?<![.~:-])' if leaf else rf'(?<!{_WORD})(?<![./\\~:-])(?:\./)?'
+    return re.search(start + re.escape(path) + rf'(?!{_WORD}|[/\\-]|\.{_WORD})', query)
 
 
 def mentions_basename(query, name):
@@ -245,7 +258,11 @@ def direct_target(query, path):
     return bool(name and _literal_path(query, path))
 
 
-def available_path(folder, name, with_pdf, *, extra_suffixes=()):
+def destination_key(name):
+    return unicodedata.normalize('NFC', str(name)).casefold()
+
+
+def available_path(folder, name, with_pdf, *, extra_suffixes=(), reserved=()):
     """Choose one available stem for all the outputs of a document."""
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
@@ -254,7 +271,7 @@ def available_path(folder, name, with_pdf, *, extra_suffixes=()):
         paths = [candidate]
         if with_pdf:
             paths.extend(candidate.with_suffix(ext) for ext in ('.pdf', *extra_suffixes))
-        if all(not p.exists() and not p.is_symlink() for p in paths):
+        if all(not p.exists() and not p.is_symlink() and destination_key(p.name) not in reserved for p in paths):
             return candidate
     raise ValueError('Too many documents with this name in the folder')
 

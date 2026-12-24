@@ -15,7 +15,7 @@ The model runs on your computer or on a GPU in your lab. The assistant proves
 statements and checks the proofs, finds and verifies references, builds reading
 lists, referees manuscripts, explains results, writes up notes in LaTeX and runs
 numerical experiments. You use it in a web app (on a computer or a phone) or in
-the terminal. The current release is version 1.4.0.
+the terminal. The current release is version 1.5.0.
 
 Self-hosting on your own computer or research GPU is the primary setup. For a
 temporary hosted-model test, `--backend openai --api-profile deepinfra`
@@ -202,13 +202,22 @@ of a proof target skip the separate reasoning step. Kimi uses low reasoning
 for these two decisions. When the model checks
 whether independent jobs share a prerequisite, asks to inspect a file,
 receives images or corrects a plan, it uses the
-selected reasoning level. You can still select a skill explicitly or ask for a direct reply.
+selected reasoning level. The Assistant also uses that setting when answering
+and deciding how to continue after a result. Higher levels can take longer.
+You can still select a skill explicitly or ask for a direct reply.
 
 Each file can use different results. For example, when you request two notes with
 separate proofs, each note can start as soon as its own proof passes review.
 A note that needs both proofs waits for both. You can also supply the argument
 yourself or refer to a saved result. Selecting `@revise` or `@document` fixes
 the writing skill while leaving room for the jobs that must run first.
+
+The Assistant can change its approach as findings arrive. If you ask it
+to wait for a result before saving a file, that condition stays with the
+file when the plan changes. You can change or withdraw it in a follow-up.
+When revising a saved Write-up, Square works on a copy. If you requested
+a PDF and Square cannot verify it against the revised source, it reports
+what is missing.
 
 You can limit research to the supplied sources, rule out online lookup for
 one answer, or keep that restriction for the conversation. A worker can have
@@ -225,10 +234,20 @@ the named paper while other searches stay off. Include the arXiv version
 when the edition matters. If you have disabled online access, or if the
 publisher requires further navigation, attach a readable copy.
 
-The Assistant can answer elementary questions itself. A nontrivial proof
+You can send a message while work is running, for example to correct the
+request, rename a file or withdraw part of it. The Assistant answers it
+first, then finishes the earlier request with your change. If you ask for
+another claim or method instead, it stops the work that no longer applies and
+starts the new work at once. Each file keeps its conditions, and the limits
+you placed on sources still apply, until you say otherwise. If it wants to change or create a file that your
+request does not ask for, it asks you first. During a long series of
+lookups it can work with the first results while the remaining sources are
+retrieved. Only completed checks provide evidence.
+
+A nontrivial proof
 request goes to Proof. The decision and its usage are saved with the turn.
-If the plan remains invalid after correction, the work pauses before an
-unchecked proof can be given. You can see which jobs wait for which results
+If the plan remains invalid after correction, the Assistant continues without
+it. An argument was reviewed only if its Proof card says so. You can see which jobs wait for which results
 under [Following agents in a conversation](#following-agents-in-a-conversation).
 
 When the model provider is busy and the routing call cannot get an answer within
@@ -288,9 +307,16 @@ Each conversation or job accepts up to eight images, 8 MiB each and 24 MiB
 combined, with at most 8,192 pixels per side and 32 megapixels per image.
 The model receives the actual images. Their immutable private copies
 are kept with the workspace: saved chats, follow-up questions and paused jobs
-retain the original bytes even if the uploaded file changes or is deleted. An
-image from the folder is copied when you send the message, so a message waiting
-for the reply in progress gets the image as it was then.
+retain the original picture even if the uploaded file changes or is deleted.
+Only the picture is copied: the video a phone adds after it in the same file
+(Motion Photo) is neither sent to the model nor shared. An image from the
+folder is copied when you send the message, so a message waiting for the reply
+in progress gets the image as it was then.
+Naming an image of the folder in your message does not attach it: the
+Assistant gives it to the work that needs to see it, and it is copied then, as
+an attachment is. A skill you select, such as `@explain figure.png`, is given it
+too. With a model that does not read images, the reply says so
+instead of the message being refused.
 Images stay with the message where you attached them. Sending a text-only
 follow-up does not attach them again; the model can still refer to them in the
 earlier conversation context. Attach an image again only when you want it on a
@@ -400,6 +426,19 @@ write. A note written in a turn that had read files or web pages is marked
 **sources read**. Notes are left out of feedback reports and of shared
 conversations. The terminal neither keeps nor uses notes; it reads a project's
 notebook when you name the project.
+
+Your instructions, the memory switches and each note are files of the
+`.mathagent/memory/` folder of `--gui-root`, which you may also edit in another
+editor; a file in an older encoding (Latin-1, Windows-1252) is read as it is.
+A file the application cannot read (not text, too large, damaged) stops
+nothing: a line above every page names it and says what it means, shown when you
+come back to the page and gone once the file is fixed. Conversations go on
+without unreadable instructions, notes stay paused while the switches cannot be
+read (switching them on or off writes the file again, without the projects you
+had switched notes off for: switch them off again), and a note that cannot be
+read is listed on the Memory page so that you can delete it. Instructions typed
+on the Memory page replace an instructions file that cannot be read; saving
+anything else there leaves it as it is.
 
 **After the reply.** A turn busy with the mathematics often lets a fact said in
 passing go ("I formalize everything in Lean 4, so keep that in mind"). Once the
@@ -616,7 +655,10 @@ working time, tokens and external requests. Saved jobs retain their original all
 answers cannot change what the harness is allowed to do:
 
 <!-- server -->
-- writing a file needs your approval;
+- If the Assistant proposes an edit missing from the plan, it asks you to confirm.
+  When the plan misses a new file, Square can save it directly if you named it
+  and a separate check confirms the request. An unrequested new file needs your approval,
+  except for a Write-up, a summary or a figure that the Assistant prepares for your request;
 - research tools can consult online sources. Referees use public bibliographic queries to look up cited papers;
 - generated Python runs in a locked-down sandbox. Unsandboxed Python exists
   only as an opt-in launch option (`--allow-python`): the
@@ -748,8 +790,25 @@ missing, install `libfuse2` (`libfuse2t64` on Ubuntu 24.04), or run it with
      models from other developers when Mistral reports chat, tool calling and
      a usable context window. Mistral’s terms and prices apply. Catalog access
      alone does not establish that every workflow works on that model.
-3. Click **Open workspace**. The model menu in the sidebar switches models
-   for new work. A submitted task and its workers keep the selected model.
+   - **OpenAI-compatible** connects to a Chat Completions endpoint you choose.
+     Enter a connection name and the full API base URL, including any prefix
+     such as `/team/v1`. Check where Square will send requests. Use HTTPS
+     and enter the key in setup. A local loopback server can also use HTTP
+     or run without a key. Without a key, commands always use **Ask**.
+     Use **Connect** to discover models or enter an unlisted model ID.
+     Confirm the context and output limits in tokens. **Test model** may
+     cost money. It sends up to seven synthetic requests and no chat or files.
+     Square checks chat, streaming with usage, structured routing and a
+     complete tool exchange. Some steps also require a specific tool choice.
+     The model needs a context of about 26,000 tokens for conversations, and
+     40,000 for several actions in one answer, as in a linked folder. More leaves
+     room for longer files. A slow model can take several minutes. Choose
+     **Back** to cancel. Review the results before choosing **Confirm and open
+     workspace**.
+3. For OpenRouter or Mistral, click **Open workspace**. The sidebar model
+   menu switches models for new work. For a compatible connection, choose
+   **Workspace → Model Provider… → Change or retest model**. A submitted
+   task and its workers keep the selected model.
    **Open without a model** opens saved work without passing a provider key
    to the harness. It does not disable network access for other features.
 
@@ -800,11 +859,149 @@ tests also depend on this check. Manual desktop commands remain available.
   use NumPy's vectorized code or several runs instead. Changing a file's mode,
   owner or times is accepted and ignored.
 
+**Files and folders.** Two buttons beside the message box lead to two
+places. **Files** opens the Square workspace, where your notebook, attachments
+and documents are. **Link folder** gives this conversation a project of yours.
+You can also open **Workspace** and choose **Link folder…**. Select a local folder
+or an existing Git checkout outside hidden folders. Check its path, command mode
+and the provider that will receive command output. Confirm with **Link folder**. On the
+start page this creates a conversation and keeps your unsent message.
+After cloning a repository, link the new folder in the same way.
+
+Commands in this chat now start in that folder. The notebook, attachments
+and document tools still use the Square workspace. Linking does not copy
+the checkout or make it a sandbox. Files already under the Square workspace
+remain visible there. Use **Switch Square workspace…** only to change
+storage for the app. A folder inside Square's managed project notebooks
+cannot be a checkout target.
+
+Click the linked folder's name to show it in Finder or your file manager.
+A link to a file in a reply does the same for that file, so you can open it
+with your own tools. A file that only the Square workspace has opens in the
+viewer. If neither has it, Square says so.
+Use the arrow beside it for **Change folder…** or **Unlink**. Unlinking
+returns commands to the Square workspace. Running commands stay in their
+original folder and can still be stopped. A link survives a restart of the
+computer or of the app. If a folder moves or is replaced,
+reconnect it before running new commands. After changing a link, send a
+new message to request work there. Queued and paused messages cannot run
+commands in the new folder, even after a restart. Deleting a conversation
+removes its link and leaves the checkout in place.
+
+**Plans, progress and reviews.** In ordinary Desktop chats, the Assistant
+can show a plan, update a checklist or group review findings on any topic.
+You can ask for a card without linking a folder and refer to its steps
+in the next message. Use **Copy plan** to take the steps elsewhere.
+Expand a checklist to see the last
+reported progress. Check actual command results separately. Open a finding
+to read its impact and suggested fix.
+
+**Coding by conversation.** Link the checkout and describe what you need
+in the chat. The Assistant can inspect files, propose changes and check
+the result in one conversation. Ordinary messages in the same linked chat can pick up
+earlier project requests, replies, reported steps and edit results with
+the same folder, model and destination. Square checks access again on
+each message. If you switch models or choose a one-time focus, include
+the relevant instructions again.
+
+Click a file and line range in the read history or a finding to open
+the passage the Assistant saw while it remains available. Plain locations
+are references only.
+
+**Optional limits.** For a guarantee on the next message, open the arrow
+beside the linked folder and choose **Focus next message…**.
+**Inspect** explains how the code works. **Plan** proposes a change and
+how to test it. **Review** looks for problems in existing code or a diff.
+All three are read-only and exclude shell commands, even under Full.
+The whole folder is selected by default. To narrow the scope, click
+**Choose files or folders**. Click a folder name to open it and use
+the checkboxes to select items from several folders. Remove an item
+by clicking its name above the list. **Entire folder** resets the selection.
+You can select an ignored file individually. Protected paths stay excluded.
+**Edit** uses the entire linked folder. Clear **Allow shell commands for this message**
+to work only with files and reversible edits, even under Full. Check for
+**Edit · No shell** before sending. With commands enabled, the folder’s
+command permissions apply and commands can reach outside it.
+
+You can attach text files to a linked request. A review of a saved change
+uses only the selected snapshot and your question. Send attachments and
+quotes separately.
+
+You can set conditions, such as "update the README only if the tests pass"
+or "leave the old scripts alone". The Assistant follows them, but Square cannot
+check them for you, and the Assistant can miss one. In Full it does not stop
+before an edit. Use Ask or Auto to approve each edit first. **Changes** shows the
+edits that the Assistant makes and can undo them. What a command changes is only
+noted there.
+
+**Changes.** Open **Changes** beside the message box to see edits and
+checks by request. Edits that you or another app made outside Square are not
+listed. A command may also have an activity note for files
+Square observed before and after it ran. Other processes could have
+changed them and Square cannot see every file a command touched.
+Open a change under the Assistant’s reply to compare the
+proposal with the files on disk. Select the parts you want to keep.
+Related changes may need to stay together. Export a patch, discard the
+proposal or choose **Apply selected**. When the Assistant is waiting,
+**Apply and continue** returns the result to it immediately. **Skip**
+lets it continue without that edit. **Minimize** leaves the decision
+open. A draft offered for later review does not restart a finished turn.
+Plan and Review allow preview
+and export only. Pending proposals expire when you quit or change the
+folder or the desktop command mode.
+
+Ask shows a preview before writing. To let Auto make routine edits,
+choose **Allow reversible edits in all linked folders**. Auto still asks about
+deletions, hidden paths, executable files and common build settings.
+Full can apply changes directly. For files inside the Square workspace,
+open the chat so Square can check its editor for unsaved changes.
+Save any affected files first. Square cannot see unsaved edits in another app.
+
+Square saves local copies of the affected files for undo. To reverse
+an edit, open **Applied by Square** and review **Undo…**. If a file
+has changed, check the proposed reversal. Some files may need manual
+recovery. Check each outcome before trying again. Undo leaves the Git
+index alone and does not reverse shell commands.
+
+**Checks.** Expand a test or build marked as a check to see its exit
+code, recent output and tracked files. Square tracks files it read or
+changed in this turn. Other dependencies and unsaved buffers can differ.
+**Files changed since** means that one of these files changed after the check.
+Run a fresh check after a correction. **Not run** on an edit means no check was recorded
+for that turn. A zero exit code alone cannot tell you which tests ran.
+
+Choose **Review changes…** on an applied edit to preview the original
+request, applied patch and check evidence for that change. Choose **Use
+in next message**, type a review question and send it. The same model
+gets a fresh context without tools or raw logs. Review each applied
+change separately. If the files or evidence change, reopen the preview.
+If the reviewer returns an empty answer or asks for a tool, Square stops.
+Open the applied change and choose **Retry review…** to approve a new preview.
+
+In Auto and Full, ordinary messages can inspect the linked folder. In Ask,
+Square asks you the first time it needs to. Choose **This message**, or
+**This conversation** to let it read until you change the folder or the
+permissions, or quit. Edits and commands still wait for your review. Choosing a
+read-only task under **Focus next message…** grants that inspection once. The chosen model receives the retrieved evidence. Open a source
+citation to check the lines the Assistant saw while access remains valid.
+Git results can be partial. Square never fetches missing revisions during
+inspection. The reply stays visible in the chat. Later messages about the
+project know your requests and the replies, and read the files again when they
+need them. Specialists and web searches see none of it, and sharing and feedback
+exports are restricted.
+
 **Desktop commands.** In an ordinary desktop chat on macOS or Linux, ask
 the Assistant to work on your computer. Each command gets a line under
 the Assistant’s square in that conversation. Expand it to see the full
 command, folder, reason, output and exit status when available. Choose
 **Stop** to interrupt a running command.
+
+The command mode beside the message box applies to **all chats and
+workspaces** in this copy of Square Desktop. Choose it once. It stays
+selected when you link another folder, switch providers, replace a key
+or restart. A separate desktop profile starts in **Ask**. If your old
+version saved access folder by folder, select your preferred mode once
+after updating. A connection without a key uses Ask temporarily.
 
 **Ask** is the default. Review the card above the message box, including
 the entire script and the folder it starts in. **Change folder…** picks
@@ -818,16 +1015,12 @@ noninteractive `/bin/sh`, so logins that need terminal input may fail.
 Choose **Deny** if the script could do anything you did not intend.
 
 **Auto.** Choose **Auto** beside the message box and select **Enable Auto**.
-Square remembers this choice across chats and restarts for the same
-workspace, home folder, provider and API key. Return to **Ask** to clear
-it. Enable Auto again after upgrading from an earlier permissions format.
 If the GitHub CLI login configuration changes, review GitHub commands or
 renew Auto. Local checks can continue.
 
 Auto includes filtered reads and searches of workspace files, including
-hidden ones, and visible files elsewhere in your home folder. If you enabled
-Auto before hidden project files were included, select it again to accept
-the change. Your operating system may ask for access. Supported GitHub
+hidden ones, and visible files elsewhere in your home folder. Your
+operating system may ask for access. Supported GitHub
 searches, lists and views use your signed-in GitHub CLI account. Queries
 go to GitHub.com and your model may receive private results.
 
@@ -836,8 +1029,15 @@ Assistant can gather the records itself before asking a specialist.
 GitHub lists distinguish issues from pull requests. Square counts unique
 records by state and flags incomplete lists. A failed sign-in or incomplete
 response cannot establish the total. If the command needs review, the
-card explains why. When you rule out network access, only the offline
-inspection path in Auto can run without review.
+card explains why.
+
+When you rule out the web, or limit a request to the sources that you give,
+its commands run without the network, in every mode. Servers on your own computer are out too, since one of
+them could lead to the internet. A command that needs the network, for example
+to push, waits for your review, and its card says so. A service that already
+runs outside the command, such as Docker or a browser, can still connect if a
+command asks it to. If Square could not plan your message, it does not know its limits: it says so
+and asks before each command.
 
 Choose a visible project folder you trust. Automatic access is unavailable
 for the home folder and its ancestors. In all modes, the selected model
@@ -867,23 +1067,33 @@ commands. The app decides which operations qualify for **Auto**.
   scripts require review. A script containing an unsupported operation
   waits for review in full, even if its first step is a simple read.
 
+Expand the terminal icon and command count to see a sequence of commands.
+Open an individual command for its output. Running commands, approval
+requests and checks stay visible when the list is closed.
+
 **Full access** allows any shell command on your computer without a
 separate prompt for each command. Choose **Full access** and then **Enable
 full access** only for work you trust. This has the same power as **Run
 once**, including deletion outside the workspace, network access and use
-of your SSH agent and keyring. It applies to new eligible messages across all chats
-in this workspace until you change mode, switch workspaces or quit.
-Both **Ask** and **Full access** clear saved Auto settings for this folder.
-Full access itself is never saved.
+of your SSH agent and keyring. Choose **Ask** to clear saved access
+everywhere in this profile. If the choice is inactive, use **Clear
+saved access**.
 
-A restricted request or resumed step can still require review. Changes
-to permissions do not approve waiting commands or stop running jobs.
-Answering a question card cannot approve a command. If Square needs
+A change applies to new messages. If you picked another mode or folder and
+did not confirm it, Square asks you to confirm or cancel before it sends your
+message. A change cancels pending command approvals
+in all chats and leaves running commands alone. A restricted request
+or resumed step can still require review.
+Sending an answer from a question card uses the current command mode for
+that new message. If you chose **Focus next message…**, clear that selection
+first. An answer does not approve any pending command. If Square needs
 confirmation of a file destination, give the full relative path in your
 answer. Stopping after a desktop command submission or a successful
 direct save keeps the card answered.
 
-Commands have no runtime deadline. **Stop** interrupts the process group.
+Commands have no runtime deadline. **Pause** prevents new commands.
+An already launched command continues. **Stop** requests cancellation
+of the process group. Check the command line for the outcome.
 When a script ends, processes it left running in its group stop with it.
 Detached processes can survive and earlier changes remain. Only the latest
 part of long output is kept. Switching chats leaves requests pending and
@@ -892,10 +1102,22 @@ or stop commands before deleting their chat or project or opening a
 different folder in the chat interface.
 Ending the desktop session cancels pending requests and stops command groups.
 
-When a command is already being watched, a follow-up can check its status
+In a linked folder, a command that has already started can finish when
+you send another message. The Assistant can report what happened and
+leave later steps for your follow-up. Use **Pause** to pause the turn
+or **Stop** to request cancellation. **Last progress update** shows the
+checklist as the Assistant last reported it. A reply can end with steps
+unchecked. Check **Changes** for edits and test results.
+
+Outside a linked folder, a follow-up can check a watched command's status
 immediately. The original turn still reports the result when it finishes.
+Asking a side question keeps the original turn's command mode while it
+is running. A pause, restart or permission change can require approval again.
 A background job may outlast the reply. Ask in the same chat with the same
 model to check its status or wait. Cancelling the wait leaves the job running.
+For a paused turn that read the linked folder, **Resume** checks the original
+job status locally. Send a new message to continue with fresh permission.
+The Assistant sees the interrupted request and the changes already applied.
 Completion sends no automatic reply. After restarting, a saved record may
 show only that the job started. The standalone web server and terminal
 have no desktop command tools. Python Lab retains its own sandbox and limits.
@@ -907,6 +1129,11 @@ have no desktop command tools. Python Lab retains its own sandbox and limits.
   Choose **Refresh models** to reload your Mistral catalog, **Replace key**
   to connect a different account, or **Forget key** to remove just this
   provider’s saved key. If the starting model disappears, choose another.
+  For a compatible provider, select a saved connection or **Connect a new
+  endpoint…** to change the address or key. **Disconnect** removes that
+  connection and its local key. Chats stay on disk. Resume needs the original
+  connection and model. Finish active tasks before disconnecting or quitting
+  a session-only connection. Its paused work cannot resume after you quit.
 - **OpenRouter Credit and Usage** retrieves the current key’s spending limit,
   usage and remaining credit where available.
 
@@ -1092,10 +1319,10 @@ refused with a short message and the buttons redraw to the current state.
   of spaces or tabs can also stay plain. You can still copy the full text.
 - **The text box always works** in a conversation with the Assistant: jobs run in
   the background and never block it. A message sent while the Assistant is writing
-  a reply is saved at once: it waits at the bottom of the conversation, marked
-  **Queued**, and is read as soon as that reply ends; it then takes its place after
-  that reply, with its own answer below it. If you ask about a paper and then queue
-  a different paper, the earlier question still refers to the first paper. While
+  a reply is saved at once. It may appear as **Queued**. The Assistant can
+  take it into account before starting the next operation. You can ask for
+  progress or change direction while jobs run. A completed change stays
+  on disk. Check the job cards to see what actually ran. While
   work runs, the empty box says you can still chat. When you refer to an
   earlier or running job, the Assistant can use the whole request to tell
   apart jobs that start with the same words.
@@ -1159,6 +1386,9 @@ refused with a short message and the buttons redraw to the current state.
   name is taken, the new file gets a number. For example, another `Makefile`
   is saved as `Makefile-2`. A further copy can become `Makefile-3`. A name such
   as `Makefile (1)` is not recognised as a build file.
+  In the message you attach it to, you can keep calling the file by its own
+  name: the Assistant knows which copy is yours. To speak of the older file,
+  say so ("the `notes.tex` already in my folder").
   You can also attach UTF-8 source files with other extensions or with no
   extension. Square opens them as text. It keeps the original filename
   when available and lets you edit, download or ask **Revise** to change
@@ -1209,9 +1439,12 @@ refused with a short message and the buttons redraw to the current state.
   **View file**, or a double click on a file attached above the text box or in a
   message, opens the file viewer as a tab of the notebook beside the
   conversation (a document icon, the file's name and its ×); opening the same
-  file again brings its tab forward. The file keeps the notebook's width: resize
-  it by its left edge, up to 75% of the window, and keep writing your message
-  while you read. Going to another tab and back keeps the file as it was: a PDF
+  file again brings its tab forward. A link to a file of the folder in an answer,
+  in a Markdown file or in a Jupyter notebook opens it the same way, and a link
+  to a place in the same text (a footnote) scrolls to it. The file keeps the
+  notebook's width: resize it by its left edge, up to 75% of the window, and
+  keep writing your message while you read. Going to another tab and back keeps
+  the file as it was: a PDF
   is not loaded or drawn again and keeps its page and zoom, and the editor keeps
   your unsaved text, caret and scroll, without asking anything. Closing the
   file's tab returns to the tab that was in front before, and asks first if the
@@ -1607,6 +1840,18 @@ workers can run at the same time on an OpenAI-compatible server
 background workers have their own run budgets. The conversation reports their
 combined usage. A worker cannot start other workers.
 
+If you ask for a file alongside a proof or manuscript check, say when
+you want it saved. The Assistant records the conditions it identifies
+for each file in its first decision. A completed review can find an error.
+If you require a positive verdict, the writer waits for a reviewed proof
+of the claim. An independent document can proceed during that check.
+You can change the request or withdraw a file while work is pending.
+The Assistant can replace an abandoned approach and keep working on
+independent tasks while it waits for clarification. If you limit access to
+an original, the replacement still has to respect that restriction.
+The model can still misunderstand a condition or miss an output. Check
+the reported files and the verdict before relying on them.
+
 You can limit a request to supplied material or rule out online lookups.
 The Assistant records the restriction with its plan. A direct job without a
 plan may make a separate call to the chosen model to interpret the restriction.
@@ -1767,11 +2012,30 @@ it, and what you change in it.
    A revision that finishes with no changes can pass that outcome to a later
    job. A missing or unreadable result cannot stand in for a successful revision.
 
-   A writer waiting for a proof receives the reviewed text when the review
-   found no issue and Proof established the claim. Otherwise the file stays
-   unchanged. If the job allows unreviewed findings, you can choose **Run now**
-   to include them, labelled as unreviewed. If it requires an accepted proof,
-   that option is unavailable.
+   A file can depend on a reviewed proof, a refutation, or either outcome.
+   A refutation does not establish the original claim. When unreviewed
+   findings are allowed, **Run now** can include them with a warning.
+   A required reviewed result cannot be waived that way. The Assistant
+   can also prepare a file directly. Check the exact proposed change
+   before approving it and look for the actual saved file or download.
+
+   A worker can report an obstacle while it runs. For example, Python Lab
+   can report missing data even if it successfully listed the available
+   files. A calculation with an unresolved obstacle remains incomplete.
+   The Assistant can
+   change course and drop jobs that depend on the old method. If a
+   job still needs a decision, its card offers **Run now** or **Cancel**.
+   A formatted summary or write-up creates downloads. Ask for a reply
+   in chat when that is all you need.
+
+   With a model that can read images, the Assistant can inspect the layout
+   of a page in a PDF attached to your request. If the file changes,
+   attach the current version again. Text extraction can lose fractions
+   and other layout information. Check which pages were actually read.
+
+   Name any restrictions on who may read an original. Square must interpret
+   those instructions and can make mistakes. Keep sensitive material outside the workspace
+   when a mistake would disclose it.
 
    Pausing a job keeps dependent work waiting. **Stop** also stops scheduled
    work and leaves proposals open. A job you start keeps its original card,
@@ -1779,7 +2043,8 @@ it, and what you change in it.
    questions in the queue. The queue and Up-arrow history show only your messages.
 7. **Files.** Two jobs that write the same file take turns.
 
-When several jobs contribute to one answer, the Assistant waits for those
+Independent jobs can continue while the Assistant changes course. When
+several jobs contribute to one answer, the Assistant waits for their
 results before giving its conclusion. You can still follow the jobs on their
 cards. Independent answers can arrive separately. When a reply could still
 delegate work, its text may appear all at once after the model finishes.
@@ -1896,8 +2161,9 @@ project. Unfinished preparation is not adopted as a proof or task
 brief. Proof's solve and review allowances are unchanged. For new delegated jobs, both solver and reviewer receive the original user
 request, your earlier messages, the Assistant's earlier answers and the same
 pinned source text, so "prove the lemma you stated above" reaches both with its
-statement. Pinned sources are the files attached to or named in your message (a
-PDF as extracted text, which can damage formulas) and the passages that a
+statement. Pinned sources are the files attached to your message, and the
+files of the open folder that the Assistant gives the job, such as one you name
+in your message (a PDF as extracted text, which can damage formulas), and the passages that a
 reference check or a literature review of the same message read; both can
 inspect the cited theorem and check its hypotheses. The Assistant can add
 another file of the open folder on its own. If such a file cannot be read, for
@@ -2284,6 +2550,11 @@ in mind, include it in the question. An explicit arXiv PDF link requests
 that PDF. If an arXiv HTML page has no usable article text, the reader can
 try the corresponding PDF.
 
+The reader can check several independent indexes at once. A failed
+lookup leaves the question open. A record can confirm a title or a DOI
+without establishing what a theorem covers. For an exact statement, it
+helps to include a copy of the original paper.
+
 A citation search can read papers linked to the work. A topic search
 returns a list for the reader to choose from. The reader can search a
 particular attachment and follow another lead if a link fails. When a
@@ -2360,6 +2631,8 @@ and checks the draft against the sources. The author can inspect the
 passages behind each suggested change and accept, revise or decline it.
 Both readers share the job's allowances. You see one **Literature review**
 in the conversation. Open **Steps** to see the two readers' calls.
+During verification the readers can reopen indexed passages from their
+earlier searches. The saved readings remain available in **Sources**.
 
 The chat displays the saved review. **Matched sources** lists the records
 that could be linked to the answer. The numbers in this list are separate
@@ -2835,7 +3108,8 @@ How it works:
    `latexmkrc` is not read. If it does not
    compile, repair calls fix the reported errors: passage by passage, then, if
    that does not help, one call that reads and corrects the whole document,
-   preamble included (a fix to the LaTeX setup is kept; your template, your own
+   preamble included, and a second one if the first cleared its error and
+   another shows (LaTeX reports one error at a time) (a fix to the LaTeX setup is kept; your template, your own
    notation, the abstract, the bibliography and the end of the document are left
    as they are, the title is corrected but never removed, and when the title has
    to change, the reply says so). A repair that changes more than LaTeX (a label, a citation,

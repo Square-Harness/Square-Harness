@@ -63,6 +63,7 @@
 
 /* Typeset writing */
 .prose { font-family: var(--font-text); font-size: 17px; line-height: 1.6; color: var(--text); overflow-wrap: break-word; }
+.prose a[role="link"] { cursor: pointer; }
 .prose > :first-child { margin-top: 0; }
 .prose > :last-child { margin-bottom: 0; }
 .prose p, .prose ul, .prose ol, .prose dl { margin: 0 0 0.75em; }
@@ -238,8 +239,16 @@
 .claim-links .detail-label { margin: 0 4px 0 0; }
 
 /* Reports and citations */
+.source-passage {
+  display: block; margin: .65rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: .6rem;
+  background: var(--sheet); color: var(--ink); font: 14px/1.5 var(--font-ui); overflow-wrap: anywhere;
+}
+.source-passage small { display: block; opacity: .76; margin-block: .2rem .55rem; }
+:is(.prose, .code-finding, .code-read) .source-passage code {
+  display: block; overflow: auto; max-height: 45vh; padding: .75rem; white-space: pre; font: 13px/1.55 var(--font-mono);
+}
 .report-text.prose { font-size: 17px; }
-.prose .document-cite {
+:is(.prose, .code-finding, .code-read) .document-cite {
   font: 500 0.88em/1.4 var(--font-ui); color: var(--ink);
   text-decoration: underline; text-underline-offset: 0.17em; overflow-wrap: anywhere;
 }
@@ -643,6 +652,18 @@ div.queued-note > span > span { margin-left: 0.3em; }
 .composer-top .attach-chevron { transform: rotate(90deg); color: var(--text-2); }
 .composer-top :is(.workspace-open, .composer-chip, .attach-menu > .btn, .reasoning-button):hover { border-color: var(--line-strong); background: var(--sheet); }
 .composer-top :is(.workspace-open, .composer-chip, .attach-menu > .btn, .reasoning-button) > svg { color: var(--text-2); }
+/* The native folder and command controls share this row with the chat tools. */
+.desktop-tools { flex-wrap: wrap; gap: 6px; }
+.desktop-tools :is(.composer-chip, .attach-menu > .btn) {
+  padding-inline: 8px; border-color: transparent; background: transparent; color: var(--text-2);
+}
+.desktop-tools .composer-chip select { max-width: 100px; }
+.desktop-tools :is(.reasoning-label, .composer-long-label, .reasoning-button .attach-chevron) { display: none; }
+.desktop-tools .attach-menu:not(.reasoning-menu) > .btn { padding-inline: 6px; }
+@container chat (max-width: 620px) {
+  .desktop-tools { position: relative; }
+  .desktop-tools .attach-menu { position: static; }
+}
 .composer-attached { display: flex; flex-wrap: wrap; gap: 6px; }
 .composer-field { display: flex; align-items: stretch; gap: 8px; }
 .composer textarea {
@@ -669,6 +690,16 @@ div.queued-note > span > span { margin-left: 0.3em; }
 .composer-send { height: 34px; min-height: 34px; padding: 0 10px; font-weight: 600; }
 .composer-send-tall { flex: 1; height: auto; min-height: 72px; }
 .composer-send-tall:not(.btn-primary) { white-space: normal; text-align: center; }
+/* Leave room for the command and its decision in a short desktop window.
+   The field can still scroll, and closing the card restores the full draft. */
+@media (max-height: 640px) {
+  .chat:not(.chat-start) > square-commands:is([configuring], [reviewing]) { flex-shrink: 1; }
+  .chat:not(.chat-start) > square-commands:is([configuring], [reviewing]) + .composer { padding-block: 6px; }
+  .chat:not(.chat-start) > square-commands:is([configuring], [reviewing]) + .composer .composer-box { gap: 6px; }
+  .chat:not(.chat-start) > square-commands:is([configuring], [reviewing]) + .composer textarea {
+    min-height: 44px; max-height: 10vh; padding-block: 6px;
+  }
+}
 .composer .queued-note, .composer .error-note, .composer .busy-note, .composer > p { margin-top: 8px; }
 /* Which message a card or reply answers, when it is not the message above it. */
 .for-message { margin: 10px 0 2px; font: 12px/18px var(--font-ui); color: var(--text-2); }
