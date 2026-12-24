@@ -76,6 +76,21 @@
   tracked. Pause leaves launched commands running. Choose **Review
   changes…** on an applied edit for a fresh read-only review.
   An empty or invalid review requires a fresh confirmation to try again.
+- TeX source archives (bug-reports#27): a file whose accented name was stored
+  by a Mac is found by its `\input` and reviewed. A form feed or a Unicode
+  line separator in an archived file no longer shifts the line numbers in
+  reports, and one in a file name no longer cuts the last line of every file.
+  The 512-member limit counts files and folders only, so an archive of about
+  300 files made by Python or `tar --format=posix` is accepted. A file that
+  is neither a tar archive nor readable TeX, such as one compressed twice, is
+  described as such instead of naming a `main.tex` that does not exist, and an
+  included `.pgf` or `.tikz` file is no longer said to be missing from the
+  archive.
+  A source file over 2 MB is named in the message that refuses the archive.
+  Stop, and the ten-second limit, now take effect while a very long file is
+  being assembled. Text after an `\endinput` in an included file is still
+  reviewed, but the report now names its lines, since they may not be in the
+  PDF; an example document placed there no longer replaces the chapter.
 
 ## 1.5.0 — 2026-12-23
 

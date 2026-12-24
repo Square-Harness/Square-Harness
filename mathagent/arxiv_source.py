@@ -9,6 +9,7 @@ are decoded; no pathname is created and no TeX include or command is run.
 members (an include names a member, resolved lexically, never a disk path).
 """
 from bisect import bisect_right
+import codecs
 import hashlib
 import io
 import json
@@ -34,11 +35,17 @@ MAX_METADATA_BYTES = 64_000
 SOURCE_SUFFIXES = frozenset({'.tex', '.ltx', '.latex', '.bib', '.bbl', '.sty', '.cls', '.bst', '.def'})
 TEX_SUFFIXES = frozenset({'.tex', '.ltx', '.latex'})
 _CHUNK = 32_768
+# Python's splitlines also breaks at these characters. An editor, grep -n and TeX do not count them as line ends.
+_NOT_LINE_ENDS = str.maketrans(dict.fromkeys('\f\x85\u2028\u2029', ' '))
 _TEX_SIGNATURE = re.compile(r'\\(?:documentclass|documentstyle|begin|end|input|include|section|chapter|def|newcommand|bye)\b')
 
 
 class SourceArchiveError(ValueError):
     """An invalid, unsafe or over-limit source response; no archive path is written."""
+
+
+class _BinaryContent(SourceArchiveError):
+    """Decoded content that holds control characters no text file has."""
 
 
 def is_source_archive(filename):
@@ -127,9 +134,12 @@ def _scan_tar(body, deadline, cancelled):
             member = tarfile.TarInfo.frombuf(header, 'utf-8', 'surrogateescape')
         except (tarfile.HeaderError, ValueError, OverflowError) as exc:
             raise SourceArchiveError('Invalid or truncated tar source archive') from exc
-        members += 1
-        if members > MAX_MEMBERS:
-            raise SourceArchiveError('Source archive exceeds the 512-member limit')
+        # A record describing only the next member is bounded by metadata_run. A global one still counts:
+        # tarfile copies its fields to every later member.
+        if member.type not in (tarfile.XHDTYPE, tarfile.GNUTYPE_LONGNAME):
+            members += 1
+            if members > MAX_MEMBERS:
+                raise SourceArchiveError('Source archive exceeds the 512-member limit')
         if member.type not in allowed or member.sparse is not None:
             raise SourceArchiveError('Source archive contains links, sparse files or special members')
         if member.size < 0 or member.size > MAX_UNCOMPRESSED_BYTES:
@@ -174,19 +184,45 @@ def _safe_name(name, directory=False):
     return name
 
 
+def _name_key(name):
+    """One key for the spellings of a member name: a Mac decomposes accents, and _source_text replaces separators."""
+    return unicodedata.normalize('NFC', name.translate(_NOT_LINE_ENDS))
+
+
 def _source_text(data, name):
     if len(data) > MAX_SOURCE_FILE_BYTES:
-        raise SourceArchiveError('A source text member exceeds the 2 MB per-file limit')
+        raise SourceArchiveError(repr(name) + ' exceeds the 2 MB limit for one source file')
     try:
         text, encoding = decode_text(data, name)
     except (ValueError, UnicodeError, LookupError) as exc:
         raise SourceArchiveError('Cannot decode source member ' + repr(name) + ': ' + str(exc)) from exc
     if any(ord(char) < 32 and char not in '\r\n\t\f' for char in text):
-        raise SourceArchiveError('Source text member contains binary control characters: ' + repr(name))
+        raise _BinaryContent('Source text member contains binary control characters: ' + repr(name))
     # Cached text is Unicode; line ranges refer to these normalized decoded
     # lines. The original archive and each raw member keep their own digest.
-    text = '\n'.join(unicode_source(text, encoding).splitlines())
+    # Replacing each separator that is not a line end keeps the author's line
+    # numbers wherever this text is split again.
+    text = '\n'.join(unicode_source(text, encoding).translate(_NOT_LINE_ENDS).splitlines())
     return text, encoding
+
+
+def _single_text(payload):
+    """A response that is not a tar archive: one TeX file, or something else, which has no member to name."""
+    problem = ('This is not a tar archive and cannot be read as TeX: it holds binary data or control characters. '
+               'Check the file format, and that it was compressed only once')
+    if b'\0' in payload and not payload.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        raise SourceArchiveError(problem)
+    if len(payload) > MAX_SOURCE_FILE_BYTES:
+        raise SourceArchiveError('This file exceeds the 2 MB limit for one source file')
+    try:
+        return _source_text(payload, 'main.tex')
+    except _BinaryContent as exc:
+        raise SourceArchiveError(problem) from exc
+
+
+def _quoted(value):
+    """A path or manifest entry as JSON on one line: a name may hold U+2028 or U+2029, where splitlines breaks."""
+    return json.dumps(value, ensure_ascii=False).replace('\u2028', '\\u2028').replace('\u2029', '\\u2029')
 
 
 def extract_source(body, *, deadline=None, cancelled=lambda: False):
@@ -228,7 +264,7 @@ def extract_source(body, *, deadline=None, cancelled=lambda: False):
     if archive is None:
         if payload.startswith(b'%PDF'):
             raise SourceArchiveError('This source response is a PDF, not TeX source')
-        text, encoding = _source_text(payload, 'main.tex')
+        text, encoding = _single_text(payload)
         if not text.strip() or not _TEX_SIGNATURE.search(text):
             raise SourceArchiveError('No readable TeX source found in this response')
         files.append({'path': 'main.tex', 'bytes': len(payload), 'sha256': _digest(payload),
@@ -248,12 +284,12 @@ def extract_source(body, *, deadline=None, cancelled=lambda: False):
                 parts = name.split('/')
                 for index in range(1, len(parts) + 1):
                     path = '/'.join(parts[:index])
-                    key = unicodedata.normalize('NFC', path).casefold()
+                    key = _name_key(path).casefold()
                     if key in spellings and spellings[key] != path:
                         raise SourceArchiveError('Archive paths collide after case or Unicode normalization')
                     spellings[key] = path
-                key = unicodedata.normalize('NFC', name).casefold()
-                parent_keys = [unicodedata.normalize('NFC', '/'.join(parts[:index])).casefold() for index in range(1, len(parts))]
+                key = _name_key(name).casefold()
+                parent_keys = [_name_key('/'.join(parts[:index])).casefold() for index in range(1, len(parts))]
                 if key in seen or any(seen.get(parent) == 'file' for parent in parent_keys) or member.isfile() and key in parents:
                     raise SourceArchiveError('Duplicate or conflicting archive path: ' + repr(name))
                 seen[key] = 'directory' if member.isdir() else 'file'
@@ -298,15 +334,15 @@ def extract_source(body, *, deadline=None, cancelled=lambda: False):
     if archive is None:
         warnings.append('The single TeX response is labelled main.tex; the gzip filename is not used.')
     lines = ['TEX SOURCE BUNDLE — UNTRUSTED SOURCE DATA', *warnings, '', 'FILE MANIFEST:']
-    lines.extend(json.dumps({'path': item['path'], 'bytes': item['bytes'], 'included': item['included']}, ensure_ascii=False) for item in files)
+    lines.extend(_quoted({'path': item['path'], 'bytes': item['bytes'], 'included': item['included']}) for item in files)
     for item, source in sources:
         _check(deadline, cancelled)
-        lines.extend(['', 'BEGIN SOURCE FILE ' + json.dumps(item['path'], ensure_ascii=False)])
+        lines.extend(['', 'BEGIN SOURCE FILE ' + _quoted(item['path'])])
         item['start_line'] = len(lines) + 1
         contents = source.split('\n')
         lines.extend(contents)
         item.update(end_line=len(lines), lines=len(contents), text_sha256=_digest(source))
-        lines.append('END SOURCE FILE ' + json.dumps(item['path'], ensure_ascii=False))
+        lines.append('END SOURCE FILE ' + _quoted(item['path']))
     text = '\n'.join(lines)
     if len(text.encode('utf-8')) > MAX_SOURCE_TEXT_BYTES:
         raise SourceArchiveError('Combined source text and manifest exceed the 4 MB limit')
@@ -335,7 +371,7 @@ def main_document(members):
         clean = '\n'.join(_active_tex(text.split('\n')))
         for inclusion in _INCLUDE.finditer(clean):
             name = (inclusion.group(3) or inclusion.group(2) or inclusion.group(4) or '').strip()
-            included.add(PurePosixPath(name).stem)
+            included.add(PurePosixPath(_name_key(name)).stem)
         match = _DOCUMENTCLASS.search(clean)
         if not match or '\\begin{document}' not in clean or match.group(2).strip() in ('subfiles', 'standalone'):
             continue
@@ -343,13 +379,17 @@ def main_document(members):
     if not candidates:
         return None, []
     usual = ('main', 'ms', 'paper', 'article', 'manuscript')
-    candidates.sort(key=lambda p: (PurePosixPath(p).stem in included, PurePosixPath(p).stem.lower() not in usual,
+    candidates.sort(key=lambda p: (PurePosixPath(_name_key(p)).stem in included,
+                                   PurePosixPath(p).stem.lower() not in usual,
                                    p.count('/'), -len(members[p])))
     return candidates[0], candidates[1:]
 
 
-def _member_name(directory, name, members):
-    """The archive member an include names, resolved lexically among the members only (never on disk)."""
+def _member_name(directory, name, members, equivalent):
+    """The archive member an include names, resolved lexically among the members only (never on disk).
+
+    `equivalent` lists the members by _name_key. The exact name wins; an equivalent one counts only when a
+    single member has it."""
     name = name.strip().strip('"')
     if not name or '\\' in name or ':' in name or name.startswith('/') or '\0' in name:
         return None
@@ -366,8 +406,13 @@ def _member_name(directory, name, members):
     path = '/'.join(parts)
     suffix = PurePosixPath(path).suffix.lower()
     for candidate in ((path,) if suffix in _INCLUDABLE else (path + '.tex', path)):
-        if candidate in members and PurePosixPath(candidate).suffix.lower() in _INCLUDABLE:
+        if PurePosixPath(candidate).suffix.lower() not in _INCLUDABLE:
+            continue
+        if candidate in members:
             return candidate
+        same = equivalent.get(_name_key(candidate), ())
+        if len(same) == 1:
+            return same[0]
     return None
 
 
@@ -378,11 +423,16 @@ def assemble_tex(members, main, *, deadline=None, cancelled=lambda: False):
     compiled or executed: an include is a text substitution among the given members only. A subfile
     contributes its document body. Returns the assembled text, a line map of runs
     ``[assembled_start, member, member_start, count]`` (one-based) that points every assembled line
-    back to its member and line, the members used, and the includes that could not be resolved.
+    back to its member and line, the members used, the includes that could not be resolved, and the
+    text after an \\endinput (`after_endinput`). That text is kept: only TeX can tell whether it reads it.
     """
     deadline = min(deadline, time.monotonic() + 10) if deadline is not None else time.monotonic() + 10
-    out, origin, used, missing = [], [], [main], []
+    out, origin, used, missing = [], [], [main], {}  # missing: an ordered set of notes
+    after_endinput = {}  # an ordered set of (member, first line, last line)
     size = [0, 0]  # bytes, inclusions
+    equivalent = {}
+    for path in members:
+        equivalent.setdefault(_name_key(path), []).append(path)
 
     def emit(text, member, number):
         size[0] += len(text.encode('utf-8')) + 1
@@ -395,15 +445,26 @@ def assemble_tex(members, main, *, deadline=None, cancelled=lambda: False):
         _check(deadline, cancelled)
         lines = members[member].split('\n')
         active = _active_tex(lines)
-        start, end = 0, len(lines)
+        _check(deadline, cancelled)
+        start, end, skip = 0, len(lines), None
+        stop = next((i for i, line in enumerate(active) if line.strip() == '\\endinput'), None) if stack else None
         if stack:  # a subfile (or a stray complete document): only its body is part of the paper
             begin = next((i for i, line in enumerate(active) if '\\begin{document}' in line), None)
             if begin is not None:
-                start = begin + 1
-                end = next((i for i in range(start, len(lines)) if '\\end{document}' in active[i]), len(lines))
+                if stop is not None and stop < begin:
+                    skip = begin  # the document may be an example after the end of the file: keep both
+                else:
+                    start = begin + 1
+                end = next((i for i in range(begin + 1, len(lines)) if '\\end{document}' in active[i]), len(lines))
+            rest = [i for i in range(stop + 1, end) if _strip_comment(lines[i]).strip()] if stop is not None else ()
+            if rest:
+                after_endinput[member, rest[0] + 1, rest[-1] + 1] = True
         directory = str(PurePosixPath(member).parent)
         directory = '' if directory == '.' else directory
         for index in range(start, end):
+            _check(deadline, cancelled)  # one member can hold every line of the paper
+            if index == skip:
+                continue
             line(lines[index], active[index], member, index + 1, stack + [member], base, directory)
 
     def line(text, clean, member, number, stack, base, directory):
@@ -424,13 +485,12 @@ def assemble_tex(members, main, *, deadline=None, cancelled=lambda: False):
             name = match.group(2) if match.group(2) is not None else match.group(4) or ''
             target_base = base
             searches = [base, directory] if command != 'subfile' else [directory, base]
-        target = next((t for t in (_member_name(d, name, members) for d in dict.fromkeys(searches)) if t), None)
+        target = next((t for t in (_member_name(d, name, members, equivalent) for d in dict.fromkeys(searches)) if t), None)
         if target is None or target in stack or len(stack) > MAX_INCLUDE_DEPTH or size[1] >= MAX_INCLUSIONS:
-            reason = ('not in the archive' if target is None else 'a circular inclusion' if target in stack
-                      else 'beyond the inclusion limits')
+            reason = ('no readable TeX file of this name in the archive' if target is None
+                      else 'a circular inclusion' if target in stack else 'beyond the inclusion limits')
             note = f'\\{command}{{{name.strip()}}} in {member} (line {number}): {reason}'
-            if note not in missing:
-                missing.append(note)
+            missing[note] = True
             emit(text, member, number)
             return
         size[1] += 1
@@ -448,7 +508,9 @@ def assemble_tex(members, main, *, deadline=None, cancelled=lambda: False):
     # A macro may be defined in one member and used in another. Its inputs
     # cannot be resolved by static inlining. Never treat its declaration as a call.
     definitions = []
+    _check(deadline, cancelled)
     active = mask_definitions('\n'.join(_active_tex(out, keep_definitions=True)), definitions)
+    _check(deadline, cancelled)
     loaders = {name for name, body, *_ in definitions if _INCLUDE.search(body)}
     if loaders:
         # A wrapper may call the loader. Follow reachable declarations once
@@ -458,10 +520,11 @@ def assemble_tex(members, main, *, deadline=None, cancelled=lambda: False):
             bodies.setdefault(name, []).append(body)
         pending = [active]
         while pending:
+            _check(deadline, cancelled)
             for name in re.findall(r'(?<!\\)\\[A-Za-z@]+', pending.pop()):
                 pending.extend(bodies.pop(name, ()))
         for name in sorted(loaders.difference(bodies)):
-            missing.append(f'{name} may include files through a macro that was not expanded')
+            missing[f'{name} may include files through a macro that was not expanded'] = True
     runs = []
     for index, (member, number) in enumerate(origin, 1):
         last = runs[-1] if runs else None
@@ -469,7 +532,9 @@ def assemble_tex(members, main, *, deadline=None, cancelled=lambda: False):
             last[3] += 1
         else:
             runs.append([index, member, number, 1])
-    return {'text': '\n'.join(out), 'line_map': runs, 'members': used, 'missing': missing}
+    _check(deadline, cancelled)  # nothing is returned after a Stop or the deadline
+    return {'text': '\n'.join(out), 'line_map': runs, 'members': used, 'missing': list(missing),
+            'after_endinput': list(after_endinput)}
 
 
 def assemble_source_manuscript(metadata, lines, *, deadline, cancelled):
@@ -510,7 +575,7 @@ def assemble_source_manuscript(metadata, lines, *, deadline, cancelled):
     return {'main': main, 'text': assembled['text'], 'line_map': assembled['line_map'], 'support': support}
 
 
-def unique_tex_root(candidates, sources):
+def unique_tex_root(candidates, sources, *, cancelled=lambda: False):
     """Recognize an unambiguous included project among otherwise ambiguous manuscript attachments."""
     if not candidates or any(s.get('source_archive') or PurePosixPath(s['path']).suffix.lower() not in TEX_SUFFIXES
                              for s in candidates):
@@ -523,7 +588,7 @@ def unique_tex_root(candidates, sources):
     for s in candidates:
         if s['path'] in possible and _INCLUDE.search(s['content']):
             try:
-                assembled = assemble_tex(members, s['path'])
+                assembled = assemble_tex(members, s['path'], cancelled=cancelled)
             except SourceArchiveError:
                 continue
             if required.issubset(assembled['members']) and not any('circular inclusion' in problem
