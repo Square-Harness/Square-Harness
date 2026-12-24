@@ -65,7 +65,8 @@
         "section": "science",
         "priority": "optional",
         "depends": [
-          "perl"
+          "perl",
+          "git"
         ]
       },
       "appimage": {

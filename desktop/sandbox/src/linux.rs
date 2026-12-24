@@ -451,6 +451,31 @@ fn filter(protect: &[libc::pid_t]) -> Result<Filters, String> {
     Ok(Filters(programs))
 }
 
+/// From here on, this process and those it starts can only create sockets that stay on the
+/// computer: Unix sockets, and netlink, which programs use to read the network settings. The
+/// filter cannot see addresses, so connections to localhost are refused as well.
+pub fn refuse_network() -> Result<(), String> {
+    let other = |family| cond(0, Len::Dword, Op::Ne, family as u64);
+    let rules = BTreeMap::from([
+        (
+            libc::SYS_socket,
+            vec![rule(vec![other(libc::AF_UNIX), other(libc::AF_NETLINK)])],
+        ),
+        // It can create sockets that no filter sees.
+        (libc::SYS_io_uring_setup, vec![]),
+    ]);
+    let filter = SeccompFilter::new(
+        rules,
+        SeccompAction::Allow,
+        SeccompAction::Errno(libc::EACCES as u32),
+        ARCH,
+    )
+    .map_err(|e| format!("seccomp filter: {e}"))?;
+    #[cfg(target_arch = "x86_64")]
+    seccompiler::apply_filter(&no_x32()).map_err(|e| format!("seccomp: {e}"))?;
+    seccompiler::apply_filter(&program(filter)?).map_err(|e| format!("seccomp: {e}"))
+}
+
 /// What the confinement achieved on this kernel.
 pub struct Confined {
     pub abi: i32,

@@ -9,7 +9,7 @@ pending record before the atomic rename. Interrupted work is observed, never
 replayed from a saved request. Git and the shell are not involved.
 """
 
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack, suppress
 import ctypes
 import errno
 import fcntl
@@ -20,6 +20,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import struct
 import sys
 import tempfile
 import threading
@@ -93,6 +94,22 @@ def _rename(src, name, dst, target, exchange):
         raise OSError(code, os.strerror(code))
 
 
+def _check_volume(fd):
+    """A change needs an atomic exchange and file numbers that last. Not every disk format has them."""
+    if sys.platform != 'darwin':
+        return
+    # struct attrlist: five attribute groups after a count of them. Ask for ATTR_VOL_INFO | ATTR_VOL_CAPABILITIES.
+    query, reply = struct.pack('=HH5I', 5, 0, 0, 0x80020000, 0, 0, 0), ctypes.create_string_buffer(36)
+    if ctypes.CDLL(None, use_errno=True).fgetattrlist(fd, query, reply, ctypes.c_size_t(36), ctypes.c_uint(0)):
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
+    _, *found = struct.unpack('=I8I', reply.raw)
+    lasting, exchange = found[0] & found[4] & 1, found[1] & found[5] & 0xc0000  # RENAME_SWAP | RENAME_EXCL
+    _require(lasting and exchange == 0xc0000,
+             'The format of this disk does not support safe edits. Move the project to an APFS disk, '
+             'or export the patch.')
+
+
 def _sync(folder):
     fd = os.open(folder, _DIR)
     try:
@@ -113,12 +130,11 @@ def _persist(path, data):
             Path(out.name).unlink(missing_ok=True)
 
 
-def _plain_permissions(fd):
-    """Atomic replacement only preserves ordinary permissions and the group."""
-    reason = 'This entry has unsupported access controls or extended attributes.'
+def _plain_access(fd):
+    """Atomic replacement only preserves ordinary permissions and the group, not an access control list."""
+    reason = 'This entry has an access control list, which Square cannot preserve. Edit it in another application.'
     if sys.platform == 'darwin':
-        # Python does not expose the macOS fd APIs. ACL_TYPE_EXTENDED returns
-        # ENOENT on a plain file. The OS adds provenance to new files itself.
+        # Python does not expose the macOS fd APIs. ACL_TYPE_EXTENDED returns ENOENT on a plain file.
         lib = ctypes.CDLL(None, use_errno=True)
         lib.acl_get_fd_np.restype = ctypes.c_void_p
         acl = lib.acl_get_fd_np(fd, 0x100)
@@ -126,15 +142,21 @@ def _plain_permissions(fd):
             lib.acl_free(ctypes.c_void_p(acl))
             raise ValueError(reason)
         _require(ctypes.get_errno() == errno.ENOENT, reason)
-        lib.flistxattr.restype = ctypes.c_ssize_t
-        size = lib.flistxattr(fd, None, 0, 0)
-        _require(size >= 0, reason)
-        attrs = ctypes.create_string_buffer(size)
-        _require(lib.flistxattr(fd, attrs, size, 0) == size
-                 and attrs.raw in (b'', b'com.apple.provenance\0'), reason)
     else:
-        # Linux includes system.posix_acl_access in this list.
-        _require(hasattr(os, 'listxattr') and not os.listxattr(fd), reason)
+        _require(not any(name.startswith('system.posix_acl_') for name in os.listxattr(fd)), reason)
+
+
+def _copy_attributes(source, target):
+    """Keep what the system and other applications attached to a file: tags, download origin, encoding or label."""
+    if sys.platform == 'darwin':
+        copied = ctypes.CDLL(None, use_errno=True).fcopyfile(source, target, None, 1 << 2)  # COPYFILE_XATTR
+        _require(copied == 0, 'Square cannot keep the attributes of this file. Edit it in another application.')
+        return
+    for name in os.listxattr(source):
+        try:
+            os.setxattr(target, name, os.getxattr(source, name))
+        except PermissionError:
+            pass  # Only the system may set this one, and it labels new files itself.
 
 
 def _read(parent, name):
@@ -151,18 +173,23 @@ def _read(parent, name):
     _require(info.st_size <= MAX_BYTES, 'File exceeds the text file budget.')
     with os.fdopen(os.open(name, _OPEN, dir_fd=parent), 'rb') as stream:
         _require(_version(info) == _version(os.fstat(stream.fileno())))
-        _plain_permissions(stream.fileno())
+        _plain_access(stream.fileno())
         data = stream.read(info.st_size + 1)
     _require(len(data) == info.st_size
              and _version(info) == _version(os.stat(name, dir_fd=parent, follow_symlinks=False)))
     pair = data, stat.S_IMODE(info.st_mode)
-    return dict(_image(pair), identity=list(_identity(info)), group=info.st_gid,
+    return dict(_image(pair), identity=info.st_ino, group=info.st_gid,
                 modified=info.st_mtime_ns, changed=info.st_ctime_ns), pair
 
 
 def _matches(found, expected):
     # A successful rename may itself change ctime.
     return all(found.get(k) == v for k, v in expected.items() if k not in ('changed', 'parents'))
+
+
+def _unchanged(found, expected):
+    """Same text, permissions and folders. Opening a file or saving it unmodified can change its dates and inode."""
+    return all(found.get(k) == expected.get(k) for k in ('digest', 'mode', 'group', 'parents'))
 
 
 def _requirements(metadata, reverse):
@@ -218,10 +245,13 @@ def _inverse(original, applied, current):
 
 
 class Journal:
-    def __init__(self, directory, root, identity, authorize, *, before_write=None):
+    def __init__(self, directory, root, identity, authorize, *, folder, before_write=None):
         self.directory = Path(directory)
         self.root = Path(root)
+        # Live checks use the device number too. Records keep inodes only, since every entry is on
+        # the volume of the root, and `folder`, the native name of this folder across restarts.
         self.identity = tuple(identity)
+        self.folder = folder
         self._authorize = authorize
         self.before_write = before_write
         self.files = Files(self.root, Selection('local', (Target('', 'tree'),)), authorize,
@@ -248,7 +278,7 @@ class Journal:
                          and not info.st_mode & 0o077, 'A private journal directory is required.')
                 fd = os.open(self.directory, _DIR)
                 try:
-                    _plain_permissions(fd)
+                    _plain_access(fd)
                 finally:
                     os.close(fd)
             yield
@@ -282,7 +312,7 @@ class Journal:
                             os.mkdir(part, 0o755, dir_fd=fd)
                             os.fsync(fd)
                             info = os.stat(part, dir_fd=fd, follow_symlinks=False)
-                            create['made']['/'.join(parts[:i + 1])] = list(_identity(info))
+                            create['made']['/'.join(parts[:i + 1])] = info.st_ino
                             self._save(create)
                             expected = self._expected(create, path, expected)
                 if fd is None:
@@ -291,11 +321,11 @@ class Journal:
                 _require(_kind(info, self.identity[0]) == 'directory' and part in os.listdir(fd),
                          'Unsupported folder or folder alias.')
                 if expected is not None:
-                    _require(list(_identity(info)) == expected['parents'][i])
+                    _require(info.st_ino == expected['parents'][i])
                 chain.append((fd, part, _identity(info)))
                 fd = stack.enter_context(_directory(fd, part))
                 _require(_identity(os.fstat(fd)) == _identity(info))
-                parents.append(list(_identity(info)))
+                parents.append(info.st_ino)
             recheck()
             yield fd, parts[-1], parents
             recheck()
@@ -343,7 +373,7 @@ class Journal:
     def _load(self, operation_id, *, recover=False):
         record = json.loads(self._path(operation_id).read_bytes())
         _require(record['operation_id'] == operation_id and record['root'] == str(self.root)
-                 and tuple(record['identity']) == self.identity, 'This operation belongs to another folder.')
+                 and record['folder'] == self.folder, 'This operation belongs to another folder.')
         _validate(record['entries'])
         if record.get('pending'):
             try:
@@ -377,7 +407,7 @@ class Journal:
                     record['retained'] = str(Path(path).parent / stage)
                 return pending['committed']
             with _directory(parent, stage) as temporary:
-                _require(list(_identity(os.fstat(temporary))) == pending['directory'])
+                _require(os.fstat(temporary).st_ino == pending['directory'])
                 current = self._observe(path)[0]
                 held = _read(temporary, 'image')[0]
                 committed = (not pending.get('preparing') and _matches(current, pending['after'])
@@ -394,7 +424,7 @@ class Journal:
                         # incomplete file for manual reconciliation.
                         _require(held['digest'] is None or _matches(held, pending['after']))
                     else:
-                        _require(current == pending['before'] and _matches(held, pending['after']))
+                        _require(_unchanged(current, pending['before']) and _matches(held, pending['after']))
                 if not recover:
                     # A passive listing or preview may observe an interrupted
                     # operation, but has no authority to clean up its files.
@@ -418,18 +448,81 @@ class Journal:
         except FileNotFoundError:
             pass
         else:
-            _require(list(_identity(info)) == pending['directory'])
+            _require(info.st_ino == pending['directory'])
             with _directory(parent, stage) as temporary:
-                _require(list(_identity(os.fstat(temporary))) == pending['directory'])
+                _require(os.fstat(temporary).st_ino == pending['directory'])
                 held = _read(temporary, 'image')[0]
                 if held['identity'] is not None:
                     _require(held == pending['retiring'])
                     os.unlink('image', dir_fd=temporary)
-                _require(list(_identity(os.stat(stage, dir_fd=parent, follow_symlinks=False))) == pending['directory'])
+                _require(os.stat(stage, dir_fd=parent, follow_symlinks=False).st_ino == pending['directory'])
                 os.rmdir(stage, dir_fd=parent)
                 os.fsync(parent)
         record.pop('pending')
         self._save(record)
+
+    def _kept(self, record, path):
+        """The private file that holds the attributes of a deleted one, for Undo."""
+        return self.directory / f"{record['operation_id']}-{sha256(path.encode()).hexdigest()}"
+
+    def _keep_attributes(self, record, parent, leaf, path):
+        source = os.open(leaf, _OPEN, dir_fd=parent)
+        try:
+            target = os.open(self._kept(record, path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            try:
+                _copy_attributes(source, target)
+                os.fsync(target)
+            finally:
+                os.close(target)
+        finally:
+            os.close(source)
+
+    def _attributes(self, record, path, target):
+        # A moved file takes them from its other half, which is removed only afterwards.
+        moves = {b: a for move in record['metadata'].get('moves', ()) for a, b in (move, move[::-1])}
+        for origin in filter(None, (path, moves.get(path))):
+            with self._parent(origin) as (parent, leaf, _):
+                try:
+                    source = parent is not None and os.open(leaf, _OPEN, dir_fd=parent)
+                except FileNotFoundError:
+                    continue
+                if source is not False:
+                    try:
+                        return _copy_attributes(source, target)
+                    finally:
+                        os.close(source)
+        with suppress(FileNotFoundError), open(self._kept(record, path), 'rb') as kept:
+            _copy_attributes(kept.fileno(), target)
+
+    def _prepare(self, record, path, pair, goal, parent, leaf, temporary):
+        """Write the new file, with the group, permissions and attributes of the old one, beside it."""
+        _plain_access(temporary)
+        if pair is not None:
+            fd = os.open('image', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=temporary)
+            with os.fdopen(fd, 'wb') as stream:
+                _plain_access(fd)
+                stream.write(pair[0])
+                stream.flush()
+                self._attributes(record, path, fd)
+                source = path if goal is not None else next(
+                    (src for src, dst in record['metadata'].get('moves', ()) if dst == path), path)
+                group = record['entries'][source]['before'].get('group')
+                if group is not None and os.fstat(fd).st_gid != group:
+                    try:
+                        os.fchown(fd, -1, group)
+                    except PermissionError:
+                        raise ValueError('This file belongs to a group that you are not in. '
+                                         'Edit it in another application.') from None
+                    _require(os.fstat(fd).st_gid == group)
+                os.fchmod(fd, pair[1])
+                os.fsync(fd)
+        elif goal is None:
+            self._keep_attributes(record, parent, leaf, path)
+        os.fsync(temporary)
+        os.fsync(parent)
+        after, staged = _read(temporary, 'image')
+        _require(staged == pair)
+        return after
 
     def _commit(self, record, path, before, pair, goal):
         self.authorize()
@@ -444,28 +537,19 @@ class Journal:
             os.mkdir(stage, 0o700, dir_fd=parent)
             with _directory(parent, stage) as temporary:
                 record['pending'] = dict(path=path, before=expected, after=_image(pair), stage=stage,
-                                         directory=list(_identity(os.fstat(temporary))),
+                                         directory=os.fstat(temporary).st_ino,
                                          undo=goal is not None, goal=goal, preparing=True)
                 self._save(record)
-                _plain_permissions(temporary)
-                if pair is not None:
-                    fd = os.open('image', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=temporary)
-                    with os.fdopen(fd, 'wb') as stream:
-                        _plain_permissions(fd)
-                        stream.write(pair[0])
-                        stream.flush()
-                        source = path if goal is not None else next(
-                            (src for src, dst in record['metadata'].get('moves', ()) if dst == path), path)
-                        group = record['entries'][source]['before'].get('group')
-                        if group is not None and os.fstat(fd).st_gid != group:
-                            os.fchown(fd, -1, group)
-                            _require(os.fstat(fd).st_gid == group)
-                        os.fchmod(fd, pair[1])
-                        os.fsync(fd)
-                os.fsync(temporary)
-                os.fsync(parent)
-                after, staged = _read(temporary, 'image')
-                _require(staged == pair)
+                try:
+                    after = self._prepare(record, path, pair, goal, parent, leaf, temporary)
+                except (ValueError, OSError):
+                    # The project's file was not touched yet, so nothing needs recovery.
+                    with suppress(FileNotFoundError):
+                        os.unlink('image', dir_fd=temporary)
+                    os.rmdir(stage, dir_fd=parent)
+                    record.pop('pending')
+                    self._save(record)
+                    raise
                 record['pending'].update(after=after, preparing=False)
                 self._save(record)
                 self.authorize()
@@ -493,7 +577,7 @@ class Journal:
                 self.authorize()
                 try:
                     info = os.stat(leaf, dir_fd=parent, follow_symlinks=False)
-                    if list(_identity(info)) != record['made'][folder]:
+                    if info.st_ino != record['made'][folder]:
                         continue
                     os.rmdir(leaf, dir_fd=parent)
                 except OSError:
@@ -523,15 +607,19 @@ class Journal:
                     if goals and not saved:
                         # A partial application left this path untouched.
                         saved = companion['before']
-                    _require(saved and self._observe(peer)[0] == saved)
+                    _require(saved and _unchanged(self._observe(peer)[0], saved))
                 self._commit(record, path, snapshots[path], pairs[path], goals[path] if goals else None)
             if goals:
                 self._prune(record, pairs)
-        except (ValueError, OSError):
+        except (ValueError, OSError) as error:
             # A failed directory flush, revoked grant or concurrent edit may
             # follow a completed rename. Reconcile from disk before reporting.
             self.authorize()
             record = self._load(record['operation_id'], recover=True)
+            result = self._receipt(record)
+            if result['status'] == ('applied' if goals else 'unchanged'):
+                result['reason'] = getattr(error, 'strerror', None) or str(error)
+            return result
         return self._receipt(record)
 
     def _receipt(self, record):
@@ -546,7 +634,7 @@ class Journal:
                 current = None
             if current is None or pending and path == pending['path']:
                 status = 'unknown'
-            elif current != expected:
+            elif not _unchanged(current, expected):
                 status = 'conflict'
             elif entry.get('undone'):
                 status = 'undone'
@@ -618,6 +706,8 @@ class Journal:
         images = {path: _image(pair) for path, pair in after.items()}
         fingerprint = _digest(_encode([before, images, metadata]))
         with self._locked(write=True):
+            with self.files._root() as root:
+                _check_volume(root)
             if self._path(operation_id).exists():
                 record = self._load(operation_id)
                 _require(record['request'] == fingerprint, 'This operation ID already refers to another change.')
@@ -625,8 +715,12 @@ class Journal:
                     record = self._load(operation_id, recover=True)
                 return self._receipt(record)
             entries = {}
+            before = dict(before)
             for path, pair in after.items():
-                current = self.read(path, before[path])
+                # Looking at a file before approving its change can update its dates.
+                found, current = self._observe(path)
+                _require(_unchanged(found, before[path]))
+                before[path] = found
                 _require(current != pair and (current is None or pair is None or current[1] == pair[1]),
                          'A change must preserve the permissions of an existing file.')
                 entries[path] = dict(before=before[path], after=images[path], goal=self._store(current))
@@ -635,7 +729,7 @@ class Journal:
                 _require(src in after and dst in after and after[src] is None and after[dst] is not None,
                          'Incomplete move.')
             record = dict(operation_id=operation_id, created=time.time_ns(), root=str(self.root),
-                          identity=list(self.identity), metadata=metadata, request=fingerprint, entries=entries, made={})
+                          folder=self.folder, metadata=metadata, request=fingerprint, entries=entries, made={})
             self._save(record)
             return self._run(record, before, after)
 
@@ -657,9 +751,8 @@ class Journal:
             entry = entries[path]
             expected = entry['current']
             found, pair = self._observe(path)
-            if found != expected:
-                _require(found['parents'] == expected['parents'] and found['digest'] != expected['digest']
-                         and found.get('group') == expected.get('group'),
+            if not _unchanged(found, expected):
+                _require(found['parents'] == expected['parents'] and found.get('group') == expected.get('group'),
                          'This path was replaced. Review the current file before undoing.')
                 drift = True
             snapshots[path] = found

@@ -4724,7 +4724,18 @@ The hosted launcher registers no linked-folder routes.
 
 Linked chats keep the ordinary Assistant. The folder menu offers optional
 limits on the next message. Keep the pending-selection guard tied to the
-open picker even when its launcher is the folder button. A network ban
+open picker even when its launcher is the folder button. An open panel hides the
+pending cards, so it says that one waits. It holds a message or an answer only while it shows a mode or folder that the user has not confirmed:
+the message would otherwise run under permissions other than those on screen.
+A Focus selection holds an answer too, which is not the message it is for.
+In Ask, an ordinary message starts without read access. The first
+`inspect_repository` or `propose_changes` puts one question on the native card
+(`Commands::read`, `Command.open_folder`). The answer covers the turn, or the
+conversation until the epoch changes. It is never saved, and grants no edit or
+command. `Command.reader` holds the unopened inspection until then.
+For a file link in a reply, the page sends only the relative name
+(`command_reveal`). The launcher finds it in the linked folder and shows it in the
+file manager. It never opens the file or returns its content. A network ban
 allows local inspection. A turn limited to supplied material excludes it.
 The desktop picker lists one directory at a time through the native
 change ticket. Keep names local and check the folder identity and read
@@ -5641,7 +5652,14 @@ An absent label says nothing about whether the folder is a checkout.
 
 `commands/bindings.rs` saves each link in the private profile, scoped to
 the storage workspace identity and chat. Check directory identity on
-restore, proposal and approval. A missing or replaced directory requires
+restore, proposal and approval. macOS can give a volume another device number
+at each mount, so a saved record holds the inode and the volume's UUID (on
+Linux, the directory's creation time). exFAT and FAT reuse inodes, so there the
+device number and creation time count too, and a link ends with the mount.
+Compare device numbers of other volumes only within one run. `Folder::key` is the
+saved identity. Broker replies name it `folder`, for the history of edits and
+earlier work. `Journal` refuses a macOS volume without atomic exchange and
+lasting inodes before it writes anything. A missing or replaced directory requires
 reconnection or explicit unlinking. Never fall back to another folder.
 The private socket pins every admitted turn, including those without an
 automatic grant, to a session-local binding. Each proposal must carry

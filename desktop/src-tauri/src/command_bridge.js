@@ -46,7 +46,7 @@
     if (!reply.ok) throw Error(data.error || 'Unable to open the changes.')
     return data
   }
-  const {permission, pending, sent} = mount(invoke)
+  const {permission, pending, sent, reveal} = mount(invoke)
   let awaiting
   Object.defineProperty(window, 'squareCodePending', {value:pending})
   Object.defineProperty(window, 'squareCodeSent', {value:receipt => {
@@ -55,6 +55,17 @@
       awaiting = undefined
     }
   }})
+
+  // A file link in a reply can name a file of the linked folder, which the page's own viewer
+  // cannot open. If only the workspace has it, a click of our own takes it to that viewer.
+  window.addEventListener('click', event => {
+    if (!event.isTrusted || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+    const link = event.target.closest?.('a[data-file]')
+    if (!link?.closest('.reply-quotable, .interim')) return
+    if (!reveal(link.dataset.file, () => link.click())) return
+    event.preventDefault()
+    event.stopImmediatePropagation()
+  }, true)
 
   // Only the final Send on a question card can submit its complete answer.
   // Do not consume a pending composer selection or sign its scope here.
@@ -125,7 +136,7 @@
         if (receipt && selection) {
           submission.desktop_inspection = parse(stringify(selection))
           awaiting = { receipt, selection }
-        }
+        } else sent()
         return receipt
       } catch {
         // No automatic execution if the active origin, folder or mode changed.

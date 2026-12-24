@@ -113,6 +113,7 @@ class Draft:
     before: dict
     origin: square_review.Origin
     warning: str = ''
+    failure: str = ''
     reader: object = None
     preflight: bool = False
     resolved: threading.Event = field(default_factory=threading.Event)
@@ -208,6 +209,8 @@ def _receipt(record):
 
 def _message(record):
     status = record['status']
+    if record.get('reason'):
+        return ('Nothing was undone. ' if status == 'applied' else 'No changes were applied. ') + record['reason']
     return {'applied': 'Applied the selected changes.', 'undone': 'Changes undone.',
             'unchanged': 'No changes were applied.', 'partial': 'Some changes remain applied.'}.get(
                 status, 'Some paths need recovery. Review the file outcomes in Changes.')
@@ -252,10 +255,10 @@ class Changes:
             if live:
                 live.authorize()
 
-        identity = [scope['storage'], chat, scope['root'], scope['identity']]
-        key = sha256(json.dumps(identity).encode()).hexdigest()
+        # The identity holds a device number, which can change at a restart. The key does not.
+        key = sha256(json.dumps([scope['storage'], chat, scope['root'], scope['folder']]).encode()).hexdigest()
         return Journal(Path(scope['profile']) / ('changes-' + key), Path(scope['root']),
-                       tuple(scope['identity']), verify, before_write=before_write)
+                       tuple(scope['identity']), verify, folder=scope['folder'], before_write=before_write)
 
     def _check(self, draft, scope):
         if draft.epoch != scope['epoch'] or draft.scope['binding'] != scope['binding']:
@@ -280,7 +283,7 @@ class Changes:
             if image is not None:
                 _, stamp = reader.working_reads[path][0]
                 snap = before[path]
-                if (tuple(snap['identity']), snap['changed'], snap['modified']) != (stamp[0], stamp[3], stamp[4]):
+                if (snap['identity'], snap['changed'], snap['modified']) != (stamp[0][1], stamp[3], stamp[4]):
                     raise FilesError('stale')
         proposal = propose(args['description'], args['operations'], images, reader._source('working'),
                            task_id=command.turn_id)
@@ -340,6 +343,16 @@ class Changes:
     def _apply(self, scope, key, draft, candidate, live=None):
         if not draft.writable:
             raise ValueError('This Code request permits preview and export only.')
+        try:
+            return self._write(scope, key, draft, candidate, live)
+        except (OSError, ValueError) as exc:
+            # The card is drawn again after this event, so the proposal has to carry the reason.
+            draft.failure = draft.warning = getattr(exc, 'strerror', None) or str(exc)
+            raise
+        finally:
+            self._notify_outcome(draft.chat)
+
+    def _write(self, scope, key, draft, candidate, live):
         _buffers(scope, candidate.files)
         def verify_path(path):
             if git.ignored([path]):
@@ -360,19 +373,16 @@ class Changes:
                   page_size=1, read_working=None)
         if git.ignored(candidate.files):
             raise ValueError('The ignore rules now exclude a selected file.')
-        try:
-            record = journal.apply(key, {p: draft.before[p] for p in candidate.files}, candidate.files, meta)
-            draft.origin.proof = draft.origin.receipt_digest(record)
-            self.origins[key] = draft.origin
-            draft.result = dict(id=key, status=record['status'], message=_message(record), files=record['files'])
-            if candidate.digest != draft.proposal.select().digest:
-                draft.result.update(partial_selection=True,
-                                    message='Only the selected changes were approved. Reinspect before continuing. '
-                                            'Do not reapply omitted edits.')
-            self.pending.pop(key, None)
-            draft.resolved.set()
-        finally:
-            self._notify_outcome(draft.chat)
+        record = journal.apply(key, {p: draft.before[p] for p in candidate.files}, candidate.files, meta)
+        draft.origin.proof = draft.origin.receipt_digest(record)
+        self.origins[key] = draft.origin
+        draft.result = dict(id=key, status=record['status'], message=_message(record), files=record['files'])
+        if candidate.digest != draft.proposal.select().digest:
+            draft.result.update(partial_selection=True,
+                                message='Only the selected changes were approved. Reinspect before continuing. '
+                                        'Do not reapply omitted edits.')
+        self.pending.pop(key, None)
+        draft.resolved.set()
         return record
 
     def history(self, reader, turns):
@@ -543,7 +553,10 @@ class Changes:
             return dict(id=key, **draft.preview(request.get('selected')))
         if verb == 'discard':
             del self.pending[key]
-            draft.result = dict(id=key, status='declined', message='The user declined these edits. Do not retry them.')
+            message = ('The user declined these edits. Do not retry them.' if not draft.failure else
+                       f'Applying these edits failed. {draft.failure} The user then dismissed them. '
+                       'Inspect the files before continuing.')
+            draft.result = dict(id=key, status='declined', message=message)
             draft.resolved.set()
             self._notify_outcome(chat)
             return {'message': 'Proposal discarded.'}

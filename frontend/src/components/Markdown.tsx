@@ -69,11 +69,11 @@ function MarkdownLink({ href, base, children, ...props }: AnchorProps & { base: 
 }
 
 /** A file of the open folder, opened in the viewer beside the text as a citation is. Its address can still be opened
- * in another tab or copied. */
+ * in another tab or copied. In a reply, the desktop app looks for data-file in the conversation's linked folder first. */
 function FileLink({ path, title, children, ...props }: AnchorProps & { path: string }) {
   const route = useRoute()
   const target: ViewerTarget = { kind: 'file', path }
-  return <a {...props} href={viewerHref(route, target)} title={title || path} onClick={event => {
+  return <a {...props} href={viewerHref(route, target)} data-file={path} title={title || path} onClick={event => {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
     event.preventDefault()
     event.stopPropagation()

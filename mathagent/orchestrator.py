@@ -1593,7 +1593,7 @@ class Orchestrator:
             return []
         if self._private_inspection():
             desktop = self._desktop()
-            tools = desktop.schemas() if desktop else []
+            tools = desktop.schemas(offline=self._offline()) if desktop else []
             # Attachments travel with this message even after a linked read
             # closes ordinary workspace access. _execute checks the same names.
             if desktop and self.state.get('files'):
@@ -1704,7 +1704,7 @@ class Orchestrator:
                          if item.get('function', {}).get('name') in reads | APPROVED_TOOLS | writable)
             desktop = self._desktop()
             if desktop is not None:
-                tools.extend(desktop.schemas())
+                tools.extend(desktop.schemas(offline=self._offline()))
             numerics = self._numerics()
             if numerics is not None:
                 tools.extend(copy.deepcopy(item) for item in numerics.schemas()
@@ -2522,7 +2522,8 @@ class Orchestrator:
         status_line = self.work_status() if callable(getattr(self, 'work_status', None)) else ''
         if status_line:
             payload['messages'].append({'role': 'user', 'content': status_line})
-        if not tools and (self.state.get('empty_final_retried') or not self.state['children']):
+        if not tools and (self.state.get('empty_final_retried') or self.state.get('newer_message')
+                          or not self.state['children']):
             instruction = ('CONTROLLER FINAL ANSWER REQUEST: answer the current user request directly. '
                            'Tools are unavailable. Use earlier findings only when relevant to this request. '
                            'For an unclear message, ask one brief clarification. Omit unrelated project records '
@@ -2531,6 +2532,11 @@ class Orchestrator:
                     ('read_file', 'search_text', 'read_page', 'read_references') for m in self.state['messages']):
                 instruction += (' Explain any gaps in relevant source coverage. For an article, distinguish its '
                                 'stated results and novelty claims from independent literature evidence.')
+            if self.state.get('newer_message'):
+                instruction = ('CONTROLLER INTERIM REPLY REQUEST: the user has just sent another message. You answer it '
+                               'next, with your tools, and continue this request there. For now, say in one or two '
+                               'sentences what you did or found so far. Do not conclude, and do not present what '
+                               'remains as missing or impossible.')
             payload['messages'].append({'role': 'user', 'content': instruction})
         # A fixed review excludes even subsequent controller additions (other
         # jobs in this chat, project records and reminders).
@@ -2911,6 +2917,15 @@ class Orchestrator:
         self.state['messages'].append(assistant)
         self.state['pending_calls'] = pending
         self._save()
+
+    def _offline(self):
+        """The user ruled out the web. A plan that could not be read says nothing about that: its commands wait for the
+        user's review, with the network as usual, unless an earlier draft or message had stated the limit."""
+        decision = self.state.get('proof_routing') or {}
+        limits = [decision.get('observed_web_restriction'),
+                  getattr(self.agent, 'standing_restriction', None)] if decision.get('fallback') else [
+            decision.get('web_restriction'), self.state.get('source_scope')]
+        return any(limit in ('no_web', 'given_sources_only') for limit in limits)
 
     def web_restriction(self):
         """Reuse only an explicit, saved source decision."""
@@ -4193,7 +4208,9 @@ class Orchestrator:
                     # Persist the ID before asking the launcher. Recovery can observe a job,
                     # never submit a second copy, even if the original response was lost.
                     resume = 'desktop_job_id' in pending
-                    if (name in desktop.submissions or name == 'propose_changes') and not resume:
+                    waiting = getattr(self.agent.client, 'waiting', contextlib.nullcontext)
+                    refused = None if resume else desktop.open_folder(name, waiting)
+                    if (name in desktop.submissions or name == 'propose_changes') and not (resume or refused):
                         with self._state_lock:
                             pending['desktop_job_id'] = uuid.uuid4().hex
                             # A stop after submission cannot undo a host action. Keep its card answered.
@@ -4204,11 +4221,10 @@ class Orchestrator:
                                     name == 'run_shell' and args.get('check') is True and desktop.inspection is not None):
                                 self.state['desktop_private'] = True
                             self._save()
-                    waiting = getattr(self.agent.client, 'waiting', contextlib.nullcontext)
-                    job = desktop.execute(
+                    job = refused or desktop.execute(
                         workspace, name, args, job_id=pending.get('desktop_job_id'), call_id=pending['call']['id'],
                         review_reason=self._desktop_review(),
-                        offline_only=self.web_restriction() == 'no_web' or self.state.get('source_scope') == 'no_web',
+                        offline_only=self._offline(),
                         resume=resume, waiting=waiting)
                     if job.get('status') == 'presented' and 'event' in job:
                         # Save the normalized card with this result. Only the short receipt goes to the model.
@@ -4218,9 +4234,9 @@ class Orchestrator:
                     output = workspace.execute(name, args)
                 result = {'output': output}
                 with self._state_lock:
-                    if desktop is not None and (name == 'propose_changes' or
-                                                 job.get('check') and desktop.inspection is not None or
-                                                 name == 'inspect_repository' and job.get('status') == 'observed'):
+                    if desktop is not None and desktop.inspection is not None and (
+                            name == 'propose_changes' or job.get('check')
+                            or name == 'inspect_repository' and job.get('status') == 'observed'):
                         self.state['desktop_private'] = True
                     if (desktop is not None and desktop.has_evidence(name, job)
                             and (name != 'inspect_repository' or
@@ -6668,6 +6684,7 @@ class Orchestrator:
             self.state['wake_pending'] = {'updates': self._step_updates}
             if self._step_updates:  # A new result is a reason to act again.
                 self.state.update(last_call=None, tool_call_retried=False)
+                self.state.pop('newer_message', None)
                 if self.state.pop('final_step', None):
                     self.state.update(stagnant_rounds=0, empty_final_retried=False, force_final=False)
             self._save()
@@ -6741,6 +6758,7 @@ class Orchestrator:
                     desktop = self._desktop()
                     if (getattr(desktop, 'fresh', False) and getattr(desktop, 'scope', None) is not None
                             and (self._private_inspection() or self.state.get('desktop_command_started'))):
+                        self.state['newer_message'] = True
                         self._answer_now()
                     elif self._can_handover():
                         self._handover()

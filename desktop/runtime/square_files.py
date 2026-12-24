@@ -59,7 +59,7 @@ class FilesError(ValueError):
             'too_large': 'The file exceeds the available read budget.',
             'unavailable': 'This path could not be verified.',
             'unsupported': 'Only regular text files in this folder are available.',
-            'revoked': 'This inspection has ended.',
+            'revoked': 'The linked folder or its permissions changed during this request. Send a message to continue.',
         }[code])
 
 

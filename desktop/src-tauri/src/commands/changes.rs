@@ -84,7 +84,8 @@ impl Commands {
         Ok(
             json!({"id":req.id, "epoch":epoch, "request":request, "root":scope.root.path,
                   "mode":permissions.mode(), "allow_edits":permissions.edits(),
-                  "identity":scope.root.identity, "binding":scope.id, "revision":scope.revision,
+                  "identity":scope.root.identity, "folder":scope.root.key()?,
+                  "binding":scope.id, "revision":scope.revision,
                   "storage":s.root.as_ref().map(|r| &r.path), "profile":s.profile}),
         )
     }

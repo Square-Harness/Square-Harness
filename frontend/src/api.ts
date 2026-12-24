@@ -373,7 +373,7 @@ export type CardRunState = {
 export type LiveStep =
   | { type: 'call'; thinking: string; text: string }
   | { type: 'code'; code_event: unknown }
-  | { type: 'tool' | 'result' | 'notice'; text: string; progress?: boolean; command_phase?: 'pending' | 'running' | 'changes' }
+  | { type: 'tool' | 'result' | 'notice'; text: string; progress?: boolean; command_phase?: 'pending' | 'running' | 'reading' | 'changes' }
   | { type: 'experiment'; item: TranscriptItem }  // a sandbox run's files, shown as soon as they exist
 
 export type LiveTurn = { chat: string; chain?: string; kind: 'message' | 'review'; user: string; steps: LiveStep[]; mode?: 'explore' | 'free' | 'check' }

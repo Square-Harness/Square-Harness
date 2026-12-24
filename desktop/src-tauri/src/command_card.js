@@ -50,7 +50,9 @@
     pre { padding:9px 11px; margin:7px 0; background:var(--code-bg); border-radius:var(--r-control); }
     .folder { color:var(--text-2); }
     code { flex:1 1 160px; min-width:0; }
-    footer { border-top:1px solid var(--line); margin-top:10px; padding-top:10px; }
+    /* Decisions stay in view. The command and the reasons scroll above them. */
+    footer { position:sticky; bottom:0; background:var(--sheet);
+      border-top:1px solid var(--line); margin-top:10px; padding-top:10px; }
     .risk { flex:1 1 270px; color:var(--ochre); }
     .controls { margin-left:auto; gap:7px; }
     .change { color:var(--ink); font:var(--small); font-weight:600; border:0; padding:3px 4px; }
@@ -101,16 +103,17 @@
     .changes .check-line.stale { border-color:var(--ochre); background:var(--paper-2); }
     .changes .check-line .why { flex-basis:100%; }
     .changes .check-line summary { color:var(--text-2); padding:0; }
+    .changes .results > summary { display:flex; flex-wrap:wrap; gap:4px 10px; color:var(--text-2); }
     .changes .check-line details { flex-basis:100%; }
     .changes .diff-mark { color:inherit; font-weight:700; border-radius:2px;
       background:color-mix(in srgb, currentColor 20%, transparent); }
     .changes .snapshot-label { margin-top:10px; font:var(--label); color:var(--text-2); }
     .changes .export { width:100%; min-height:100px; color:var(--text); font:13px/18px var(--font-mono);
       border:1px solid var(--line); background:var(--code-bg); border-radius:var(--r-control); }
-    .changes footer { background:var(--sheet); padding-bottom:8px; }
+    .changes footer { padding-bottom:8px; }
     .changes.awaiting .diff { max-height:min(24vh, 260px); overflow:auto; }
     .changes.awaiting header code { min-width:0; flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-    .changes.awaiting footer { position:sticky; bottom:0; padding-bottom:0; gap:5px; }
+    .changes.awaiting footer { padding-bottom:0; gap:5px; }
     .changes.awaiting footer .why { flex-basis:auto; }
     .changes.awaiting .controls { gap:5px; }
     .changes.awaiting .controls button { padding:5px 9px; }
@@ -121,7 +124,12 @@
     .link .change { padding-left:0; }
     .link summary { cursor:pointer; font:var(--small); color:var(--text-2); }
     /* Keep a permission change away from a pending Run once button. */
-    .reviews:not(:empty) + div .controls { order:-1; margin-left:0; }
+    .reviews:not(:empty) ~ .config .controls { order:-1; margin-left:0; }
+    /* An open panel covers the questions of a turn, never the fact that one waits. */
+    .waiting { display:none; position:sticky; top:0; z-index:1; align-items:center; gap:10px; padding:6px 14px;
+      background:var(--ink-soft); border-radius:var(--r-card); color:var(--ink); font-weight:600; }
+    .waiting button { margin-left:auto; }
+    .reviews[hidden]:not(:empty) + .waiting { display:flex; }
     .modes { display:flex; background:var(--paper-2); border-radius:var(--r-control); padding:3px; margin:9px 0; }
     .modes button { flex:1; padding:4px; background:transparent; color:var(--text-2); border:0; }
     .modes [aria-pressed=true] { color:var(--ink); background:var(--sheet); box-shadow:var(--shadow-sm); }
@@ -257,8 +265,8 @@
       : job.started_at_ms == null ? 'Preparing check' : 'Checking'
     if (job.status === 'pending') return 'Awaiting approval'
     const outcome = job.exit_code == null ? labels[job.status] || 'Unknown' : 'Exit ' + job.exit_code
-    const scope = {earlier_version:'Earlier version', partial:'Partial coverage', not_run:'Not run'}
-    return outcome + ' · ' + (scope[state] || 'Coverage unknown')
+    const scope = {earlier_version:'Files changed since', partial:'Files unchanged since', not_run:'Not run'}
+    return outcome + ' · ' + (scope[state] || 'Files not compared')
   }
 
   // One subscription per chat. Live turns and saved receipts are just placement
@@ -307,7 +315,8 @@
   }
 
   function approval(s, job) {
-    const { id, workdir, model, background, reason, command, policy_reason } = job
+    // `network` is there when the command runs without it.
+    const { id, workdir, model, background, reason, command, policy_reason, network } = job
     const box = node('article', null, 'pending')
     const header = node('header')
     header.setAttribute('role', 'status')
@@ -316,13 +325,32 @@
     const folder = node('div', null, 'folder')
     folder.append(node('span', 'Folder'), node('code', workdir),
       button(s, 'Change folder…', 'change', () => send(s, 'command_folder', { id })))
-    box.append(header, node('p', reason), node('pre', command), folder)
+    box.append(header, node('p', reason), folder)
     if (policy_reason) box.append(node('p', policy_reason, 'why'))
+    box.append(node('pre', command))
     const footer = node('footer'), actions = node('div', null, 'controls')
     const decide = approve => send(s, 'command_decide', { id, workdir, command, approve })
     actions.append(button(s, 'Deny', '', () => decide(false)), button(s, 'Run once', 'approve', () => decide(true)))
-    footer.append(node('span', 'Uses your files, network, SSH agent and keyring. The model receives the output. Square cannot undo shell commands.', 'risk'), actions)
+    footer.append(node('span', (network ? 'Uses your files, SSH agent and keyring. The network is off for this message.'
+      : 'Uses your files, network, SSH agent and keyring.') + ' The model receives the output. Square cannot undo shell commands.', 'risk'), actions)
     box.append(footer)
+    return box
+  }
+
+  // Ask opens a linked folder only once the user agrees, for one message or the conversation.
+  function readRequest(s, {turn, model}) {
+    const {workspace, provider, epoch} = s.data
+    const box = node('article', null, 'pending link'), header = node('header')
+    header.setAttribute('role', 'status')
+    header.append(node('strong', 'Let Square read this folder?'), node('span', model))
+    const footer = node('footer'), actions = node('div', null, 'controls')
+    const decide = (allow, remember) => send(s, 'command_read', {epoch, turn, allow, remember})
+    actions.append(button(s, 'Deny', '', () => decide(false, false)),
+      button(s, 'This message', '', () => decide(true, false)),
+      button(s, 'This conversation', 'approve', () => decide(true, true)))
+    footer.append(node('span', 'Reading only. You still review each edit and command.', 'why'), actions)
+    box.append(header, node('code', workspace, 'path'), node('p', recipientLabel(provider) +
+      ' receives the files that Square opens for your request. Common credential files are left out.'), footer)
     return box
   }
 
@@ -337,6 +365,7 @@
     s.opener?.setAttribute('aria-expanded', 'false')
     s.opener?.focus({preventScroll:true})
     s.opener = null
+    s.undecided = ''
   }
 
   // The page can open a conversation or browse Square storage. Only the
@@ -356,7 +385,10 @@
     s.revision++
     try {
       const selected = await invoke('command_pick', {epoch})
-      if (active(s) && selected) folderPanel(s, selected)
+      if (active(s) && selected) {
+        folderPanel(s, selected)
+        s.undecided = 'Link the folder or cancel, then send your message.'
+      }
     } catch (error) {
       s.error.textContent = String(error)
     } finally {
@@ -378,7 +410,7 @@
     if (selected) {
       const access = selected.mode === 'full' ? 'Full access · Commands can run outside this folder without approval.'
         : selected.mode === 'auto' ? 'Auto · ' + (selected.allow_edits ? 'Routine edits are automatic.' : 'Review edits first.')
-        : 'Ask · Review commands and edits first.'
+        : 'Ask · Square asks before it reads files, edits them or runs a command.'
       box.append(node('p', recipientLabel(provider) + ' · ' + access))
       if (selected.inside_storage) box.append(node('p', 'This folder is also visible to other workspace chats.', 'why'))
     } else if (disconnected) {
@@ -469,7 +501,7 @@
       const renew = next === 'auto' && mode === 'auto' && login_changed
       const clearSaved = next === 'ask' && mode === 'ask' && s.data.inactive_choice
       if (next === 'ask') {
-        body.append(node('p', 'Review each command before it runs.'))
+        body.append(node('p', 'Review each command and edit first. Square also asks once before it reads a linked folder.'))
         if (clearSaved) body.append(node('p', 'A saved choice is inactive. Clear it to keep Ask even when you reconnect or restart.', 'why'))
         if (s.data.disconnected) body.append(node('p', 'Reconnect the folder to run commands.', 'why'))
         else if (!s.data.can_elevate) body.append(node('p', 'Auto and Full need a provider key and an eligible folder.', 'why'))
@@ -494,6 +526,7 @@
       function updateActions() {
         actions.replaceChildren(cancel)
         const changed = edit && edit.checked !== !!allow_edits
+        s.undecided = next === mode && !changed ? '' : 'Confirm the new permission or cancel, then send your message.'
         cancel.textContent = next === mode && !changed ? 'Done' : 'Cancel'
         note.textContent = next === 'ask' && (mode !== 'ask' || clearSaved)
           ? 'Clears saved access across Square Desktop.'
@@ -518,6 +551,7 @@
   function openPicker(s, box, opener, focus) {
     s.opener?.setAttribute('aria-expanded', 'false')
     s.opener = opener
+    if (opener !== s.toggle) s.undecided = ''
     listen(box, 'keydown', e => {
       if (e.key === 'Escape' && !s.busy && !s.stale) closePicker(s)
     })
@@ -750,6 +784,7 @@
     if (s.opener) closePicker(s)
     if (s.epoch !== epoch) expireCode(s)
     showReminder(s)
+    if (s.mode && s.mode !== mode) s.notice.textContent = modes[mode] + ' applies from your next message.'
     s.mode = mode
     s.workspace = workspace
     s.epoch = epoch
@@ -1000,6 +1035,7 @@
     }
     box.append(header)
     if (!item) {
+      box.append(node('p', 'Edits that you or another app made outside Square are not listed.', 'why'))
       const sections = new Map()
       // Only replace the activity portion on check transitions. Preserve
       // focus and scroll position on change buttons during ordinary polling.
@@ -1126,14 +1162,23 @@
     }
     function checks(target, results) {
       if (!Array.isArray(results)) return
-      target.append(node('p', results.length ? 'Checks in this turn' : 'No check results recorded for this turn.', 'why'))
+      if (!results.length) {
+        target.append(node('p', 'No check results recorded for this request.', 'why'))
+        return
+      }
+      const fold = node('details', null, 'results'), line = node('summary')
+      line.append(node('b', results.length === 1 ? '1 check' : results.length + ' checks'),
+        node('span', results.map(checkLabel).join(', ')))
+      fold.append(line)
+      target.append(fold)
+      target = fold
       for (const job of results) {
         const earlier = job.evidence?.state === 'earlier_version'
         const row = node('div', null, 'check-line' + (earlier ? ' stale' : ''))
         row.append(node('b', checkLabel(job)))
         if (Number.isFinite(job.started_at_ms)) row.append(node('small', new Date(job.started_at_ms).toLocaleTimeString()))
-        if (earlier) row.append(node('span', 'A tracked file changed. This result applies to an earlier version.', 'why'))
-        else if (job.evidence?.state === 'partial') row.append(node('span', 'Tracked files matched. Other dependencies were not verified.', 'why'))
+        if (earlier) row.append(node('span', 'A file that Square follows changed after this check. Run it again to check the current version.', 'why'))
+        else if (job.evidence?.state === 'partial') row.append(node('span', 'The files that Square follows are the ones checked. Others were not compared.', 'why'))
         const details = node('details')
         details.append(node('summary', 'Check details'), node('small', 'Job ' + job.id))
         if (job.command) details.append(node('code', job.command))
@@ -1195,7 +1240,6 @@
         body.append(snapshot)
       }
       if (!undoing) {
-        if (view.status === 'applied') checks(body, view.checks)
         const jobs = s.data.jobs.filter(j => localActivity(s, j) && j.turn_id === item.turn_id && j.tracked_changes?.length)
         if (jobs.length) body.append(activityBlock(jobs))
       }
@@ -1281,6 +1325,7 @@
         }
         body.append(group)
       }
+      if (!undoing && view.status === 'applied') checks(body, view.checks)
       function selection(ids) {
         if (!undoing) return {selected:[...ids]}
         const hunks = Object.create(null)
@@ -1480,6 +1525,16 @@
       if (item.status === 'proposed' && item.waiting && !s.decisions.has(item.id)) changesPanel(s, item)
     }
     const seen = new Set(), pending = new Set()
+    if (s.data.reading) {
+      const id = 'read ' + s.data.reading.turn, key = JSON.stringify([s.data.epoch, s.data.reading])
+      pending.add(id)
+      if (s.cards.get(id)?.key !== key) {
+        const box = readRequest(s, s.data.reading)
+        s.cards.get(id)?.box.remove()
+        s.pending.prepend(box)
+        s.cards.set(id, { key, box })
+      }
+    }
     for (const job of s.data.jobs.slice().reverse()) {
       const { id, status, workdir, command } = job
       if (job.chat !== s.chat || !s.chat || !id || !command || !workdir || !Object.hasOwn(labels, status) || seen.has(id)) continue
@@ -1487,7 +1542,7 @@
         pending.add(id)
         // Recreate buttons whenever the reviewed request changes. No approval
         // survives a folder change, and no refresh can overwrite a newer choice.
-        const key = JSON.stringify([workdir, command, job.reason, job.policy_reason, job.model, job.background])
+        const key = JSON.stringify([workdir, command, job.reason, job.policy_reason, job.model, job.background, job.network])
         const old = s.cards.get(id)
         if (old?.key !== key) {
           const box = approval(s, job)
@@ -1633,22 +1688,51 @@
       const warning = node('div', null, 'error'), error = node('div', null, 'error')
       warning.setAttribute('role', 'alert')
       error.setAttribute('role', 'alert')
-      const pending = node('div', null, 'reviews'), config = node('div'), reminder = node('div')
+      const pending = node('div', null, 'reviews'), config = node('div', null, 'config'), reminder = node('div')
+      const waiting = node('div', null, 'waiting')
+      waiting.setAttribute('role', 'status')
       const notice = node('div', null, 'why')
       notice.setAttribute('role', 'status')
-      this.#root.append(node('style', styles), warning, error, reminder, pending, config, notice)
+      this.#root.append(node('style', styles), warning, error, reminder, pending, waiting, config, notice)
       session = { host:this, panel:this.#root, chat, warning, error, reminder, pending, config, rows:new Map(),
         cards:new Map(), changes:[], changeRows:new Map(), decisions:new Map(), checked:new Set(), notice, revision:0 }
+      const s = session
+      waiting.append(node('span', 'Square is waiting for your answer.'), button(s, 'Show', '', () => closePicker(s)))
       refresh(session)
     }
   })
 
+  // Show a file that a reply names where it is: first the linked folder, then the workspace.
+  async function show(s, name, elsewhere) {
+    const say = text => { if (active(s)) s.notice.textContent = text }
+    try {
+      const {shown, workspace} = await invoke('command_reveal', {epoch:s.data.epoch, file:name})
+      if (shown) say(name + ' is shown in the linked folder.' + (workspace ? ' The Square workspace has a file with the same path.' : ''))
+      else if (workspace) elsewhere()
+      else say(name + ' is not in the linked folder or the Square workspace.')
+    } catch (error) {
+      say(String(error))
+    }
+  }
+
   return {
+    reveal(name, elsewhere) {
+      const ready = session && active(session) && session.data?.linked && !session.data.disconnected && !session.stale
+      if (ready) show(session, name, elsewhere)
+      return !!ready
+    },
     permission: () => session && active(session) && !expired.has(session.chat) && session.toggle?.isConnected && !session.stale &&
-      !session.busy && !session.config.childElementCount ? { ...session.data, inspection:session.inspection } : null,
-    pending: () => expired.has(visibleChat()) || !!(session &&
-      (expired.has(session.chat) || session.inspection || session.config.querySelector('.picker.code'))),
+      !session.busy && !session.undecided && !session.config.querySelector('.picker.code')
+      ? { ...session.data, inspection:session.inspection } : null,
+    // Why the page must not send without a receipt, or nothing. An answer on a card is not the message that a
+    // selection is for. Without a receipt it could not use the linked folder, so the user clears the selection first.
+    pending: answering => session?.undecided || (answering
+      ? session?.inspection && active(session) ? 'A Focus selection is set for your next message. Clear it, then send your answers.' : ''
+      : expired.has(visibleChat()) || session &&
+        (expired.has(session.chat) || session.inspection || session.config.querySelector('.picker.code'))
+        ? 'Review your Code selection and send it directly from the composer without a skill.' : ''),
     sent: selection => {
+      if (session && active(session)) session.notice.textContent = ''
       if (selection && session && active(session) && session.inspection === selection) chooseCode(session, null)
     },
   }

@@ -38,6 +38,33 @@
 - Choose **Ask**, **Auto** or **Full access** once for all desktop chats
   and workspaces. The choice survives restarts and provider changes.
   Select your mode again if you previously saved it for one folder.
+- Linked folders, **Changes** history and **Undo** survive a restart of the
+  computer. A linked folder can be in iCloud Drive, in another cloud folder or on
+  another disk. On a Mac, edits need a disk in the APFS format. On any other, the
+  app says so before it changes a file.
+- Files that carry ordinary labels, such as Finder tags, can be edited. The edit
+  keeps the labels, and **Undo** restores them with a deleted file.
+- After an interruption, or a change of permissions during a request, the next message
+  knows what you had asked and what the Assistant had already changed in the linked
+  folder. In **Ask**, so does a message that follows a read allowed for one message.
+- When a change that you approve cannot be applied, its card says why. The
+  Assistant is told too, instead of reading that you declined it.
+- In **Ask**, Square asks once before it reads a linked folder, for one message or
+  for the conversation. It no longer proposes a command for each file.
+- When you rule out the web, commands run without the network. In
+  **Full access** they no longer ask one by one. A command that needs the network
+  waits for your review.
+- A message sent while **Changes** is open keeps its permissions, and an open panel
+  says when Square is waiting for your answer. If a new mode or folder is waiting
+  for your confirmation, Square asks you to settle it first.
+- A link to a file of the linked folder in a reply shows that file in Finder or
+  your file manager.
+- The buttons of a long command stay in view while you read it.
+- When a folder cannot be linked because it is in a hidden folder, Square names it.
+- The test of an OpenAI-compatible model accepts slow models and a context of
+  32,000 tokens, and says when the context is too small for several actions in one
+  answer. **Back** cancels it.
+- Settings written by a newer version are kept if you go back to this one.
 - Expand a desktop check to see its exit status and the files Square
   tracked. Pause leaves launched commands running. Choose **Review
   changes…** on an applied edit for a fresh read-only review.

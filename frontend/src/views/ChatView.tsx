@@ -544,7 +544,12 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     if (!id) return 'This conversation is not saved yet.'
     try {
       const settings = { model: app.selectedModel?.id, reasoning_effort: thinking ?? undefined }
-      const native = window as Window & { squareDesktopAnswer?: (chat: string, answer: object) => Promise<string | undefined> }
+      const native = window as Window & {
+        squareDesktopAnswer?: (chat: string, answer: object) => Promise<string | undefined>
+        squareCodePending?: (answering: boolean) => string
+      }
+      const hold = native.squareCodePending?.(true)
+      if (hold) return hold
       const receipt = await native.squareDesktopAnswer?.(id, { answers, ...settings }).catch(() => undefined)
       await api.answer(id, answers, settings, receipt)
       pinned.current = true
@@ -592,7 +597,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     // The launcher signs one submission before the server can start its first tool call.
     const native = window as Window & {
       squareDesktopTurn?: (body: string) => ((id: string, message: object) => Promise<string | undefined>) | undefined
-      squareCodePending?: () => boolean
+      squareCodePending?: () => string
       squareCodeSent?: (receipt: string) => void
     }
     const code = free && native.squareCodePending?.()
@@ -610,7 +615,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     setBusyError(false)
     let delivered = false
     try {
-      if (code && !registerTurn) throw new Error('Review your Code selection and send it directly from the composer without a skill.')
+      if (code && !registerTurn) throw new Error(code)
       let chatId = id || createdChat.current
       if (!chatId) { chatId = (await api.createChat(mode, think, newProject, model)).id; createdChat.current = chatId }
       // A file quoted (Reply in the viewer) goes with the message too, as an attachment, when it is in the open folder.

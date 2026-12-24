@@ -98,6 +98,10 @@ def _size(row):
     return len(json.dumps(row, ensure_ascii=False).encode())
 
 
+# A private turn cannot resume, so the next message is the only way to continue one that was cut short.
+_ENDED = ('complete', 'interrupted', 'incomplete', 'failed', 'stopped')
+
+
 class Conversation:
     """A fresh ordinary folder send can refer to its own earlier work.
 
@@ -121,7 +125,7 @@ class Conversation:
         # restart but rotates on relink, even for the same absolute path.
         def identity():
             wire = (getattr(client, 'model_ids', None) or {}).get(model, model)
-            route = [chat['id'], project, revision, scope['identity'], reader.destination, wire]
+            route = [chat['id'], project, revision, scope['folder'], reader.destination, wire]
             key = (getattr(client, '_api_key', '') or '').encode()
             return hmac.digest(key, json.dumps(route, sort_keys=True).encode(), 'sha256').hex()
         self.tag = identity()
@@ -133,13 +137,13 @@ class Conversation:
         transcript = chat['transcript']
         visible = {i.get('chain') for i in store.turn_material(chat, user_at)['transcript']
                    if i.get('role') == 'user'}
-        matching = {}
+        matching, cut = {}, set()
         for item in transcript[:user_at]:
             turn = item.get('chain')
             if item.get('role') != 'user' or turn not in visible or item.get('discarded'):
                 continue
             record = records.get(turn, {})
-            if (not record.get('desktop_private') or record.get('status') != 'complete'
+            if (not record.get('desktop_private') or record.get('status') not in _ENDED
                     or record.get('review_scope') != owner or item.get('model') != model
                     or item.get('desktop_folder_revision') != revision or item.get('desktop_intent')
                     or not isinstance(item.get('content'), str)):
@@ -149,11 +153,14 @@ class Conversation:
             tag = record.get('desktop_dialogue')
             if tag is not None and tag != self.tag:
                 continue
+            if record['status'] != 'complete':
+                cut.add(len(self.goals))
             self.goals.append(item['content'])
             self.turns.add(turn)
             if tag:
                 matching[turn] = len(self.goals) - 1
-        self.work['dialogue'] = [dict(request=goal) for goal in self.goals]
+        self.work['dialogue'] = [dict(request=goal, **({'interrupted': True} if i in cut else {}))
+                                 for i, goal in enumerate(self.goals)]
         if matching:
             for item in transcript:
                 if item.get('chain') not in matching or item.get('discarded'):

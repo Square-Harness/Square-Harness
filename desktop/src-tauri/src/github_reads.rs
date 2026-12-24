@@ -16,8 +16,9 @@ const HOSTS: &str = ".config/gh/hosts.yml";
 
 // gh selects the active account in hosts.yml. A replacement or edit
 // invalidates that read path without reading or copying any login data.
+// The device number is left out: it can change at a restart.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
-pub struct Login(Option<(u64, u64, i64, i64)>);
+pub struct Login(Option<(u64, i64, i64)>);
 
 impl Login {
     pub fn current(home: &Path) -> Self {
@@ -25,7 +26,7 @@ impl Login {
         Self(
             file.symlink_metadata()
                 .ok()
-                .map(|m| (m.dev(), m.ino(), m.ctime(), m.ctime_nsec())),
+                .map(|m| (m.ino(), m.ctime(), m.ctime_nsec())),
         )
     }
 }

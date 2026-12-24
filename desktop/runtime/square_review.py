@@ -37,6 +37,7 @@ class Origin:
     snapshot_digest: str = ''
     review_turn: str | None = None
     retry: bool = False
+    approved: frozenset = frozenset()
 
     @classmethod
     def capture(cls, command, scope):

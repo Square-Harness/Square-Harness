@@ -119,7 +119,9 @@ def _command(repo, work, *args, data=b'', stream=False):
                     '/Applications/Xcode.app/Contents/Developer/usr/bin/git')
     binary = next((name for name in binaries if os.access(name, os.X_OK)), None)
     if not binary:
-        raise GitError('unavailable', 'Install Git to inspect repository state and ignore rules.')
+        how = 'run xcode-select --install in Terminal' if sys.platform == 'darwin' else 'install the git package'
+        raise GitError('unavailable', 'This folder has Git ignore rules or history, and Square needs Git to respect them. '
+                                      f'To use this folder, {how}, then send the message again.')
     env = dict(PATH='/usr/bin:/bin', LC_ALL='C', GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
                GIT_ATTR_NOSYSTEM='1', GIT_NO_REPLACE_OBJECTS='1', GIT_TERMINAL_PROMPT='0',
                GIT_OPTIONAL_LOCKS='0', GIT_NO_LAZY_FETCH='1', GIT_ALLOW_PROTOCOL='',
