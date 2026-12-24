@@ -218,7 +218,13 @@ class Files:
         return self.read_version(path, byte_budget)[0]
 
     def read_version(self, path, byte_budget=None):
-        limit = MAX_BYTES if byte_budget is None else byte_budget
+        data, version = self.read_bytes(path, MAX_BYTES if byte_budget is None else byte_budget)
+        if b'\0' in data:
+            raise FilesError('unsupported')
+        return data, version
+
+    def read_bytes(self, path, limit):
+        """The bytes of one file, text or not, with the version they were read at. The caller says what may show them."""
         if type(limit) is not int or limit < 0:
             raise FilesError('invalid')
         with self._open(path, directory=False) as fd:
@@ -230,8 +236,6 @@ class Files:
                 data = stream.read(size + 1)
             if len(data) != size:
                 raise FilesError('stale')
-            if b'\0' in data:
-                raise FilesError('unsupported')
         return data, _version(info)
 
     def entries(self, directory=''):

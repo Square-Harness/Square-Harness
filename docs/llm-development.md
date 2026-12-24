@@ -4793,6 +4793,16 @@ selection, a new file, restart, permission withdrawal, conflicting and
 independent later edits, and an ambiguous inverse with repeated text.
 Compare byte-for-byte export against the same in-memory source.
 
+`square_folder.py` answers what the page itself reads in the linked
+folder: a listing, a file, image or PDF bytes, names, text and the state
+since the last commit. `squareFolder` in `command_bridge.js` signs those
+verbs only, from values it copied and checked. Never add a write there:
+a script in the page can call it, for the folder of any conversation it
+shows. `redeem` runs these reads outside the lock of approvals and undo.
+Find and search stop after a page or a short slice of work and continue
+from `next_cursor`. A newer one replaces the last. `frontend/src/folder.ts`
+is the typed client and refuses every call on the web.
+
 Exercise both a linked and an unlinked chat. Check out-of-scope paths,
 stale links, changes between pages, distinct working, index and committed
 versions, and withdrawal during a provider retry. Check the actual model

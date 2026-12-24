@@ -31,7 +31,8 @@
     const changes = action === 'command_changes'
     if (changes) {
       args = { ...args, gesture:array(nonce(new bytes(16))),
-        request:{ ...args.request, drafts:window.squareUnsavedPaths?.() ?? null } }
+        // Without a prototype: a page could give every plain object a toJSON that changes what is signed.
+        request:{ __proto__:null, ...args.request, drafts:window.squareUnsavedPaths?.() ?? null } }
     }
     const payload = stringify({ __proto__:null, ...args, chat, action })
     const tag = array(new bytes(await sign('HMAC', await key, encode(payload))))
@@ -54,6 +55,31 @@
       sent(awaiting.selection)
       awaiting = undefined
     }
+  }})
+
+  // The page draws the folder panel itself, outside the protected card. Let it read the linked folder, and nothing
+  // else. Take each value once, check it, then sign a new request made of these values only: a getter, a prototype
+  // or a toJSON of the page cannot turn a read into a decision. Use no array or iterator, which the page can replace.
+  const page = '' + nonce(new bytes(16))
+  let asked = 0
+  Object.defineProperty(window, 'squareFolder', {value:async question => {
+    const { verb, folder, directory, path, text, match_case, cursor } = question
+    if (verb !== 'browse' && verb !== 'read' && verb !== 'raw' && verb !== 'find' && verb !== 'search' && verb !== 'compare') {
+      throw Error('The page can only read the linked folder.')
+    }
+    const plain = value => value === undefined || typeof value === 'string'
+    if (!plain(folder) || !plain(directory) || !plain(path) || !plain(text) || !plain(cursor) ||
+        match_case !== undefined && typeof match_case !== 'boolean') throw Error('Invalid folder request.')
+    const request = { __proto__:null, verb, folder, directory, path, text, match_case, cursor,
+      panel:true, page, order:++asked }
+    const chat = currentChat()
+    const state = await invoke('command_list')
+    if (!state?.linked || state.disconnected) throw Error('Link a folder to this conversation first.')
+    if (currentChat() !== chat) throw Error('Return to the original conversation.')
+    const answer = await invoke('command_changes', { epoch:state.epoch, request })
+    // The answer took time. The conversation shown may have changed since.
+    if (currentChat() !== chat) throw Error('Return to the original conversation.')
+    return answer
   }})
 
   // Only the final Send on a question card can submit its complete answer.

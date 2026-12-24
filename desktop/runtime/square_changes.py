@@ -2,6 +2,7 @@
 # Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 """Local change cards. The Assistant can draft, the trusted card chooses a subset."""
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from hashlib import sha256
 import json
@@ -14,6 +15,7 @@ import uuid
 from mathagent.source_views.changes import Proposal, propose
 from mathagent.tools import schema
 from square_files import FilesError
+from square_folder import Folder, OF_FILE, VERBS as FOLDER_VERBS, refusal
 from square_git import Git, GitError
 from square_journal import Journal
 import square_review
@@ -219,8 +221,10 @@ class Changes:
         self.lock = threading.RLock()
         self.pending = {}
         self.origins = {}
+        self.folder = Folder()
 
     def clear(self, chat=None):
+        self.folder.clear(chat)
         with self.lock:
             self.pending = {key: draft for key, draft in self.pending.items()
                             if chat is not None and draft.chat != chat}
@@ -430,7 +434,8 @@ class Changes:
     def redeem(self, chat, ticket):
         scope = self._request(chat, 'change_card', ticket)
         request = scope['request']
-        with self.lock:
+        # A read decides nothing. Never make an approval or an undo wait for it.
+        with nullcontext() if request['verb'] in FOLDER_VERBS else self.lock:
             try:
                 result = self._action(chat, scope, request)
             except OSError:
@@ -439,25 +444,51 @@ class Changes:
                 raise ValueError('The linked folder changed. Refresh Changes.')
             return result
 
+    def _browse(self, chat, scope, request, *, panel=False):
+        # The signed picker shows names one level at a time. It grants no
+        # model access. The eventual Send still binds the exact targets.
+        journal = self._journal(chat, scope)
+        directory = request['directory']
+        if not isinstance(directory, str):
+            raise FilesError('invalid')
+        try:
+            entries, coverage = journal.files.entries(directory)
+        except FilesError as error:
+            if not panel or not directory or error.code not in OF_FILE:
+                raise
+            return dict(refusal(directory, error.code), entries=[], omitted=[])
+        git = Git(journal.root, journal.files.allows, journal.authorize, identity=journal.identity,
+                  page_size=1, read_working=None)
+        rows = {e.path + ('/' if e.kind == 'directory' else ''): e for e in entries
+                if e.path.rpartition('/')[2].strip()}
+        # Only individual files under ignored paths can be selected.
+        gaps = coverage.reasons
+        try:
+            ignored = git.ignored(rows)
+        except GitError as error:
+            if not panel or error.code == 'stale':
+                raise
+            ignored, gaps = (), (*gaps, 'ignore_rules')  # The names stay useful without it. Say so.
+        journal.authorize()
+        listing = {'entries': [{'path': e.path, 'kind': 'tree' if e.kind == 'directory' else 'file',
+                                'ignored': key in ignored} for key, e in rows.items()]}
+        return dict(listing, omitted=list(gaps)) if panel else listing
+
     def _action(self, chat, scope, request):
         verb = request['verb']
+        if request.get('panel') is True:
+            # The bridge marks what the page asks for itself. It signs reads only. Check it here too.
+            if verb not in FOLDER_VERBS:
+                raise ValueError('The page can only read the linked folder.')
+            if request.get('folder') not in (None, scope['revision']):
+                raise ValueError('This conversation is now linked to another folder. Open the file again.')
+            if verb == 'browse':
+                result = self._browse(chat, scope, request, panel=True)
+            else:
+                result = self.folder.answer(chat, scope, request, self._journal(chat, scope))
+            return dict(result, folder=scope['revision'])
         if verb == 'browse':
-            # The signed picker shows names one level at a time. It grants no
-            # model access. The eventual Send still binds the exact targets.
-            journal = self._journal(chat, scope)
-            directory = request['directory']
-            if not isinstance(directory, str):
-                raise FilesError('invalid')
-            entries, _ = journal.files.entries(directory)
-            git = Git(journal.root, journal.files.allows, journal.authorize, identity=journal.identity,
-                      page_size=1, read_working=None)
-            rows = {e.path + ('/' if e.kind == 'directory' else ''): e for e in entries
-                    if e.path.rpartition('/')[2].strip()}
-            # Only individual files under ignored paths can be selected.
-            ignored = git.ignored(rows)
-            journal.authorize()
-            return {'entries': [{'path': e.path, 'kind': 'tree' if e.kind == 'directory' else 'file',
-                                 'ignored': key in ignored} for key, e in rows.items()]}
+            return self._browse(chat, scope, request)
         if verb == 'list':
             changes = []
             for record in self._journal(chat, scope).list():

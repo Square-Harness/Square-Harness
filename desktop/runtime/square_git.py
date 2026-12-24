@@ -10,7 +10,7 @@ network access. Working bytes always come from the scoped Desktop file reader.
 
 from contextlib import contextmanager
 from dataclasses import asdict
-from hashlib import sha256
+from hashlib import sha1, sha256
 import json
 import os
 from pathlib import Path
@@ -466,9 +466,9 @@ class Git:
             self._cursors[following] = request, token, stop
         return result(page, following)
 
-    def _observe(self, run, reasons):
+    def _observe(self, run, reasons, *options):
         raw = run('status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all',
-                  '--no-renames', '--ignore-submodules=all')
+                  '--no-renames', '--ignore-submodules=all', *options)
         head = branch = None
         changes = {}
         for record in raw.split(b'\0'):
@@ -482,6 +482,8 @@ class Git:
                     branch = ref
             elif record.startswith(b'? '):
                 changes[record[2:].decode(errors='surrogateescape')] = '??'
+            elif record.startswith(b'! '):
+                changes[record[2:].decode(errors='surrogateescape')] = '!!'
             elif record.startswith((b'1 ', b'u ')):
                 parts = record.split(b' ', 8 if record.startswith(b'1 ') else 10)
                 path = parts[-1].decode(errors='surrogateescape')
@@ -533,6 +535,50 @@ class Git:
                 rows.append((p, changes[p], stamp))
             details = dict(branch=branch, head=head, detached=head is not None and branch is None, index=index)
             return self._slice(('status', head, branch, index), rows, cursor, details, reasons, self._status_item)
+
+    def states(self):
+        """How each working file differs from the last commit, by name only: one Git status, whatever the size of the
+        files. `compare` gives their contents. An ignored folder is one entry, ending with '/'."""
+        with self._open() as run:
+            reasons = set()
+            head, _, changes = self._observe(run, reasons, '--ignored=matching')
+            before = self._manifest(run, head) if head else {}
+            files = {}
+            for path, change in sorted(changes.items()):
+                folder = path.endswith('/')
+                name = path.removesuffix('/')
+                # A folder is listed when the files in it could be.
+                if not path_valid(name) or not self.allows(name + '/file' if folder else name):
+                    reasons.add('excluded')
+                    continue
+                if change == '!!':
+                    files[path] = 'ignored'
+                    continue
+                stamp = self._working_stamp(name)
+                if folder or stamp is None:
+                    reasons.add('unsupported')
+                elif stamp == 'absent':
+                    if path in before:
+                        files[path] = 'deleted'
+                elif path not in before:
+                    files[path] = 'new'
+                elif 'U' in change:
+                    files[path] = 'conflicted'
+                # Staged, then put back: Git reports two changes that cancel out.
+                elif change[0] == '.' or change[1] == '.' or not self._committed(path, before[path], stamp[1]):
+                    files[path] = 'modified'
+            return head, files, _coverage(reasons)
+
+    def _committed(self, path, entry, mode):
+        if not entry or entry[0] != mode:
+            return False
+        try:
+            data = self.read_working(path)
+        except (ValueError, OSError):
+            return False
+        # A Git object ID is the digest of this header and the bytes, SHA-1 or SHA-256 by the repository's format.
+        header = b'blob %d\0' % len(data)
+        return (sha256 if len(entry[1]) == 64 else sha1)(header + data).hexdigest() == entry[1]
 
     def _side(self, run, files, source, path, reasons):
         if path not in files:

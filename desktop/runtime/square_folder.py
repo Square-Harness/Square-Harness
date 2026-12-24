@@ -1,0 +1,309 @@
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
+
+"""What the page itself may read in the linked folder, to show it: files, names, text and Git state. Never a write.
+
+The page asks through `squareFolder` in command_bridge.js, which signs these verbs and no other. The same exclusions
+as everywhere apply (square_files.py). A file that stays closed is an answer that says why, not a failure.
+"""
+from base64 import b64encode
+from hashlib import sha256
+import os
+from pathlib import Path
+import re
+import threading
+from time import monotonic
+from unicodedata import normalize
+import uuid
+
+from mathagent.gui.store import VIEW_RAW_BYTES, view_kind
+from mathagent.images import _SUFFIXES
+from mathagent.source_views.contracts import Selection, Target
+from mathagent.tools import MAX_BYTES, decode_text
+from square_files import Files, FilesError
+from square_git import Git, GitError
+
+
+VERBS = frozenset(('browse', 'read', 'raw', 'find', 'search', 'compare'))
+
+# Neither is a limit on what can be found: an answer that stops at one of them carries `next_cursor`.
+PAGE = 200  # results sent at once
+SLICE = 0.5  # seconds of work per answer, so that a search nobody waits for any more stops by itself
+_OVERTAKEN = 'A newer search replaced this one.'
+AROUND = 200  # characters shown on each side of a match. `clipped` says when the line has more.
+
+_WHY = {
+    'denied': 'This file stays closed in Square. It may hold secrets, or it is in a folder left out here: Git’s own '
+              'files, dependencies, build output or another repository.',
+    'missing': 'This file is no longer in the folder.',
+    'unsupported': 'Square does not follow links and opens regular files only.',
+    'unavailable': 'This file could not be read. Check its permissions.',
+    'binary': 'This is not a text file.',
+    'not_shown': 'Only images and PDF files can be shown this way.',
+    'rules': 'The .gitignore file here is a link or could not be read, so Square cannot tell what to leave out.',
+    'encoding': 'The text encoding of this file could not be determined.',
+}
+# What a file reports for itself. Anything else (a replaced folder, a revoked permission) ends the request.
+OF_FILE = frozenset(('denied', 'missing', 'unsupported', 'unavailable', 'too_large'))
+
+
+def refusal(path, code, limit=MAX_BYTES):
+    note = _WHY.get(code) or f'Files up to {limit // (1024 * 1024)} MiB can be opened here.'
+    return {'path': path, 'refused': code, 'note': note}
+
+
+def _text(request, key):
+    value = request.get(key, '')
+    if not isinstance(value, str):
+        raise FilesError('invalid')
+    return value
+
+
+def _sha(data):
+    return sha256(data).hexdigest()
+
+
+def _breaks(text):
+    kinds = {'\r\n': 'crlf', '\r': 'cr', '\n': 'lf'}
+    found = {kinds[m] for m in set(re.findall(r'\r\n?|\n', text))}
+    return found.pop() if len(found) == 1 else 'mixed' if found else None
+
+
+def _units(text):
+    """Length in UTF-16 units, those of a position in the editor."""
+    return len(text) + sum(c > '\uffff' for c in text)
+
+
+def _matches(path, text, pattern):
+    text = text.replace('\r\n', '\n').replace('\r', '\n')
+    # `column` is the position of `counted` in its line, which begins at `start`. Never rescan a line: some hold a
+    # whole file.
+    line, start, counted, column = 1, 0, 0, 0
+    for match in pattern.finditer(text):
+        a, b = match.span()
+        line += text.count('\n', counted, a)
+        first = text.rfind('\n', counted, a) + 1
+        if first:
+            start, counted, column = first, first, 0
+        column += _units(text[counted:a])
+        counted = a
+        end = text.find('\n', b, b + AROUND + 1)
+        end = min(len(text), b + AROUND + 1) if end < 0 else end
+        yield {'path': path, 'line': line, 'column': column, 'length': _units(match[0]),
+               'before': text[max(start, a - AROUND):a], 'match': match[0], 'after': text[b:min(end, b + AROUND)],
+               'clipped': a - AROUND > start or b + AROUND < end}
+
+
+class _Stream:
+    """A find or a search in progress. Its next page continues the same generator: nothing is read twice."""
+
+    def __init__(self, page, order, owner):
+        self.page, self.order, self.owner = page, order, owner
+        self.token = self.rows = None
+        self.omitted = set()
+
+
+class Folder:
+    def __init__(self):
+        self.lock = threading.Lock()  # held to look at `streams`, never while reading
+        self.streams = {}  # one find and one search at most: a new one takes the place of the last
+
+    def clear(self, chat=None):
+        with self.lock:
+            self.streams = {verb: s for verb, s in self.streams.items() if chat is not None and s.owner[0] != chat}
+
+    def answer(self, chat, scope, request, journal):
+        """`journal` supplies the root, its identity and the authorization, as for the other cards."""
+        verb = request['verb']
+        journal.authorize()
+        try:
+            if verb in ('find', 'search'):
+                result = self._page(verb, request, journal, (chat, scope['binding']))
+            else:
+                result = getattr(self, '_' + verb)(journal, request)
+        except OSError:
+            raise ValueError('Could not read the linked folder. Try again.') from None
+        journal.authorize()
+        return result
+
+    def _read(self, journal, request):
+        path = _text(request, 'path')
+        kind = view_kind(Path(path))
+        head = {'path': path, 'name': path.rpartition('/')[2], 'kind': kind}
+        try:
+            if kind in ('image', 'pdf'):  # its bytes come with `raw`
+                with journal.files._open(path, directory=False) as fd:
+                    return dict(head, size=os.fstat(fd).st_size)
+            data, _ = journal.files.read_bytes(path, MAX_BYTES)
+        except FilesError as error:
+            if error.code not in OF_FILE:
+                raise
+            return refusal(path, error.code)
+        try:
+            text, encoding = decode_text(data, head['name'])
+        except (ValueError, LookupError):
+            return refusal(path, 'binary' if b'\0' in data else 'encoding')
+        return dict(head, kind='markdown' if kind == 'markdown' else 'text', size=len(data), text=text,
+                    encoding=encoding or 'utf-8', line_breaks=_breaks(text), sha256=_sha(data))
+
+    def _raw(self, journal, request):
+        path = _text(request, 'path')
+        kind = view_kind(Path(path))
+        if kind not in ('image', 'pdf'):
+            return refusal(path, 'not_shown')
+        try:
+            data, _ = journal.files.read_bytes(path, VIEW_RAW_BYTES)
+        except FilesError as error:
+            if error.code not in OF_FILE:
+                raise
+            return refusal(path, error.code, VIEW_RAW_BYTES)
+        mime = 'application/pdf' if kind == 'pdf' else _SUFFIXES[Path(path).suffix.lower()]
+        return {'path': path, 'type': mime, 'size': len(data), 'sha256': _sha(data), 'data': b64encode(data).decode()}
+
+    def _compare(self, journal, request):
+        # Ignored files are part of the answer, so only the lexical exclusions filter the names.
+        git = Git(journal.root, journal.files.allows, lambda: None, identity=journal.identity, page_size=1,
+                  read_working=journal.files.read)
+        try:
+            head, files, coverage = git.states()
+        except GitError as error:
+            if error.code not in ('missing', 'unsupported', 'unavailable'):
+                raise
+            state = {'missing': 'none'}.get(error.code, error.code)
+            note = 'This folder is not the root of a Git repository.' if state == 'none' else str(error)
+            return {'git': state, 'note': note, 'files': [], 'omitted': []}
+        return {'git': 'ready' if head else 'no_commit', 'note': '' if head else 'This repository has no commit yet.',
+                'files': [{'path': path, 'state': state} for path, state in files.items()],
+                'omitted': coverage['reasons']}
+
+    def _page(self, verb, request, journal, owner):
+        cursor, page, order = _text(request, 'cursor'), _text(request, 'page'), request.get('order', 0)
+        if type(order) is not int:
+            raise FilesError('invalid')
+        with self.lock:
+            stream = self.streams.get(verb)
+            if cursor:
+                if stream is None or stream.token != cursor or stream.owner != owner:
+                    raise ValueError('This search is over. Start it again.')
+                stream.token = None  # one page at a time
+            else:
+                # Two requests can arrive in the other order. `page` changes when the window reloads.
+                if stream is not None and stream.page == page and stream.order > order:
+                    raise ValueError(_OVERTAKEN)
+                stream = self.streams[verb] = _Stream(page, order, owner)
+
+        def check():
+            if self.streams.get(verb) is not stream:
+                raise ValueError(_OVERTAKEN)
+
+        try:
+            if stream.rows is None:
+                stream.rows = self._rows(verb, request, journal, stream, check)
+            items, skipped, over, end = [], [], True, monotonic() + SLICE
+            for row in stream.rows:
+                check()
+                if row is not None:
+                    (skipped if 'refused' in row else items).append(row)
+                if len(items) + len(skipped) == PAGE or monotonic() > end:
+                    over = False
+                    break
+        except BaseException:
+            over = True
+            raise
+        finally:
+            following = None if over else uuid.uuid4().hex
+            with self.lock:
+                if self.streams.get(verb) is stream:
+                    stream.token = following
+                    if over:
+                        stream.rows = None  # Keep its order: an older request may still arrive.
+        return {'items': items, 'skipped': skipped, 'omitted': sorted(stream.omitted), 'next_cursor': following}
+
+    def _rows(self, verb, request, journal, stream, check):
+        """Yield results, what could not be read, and None now and then so that the page can stop there."""
+        text = _text(request, 'text')
+        files = Files(journal.root, Selection('local', (Target('', 'tree'),)), check, lambda paths: set(),
+                      identity=journal.identity)
+        git = Git(journal.root, files.allows, check, identity=journal.identity, page_size=1, read_working=None)
+        if verb == 'search':
+            if not text or '\n' in text or '\r' in text:
+                raise ValueError('Search for text within one line.')
+            # An accented letter has two spellings in Unicode, which look the same.
+            pattern = re.compile('|'.join(sorted({re.escape(normalize(form, text)) for form in ('NFC', 'NFD')} |
+                                                 {re.escape(text)})),
+                                 0 if request.get('match_case') is True else re.IGNORECASE)
+        paths, level = [], ['']
+        while level:
+            seen = {}
+            for directory in level:
+                yield None
+                try:
+                    entries, coverage = files.entries(directory)
+                except FilesError as error:
+                    if not directory or error.code == 'revoked':
+                        raise
+                    self._same_folder(files, error)
+                    yield refusal(directory, 'unavailable')
+                    continue
+                stream.omitted.update(coverage.reasons)
+                seen.update((e.path + ('/' if e.kind == 'directory' else ''), e) for e in entries)
+            # Git decides for a whole level at once. Do not look inside an ignored folder.
+            try:
+                ignored = git.ignored(seen)
+            except GitError as error:
+                if error.code != 'unsupported':
+                    raise
+                ignored = set()
+                groups = {}
+                for key in seen:
+                    groups.setdefault(seen[key].path.rpartition('/')[0], []).append(key)
+                for directory, keys in groups.items():  # one unreadable rule file closes its own folder only
+                    yield None
+                    try:
+                        ignored |= git.ignored(keys)
+                    except GitError as error:
+                        if error.code != 'unsupported':
+                            raise
+                        ignored.update(keys)
+                        yield refusal(directory, 'rules')
+            if ignored:
+                stream.omitted.add('ignored')
+            level = [e.path for key, e in seen.items() if e.kind == 'directory' and key not in ignored]
+            paths.extend(e.path for key, e in seen.items() if e.kind == 'file' and key not in ignored)
+        if verb == 'find':
+            yield from self._names(paths, text)
+            return
+        for path in sorted(paths):
+            yield None
+            try:
+                data, _ = files.read_bytes(path, MAX_BYTES)
+            except FilesError as error:
+                if error.code == 'revoked':
+                    raise
+                self._same_folder(files, error)
+                yield refusal(path, error.code if error.code in OF_FILE else 'unavailable')
+                continue
+            try:
+                found = decode_text(data, path)[0]
+            except (ValueError, LookupError):
+                stream.omitted.add('binary')
+                continue
+            yield from _matches(path, found, pattern)
+
+    @staticmethod
+    def _same_folder(files, error):
+        """One file replaced while it was read is that file's problem. A replaced folder ends the search."""
+        if error.code == 'stale':
+            with files._root():
+                pass
+
+    @staticmethod
+    def _names(paths, text):
+        """The paths that contain the text, those whose own name does first."""
+        plain = lambda value: normalize('NFC', value).casefold()
+        wanted, ranked = plain(text), []
+        for path in paths:
+            if wanted in plain(path):
+                ranked.append((wanted not in plain(path.rpartition('/')[2]), path))
+        for _, path in sorted(ranked):
+            yield {'path': path}
