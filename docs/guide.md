@@ -940,6 +940,14 @@ all files; a result opens the file at its line. Long results continue
 with **More**, and the end of the list says what was left out: ignored
 files, files that are not text, files too large or closed to Square.
 
+**Repositories inside the linked folder.** A folder that is a Git repository
+of its own, a submodule or a worktree is listed with **Not linked** under its
+name. You can open, change and save its files, but the Assistant's file tools
+do not read, search or edit them, and your own searches leave them out. In
+**Full access**, a command can still reach any file of your account. Click
+**Link**, on its line or above an open file, to work there with the Assistant:
+that repository then takes the place of the folder linked to the chat.
+
 **Creating, renaming and the Trash.** In the list of the linked folder, click
 a folder, then **+** for a new file or folder in it. To move an item, drag it to a
 folder, or choose **Move…** in its **⋯** menu and click the folder. The same menu has

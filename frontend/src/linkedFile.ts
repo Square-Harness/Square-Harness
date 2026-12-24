@@ -4,9 +4,9 @@
 // A file of the linked folder as the viewer shows it (views/FileView.tsx), and where a link of a reply leads when the
 // conversation has a linked folder besides the workspace. Desktop app only: on the web nothing here is reached.
 
-import { createContext } from 'react'
+import { createContext, useSyncExternalStore } from 'react'
 import { api, type ViewedFile } from './api'
-import { hasFolder, readFolderBytes, readFolderFile, type FolderFile } from './folder'
+import { hasFolder, readFolderBytes, readFolderFile, unlinkedFile, watchLinks, type FolderFile } from './folder'
 import { linkedKey, type ViewerTarget } from './router'
 
 /** The reply being drawn: the revision of the folder linked when its message was sent, '' when unknown (a reply being
@@ -18,6 +18,10 @@ export const FolderBase = createContext<string | null>(null)
 /** The revision of a conversation that never had a linked folder (desktop/src-tauri/src/commands/bindings.rs). */
 const UNLINKED = 'workspace'
 export const mayBeLinked = (folder: string | null): folder is string => folder !== null && folder !== UNLINKED && hasFolder()
+
+/** unlinkedFile (folder.ts) for the file a viewer shows, as it changes. */
+export const useUnlinked = (target?: { kind: string; path: string; folder?: string } | null) =>
+  useSyncExternalStore(watchLinks, () => target?.kind === 'folder' && target.folder ? unlinkedFile(target.folder, target.path) : '')
 
 /** Its `path` is the tab's key, not a path: nothing meant for the workspace can reach the file of the same name there. A
  * file that stays closed is shown as the sentence that says why; for a text that cannot be edited, `note` says it. */

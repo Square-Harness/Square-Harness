@@ -26,7 +26,7 @@ import { modalOpen, useLoad } from './common'
 import { BackForward } from './BackForward'
 import { ContentsTab } from './ContentsTab'
 import { FilesMenu, FolderPanel, type FilesAsked } from './FolderPanel'
-import { FOLDER_RELINKED, hasFolder, revisionNow, type Relinked } from '../folder'
+import { FOLDER_RELINKED, hasFolder, placeNow, type Relinked } from '../folder'
 import { actionOf, keysShown, useShortcuts } from '../shortcuts'
 import { ScrollThumb } from './ScrollThumb'
 import { PlanTab } from './PlanTab'
@@ -330,8 +330,9 @@ export function WorkPanel({ chat }: { chat: Chat }) {
     const relinked = (event: Event) => {
       const { from } = (event as CustomEvent<Relinked>).detail, prefix = linkedKey(from, '')
       carry((key) => {
-        const path = key.slice(prefix.length)
-        return key.startsWith(prefix) ? linkedKey(revisionNow(from, path), path) : key
+        if (!key.startsWith(prefix)) return key
+        const now = placeNow(from, key.slice(prefix.length))
+        return linkedKey(now.folder, now.path)
       })
     }
     const carry = (follow: (key: string) => string) => {

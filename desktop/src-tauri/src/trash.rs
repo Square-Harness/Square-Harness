@@ -108,6 +108,17 @@ pub fn inside(root: &Path, folder: &File, path: &str) -> Result<PathBuf, String>
     Ok(root.join(path))
 }
 
+/// The very folder at `path` when it is a repository of its own: it holds something named `.git`, whatever that is
+/// (`_checkout` in square_files.py). Reached from the linked folder without following any link.
+pub fn repository(folder: &File, path: &str) -> Result<(u64, u64), String> {
+    let (inside, git) = parent(folder, &format!("{path}/.git"))?;
+    seen(&inside, &git).ok_or("This folder is not a repository of its own.")?;
+    let info = inside
+        .metadata()
+        .map_err(|_| "The folder changed. Try again.")?;
+    Ok((info.dev(), info.ino()))
+}
+
 /// Move the item the user was asked about, and no other. `act` is the call to the system (`system`, below); it gives the
 /// new place when it knows it. What the disk says afterwards is the outcome, whatever `act` answered.
 pub fn carry(

@@ -4,7 +4,7 @@
 import { setRise } from './pageMotion'
 import { useKeptStore } from './keptTabs'
 import { rememberWorkPanel, workPreferences } from './panels'
-import { hasFolder, revisionNow } from './folder'
+import { hasFolder, placeNow } from './folder'
 
 export type Mode = 'free' | 'prove' | 'critic' | 'explore' | 'literature' | 'referee' | 'writeup' | 'style'
 export const MODE_ORDER: Mode[] = ['free', 'prove', 'critic', 'explore', 'literature', 'referee', 'writeup', 'style']
@@ -101,7 +101,7 @@ function readViewer(params: URLSearchParams, fileKey: string, linked = false): V
   const file = params.get(fileKey)
   const target: ViewerTarget | undefined = document && DOCUMENT_ID.test(document)
     ? { kind: 'document', path: document } : linked && inFolder && folder && !folder.includes(':')
-    ? { kind: 'folder', path: inFolder, folder: revisionNow(folder, inFolder) } : file ? { kind: 'file', path: file } : undefined
+    ? { kind: 'folder', ...placeNow(folder, inFolder) } : file ? { kind: 'file', path: file } : undefined
   if (!target) return
   const range = readLines(params.get('lines'))
   if (range) target.lines = range

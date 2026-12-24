@@ -391,6 +391,13 @@
       if (typeof key === 'string' && key.startsWith(prefix)) paths.push(key.slice(prefix.length))
     return paths
   }
+  /** Those left behind when `folder` is linked instead. The page carries on the texts of a repository inside the folder
+   * linked now once that repository is linked itself (FOLDER_RELINKED in folder.ts). */
+  function leftBehind(s, folder) {
+    const inside = s.data.workspace.replace(/\/$/, '') + '/'
+    const kept = folder.startsWith(inside) ? folder.slice(inside.length) + '/' : null
+    return unsavedHere(s).filter(path => kept === null || !path.startsWith(kept))
+  }
 
   function unsavedNote(paths) {
     const box = node('div', null, 'unsaved'), names = node('ul')
@@ -425,7 +432,7 @@
       const selected = await invoke(action, {...args, epoch})
       // Never go on in another conversation: the next request would be made there.
       if (active(s) && selected) {
-        if (direct && !unsavedHere(s).length) {
+        if (direct && !leftBehind(s, selected.path).length) {
           await invoke('command_link', {epoch, token:selected.token})
           if (active(s)) closePicker(s)
         } else {
@@ -439,6 +446,15 @@
       s.busy = false
       refresh(s)
     }
+  }
+
+  /** Link a repository that the explorer shows inside the linked folder. The bridge calls it on a real click on a Link
+   * button (data-square-act), with what that button named. */
+  async function linkNested({folder, path}) {
+    const s = session
+    if (!s?.chat || !s.folder || s.busy || s.stale) throw Error('Square is still checking this folder. Try again.')
+    if (!s.data.linked || s.data.revision !== folder) throw Error('This conversation is now linked to another folder.')
+    await pickFolder(s, 'command_nested', {path}, true)
   }
 
   const dates = new Intl.RelativeTimeFormat('en', {numeric:'auto'})
@@ -504,7 +520,7 @@
     const ref = selected ? selected.branch : branch
     if (ref) header.append(node('code', ref))
     box.append(header)
-    const unsaved = selected ? unsavedHere(s) : []
+    const unsaved = selected ? leftBehind(s, selected.path) : []
     if (selected || linked || !s.chat) box.append(node('code', selected?.path || workspace, 'path'))
     if (selected) {
       box.append(node('p', recipientLabel(provider) + ' · ' + accessText(selected)))
@@ -1835,6 +1851,7 @@
   })
 
   return {
+    linkNested,
     permission: () => session && active(session) && !expired.has(session.chat) && session.toggle?.isConnected && !session.stale &&
       !session.busy && !session.undecided && !session.config.querySelector('.picker.code')
       ? { ...session.data, inspection:session.inspection } : null,

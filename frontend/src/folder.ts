@@ -12,9 +12,13 @@ import type { DiffRow } from './api'
 export interface FolderRefusal { path: string; refused: string; note: string }
 /** The folder an answer comes from. Give it back as `folder` and the answer is refused once another one is linked.
  * `folder_name` is for display. `earlier`: the other revisions this same folder had in this conversation. */
-interface Answer { folder: string; folder_name: string; earlier?: string[] }
+interface Answer { folder: string; folder_name: string; earlier?: string[]; around?: Around[] }
+/** An earlier folder of this conversation, around the one linked now (`outer`) or inside it. `path`: from the outer one to
+ * the inner one. */
+type Around = { folder: string; outer: boolean; path: string }
 /** `generated`: build output or dependencies, or in them. Shown and read, never changed here. */
-export interface FolderEntry { path: string; kind: 'tree' | 'file'; ignored: boolean; generated?: boolean }
+/** `unlinked`: another repository. Shown, read and changed by the user here; the Assistant has no access to it. */
+export interface FolderEntry { path: string; kind: 'tree' | 'file'; ignored: boolean; generated?: boolean; unlinked?: boolean }
 /** What the disk looked like just before a folder was listed: its names, then the state of its files (folderStamp). */
 export type Stamp = [names: string, contents: string]
 /** `omitted` holds `ignore_rules` when Git's rules could not be read: `ignored` is then false everywhere. */
@@ -27,7 +31,8 @@ export interface FolderText {
 }
 /** An image or a PDF: its bytes come with readFolderBytes. */
 export interface FolderMedia { path: string; name: string; kind: 'image' | 'pdf'; size: number; modified_at: string }
-export type FolderFile = Answer & (FolderText | FolderMedia | FolderRefusal)
+/** `repository`: the one inside the linked folder that holds the file, which is not linked; '' for the linked folder. */
+export type FolderFile = Answer & { repository?: string } & (FolderText | FolderMedia | FolderRefusal)
 export type FolderBytes = Answer & ({ path: string; blob: Blob; sha256: string } | FolderRefusal)
 export type FolderState = 'modified' | 'new' | 'deleted' | 'ignored' | 'conflicted'
 export interface FolderChanges extends Answer {
@@ -72,11 +77,12 @@ const revisions = new Map<string, string | undefined>()
 export const linkedRevision = (chat: string) => revisions.get(chat)
 /** An answer said that another folder is linked to the conversation, or none any more. */
 export const FOLDER_LINKED = 'square-folder-linked'
-function linkedTo(chat: string, revision?: string, earlier: string[] = []) {
-  for (const from of earlier) {
-    if (linkedAgain.get(from) === revision) continue
-    linkedAgain.set(from, revision!)
-    window.dispatchEvent(new CustomEvent<Relinked>(FOLDER_RELINKED, { detail: { from, to: revision! } }))
+function linkedTo(chat: string, revision?: string, earlier: string[] = [], around: Around[] = []) {
+  const same = earlier.map((folder) => ({ folder, outer: false, path: '' }))
+  for (const { folder: from, outer, path } of [...same, ...around]) {
+    if (linkedAgain.get(from)?.to === revision) continue
+    linkedAgain.set(from, { to: revision!, outer, path })
+    window.dispatchEvent(new CustomEvent<Relinked>(FOLDER_RELINKED, { detail: { from } }))
   }
   const known = revisions.has(chat), before = revisions.get(chat)
   if (known && before === revision) return
@@ -86,23 +92,49 @@ function linkedTo(chat: string, revision?: string, earlier: string[] = []) {
 
 /** Each link of a folder gives it another revision. When the app says that a conversation is linked to the same folder
  * again, what was kept under the revision it had goes on under the new one: the unsaved texts, then the tabs, then the
- * addresses still in the history. */
+ * addresses still in the history. So does a file of a repository inside that folder when the repository is linked, and a
+ * file of the repository when the folder around it is: each then has another path (placeNow). */
 export const FOLDER_RELINKED = 'square-folder-relinked'
-export type Relinked = { from: string; to: string }
-const linkedAgain = new Map<string, string>()
+export type Relinked = { from: string }
+const linkedAgain = new Map<string, { to: string; outer: boolean; path: string }>()
 /** Files that stay under the earlier revision, by key: each has two unsaved texts, and only the reader can choose. */
 const twoTexts = new Set<string>()
 export const keepBoth = (key: string) => { twoTexts.add(key) }
-/** The revision a file goes by now. */
-export const revisionNow = (folder: string, path: string) =>
-  twoTexts.has(`folder:${folder}:${path}`) ? folder : linkedAgain.get(folder) ?? folder
+/** The revision and the path a file goes by now. */
+export function placeNow(folder: string, path: string): { folder: string; path: string } {
+  const now = twoTexts.has(`folder:${folder}:${path}`) ? undefined : linkedAgain.get(folder)
+  if (!now || now.outer && !path.startsWith(now.path + '/')) return { folder, path }
+  return { folder: now.to, path: now.outer ? path.slice(now.path.length + 1) : now.path ? now.path + '/' + path : path }
+}
+const chatShown = () => /^#\/?free\/([^/?]+)/.exec(globalThis.location?.hash ?? '')?.[1]
+
+/** By key, the repository that holds an open file of the linked folder and is not linked, as its last reading said. */
+const repositories = new Map<string, string>()
+const HELD = 'square-folder-held'
+function heldBy(key: string, repository = '') {
+  if ((repositories.get(key) ?? '') === repository) return
+  if (repository) repositories.set(key, repository); else repositories.delete(key)
+  window.dispatchEvent(new Event(HELD))
+}
+/** Whether the Assistant has no access to a file of a linked folder, by its key: it is in a repository inside the folder,
+ * or in a folder this conversation has left. '' when it has, or when nothing is known yet. */
+export const unlinkedFile = (folder: string, path: string): 'repository' | 'left' | '' => {
+  const chat = chatShown()
+  return chat && revisions.has(chat) && revisions.get(chat) !== folder ? 'left' : repositories.has(`folder:${folder}:${path}`) ? 'repository' : ''
+}
+export const repositoryOf = (folder: string, path: string) => repositories.get(`folder:${folder}:${path}`)
+export const watchLinks = (tell: () => void) => {
+  const events = [HELD, FOLDER_LINKED, 'hashchange']
+  events.forEach((name) => window.addEventListener(name, tell))
+  return () => events.forEach((name) => window.removeEventListener(name, tell))
+}
 async function ask(question: Record<string, unknown>) {
   const call = bridge()
   if (!call) throw new Error('Linked folders are available in the desktop app only.')
-  const chat = /^#\/?free\/([^/?]+)/.exec(globalThis.location?.hash ?? '')?.[1]
+  const chat = chatShown()
   try {
     const answer = await call(question)
-    if (chat) linkedTo(chat, answer.folder, answer.earlier)
+    if (chat) linkedTo(chat, answer.folder, answer.earlier, answer.around)
     return answer
   } catch (reason) {
     if (chat && (reason as { unlinked?: boolean }).unlinked) linkedTo(chat)
@@ -112,7 +144,11 @@ async function ask(question: Record<string, unknown>) {
 
 export const listFolder = (directory = '', folder?: string): Promise<FolderListing> =>
   ask({ verb: 'browse', directory, folder })
-export const readFolderFile = (path: string, folder?: string): Promise<FolderFile> => ask({ verb: 'read', path, folder })
+export async function readFolderFile(path: string, folder?: string): Promise<FolderFile> {
+  const file: FolderFile = await ask({ verb: 'read', path, folder })
+  heldBy(`folder:${file.folder}:${path}`, file.repository)
+  return file
+}
 export const folderChanges = (folder?: string): Promise<FolderChanges> => ask({ verb: 'compare', folder })
 /** Whether these folders, or what Git knows, changed since they were read: metadata only, nothing is opened. */
 export const folderStamp = (directories: string[], folder?: string): Promise<Answer & { levels: Stamp[]; git: string }> =>

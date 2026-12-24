@@ -14,7 +14,7 @@ import uuid
 from mathagent.source_views.changes import Proposal, propose
 from mathagent.tools import schema
 from square_files import FilesError, generated, same_name
-from square_folder import ACTS, Folder, OF_FILE, VERBS as FOLDER_VERBS, refusal, shown, stamp
+from square_folder import ACTS, Folder, OF_FILE, VERBS as FOLDER_VERBS, refusal, shown, stamp, within
 from square_git import Git, GitError
 from square_journal import Journal
 import square_review
@@ -510,6 +510,16 @@ class Changes:
             here = self._place(chat, scope)
             return [revision for revision, place in self.places.items() if place == here and revision != scope['revision']]
 
+    def _around(self, chat, scope):
+        """The revisions under which this conversation was linked to a folder around this one, or inside it, with the path
+        from the outer one to the inner one: a file opened there may be in this folder too, under another path."""
+        here = Path(scope['root'])
+        with self.telling:
+            places = [(revision, Path(place[1])) for revision, place in self.places.items() if place[0] == chat]
+        return [{'folder': revision, 'outer': root != here and here.is_relative_to(root),
+                 'path': str(here.relative_to(root) if here.is_relative_to(root) else root.relative_to(here))}
+                for revision, root in places if root != here and (here.is_relative_to(root) or root.is_relative_to(here))]
+
     def _browse(self, chat, scope, request, *, panel=False):
         # The signed picker shows names one level at a time. It grants no
         # model access. The eventual Send still binds the exact targets.
@@ -526,14 +536,17 @@ class Changes:
             if not panel or not directory or error.code not in OF_FILE:
                 raise
             return dict(refusal(directory, error.code), entries=[], omitted=[], **found)
-        git = Git(journal.root, journal.files.allows, journal.authorize, identity=journal.identity,
+        # The rules of a repository inside the folder are its own.
+        top, _, repository = within(journal, directory + '/.') if panel and directory else (journal, '', '')
+        prefix = repository and repository + '/'
+        git = Git(top.root, top.files.allows, journal.authorize, identity=top.identity,
                   page_size=1, read_working=None)
         rows = {e.path + ('/' if e.kind == 'directory' else ''): e for e in entries
                 if e.path.rpartition('/')[2].strip()}
         # Only individual files under ignored paths can be selected.
         gaps = coverage.reasons
         try:
-            ignored = git.ignored(rows)
+            ignored = {prefix + key for key in git.ignored([key[len(prefix):] for key in rows])}
         except GitError as error:
             if not panel or error.code == 'stale':
                 raise
@@ -546,13 +559,15 @@ class Changes:
         for row in listing['entries']:
             if generated(row['path'], row['kind'] == 'tree'):
                 row['generated'] = True
+            if row['path'] in files.repositories:
+                row['unlinked'] = True
         return dict(listing, omitted=list(gaps), **found)
 
     def _trash(self, chat, scope, request):
         """Tell the native part what the item holds. It took the path from the signed request itself, asks the user, and
         moves it (trash.rs). `drafts`: the unsaved texts its question names, which go with it."""
         path = request.get('path')
-        facts = self.folder._do('moved', self._journal(chat, scope).contents, path)
+        facts = self.folder._do('moved', self.folder.contents, self._journal(chat, scope), path)
         here, lost, shown = _location(scope['root'], path), [], []
         for draft in request.get('drafts') or ():
             if isinstance(draft, str):
@@ -581,7 +596,8 @@ class Changes:
                 self._notify_outcome(chat)  # An edit of the Assistant's may no longer be as it left it.
             else:
                 result = self.folder.answer(chat, scope, request, self._journal(chat, scope))
-            return dict(result, folder=scope['revision'], folder_name=Path(scope['root']).name, earlier=earlier)
+            return dict(result, folder=scope['revision'], folder_name=Path(scope['root']).name, earlier=earlier,
+                        around=self._around(chat, scope))
         if verb == 'browse':
             return self._browse(chat, scope, request)
         if verb == 'list':

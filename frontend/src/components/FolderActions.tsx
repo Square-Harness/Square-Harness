@@ -7,6 +7,7 @@
 // showing an item in the file manager is done by the click. `Move…` opens a list of folders (FolderPanel).
 
 import { useEffect, useLayoutEffect, useRef, type CSSProperties, type KeyboardEvent } from 'react'
+import { folderAct } from '../folder'
 import { linkedKey } from '../router'
 import { MAC } from '../shortcuts'
 
@@ -17,8 +18,10 @@ const INSIDE: FolderAct[] = ['create_file', 'create_folder'], ITSELF: FolderAct[
 
 /** The menu of the item `path`, a folder or not; '' is the linked folder itself. Opens under `from`. `into`: only what
  * can be created there, under this folder's name. `fixed`: an item that Square does not change. */
-export function ItemMenu({ folder, path, tree, into, fixed, from, onAct, onClose }: {
+export function ItemMenu({ folder, path, tree, into, fixed, apart, from, onAct, onClose }: {
   folder: string; path: string; tree: boolean; into?: string; fixed?: boolean; from: HTMLElement
+  /** Another repository: items are created in it, and it stays where it is. */
+  apart?: boolean
   /** Called in the click itself. */
   onAct: (act: FolderAct) => void; onClose: (focus: boolean) => void
 }) {
@@ -45,9 +48,19 @@ export function ItemMenu({ folder, path, tree, into, fixed, from, onAct, onClose
   }
   return <div ref={box} className="explorer-menu" role="menu" aria-label={path || 'The linked folder'} onKeyDown={keys}>
     {into !== undefined && <p role="presentation">In {into}</p>}
-    {(fixed ? ['reveal' as const] : [...tree ? INSIDE : [], ...path && into === undefined ? ITSELF : []]).map((act) => <button key={act} type="button" role="menuitem" tabIndex={-1}
+    {(fixed ? ['reveal' as const] : [...tree ? INSIDE : [], ...path && into === undefined ? apart ? ['reveal' as const] : ITSELF : []]).map((act) => <button key={act} type="button" role="menuitem" tabIndex={-1}
       {...act !== 'move' && { 'data-square-act': act, 'data-square-at': linkedKey(folder, path) }} onClick={() => onAct(act)}>{LABELS[act]}</button>)}
   </div>
+}
+
+export const NOT_LINKED = 'Not linked: the Assistant’s file tools can’t open this file'
+/** Link to the conversation a repository that is inside its linked folder, in one click. The bridge takes it from the
+ * button, and the native part checks that it is a repository there. Unsaved text left behind is the only question. */
+export function LinkButton({ folder, path, tabIndex, onFail }: { folder: string; path: string; tabIndex?: number; onFail?: (reason: unknown) => void }) {
+  const name = path.split('/').pop()
+  return <button type="button" className="btn btn-small folder-link" tabIndex={tabIndex} data-square-act="link" data-square-at={linkedKey(folder, path)}
+    aria-label={'Link ' + name} title={`Link ${name} to this conversation, in place of the folder linked now`}
+    onClick={() => { folderAct().catch((reason) => onFail?.(reason)) }}>Link</button>
 }
 
 /** The field for a name. `onEnter` is called in the key press itself. */

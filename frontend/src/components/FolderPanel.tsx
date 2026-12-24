@@ -14,7 +14,7 @@ import { notebookPages } from '../panels'
 import { closeGoneTabs, linkedKey, moveTabs, openViewer, parse, type LineRange, type ViewerTarget } from '../router'
 import { keysShown, useShortcuts } from '../shortcuts'
 import { useTick } from '../store'
-import { ItemMenu, NameField, type FolderAct } from './FolderActions'
+import { ItemMenu, LinkButton, NameField, type FolderAct } from './FolderActions'
 import { ChevronIcon, CloseIcon, FileIcon, FolderIcon, MoreIcon, PlusIcon, SearchIcon } from './Icons'
 import './FolderPanel.css'
 
@@ -39,10 +39,10 @@ const MARKS: Partial<Record<FolderState, [string, string]>> = {
 }
 const LEFT_OUT: Record<string, string> = {
   ignored: 'files ignored by Git', binary: 'files that are not text', unreadable: 'items that could not be read',
-  excluded: 'secrets, links, dependencies, build output and other repositories',
+  excluded: 'secrets, links, dependencies, build output and repositories that are not linked',
 }
-/** The tree shows dependencies and build output; the searches do not look in them. */
-const NOT_SHOWN = { ...LEFT_OUT, excluded: 'secrets, links and other repositories' }
+/** The tree shows dependencies, build output and other repositories; the searches do not look in them. */
+const NOT_SHOWN = { ...LEFT_OUT, excluded: 'secrets and links' }
 export const leftOut = (kinds: string[], what = LEFT_OUT) => kinds.flatMap((kind) => what[kind] ?? []).join('; ')
 
 /** How often the tree looks at the disk while it is on screen, in ms: soon enough to follow another program beside
@@ -56,25 +56,27 @@ type RowProps = {
   ignored?: boolean; state?: FolderState; on: boolean; reached: boolean; act: (id: string) => void
   unsaved?: boolean; more?: (id: string, button: HTMLElement) => void; menu?: boolean
   generated?: boolean
+  /** In a repository that is not linked. For the repository itself, `link` is the folder linked now. */
+  apart?: boolean; link?: string; onFail?: (reason: unknown) => void
   /** New items go in this folder. */
   place?: boolean
   /** What the bridge signs when this row is dragged, and when another is let go on it ('': refused there). */
   drag?: string; drop?: string; over?: boolean
 }
-const Row = memo(function Row({ id, name, title, folder, open, depth, where, ignored, state, on, reached, act, unsaved, more, menu, generated, place, drag, drop, over }: RowProps) {
+const Row = memo(function Row({ id, name, title, folder, open, depth, where, ignored, state, on, reached, act, unsaved, more, menu, generated, apart, link, onFail, place, drag, drop, over }: RowProps) {
   const mark = state && MARKS[state], tree = depth !== undefined
   const row = <button type="button" data-row={id} tabIndex={reached ? 0 : -1} title={title} onClick={() => act(id)} data-square-drag={drag} data-square-drop={drop} aria-description={place ? 'New files and folders go here' : undefined}
-    className={'explorer-row' + (ignored || generated ? ' explorer-row-ignored' : '') + (on ? ' explorer-row-on' : '') + (place ? ' explorer-row-place' : '') + (over ? ' explorer-drop' : '')} style={{ '--depth': depth ?? 0 } as CSSProperties}
+    className={'explorer-row' + (ignored || generated || apart ? ' explorer-row-ignored' : '') + (on ? ' explorer-row-on' : '') + (place ? ' explorer-row-place' : '') + (over ? ' explorer-drop' : '')} style={{ '--depth': depth ?? 0 } as CSSProperties}
     {...tree ? { role: 'treeitem', 'aria-level': depth + 1, 'aria-selected': on, 'aria-expanded': folder ? !!open : undefined } : { 'aria-current': on || undefined }}>
     {tree && <span className={'explorer-row-fold' + (open ? ' explorer-row-open' : '')}>{folder && <ChevronIcon size={11} />}</span>}
     {folder ? <FolderIcon size={15} /> : <FileIcon size={15} />}
-    <span className="explorer-row-name">{name}{where && <small> {where}</small>}</span>
+    <span className="explorer-row-name">{name}{where && <small> {where}</small>}{link && <small className="explorer-apart">Not linked</small>}</span>
     {(generated || ignored) && <span className="sr-only">{generated ? ', build output or dependencies' : ', ignored by Git'}</span>}
     {unsaved ? <><em className="explorer-unsaved" title="Unsaved changes" aria-hidden="true">●</em><span className="sr-only">, unsaved changes</span></>
       : mark && <><em className={'explorer-mark-' + state} title={mark[1]} aria-hidden="true">{mark[0]}</em><span className="sr-only">, {mark[1]}</span></>}
   </button>
-  return !more ? row : <div role="none" className={'explorer-item' + (menu ? ' explorer-item-open' : '')} onContextMenu={(event) => { event.preventDefault(); more(id, event.currentTarget.querySelector<HTMLElement>('.explorer-dots')!) }}>
-    {row}<button type="button" className="explorer-dots" tabIndex={reached ? 0 : -1} aria-label={'More for ' + name} title="More" aria-haspopup="menu" aria-expanded={!!menu}
+  return !more ? row : <div role="none" className={'explorer-item' + (link ? ' explorer-item-apart' : '') + (menu ? ' explorer-item-open' : '')} onContextMenu={(event) => { event.preventDefault(); more(id, event.currentTarget.querySelector<HTMLElement>('.explorer-dots')!) }}>
+    {row}{link && <LinkButton folder={link} path={plain(id)} tabIndex={reached ? 0 : -1} onFail={onFail} />}<button type="button" className="explorer-dots" tabIndex={reached ? 0 : -1} aria-label={'More for ' + name} title="More" aria-haspopup="menu" aria-expanded={!!menu}
       onClick={(event) => more(id, event.currentTarget)}><MoreIcon size={15} /></button></div>
 })
 
@@ -412,6 +414,9 @@ export function FolderPanel({ chat, form, asked, at, front, onClose }: {
   }
   /** Whether an item can go in this folder: not where it is, nor in itself. */
   const movable = (id: string, into: string) => into !== folderOf(plain(id)) && movedPath(into, plain(id), '') === undefined
+    && repositoryAt(into) === repositoryAt(folderOf(plain(id)))
+  /** The repository a folder is in, or is: the innermost one that is not linked, '' for the linked folder's own. */
+  const repositoryAt = (directory: string) => [...parents(directory + '/')].reverse().find((at) => entryOf(at)?.unlinked) ?? ''
   /** Called in the gesture itself, on the button or as the row is let go: the bridge took both paths from it. Nothing may
    * come before folderAct(). */
   const move = async (id: string, into: string) => {
@@ -542,11 +547,12 @@ export function FolderPanel({ chat, form, asked, at, front, onClose }: {
   const field = (depth: number, value: string) => <NameField key="naming" act={naming!.act} value={value} error={naming!.error} busy={naming!.busy} depth={depth}
     onEnter={(typed) => { if (typed === value) setNaming(null); else if (!occupied(typed)) void named() }}
     onCancel={(focus) => { setNaming(null); if (focus) { if (naming!.id) focusRow(naming!.id); else input.current?.focus() } }} />
+  const linkFailed = useCallback((reason: unknown) => setOutcome({ text: failure(reason), failed: true }), [])
   const creating = naming?.act.startsWith('create') ? plain(naming.id) : null
   const unsaved = useUnsavedFiles()
   const omitted = new Set<string>()
   const key = (path: string) => linkedKey(linkedNow ?? '', path)
-  const walk = (directory: string, depth: number, closed = false) => {
+  const walk = (directory: string, depth: number, closed = false, apart = false) => {
     const level = levels.get(directory), say = (what: string) => tree.push(<p key={directory + '/?'} className="explorer-note" data-square-drop={closed ? '' : key(directory)} style={{ '--depth': depth } as CSSProperties}>{what}</p>)
     if (!level) { say('Loading…'); return }
     if (level.note) { say(level.note); return }
@@ -554,17 +560,17 @@ export function FolderPanel({ chat, form, asked, at, front, onClose }: {
     for (const kind of level.omitted) omitted.add(kind)
     if (!level.entries.length && !moving) say('This folder is empty.')
     const sorted = [...level.entries].sort((a, b) => Number(b.kind === 'tree') - Number(a.kind === 'tree') || names.compare(a.path, b.path))
-    for (const { path, kind, ignored, generated } of sorted) {
+    for (const { path, kind, ignored, generated, unlinked } of sorted) {
       const folder = kind === 'tree', id = folder ? path + '/' : path, unfolded = folder && open.has(path)
       if (moving && (!folder || generated || id === moving.id)) continue
       if (naming?.id === id && creating === null) { tree.push(field(depth, nameOf(path))); continue }
       rows.push(id)
-      tree.push(<Row key={id} id={id} name={nameOf(path)} title={path} folder={folder} open={unfolded} depth={depth} state={states.get(id)}
+      tree.push(<Row key={id} id={id} name={nameOf(path)} title={path + (unlinked ? ', another repository, not linked' : '')} folder={folder} open={unfolded} depth={depth} state={apart || unlinked ? undefined : states.get(id)}
         ignored={ignored || states.get(id) === 'ignored'} on={moving ? path === moving.into : path === frontPath && !folder} reached={id === reached} act={act}
-        generated={generated} place={!moving && folder && path === place} over={!!folder && drag?.over === path}
-        drag={generated || moving ? undefined : key(path)} drop={generated ? '' : key(folder ? path : directory)}
+        generated={generated} apart={apart || unlinked} link={unlinked && !moving ? level.folder : undefined} onFail={linkFailed} place={!moving && folder && path === place} over={!!folder && drag?.over === path}
+        drag={generated || unlinked || moving ? undefined : key(path)} drop={generated ? '' : key(folder ? path : directory)}
         unsaved={!folder && unsaved.includes(linkedKey(level.folder, path))} more={moving ? undefined : more} menu={menu?.id === id && !menu.plus} />)
-      if (unfolded) walk(path, depth + 1, generated)
+      if (unfolded) walk(path, depth + 1, generated, apart || unlinked)
     }
   }
   if (tab === 'names' && !byName && !error) { if (levels.size) walk('', 0); else tree.push(<p key="?" className="explorer-note">Loading…</p>) }
@@ -650,7 +656,7 @@ export function FolderPanel({ chat, form, asked, at, front, onClose }: {
       {value && <button type="button" className="icon-btn" aria-label="Clear" title="Clear" onClick={() => { change(''); input.current?.focus() }}><CloseIcon size={13} /></button>}
       {tab === 'text' && <button type="button" className="explorer-exact" aria-pressed={exact} aria-label="Match case" title="Match case" onClick={() => setExact(!exact)}>Aa</button>}
     </div>
-    {menu && linkedNow && <ItemMenu key={menu.id + !!menu.plus} into={menu.plus ? plain(menu.id) || root!.name : undefined} fixed={entryOf(plain(menu.id))?.generated} folder={linkedNow} path={plain(menu.id)} tree={!menu.id || menu.id.endsWith('/')} from={menu.from} onAct={chosen}
+    {menu && linkedNow && <ItemMenu key={menu.id + !!menu.plus} into={menu.plus ? plain(menu.id) || root!.name : undefined} fixed={entryOf(plain(menu.id))?.generated} apart={entryOf(plain(menu.id))?.unlinked} folder={linkedNow} path={plain(menu.id)} tree={!menu.id || menu.id.endsWith('/')} from={menu.from} onAct={chosen}
       onClose={(focus) => { setMenu(null); if (focus) menu.from.focus() }} />}
     {outcome && <p className={'explorer-note' + (outcome.failed ? ' explorer-refused' : '')} role={outcome.failed ? 'alert' : 'status'}>{outcome.text}</p>}
     {moved && <p className="explorer-note" role="status">{moved}</p>}

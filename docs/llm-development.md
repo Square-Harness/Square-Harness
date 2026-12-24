@@ -4835,6 +4835,15 @@ is the typed client and refuses every call on the web.
 Assistant's reader, opens them, and nothing is written there. `stamp` tells the tree
 what changed from metadata alone.
 
+A repository inside the linked folder (anything named `.git` in it: a folder, a file, a link)
+is not linked. The same option, `Files(output=True)`, shows it to the user; every other
+reader refuses it, and searches leave it out. The user's own writes there go through
+`changing`, which gives that repository its own `Journal`. Never pass either to the
+Assistant. Its **Link** button carries `data-square-act="link"`. The bridge hands the path to
+the card, and `Commands::nested` checks that a repository is there before the usual preview
+and `command_link`. `around` in the answers names the folders linked before around or inside
+this one, so that `placeNow` keeps the tab and the draft of a file whose path changes.
+
 Each link gives the same folder a new revision. The answers name the `earlier` ones of
 that very folder, and `FOLDER_RELINKED` moves drafts, tabs, addresses and the places of
 ← and → (`places.ts`) to the new one. Two unsaved texts of one file stay apart.

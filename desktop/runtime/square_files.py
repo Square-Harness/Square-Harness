@@ -96,23 +96,31 @@ def _kind(info, device):
     return None
 
 
+def _checkout(fd, prefix=''):
+    """Whether this folder is a repository: it holds something named `.git`, whatever it is (a folder, the file of a
+    submodule or of a worktree, a link). trash.rs has the same rule for a folder about to be linked."""
+    try:
+        os.stat(prefix + '.git', dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    return True
+
+
 @contextmanager
-def _directory(parent, name):
+def _directory(parent, name, nested=False):
     fd = os.open(name, _DIR, dir_fd=parent)
     try:
         # A nested checkout or submodule needs its own root and permission.
-        try:
-            os.stat('.git', dir_fd=fd, follow_symlinks=False)
-        except FileNotFoundError:
-            yield fd
-        else:
+        if not nested and _checkout(fd):
             raise FilesError('denied')
+        yield fd
     finally:
         os.close(fd)
 
 
 class Files:
-    """`output`: open build output and dependencies too, for the user's own eyes (square_folder.py). Never for a model."""
+    """`output`: open build output, dependencies and the repositories inside this one too, for the user's own eyes
+    (square_folder.py). Never for a model."""
 
     def __init__(self, root, selection: Selection, check, ignored, *, identity=None, output=False):
         if not root.is_absolute() or '..' in root.parts or not isinstance(selection, Selection):
@@ -120,6 +128,8 @@ class Files:
         self.root, self.identity = root, identity
         self.selection, self.check, self.ignored = selection, check, ignored
         self._refuses = (lambda path, directory=False: _secret(path)) if output else _protected
+        self._nested = output
+        self.repositories = set()  # those that `entries` met, with `output` only
         self.closed = False
         self._names = {}
         self._explicit = set()
@@ -207,7 +217,7 @@ class Files:
                         raise FilesError('unsupported')
                     self._spelling(parent, name)
                     if kind == 'directory':
-                        fd = stack.enter_context(_directory(parent, name))
+                        fd = stack.enter_context(_directory(parent, name, self._nested))
                     else:
                         fd = os.open(name, _OPEN, dir_fd=parent)
                         stack.callback(os.close, fd)
@@ -257,6 +267,19 @@ class Files:
                 raise FilesError('stale')
         return data, _version(info)
 
+    def repository(self, path):
+        """The innermost repository inside this folder that holds this item: its path and its identity. None when the
+        item belongs to the folder itself. A repository belongs to the one around it."""
+        folder = path.rpartition('/')[0]
+        if not folder:
+            return None
+        with self._open(folder, directory=True), self._root() as root:  # which checks each folder of the path, twice
+            while folder:
+                if _checkout(root, folder + '/'):
+                    return folder, _identity(os.stat(folder, dir_fd=root, follow_symlinks=False))
+                folder = folder.rpartition('/')[0]
+        return None
+
     def entries(self, directory=''):
         omissions = set()
         candidates = {}
@@ -290,8 +313,9 @@ class Files:
                     continue
                 if entry.kind == 'directory':
                     try:
-                        with _directory(fd, entry.path.rpartition('/')[2]):
-                            pass
+                        with _directory(fd, entry.path.rpartition('/')[2], self._nested) as inner:
+                            if self._nested and _checkout(inner):
+                                self.repositories.add(entry.path)
                     except (FilesError, OSError):
                         omissions.add('excluded')
                         continue

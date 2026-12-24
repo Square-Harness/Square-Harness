@@ -52,7 +52,7 @@
     if (!reply.ok) throw Error(data.error || 'Unable to open the changes.')
     return data
   }
-  const {permission, pending, sent} = mount(invoke)
+  const {permission, pending, sent, linkNested} = mount(invoke)
   let awaiting
   Object.defineProperty(window, 'squareCodePending', {value:pending})
   Object.defineProperty(window, 'squareCodeSent', {value:receipt => {
@@ -165,6 +165,7 @@
     if (!place) return
     if (act === 'trash') { if (place.path) take({ __proto__:null, act:{ ...place, __proto__:null, verb:'trash' } }) }
     else if (act === 'reveal') { if (place.path) take({ __proto__:null, act:{ ...place, __proto__:null, verb:'reveal' } }) }
+    else if (act === 'link') { if (place.path) take({ __proto__:null, act:{ ...place, __proto__:null, verb:'link' } }) }
     else if (act === 'move') {
       const into = attribute(button, 'data-square-into')
       if (place.path && typeof into === 'string') take({ __proto__:null, act:moveOf(place, into) })
@@ -329,6 +330,12 @@
     if (request.verb === 'reveal') {
       if (currentChat() !== chat) throw Error('Return to the original conversation.')
       return invoke('command_reveal', { epoch:await linkedEpoch(request.folder), path:request.path })
+    }
+    // Another repository, inside the linked folder: the card links it, as it links a folder of its own menu.
+    if (request.verb === 'link') {
+      if (currentChat() !== chat) throw Error('Return to the original conversation.')
+      await linkNested({ __proto__:null, folder:request.folder, path:request.path })
+      return { __proto__:null, path:request.path }
     }
     if (request.verb !== 'trash') {
       const { answer } = await send(chat, request)

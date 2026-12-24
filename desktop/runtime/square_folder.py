@@ -8,6 +8,9 @@ The page asks for a reading through `squareFolder` in command_bridge.js, which s
 needs a real click or key of the user, which `squareFolderSave` and `squareFolderAct` turn into signed requests. Nothing
 is deleted here: the native part asks the user, then moves the item to the system trash (trash.rs). The same
 exclusions as everywhere apply (square_files.py). A file that stays closed is an answer that says why, not a failure.
+
+Another repository inside the linked folder is not linked: the user sees it and changes its files here, and nothing else
+in Square opens it (`shown`, `changing`). The searches do not look in it.
 """
 from base64 import b64encode
 from contextlib import suppress
@@ -26,9 +29,9 @@ from mathagent.images import _SUFFIXES
 from mathagent.revisions import rows
 from mathagent.source_views.contracts import Selection, Target
 from mathagent.tools import MAX_BYTES, decode_text
-from square_files import Files, FilesError, _kind, _version, generated
+from square_files import Files, FilesError, _kind, _protected, _version, generated
 from square_git import Git, GitError
-from square_journal import Changed
+from square_journal import Changed, Journal
 
 
 VERBS = frozenset(('browse', 'read', 'raw', 'find', 'search', 'compare', 'differ', 'drafts', 'stamp'))
@@ -61,9 +64,34 @@ def refusal(path, code, limit=MAX_BYTES):
 
 
 def shown(journal):
-    """The files the user may look at: those of the journal, and build output and dependencies, which it never changes."""
+    """The files the user may look at: those of the journal, build output and dependencies, which it never changes, and
+    those of the repositories inside, which it changes through `changing`."""
     return Files(journal.root, Selection('local', (Target('', 'tree'),)), journal.authorize, lambda paths: set(),
                  identity=journal.identity, output=True)
+
+
+def within(journal, path):
+    """The journal of the repository that holds this item, the path for it, and that repository, '' for the linked folder.
+    A repository inside it has a journal of its own, with the same checks from its own root, and the lock that a
+    conversation linked to it takes."""
+    found = shown(journal).repository(path)
+    if found is None:
+        return journal, path, ''
+    repository, identity = found
+    return Journal(journal.directory, journal.root / repository, identity, journal.authorize,
+                   folder=journal.folder), path[len(repository) + 1:], repository
+
+
+def changing(journal, path):
+    """The same, for an item that the user changes. What cannot be reached is left to the journal of the linked folder,
+    which opens no other repository and says why."""
+    try:
+        if not _protected(path):  # `path` as a whole: a repository can be among the dependencies
+            return within(journal, path)
+    except FilesError as error:
+        if error.code not in OF_FILE:
+            raise
+    return journal, path, ''
 
 
 def _seen(root, path):
@@ -189,6 +217,8 @@ class Folder:
         kind = view_kind(Path(path))
         head = {'path': path, 'name': path.rpartition('/')[2], 'kind': kind}
         try:
+            found = shown(journal).repository(path)
+            head['repository'] = found[0] if found else ''  # not linked: the page says so
             if kind in ('image', 'pdf'):  # its bytes come with `raw`
                 with shown(journal)._open(path, directory=False) as fd:
                     info = os.fstat(fd)
@@ -197,15 +227,20 @@ class Folder:
         except FilesError as error:
             if error.code not in OF_FILE:
                 raise
-            return refusal(path, error.code)
+            return dict(refusal(path, error.code), repository=head.get('repository', ''))
         try:
             text, encoding = decode_text(data, head['name'])
         except (ValueError, LookupError):
-            return refusal(path, 'binary' if b'\0' in data else 'encoding')
+            return dict(refusal(path, 'binary' if b'\0' in data else 'encoding'), repository=head['repository'])
         fixed = f'Square writes only UTF-8 files here, and this one is in {encoding}.' if encoding else \
-            'Square does not change dependencies or build output.' if generated(path) else journal.fixed(path)
+            'Square does not change dependencies or build output.' if generated(path) else self._fixed(journal, path)
         return dict(head, kind='markdown' if kind == 'markdown' else 'text', size=len(data), modified_at=_date(version[4]),
                     text=text, encoding=encoding or 'utf-8', line_breaks=_breaks(text), sha256=_sha(data), fixed=fixed)
+
+    @staticmethod
+    def _fixed(journal, path):
+        journal, path, _ = changing(journal, path)
+        return journal.fixed(path)
 
     def _differ(self, journal, request):
         """The file on the disk beside the text typed since, as the changes from the first to the second."""
@@ -229,7 +264,8 @@ class Folder:
         a digest, the file they were shown is gone, and they put it back: refused when there is one there."""
         path, typed, digest, breaks = (_text(request, key) for key in ('path', 'text', 'sha256', 'line_breaks'))
         try:
-            data = journal.save(path, 'sha256:' + digest if digest else None, typed, breaks)
+            journal, inside, _ = changing(journal, path)
+            data = journal.save(inside, 'sha256:' + digest if digest else None, typed, breaks)
         except Changed as error:
             return {'path': path, 'refused': 'changed', 'note': str(error)}
         except OSError as error:
@@ -237,19 +273,37 @@ class Folder:
         # Read back for its date only. It is written, whatever happens now.
         with suppress(ValueError, OSError):
             return {'path': path, 'sha256': _sha(data), 'size': len(data),
-                    'modified_at': _date(journal.snapshot(path)['modified'])}
+                    'modified_at': _date(journal.snapshot(inside)['modified'])}
         return {'path': path, 'sha256': _sha(data), 'size': len(data), 'modified_at': _date(time_ns())}
 
     def create(self, request, journal):
         path, kind = _text(request, 'path'), request.get('kind')
         if kind not in ('file', 'tree'):
             raise FilesError('invalid')
-        self._do('created', journal.create, path, kind == 'tree')
+        self._do('created', self._create, journal, path, kind == 'tree')
         return {'path': path, 'kind': kind}
 
     def rename(self, request, journal):
         path, to = _text(request, 'path'), _text(request, 'to')
-        return {'path': path, 'to': to, 'kind': 'tree' if self._do('renamed', journal.rename, path, to) == 'directory' else 'file'}
+        return {'path': path, 'to': to, 'kind': 'tree' if self._do('renamed', self._rename, journal, path, to) == 'directory' else 'file'}
+
+    @staticmethod
+    def _create(journal, path, directory):
+        journal, path, _ = changing(journal, path)
+        journal.create(path, directory)
+
+    @staticmethod
+    def _rename(journal, path, to):
+        source, inside, repository = changing(journal, path)
+        _, target, other = changing(journal, to)
+        if other != repository:
+            raise ValueError('Square does not move files from one repository to another.')
+        return source.rename(inside, target)
+
+    @staticmethod
+    def contents(journal, path):
+        journal, path, _ = changing(journal, path)
+        return journal.contents(path)
 
     @staticmethod
     def _do(what, act, *args):

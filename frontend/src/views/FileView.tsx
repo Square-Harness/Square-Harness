@@ -27,10 +27,11 @@ import { assistantChat, citationChat, citationTarget, closeFile, closeGoneTabs, 
 import { useInFront } from '../keptTabs'
 import { folderOf } from '../links'
 import { useApp, useTick } from '../store'
-import { dataUrl, FolderBase, linkedChange, readLinkedFile, sameChange, unreadable, type LinkedChange } from '../linkedFile'
-import { FOLDER_LINKED, FOLDER_SAVED, folderDiff, hasFolder, saveFolderFile, type FolderDiff, type FolderRefusal, type FolderSaved } from '../folder'
+import { dataUrl, FolderBase, linkedChange, readLinkedFile, sameChange, unreadable, useUnlinked, type LinkedChange } from '../linkedFile'
+import { FOLDER_LINKED, FOLDER_SAVED, folderDiff, hasFolder, repositoryOf, saveFolderFile, type FolderDiff, type FolderRefusal, type FolderSaved } from '../folder'
 import { drafts, showLinked, useOpenFile } from '../fileDrafts'
 import { DiffView } from '../components/Changes'
+import { LinkButton, NOT_LINKED } from '../components/FolderActions'
 import { FilesMenu } from '../components/FolderPanel'
 import { filePagesUrl } from '../api'
 
@@ -184,6 +185,7 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes }: {
   // A file of the linked folder goes by its tab's key instead of its path: whatever is kept or asked by path (drafts,
   // quotes, notes, a compile) never meets the file of the same name in the workspace.
   const { kind } = target, requestedPath = linked ? fileTabKey({ viewer: linked })! : target.path
+  const unlinked = useUnlinked(linked), repository = linked && unlinked === 'repository' && repositoryOf(linked.folder!, linked.path)
   const { file: original, text: draft, error, saving, saved, open, now, show, put } = useOpenFile(requestedPath)
   const setDraft = useCallback((text: string) => put({ text }), [put])
   const setError = useCallback((error: string) => put({ error }), [put])
@@ -1004,7 +1006,7 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes }: {
     }
   }
   const name = file?.name || snapshot?.title || (kind === 'document' ? 'Cited document' : target.path.split('/').pop() || 'File')
-  const folder = linked ? ['Linked folder ' + (original?.folderName || ''), folderOf(linked.path)].filter(Boolean).join(' · ') : !snapshot && !writeup && path.includes('/') ? displayPath(path.slice(0, path.lastIndexOf('/'))) : ''
+  const folder = linked ? [(unlinked ? '' : 'Linked folder ') + (original?.folderName || ''), folderOf(linked.path)].filter(Boolean).join(' · ') : !snapshot && !writeup && path.includes('/') ? displayPath(path.slice(0, path.lastIndexOf('/'))) : ''
   const lineLabel = lines && (lines.start === lines.end ? 'Line ' + lines.start : `Lines ${lines.start}–${lines.end}`)
   // The source's draft parked by the switch to this PDF: said here, since nothing else on screen shows it.
   const parked = file?.kind === 'pdf' && file.pair && drafts.has(file.pair) ? file.pair.split('/').pop() : ''
@@ -1099,7 +1101,7 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes }: {
   </>
   return (
     <>
-      {panel && <ViewerHead name={name} title={snapshot?.title || (linked ? `${linked.path} · linked folder ${original?.folderName || ''}` : displayPath(path))} onClose={onClose!} files={linked && filesMenu}
+      {panel && <ViewerHead name={name} title={snapshot?.title || (linked ? `${linked.path} · ${unlinked ? '' : 'linked folder '}${original?.folderName || ''}` : displayPath(path))} onClose={onClose!} files={linked && filesMenu}
         meta={<>{hasFolder() ? <>{state && <><span className="file-view-state-inline">{state}</span> · </>}{meta}</>  // a long path is cut, never the state
           : <>{meta}{state && <> · <span className="file-view-state-inline">{state}</span></>}</>}<span className="sr-only" role="status">{state}</span></>}
         tools={<>
@@ -1116,6 +1118,7 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes }: {
         </>}
         download={download} downloadName={file?.name}
         downloadTitle={dirty ? (writeup ? 'Download the write-up as it was written, without your changes' : 'Download the file as last saved; save first to include your changes') : 'Download this file'} />}
+      {unlinked && <p className="file-unlinked" role="status">{NOT_LINKED}{repository && <LinkButton folder={linked!.folder!} path={repository} onFail={(reason) => setError(typeof reason === 'string' ? reason : (reason as Error).message)} />}</p>}
       <div ref={view} {...saves()} className={'file-view' + (compared ? ' file-view-comparing' : '') + (file?.kind === 'pdf' ? ' file-view-pdf' : file?.kind === 'markdown' ? ' file-view-notes' : '')}>
         {!panel && (
           <header className="file-view-head">

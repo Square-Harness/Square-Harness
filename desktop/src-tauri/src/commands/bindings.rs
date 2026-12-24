@@ -589,6 +589,22 @@ impl Commands {
             .map_err(|e| format!("This folder cannot be linked now. {e}"))
     }
 
+    /// Choose a repository inside the linked folder. The page supplies a relative path only, and it must lead to a
+    /// repository there. Same preview, same checks as the system's picker.
+    pub fn nested(&self, chat: &str, epoch: &str, path: &str) -> Result<Value, String> {
+        let changed = "The folder changed. Try again.";
+        self.linked_directory(chat, epoch)?;
+        let root = self.inner.lock().unwrap().for_pick(chat, epoch)?.root;
+        let found = crate::trash::repository(&root.open()?, path)?;
+        let folder = Folder::resolve(&root.path.join(path))?;
+        if folder.identity != found || !folder.path.starts_with(&root.path) {
+            return Err(changed.into());
+        }
+        let mut s = self.inner.lock().unwrap();
+        s.for_pick(chat, epoch)?;
+        s.preview(chat, epoch, folder)
+    }
+
     pub fn link(&self, chat: &str, epoch: &str, token: Option<String>) -> Result<(), String> {
         let mut s = self.inner.lock().unwrap();
         s.for_pick(chat, epoch)?;

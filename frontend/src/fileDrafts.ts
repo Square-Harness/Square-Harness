@@ -8,7 +8,7 @@
 
 import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { api, REFRESH_CITATIONS, type ViewedFile } from './api'
-import { FOLDER_RELINKED, FOLDER_SAVED, keepBoth, linkedRevision, saveFolderFiles, tellDrafts, type FolderSaved, type Relinked } from './folder'
+import { FOLDER_RELINKED, FOLDER_SAVED, keepBoth, linkedRevision, placeNow, repositoryOf, saveFolderFiles, tellDrafts, type FolderSaved, type Relinked } from './folder'
 import { useKeptStore } from './keptTabs'
 import { dropUnsavedFile, leaveFile, linkedKey, setUnsavedFile } from './router'
 
@@ -178,11 +178,11 @@ export const isLinked = (key: string) => key.startsWith('folder:')
 /** A write-up kept with its job is no file of the workspace yet. */
 const inWorkspace = (key: string) => !isLinked(key) && !key.startsWith('writeup:')
 /** Those the Assistant can read for this conversation (null: a new one; undefined: none is wanted): the files of the
- * workspace, and of the folder linked to it now. A file of another conversation's folder, or of one linked before, is not
- * among them. */
+ * workspace, and of the folder linked to it now. A file of another conversation's folder, of one linked before, or of
+ * a repository that is not linked, is not among them. */
 export function useUnsavedHere(chat: string | null | undefined) {
   const revision = chat && linkedRevision(chat), files = useUnsavedFiles()
-  return chat === undefined ? [] : files.filter((key) => inWorkspace(key) || revision && key.startsWith(linkedKey(revision, '')))
+  return chat === undefined ? [] : files.filter((key) => inWorkspace(key) || revision && key.startsWith(linkedKey(revision, '')) && !repositoryOf(revision, linkedPath(key)))
 }
 export const linkedPath = (key: string) => key.replace(/^folder:[^:]*:/, '')
 
@@ -246,9 +246,10 @@ const carry = (key: string, moved: string) => {
 /** A folder was linked again: the unsaved texts follow it, to be compared with the disk when they are shown. A file that
  * has one there already keeps both, each in its own tab. */
 window.addEventListener(FOLDER_RELINKED, (event) => {
-  const { from, to } = (event as CustomEvent<Relinked>).detail
+  const { from } = (event as CustomEvent<Relinked>).detail
   for (const key of keys.filter((key) => key.startsWith(linkedKey(from, '')))) {
-    const moved = linkedKey(to, linkedPath(key))
+    const place = placeNow(from, linkedPath(key)), moved = linkedKey(place.folder, place.path)
+    if (moved === key) continue
     if (drafts.has(moved) || opened.has(moved)) keepBoth(key)
     else carry(key, moved)
   }

@@ -9,7 +9,7 @@ import { useSyncExternalStore } from 'react'
 import { api, ApiError } from './api'
 import { modalOpen } from './components/common'
 import { hasDraft, movedPath } from './fileDrafts'
-import { FOLDER_RELINKED, hasFolder, linkedRevision, readFolderFile, revisionNow, type Relinked } from './folder'
+import { FOLDER_RELINKED, hasFolder, linkedRevision, placeNow, readFolderFile, type Relinked } from './folder'
 import { fileTabKey, linkedKey, openViewer, parse, TABS_GONE, TABS_MOVED, type TabsMoved, type ViewerTarget } from './router'
 import { actionOf } from './shortcuts'
 
@@ -208,12 +208,14 @@ if (typeof window !== 'undefined' && hasFolder()) {
   })
   // The same folder, linked again: its files go on under its new revision, as their tabs do.
   window.addEventListener(FOLDER_RELINKED, (event) => {
-    const { from, to } = (event as CustomEvent<Relinked>).detail
+    const { from } = (event as CustomEvent<Relinked>).detail
     const moved = <T extends { key: string; target: ViewerTarget }>(item: T) => {
-      if (item.target.kind !== 'folder' || item.target.folder !== from || revisionNow(from, item.target.path) !== to) return
+      if (item.target.kind !== 'folder' || item.target.folder !== from) return
+      const now = placeNow(from, item.target.path)
+      if (now.folder === from) return
       keep(item.key)
-      item.target = { ...item.target, folder: to }
-      item.key = linkedKey(to, item.target.path)
+      item.target = { ...item.target, ...now }
+      item.key = linkedKey(now.folder, now.path)
     }
     everywhere().forEach(moved)
     if (!front) return

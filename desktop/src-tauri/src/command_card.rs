@@ -139,6 +139,11 @@ enum Request {
         id: String,
         path: PathBuf,
     },
+    CommandNested {
+        chat: String,
+        epoch: String,
+        path: String,
+    },
     CommandReveal {
         chat: String,
         epoch: String,
@@ -356,6 +361,9 @@ pub async fn chat_command(
             id,
             path,
         } => return authorized(&window, &chat)?.known(&chat, &epoch, &id, &path),
+        Request::CommandNested { chat, epoch, path } => {
+            return authorized(&window, &chat)?.nested(&chat, &epoch, &path)
+        }
         Request::CommandLink { chat, epoch, token } => {
             authorized(&window, &chat)?.link(&chat, &epoch, token)?;
         }

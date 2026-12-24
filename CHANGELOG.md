@@ -4,6 +4,9 @@
 
 - In Square Desktop, go to a definition in Python and Julia files, follow
   `\input`, `\ref` and `\cite` in LaTeX, and go back and forward between places.
+- In Square Desktop, repositories inside the linked folder are listed, marked **Not
+  linked**. Open and edit their files yourself, or click **Link** to give the
+  Assistant access.
 - Drag files to move them in the linked folder, resize or fold its list with ⌘B,
   see build folders, and show any item in your file manager. The list follows the disk.
 - Unsaved text is found again when you link the same folder again, and can be saved in

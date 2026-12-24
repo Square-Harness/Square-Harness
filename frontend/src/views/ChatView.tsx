@@ -32,7 +32,7 @@ import { proofLook, researchLook, Square, type Variant } from '../components/Squ
 import { useDropTarget } from '../drop'
 import { recentMessages, rememberMessage, useRecall } from '../recall'
 import { loadDraft, saveDraft } from '../drafts'
-import { hasFolder, tellDrafts } from '../folder'
+import { hasFolder, repositoryOf, tellDrafts } from '../folder'
 import { saveUnsaved, useUnsavedFiles, useUnsavedHere, type NotSaved } from '../fileDrafts'
 import { artifactsOf, displayOf, placedArtifacts, type Artifact } from '../artifacts'
 import { RunChart } from '../components/Chart'
@@ -46,7 +46,7 @@ import { NotebookButton, WorkPanel } from '../components/WorkPanel'
 import { FilePanel } from './FileView'
 import { OfficeOutputCards } from '../components/OfficeFiles'
 import { ConversationPlan, InvestigationReport, WorkingAnswer } from '../components/InvestigationReading'
-import { ReplyFolder } from '../linkedFile'
+import { ReplyFolder, useUnlinked } from '../linkedFile'
 import { fileTabKey, go, goStart, href, openFile, openResult, openViewer, parse, useRoute, viewerHref, viewHref } from '../router'
 import { literatureReviewLink, literatureReviewState } from '../outputs'
 import { applyConversationState, conversationAction, currentThinking, getState, refreshLists, runAction, setProjectFilter, useApp, useNow, useTick } from '../store'
@@ -60,6 +60,7 @@ import { LaterRevisions, RevisionActions } from '../components/Changes'
 import { laterRevisions } from '../revisions'
 import { AttachMenu, FilesDialog } from '../components/FileExplorer'
 import { UnsavedHold } from '../components/UnsavedHold'
+import { LinkButton } from '../components/FolderActions'
 
 type ChatMode = 'critic' | 'explore' | 'free'
 /** A turn being written into the conversation (or just ended, until the saved transcript has it): the Task that
@@ -575,6 +576,11 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   // unsaved text, a message waits for the user to save them or to send it as it is (UnsavedHold). Every message goes through `send`. One already
   // queued does not wait again, and Resume or a proposed run sends no message.
   const unsavedHere = useUnsavedHere(free ? id : undefined)
+  // The file on screen is in a repository inside the linked folder: the Assistant cannot see it (desktop app).
+  const besideFolder = free && route.viewer?.kind === 'folder' ? route.viewer : null
+  const unseen = useUnlinked(besideFolder) === 'repository' && besideFolder
+  const [linkError, setLinkError] = useState('')
+  useEffect(() => { setLinkError('') }, [unseen && unseen.path])
   const [held, setHeld] = useState<Held | null>(null)
   const heldNow = useRef<Held | null>(null)
   const hold = (next: Held | null) => { heldNow.current = next; setHeld(next) }
@@ -993,6 +999,10 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
           The conversation you had open was deleted{draft.trim() || attachments.length ? '. Your unsent message is kept here, in a new conversation.' : '.'}
           <button type="button" className="icon-btn" aria-label="Dismiss" onClick={() => setDeletedNotice(false)}><CloseIcon size={13} /></button>
         </p>}
+        {unseen && <p className="warning-note composer-notice composer-unlinked" role="status">
+          <span><strong>{unseen.path.split('/').pop()}</strong> is not linked: the Assistant’s file tools can’t open it.{linkError && ' ' + linkError}</span>
+          <LinkButton folder={unseen.folder!} path={repositoryOf(unseen.folder!, unseen.path)!}
+            onFail={(reason) => setLinkError(typeof reason === 'string' ? reason : (reason as Error).message)} /></p>}
         {held && <UnsavedHold submit files={unsavedHere} failed={held.failed} busy={!sendable} onSend={(save) => void sendHeld(save)}
           onCancel={() => { release(); composer.current?.querySelector<HTMLTextAreaElement>('textarea')?.focus({ preventScroll: true }) }} />}
         <div className="composer-box">

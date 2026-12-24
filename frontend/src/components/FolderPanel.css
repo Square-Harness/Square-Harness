@@ -64,6 +64,15 @@
 /* Where a new item goes. */
 .explorer-row-place { box-shadow: inset 2px 0 0 var(--ink); }
 .explorer-row-place:not(.explorer-root) { background: var(--hover); }
+/* Another repository, not linked: it says so under its name, beside the button that links it. */
+.explorer-item-apart { display: flex; align-items: center; }
+.explorer-item-apart > .explorer-row { flex: 1; min-width: 0; contain-intrinsic-size: auto 40px; }
+.explorer-item-apart > .folder-link { flex: none; margin: 0 8px 0 2px; }
+.explorer-item-apart > .explorer-dots { right: 54px; }
+.explorer-row small.explorer-apart { display: block; line-height: 14px; color: var(--ochre-text, var(--text-2)); font-weight: 600; }
+/* The same for an open file, under its name and over the message box. */
+.file-unlinked { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; margin: 0; padding: 6px 16px; border-bottom: 1px solid var(--line); background: var(--ochre-soft); color: var(--text); font: var(--small); font-weight: 600; }
+.composer-unlinked { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; overflow-wrap: anywhere; }
 /* Dragging a row to a folder. */
 .explorer-row { user-select: none; -webkit-user-select: none; }
 .explorer-dragging, .explorer-dragging button { cursor: grabbing; }
