@@ -8,6 +8,12 @@
 .work-panel-bar > .work-files-toggle { margin-right: 8px; }
 /* The button takes room from the tabs: the one in front may use more of what is left, so its name stays whole. */
 .work-panel-bar:has(.work-files-toggle) .work-page-tab-on { max-width: min(260px, 80%); }
+/* Beside the conversation in half a screen the tabs have little room left: the name goes before the icon. */
+@media (min-width: 640px) and (max-width: 760px) {
+  .work-page-tab .work-file-mark:not(.work-file-unsaved) { display: none; }
+  .work-panel-bar > .work-panel-tabs { gap: 8px; }
+  .work-panel-bar:has(.work-files-toggle) .work-page-tab-on { max-width: 100%; }
+}
 
 .explorer-panel { position: relative; display: flex; flex-direction: column; min-height: 0; background: var(--paper-2); font: var(--ui); color: var(--text); }
 .explorer-panel[hidden] { display: none; }

@@ -9,7 +9,7 @@ import { Glyph } from './Glyph'
 import './ModeMessage.css'
 
 // A phone's message box is narrow: its placeholder is shorter.
-const PHONE = '(max-width: 760px)'
+const PHONE = '(max-width: 639px)'
 const onPhone = () => typeof window !== 'undefined' && !!window.matchMedia?.(PHONE).matches
 function usePhone() {
   return useSyncExternalStore((change) => {

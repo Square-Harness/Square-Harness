@@ -32,7 +32,7 @@ import { ScrollThumb } from './ScrollThumb'
 import { PlanTab } from './PlanTab'
 import { RecordTab } from './RecordTab'
 import { CloseIcon, ExpandIcon, NotebookIcon, RestoreIcon } from './Icons'
-import { clampPanel, PANEL_MIN, PanelGrip, useFittedNotebook, useGiveWay, useListFolds, useNotebookBeside, useNotebookRoom, usePanelWidth, usePublishedWidth } from './PanelResize'
+import { chooseNarrow, clampPanel, PANEL_MIN, PanelGrip, useFilesColumn, useFittedNotebook, useGiveWay, useListFolds, useNotebookBeside, useNotebookRoom, usePanelWidth, usePublishedWidth } from './PanelResize'
 import './WorkPanel.css'
 
 const DEFAULT_WIDTH = 500
@@ -216,9 +216,9 @@ export function WorkPanel({ chat }: { chat: Chat }) {
   const row = useRef<HTMLDivElement>(null)
   // Beside the conversation, the notebook always keeps room for the column: it narrows with the notebook, and never goes
   // away by itself. On a phone the notebook covers the page, and the files are a menu.
-  const wide = useNotebookBeside()
+  const wide = useNotebookBeside(), column = useFilesColumn()
   const [filesAt, setFilesAt] = useState(filesWidth)
-  const filesForm = allFiles ? 'full' : tree && wide ? 'column' : menu ? 'menu' : null
+  const filesForm = allFiles ? 'full' : tree && column ? 'column' : menu ? 'menu' : null
   const showTree = (value: boolean) => { setTree(value); rememberFilesShown(chat.id, value) }
   const showFiles = (what: FilesAsked['what'] = null, text?: string) => {
     askFiles({ what, text })
@@ -226,7 +226,7 @@ export function WorkPanel({ chat }: { chat: Chat }) {
     showTree(true)
     if (!open) setNotebookExpanded(false)
     if (!open || !shownPages.length) openWorkPanel('files')
-    else if (!wide) setMenu({ left: 0, top: 0 })
+    else if (!column) setMenu({ left: 0, top: 0 })
   }
   const hideFiles = () => {
     setMenu(null)
@@ -241,7 +241,7 @@ export function WorkPanel({ chat }: { chat: Chat }) {
     const from = pane.current?.querySelector<HTMLElement>('.work-panel-body > :not(.work-panel-kept) [data-files-menu]')
     ;(from ?? pane.current?.querySelector<HTMLElement>('.work-files-toggle'))?.focus()
   }
-  useEffect(() => { if (tree && wide) setMenu(null) }, [tree, wide])
+  useEffect(() => { if (tree && column) setMenu(null) }, [tree, column])
   useEffect(() => setMenu(null), [shown])  // the menu belongs to the tab it was opened over
   const nameMenu = useMemo<FilesMenu | null>(() => !explorable || filesForm === 'column' ? null : {
     open: filesForm === 'menu',
@@ -373,7 +373,7 @@ export function WorkPanel({ chat }: { chat: Chat }) {
   const [notebookWidth, setNotebookWidth] = usePanelWidth(() => workPreferences().width ?? DEFAULT_WIDTH)
   // One width for every tab, a file's too: changing tab never moves the conversation beside it.
   const [dragging, setDragging] = useState(false)
-  const beside = tree ? filesAt : 0
+  const beside = tree && column ? filesAt : 0
   const chosenWidth = useFittedNotebook(beside ? clampPanel(notebookWidth + beside) : notebookWidth)
   const pane = useRef<HTMLElement>(null)
   useNotebookRoom(open ? chosenWidth : 0)
@@ -531,7 +531,7 @@ export function WorkPanel({ chat }: { chat: Chat }) {
     {wide && expanded && <div className="work-panel-space" style={{ width }} aria-hidden="true" />}
     <aside className={'work-panel' + (steady.current ? ' work-panel-steady' : '') + (dragging ? ' file-panel-dragging' : '') + (expanded ? ' work-panel-expanded' : '')} ref={pane} tabIndex={-1} role={wide ? 'complementary' : 'dialog'} aria-modal={!wide || undefined}
       aria-labelledby="work-panel-title" style={{ '--work-panel-width': width + 'px' } as CSSProperties}>
-      {wide && !expanded && !folds && <PanelGrip label="Notebook width" width={beside || width !== chosenWidth ? width : notebookWidth} onWidth={(value) => { if (resized(value)) { takeWidth(); setNotebookWidth(clampPanel(value - beside)) } }}
+      {wide && !expanded && <PanelGrip label="Notebook width" width={folds || beside || width !== chosenWidth ? width : notebookWidth} onWidth={(value) => { if (resized(value)) { if (folds) chooseNarrow(); takeWidth(); setNotebookWidth(clampPanel(value - beside)) } }}
         onCommit={(value) => { if (resized(value)) rememberWorkPanel({ width: clampPanel(value - beside) }) }} onDragging={setDragging} />}
       {/* One bar: the notebook's tabs on its title row, then its two buttons. The name stays for assistive technology. */}
       <header className="work-panel-head work-panel-bar">
@@ -569,7 +569,8 @@ export function WorkPanel({ chat }: { chat: Chat }) {
       {explorable ? <div ref={row} className={'work-panel-row work-files-' + (filesForm ?? 'none')} style={{ '--files-width': filesNow + 'px' } as CSSProperties}>
         {(filesForm || filesAsked) && <FolderPanel chat={chat.id} form={filesForm} asked={filesAsked} at={menu} front={fileKey ? route.viewer : undefined} onClose={closeMenu} />}
         {filesForm === 'column' && <div className="explorer-edge"><PanelGrip label="Width of the files" width={filesNow} right={{ min: FILES_MIN, max: filesMax }}
-          onWidth={(value) => resizeFiles(value)} onCommit={(value) => resizeFiles(value, true)} onDragging={setDragging} /></div>}
+          onWidth={(value) => resizeFiles(value)} onCommit={(value) => resizeFiles(value, true)} onDragging={setDragging}
+          onFold={(value) => { resizeFiles(value, true); showTree(false) }} /></div>}
         <FilesMenu.Provider value={nameMenu}>{body}</FilesMenu.Provider>
       </div> : body}
     </aside>
