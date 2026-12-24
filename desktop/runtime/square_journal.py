@@ -7,9 +7,12 @@ The private folder is supplied by the native application, per chat and binding.
 A journal entry records intent before the first write. Each file gets a durable
 pending record before the atomic rename. Interrupted work is observed, never
 replayed from a saved request. Git and the shell are not involved.
+
+`save` is the user's own edit of one file. It replaces the file in the same way but leaves no entry: it is not a
+change of the Assistant's, to list or to undo.
 """
 
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack, suppress
 import ctypes
 import errno
 import fcntl
@@ -27,13 +30,18 @@ import time
 from unicodedata import normalize
 from uuid import uuid4
 
+from mathagent.revisions import typed_version
 from mathagent.source_views.changes import _lines, _matcher, restore
 from mathagent.source_views.contracts import Selection, Target, path_valid, valid_digest
-from mathagent.tools import MAX_BYTES
+from mathagent.tools import MAX_BYTES, decode_text
 from square_files import Files, _DIR, _OPEN, _directory, _identity, _kind, _protected, _version
 
 
 _lock = threading.RLock()
+
+
+class Changed(ValueError):
+    """The file is no longer the one the user was shown. Nothing was written."""
 
 
 def _require(condition, reason='The file or folder changed. Review the current files again.'):
@@ -77,6 +85,21 @@ def _validate(paths):
             _require(seen.setdefault(key, value) == value, 'Conflicting file or folder paths.')
 
 
+def _typed(name, pair, text=None):
+    """The bytes of an existing file once the page's `text` replaces its own. Without `text`, only check that this file
+    can be edited there: typed back to what it was, it must be the same file, byte for byte."""
+    data, mode = pair
+    _require(mode & 0o200, 'This file is write-protected.')
+    shown, encoding = decode_text(data, name)
+    _require(encoding is None, 'Square writes only UTF-8 files here.')
+    _require(typed_version(shown.replace('\r\n', '\n').replace('\r', '\n'), data, name) == data,
+             'Square could not write this file back exactly as it is.')
+    if text is not None:
+        data = typed_version(text, data, name)
+        _check_data(data, mode)
+    return data
+
+
 def _rename(src, name, dst, target, exchange):
     # No replace for creates. Keep any displaced original until it has been
     # verified, including if another editor won the race after the last check.
@@ -115,7 +138,8 @@ def _persist(path, data):
 
 def _plain_permissions(fd):
     """Atomic replacement only preserves ordinary permissions and the group."""
-    reason = 'This entry has unsupported access controls or extended attributes.'
+    reason = ('This file or folder has access rules or system marks, such as a download mark or a Finder tag, '
+              'that Square would lose.')
     if sys.platform == 'darwin':
         # Python does not expose the macOS fd APIs. ACL_TYPE_EXTENDED returns
         # ENOENT on a plain file. The OS adds provenance to new files itself.
@@ -324,7 +348,9 @@ class Journal:
         return self.directory / (operation_id + '.json')
 
     def _save(self, record):
-        _persist(self._path(record['operation_id']), _encode(record))
+        # The note of a save in progress is not an entry: nothing lists it.
+        path = self._path(record['operation_id'])
+        _persist(path.with_suffix('.saving') if record.get('saving') else path, _encode(record))
 
     def _store(self, pair):
         image = _image(pair)
@@ -638,6 +664,101 @@ class Journal:
                           identity=list(self.identity), metadata=metadata, request=fingerprint, entries=entries, made={})
             self._save(record)
             return self._run(record, before, after)
+
+    def fixed(self, path):
+        """Why `save` would refuse this file whatever the text, '' when it can be edited."""
+        try:
+            with self._parent(path) as (parent, leaf, _):
+                _require(parent is not None, 'This file is no longer in the folder.')
+                pair = _read(parent, leaf)[1]
+                _require(pair is not None, 'This file is no longer in the folder.')
+                _typed(leaf, pair)
+                _require(os.access('.', os.W_OK, dir_fd=parent), 'The folder of this file is write-protected.')
+        except UnicodeDecodeError:
+            return 'Square writes only UTF-8 files here.'
+        except (ValueError, OSError) as error:
+            return str(error)
+        return ''
+
+    def save(self, path, digest, text):
+        """Replace the file whose digest the user was shown by the text they typed in it, and give the new bytes."""
+        _require(isinstance(digest, str) and isinstance(text, str), 'Invalid save request.')
+        _require(len(text) <= MAX_BYTES, 'This text exceeds the text file budget.')
+        _validate([path])
+        with self._locked(write=True):
+            self._settle()
+            before, pair = self._observe(path)
+            if before['digest'] != digest:
+                raise Changed('This file is no longer in the folder.' if pair is None else 'This file changed on disk.')
+            data = _typed(path.rpartition('/')[2], pair, text)
+            if data == pair[0]:
+                return data
+            after = data, pair[1]
+            record = dict(operation_id=uuid4().hex, saving=True, created=time.time_ns(), root=str(self.root),
+                          identity=list(self.identity), metadata={}, made={},
+                          entries={path: dict(before=before, after=_image(after), goal=None)})
+            note = self._path(record['operation_id']).with_suffix('.saving')
+            try:
+                self._commit(record, path, before, after, None)
+            except (ValueError, OSError):
+                # The disk says whether it was written: what fails after the rename does not undo it. A copy that
+                # cannot be cleaned up now keeps its note, for the next save.
+                written, now = False, None
+                with suppress(ValueError, OSError):
+                    written = self._release(record)
+                    note.unlink(missing_ok=True)
+                if not written:
+                    with suppress(ValueError, OSError):
+                        now = self._observe(path)[0]
+                    if now is not None and now['digest'] != digest:
+                        raise Changed('This file changed on disk.') from None
+                    raise
+            else:
+                with suppress(OSError):
+                    note.unlink(missing_ok=True)
+            return data
+
+    def _settle(self):
+        """Clean up after a save that was cut short: the file is whole, old or new, but a copy may lie beside it."""
+        for note in self.directory.glob('*.saving'):
+            try:
+                record = json.loads(note.read_bytes())
+                if record['root'] == str(self.root) and tuple(record['identity']) == self.identity:
+                    self._release(record)
+                    note.unlink()
+            except (ValueError, OSError, KeyError, TypeError):
+                pass  # One that cannot be verified is left alone, and stops nothing.
+
+    def _release(self, record):
+        """Remove the second copy a save leaves beside the file. Whether the file holds the text saved. The copy goes
+        only if it is that text or what it replaced: what another program wrote meanwhile goes back in its place."""
+        if 'pending' not in record:
+            return 'current' in record['entries'][next(iter(record['entries']))]
+        pending = record['pending']
+        path, stage, before, after = (pending[key] for key in ('path', 'stage', 'before', 'after'))
+        _require(re.fullmatch(r'\.square-stage-[a-f0-9]{32}', stage))
+        with self._parent(path) as (parent, leaf, _):
+            _require(parent is not None)
+            written = not pending['preparing'] and _matches(_read(parent, leaf)[0], after)
+            try:
+                info = os.stat(stage, dir_fd=parent, follow_symlinks=False)
+            except FileNotFoundError:
+                return written
+            _require(list(_identity(info)) == pending['directory'])
+            with _directory(parent, stage) as temporary:
+                held = None if pending['preparing'] else _read(temporary, 'image')[0]
+                if held and held['digest'] and not _matches(held, after) and not _matches(held, before):
+                    _require(written)
+                    _rename(temporary, 'image', parent, leaf, True)
+                    written = False
+                    _require(_matches(_read(temporary, 'image')[0], after))
+                try:
+                    os.unlink('image', dir_fd=temporary)
+                except FileNotFoundError:
+                    pass
+            os.rmdir(stage, dir_fd=parent)
+            os.fsync(parent)
+        return written
 
     def _inverse(self, record, paths, hunks):
         _require(not record.get('pending'), 'Resolve the interrupted change before undoing it.')

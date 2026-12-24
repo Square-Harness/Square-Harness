@@ -137,16 +137,36 @@ def _overlap(scope, paths):
     return [str((root / p).relative_to(storage)) for p in paths if (root / p).is_relative_to(storage)]
 
 
-def _buffers(scope, paths):
-    relevant = _overlap(scope, paths)
-    if not relevant:
-        return
+def _location(root, path):
+    # The same file, whatever the case or the Unicode form it is written in.
+    return normalize('NFD', str(Path(root) / path)).casefold()
+
+
+def _draft_location(scope, folders, draft):
+    """Where the file of a draft is. The page names one of a linked folder `folder:<revision>:<path>` (linkedKey in
+    router.ts): the same folder has another revision in each conversation, and each time it is linked."""
+    kind, _, rest = draft.partition(':')
+    revision, found, path = rest.partition(':')
+    if kind != 'folder' or not found:
+        return _location(scope['storage'], draft)
+    return _location(folders.get(revision, scope['root']), path)
+
+
+def _edited(scope, paths, drafts, folders):
+    """Whether one of these paths of the linked folder has unsaved changes in the viewer."""
+    targets = {_location(scope['root'], path) for path in paths}
+    return any(isinstance(draft, str) and _draft_location(scope, folders, draft) in targets for draft in drafts)
+
+
+def _buffers(scope, paths, known=(), folders=None):
+    """Refuse to write over unsaved changes. The window lists them with each decision. `known`: those it last told,
+    for an edit applied without it."""
     drafts = (scope.get('request') or {}).get('drafts')
     if not isinstance(drafts, list):
-        raise ValueError('Check unsaved files in Square before applying this change.')
-    def key(path):
-        return normalize('NFD', path).casefold()
-    if set(map(key, drafts)).intersection(map(key, relevant)):
+        if _overlap(scope, paths):
+            raise ValueError('Check unsaved files in Square before applying this change.')
+        drafts = known
+    if _edited(scope, paths, drafts, folders or {}):
         raise ValueError('Save or discard your unsaved changes in Square first.')
 
 
@@ -222,6 +242,10 @@ class Changes:
         self.pending = {}
         self.origins = {}
         self.folder = Folder()
+        # What the window last told of its unsaved changes, and the folder of each revision it may name in them.
+        self.drafts, self.told = [], ('', 0)
+        self.folders = {}
+        self.telling = threading.Lock()  # not `lock`: a read never waits for an edit being applied
 
     def clear(self, chat=None):
         self.folder.clear(chat)
@@ -302,7 +326,7 @@ class Changes:
                 if waiting is not None:
                     draft.reader = reader
                 if _automatic(scope, draft, review_reason):
-                    if not _overlap(scope, draft.before):
+                    if not _overlap(scope, draft.before) and not _edited(scope, draft.before, self.drafts, self.folders):
                         self._apply(scope, operation_id, draft, proposal.select(), reader)
                         return draft.result
                     # The trusted window must first report any open or parked editor drafts.
@@ -344,7 +368,7 @@ class Changes:
     def _apply(self, scope, key, draft, candidate, live=None):
         if not draft.writable:
             raise ValueError('This Code request permits preview and export only.')
-        _buffers(scope, candidate.files)
+        _buffers(scope, candidate.files, self.drafts, self.folders)
         def verify_path(path):
             if git.ignored([path]):
                 raise ValueError('The ignore rules now exclude a selected file.')
@@ -434,15 +458,27 @@ class Changes:
     def redeem(self, chat, ticket):
         scope = self._request(chat, 'change_card', ticket)
         request = scope['request']
+        self._told(scope, request)
         # A read decides nothing. Never make an approval or an undo wait for it.
         with nullcontext() if request['verb'] in FOLDER_VERBS else self.lock:
             try:
                 result = self._action(chat, scope, request)
             except OSError:
                 raise ValueError('Unable to verify the change. Check the linked folder.') from None
-            if self._request(chat, 'change_scope')['epoch'] != scope['epoch']:
+            # The text is written: the folder unlinked since then does not make it a failure.
+            if request['verb'] != 'save' and self._request(chat, 'change_scope')['epoch'] != scope['epoch']:
                 raise ValueError('The linked folder changed. Refresh Changes.')
             return result
+
+    def _told(self, scope, request):
+        with self.telling:
+            self.folders[scope['revision']] = scope['root']
+            drafts, page, order = (request.get(key) for key in ('drafts', 'page', 'order'))
+            # Only the page's own requests are numbered. Two can arrive in the other order, and `page` changes when the
+            # window reloads.
+            if isinstance(drafts, list) and isinstance(page, str) and type(order) is int \
+                    and (page != self.told[0] or order > self.told[1]):
+                self.drafts, self.told = drafts, (page, order)
 
     def _browse(self, chat, scope, request, *, panel=False):
         # The signed picker shows names one level at a time. It grants no
@@ -477,13 +513,16 @@ class Changes:
     def _action(self, chat, scope, request):
         verb = request['verb']
         if request.get('panel') is True:
-            # The bridge marks what the page asks for itself. It signs reads only. Check it here too.
-            if verb not in FOLDER_VERBS:
+            # The bridge marks what the page asks for itself. It signs reads, and a save on a real gesture. Check it here too.
+            if verb not in FOLDER_VERBS and verb != 'save':
                 raise ValueError('The page can only read the linked folder.')
-            if request.get('folder') not in (None, scope['revision']):
+            if request.get('folder') != scope['revision'] and (verb == 'save' or request.get('folder') is not None):
                 raise ValueError('This conversation is now linked to another folder. Open the file again.')
             if verb == 'browse':
                 result = self._browse(chat, scope, request, panel=True)
+            elif verb == 'save':
+                result = self.folder.save(request, self._journal(chat, scope))
+                self._notify_outcome(chat)  # An edit of the Assistant's may no longer be as it left it.
             else:
                 result = self.folder.answer(chat, scope, request, self._journal(chat, scope))
             return dict(result, folder=scope['revision'], folder_name=Path(scope['root']).name)
@@ -516,7 +555,7 @@ class Changes:
             origin = self.origins.get(key)
             if verb == 'review':
                 record, patch = journal.review(key)
-                _buffers(scope, [row['path'] for row in record['files']])
+                _buffers(scope, [row['path'] for row in record['files']], folders=self.folders)
                 return square_review.preview(self.client, chat, scope, origin, record, patch)
             if verb == 'preview':
                 record, files = journal.preview(key)
@@ -547,7 +586,7 @@ class Changes:
                     return view
                 if not request.get('digest') or not paths or not hunks:
                     raise ValueError('Review the undo preview before continuing.')
-                _buffers(scope, paths)
+                _buffers(scope, paths, folders=self.folders)
                 try:
                     outcome = journal.undo(key, paths, digest=request['digest'], hunks=hunks)
                 finally:
@@ -564,7 +603,7 @@ class Changes:
                 raise ValueError('This change requires manual review.')
             draft.preflight = False
             try:
-                _buffers(scope, draft.before)
+                _buffers(scope, draft.before, folders=self.folders)
             except ValueError as exc:
                 draft.warning = str(exc)
                 self._request(chat, 'change_event')

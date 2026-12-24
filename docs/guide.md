@@ -880,11 +880,29 @@ removes its link and leaves the checkout in place.
 file beside the chat. A reply's link leads to the linked folder when the
 file is there, and to the Square workspace otherwise. The line under the
 file's name and the folder icon on its tab tell you which one you see.
-Images of the linked folder appear in the replies that show them. These
-files are read-only in Square: edit them in your own editor or ask the
-Assistant. If the file changes on disk, the page keeps what you were
-reading and offers **Reload**. If you link another folder, tabs opened
-from the previous one say so and never show the new folder's file instead.
+Images of the linked folder appear in the replies that show them. If the
+file changes on disk, the page keeps what you were reading and offers
+**Reload**. If you link another folder, tabs opened from the previous one
+say so and never show the new folder's file instead.
+
+**Editing the linked folder.** Type in a text file, then click **Save** or
+press **⌘S** (Ctrl+S on Windows and Linux) with the cursor in the text.
+Nothing is written before that, even when you tick a task or edit one block
+of Markdown notes. Square keeps the file's line breaks and permissions.
+A save is yours, not one of the Assistant's: it has no entry in **Changes**,
+and undoing an edit of the Assistant's keeps or refuses to touch what you
+saved since. A file that Square could not write back exactly stays read-only,
+and a line above it says why: it is not in UTF-8, it is write-protected, or it
+has system marks, such as a Finder tag or the mark of a downloaded file.
+
+If the file changed on disk while you were editing, nothing is written.
+**Compare** shows both texts, **Keep my text** replaces the version you were
+told of and **Use the file on disk** drops your changes. If the file changes
+once more, Square asks again. Closing the tab, leaving the conversation or
+quitting asks before losing unsaved changes. They are kept in memory only: a
+crash loses them. If the folder is unlinked, your text stays on screen for
+you to copy. The Assistant cannot write over a file with unsaved changes:
+save or discard them, then apply its edit from the card.
 
 **Browsing and searching the linked folder.** Open the notebook and click
 the folder button at the left of its tabs. The list takes the whole panel
@@ -960,8 +978,8 @@ folder or the desktop command mode.
 Ask shows a preview before writing. To let Auto make routine edits,
 choose **Allow reversible edits in all linked folders**. Auto still asks about
 deletions, hidden paths, executable files and common build settings.
-Full can apply changes directly. For files inside the Square workspace,
-open the chat so Square can check its editor for unsaved changes.
+Full can apply changes directly. For files inside the Square workspace, or
+with unsaved changes in Square, open the chat so Square can check its editor.
 Save any affected files first. Square cannot see unsaved edits in another app.
 
 Square saves local copies of the affected files for undo. To reverse

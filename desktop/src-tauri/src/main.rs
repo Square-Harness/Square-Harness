@@ -32,7 +32,7 @@ use serde_json::{json, Value};
 use settings::{Access, AccountInfo, Paths, Provider, Settings, StorageKind};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use tauri::menu::{Menu, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
 use tauri::{AppHandle, Manager, RunEvent, State, WebviewUrl, WindowEvent, Wry};
@@ -404,6 +404,61 @@ fn stop_then_show(app: &AppHandle<Wry>, view: &'static str) {
             show(app, view);
         }
         exiting => *phase = exiting,
+    }
+}
+
+/// What `leave` is doing: nothing, waiting for the page to count its drafts, or waiting for the user's answer.
+static LEAVING: AtomicU8 = AtomicU8::new(0);
+
+/// The page is about to go. Ask first when it holds unsaved changes. A page that cannot answer never keeps the app open:
+/// nothing is asked when it fails, and a second request goes ahead.
+fn leave(app: &AppHandle<Wry>, then: fn(&AppHandle<Wry>)) {
+    match LEAVING.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst) {
+        Err(2) => return, // the question is on screen
+        Err(_) => {
+            LEAVING.store(0, Ordering::SeqCst);
+            return then(app);
+        }
+        Ok(_) => {}
+    }
+    let handle = app.clone();
+    let counted = move |answer: String| {
+        let drafts = answer.trim().parse::<usize>().unwrap_or(0);
+        let next = if drafts == 0 { 0 } else { 2 };
+        let turn = LEAVING.compare_exchange(1, next, Ordering::SeqCst, Ordering::SeqCst);
+        if turn.is_err() {
+            return; // a second request went ahead
+        }
+        let main = handle.clone();
+        if drafts == 0 {
+            let _ = handle.run_on_main_thread(move || then(&main));
+            return;
+        }
+        let message = match drafts {
+            1 => "A file has unsaved changes. They will be lost.".into(),
+            n => format!("{n} files have unsaved changes. They will be lost."),
+        };
+        handle
+            .dialog()
+            .message(message)
+            .title("Unsaved changes")
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                "Leave Without Saving".into(),
+                "Cancel".into(),
+            ))
+            .show(move |accepted| {
+                LEAVING.store(0, Ordering::SeqCst);
+                if accepted {
+                    let handle = main.clone();
+                    let _ = main.run_on_main_thread(move || then(&handle));
+                }
+            });
+    };
+    let script = "(window.squareUnsavedPaths?.() ?? []).length";
+    if !main_window(app).is_some_and(|w| w.eval_with_callback(script, counted).is_ok()) {
+        LEAVING.store(0, Ordering::SeqCst);
+        then(app);
     }
 }
 
@@ -926,8 +981,8 @@ fn on_menu(app: &AppHandle<Wry>, id: &str) {
                 .title("About Square Desktop")
                 .show(|_| {});
         }
-        "change_folder" => stop_then_show(app, "setup"),
-        "reconnect" => stop_then_show(app, "access"),
+        "change_folder" => leave(app, |app| stop_then_show(app, "setup")),
+        "reconnect" => leave(app, |app| stop_then_show(app, "access")),
         "credit" => {
             let handle = app.clone();
             tauri::async_runtime::spawn(async move {
@@ -959,7 +1014,9 @@ fn on_menu(app: &AppHandle<Wry>, id: &str) {
                 .show(move |accepted| {
                     if accepted {
                         let main = handle.clone();
-                        let _ = handle.run_on_main_thread(move || stop_then_show(&main, "setup"));
+                        let _ = handle.run_on_main_thread(move || {
+                            leave(&main, |app| stop_then_show(app, "setup"))
+                        });
                     }
                 });
         }
@@ -1103,7 +1160,7 @@ fn main() {
                 move |event| {
                     if let WindowEvent::CloseRequested { api, .. } = event {
                         api.prevent_close();
-                        quit(&handle);
+                        leave(&handle, quit);
                     }
                 }
             });
@@ -1148,7 +1205,7 @@ fn main() {
                 let launcher = app.state::<Launcher>();
                 if code.is_none() && !matches!(*launcher.phase.lock().unwrap(), Phase::Exiting) {
                     api.prevent_exit();
-                    quit(app);
+                    leave(app, quit);
                 }
             }
             RunEvent::Exit => {

@@ -159,6 +159,17 @@ def line_breaks(text, original):
     return ''.join(out[:-1])
 
 
+def typed_version(text, original, name):
+    """`text`, a new version typed in a page of the file `original` (its bytes), as bytes: in the encoding, with the
+    byte-order mark and with the line breaks (line_breaks) the file has. Typed back to what it was, it is the file."""
+    codec, prefix = codec_of(original, name)
+    try:
+        return prefix + line_breaks(text, decode_text(original, name)[0]).encode(codec)
+    except UnicodeEncodeError:
+        raise ValueError(f'The text has characters that {codec} cannot store; '
+                         'remove them or save the file as UTF-8 elsewhere') from None
+
+
 def encode_as(text, original, name):
     """`text` (with \\n line breaks) as the bytes of the file's new version: the original's encoding (saved_codec),
     byte-order mark and line breaks."""

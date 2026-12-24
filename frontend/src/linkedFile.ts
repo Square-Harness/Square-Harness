@@ -19,27 +19,31 @@ export const FolderBase = createContext<string | null>(null)
 const UNLINKED = 'workspace'
 export const mayBeLinked = (folder: string | null): folder is string => folder !== null && folder !== UNLINKED && hasFolder()
 
-/** Read-only. Its `path` is the tab's key, not a path: nothing meant for the workspace can reach the file of the same
- * name there. A file that stays closed is shown as the sentence that says why. */
+/** Its `path` is the tab's key, not a path: nothing meant for the workspace can reach the file of the same name there. A
+ * file that stays closed is shown as the sentence that says why; for a text that cannot be edited, `note` says it. */
 export async function readLinkedFile({ path, folder }: ViewerTarget): Promise<ViewedFile> {
   const value = await readFolderFile(path, folder)
   const file = { path: linkedKey(folder!, path), name: path.split('/').pop()!, folderName: value.folder_name }
   const closed = (note: string): ViewedFile => ({ ...file, kind: 'unsupported', size: 0, updated_at: '', note })
   if ('refused' in value) return closed(value.note)
   const facts = { ...file, size: value.size, updated_at: value.modified_at }
-  if ('text' in value) return { ...facts, kind: value.kind, text: value.text, encoding: value.encoding, sha256: value.sha256 }
+  if ('text' in value) return { ...facts, kind: value.kind, text: value.text, encoding: value.encoding, sha256: value.sha256,
+    editable: !value.fixed, ...(value.fixed && { note: value.fixed }) }
   const bytes = await readFolderBytes(path, folder)
   return 'refused' in bytes ? closed(bytes.note) : { ...facts, kind: value.kind, blob: bytes.blob, sha256: bytes.sha256 }
 }
 
-/** Why `shown` is no longer the file on the disk, '' while it is. The bytes of an image or a PDF are read again only
- * when its date or its size changed. */
-export async function linkedChange({ path, folder }: ViewerTarget, shown: ViewedFile): Promise<string> {
+/** Why a file is no longer as it is shown. `disk`: the file as it is now; `apart`: its folder cannot be read now, for
+ * instance because another one is linked; `again`: it changed once more since the reader was told. */
+export type LinkedChange = { text: string; disk?: ViewedFile; apart?: boolean; again?: boolean }
+/** Null while `shown` is the file on the disk. The bytes of an image or a PDF are read again only when its date or its
+ * size changed. */
+export async function linkedChange({ path, folder }: ViewerTarget, shown: ViewedFile): Promise<LinkedChange | null> {
   const value = await readFolderFile(path, folder)
-  if ('refused' in value) return value.note === shown.note ? '' : value.note
-  const same = 'text' in value ? value.sha256 === shown.sha256
-    : value.size === shown.size && value.modified_at === shown.updated_at || (await readLinkedFile({ kind: 'folder', path, folder })).sha256 === shown.sha256
-  return same ? '' : 'This file changed on disk.'
+  if ('refused' in value) return value.note === shown.note ? null : { text: value.note }
+  if ('text' in value ? value.sha256 === shown.sha256 : value.size === shown.size && value.modified_at === shown.updated_at) return null
+  const disk = await readLinkedFile({ kind: 'folder', path, folder })
+  return disk.sha256 === shown.sha256 ? null : { text: disk.sha256 ? 'This file changed on disk.' : disk.note!, disk }
 }
 
 /** Where a link of a reply leads: the linked folder when it has the file, since the Assistant works there; otherwise the

@@ -1,31 +1,35 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-"""What the page itself may read in the linked folder, to show it: files, names, text and Git state. Never a write.
+"""What the page itself may do in the linked folder: read it, and save the text the user typed in one of its files.
 
-The page asks through `squareFolder` in command_bridge.js, which signs these verbs and no other. The same exclusions
-as everywhere apply (square_files.py). A file that stays closed is an answer that says why, not a failure.
+The page asks for a reading through `squareFolder` in command_bridge.js, which signs these verbs and no other. A save
+needs a real click or key of the user, which `squareFolderSave` turns into one signed request (Journal.save). The same
+exclusions as everywhere apply (square_files.py). A file that stays closed is an answer that says why, not a failure.
 """
 from base64 import b64encode
+from contextlib import suppress
 from datetime import datetime, timezone
 from hashlib import sha256
 import os
 from pathlib import Path
 import re
 import threading
-from time import monotonic
+from time import monotonic, time_ns
 from unicodedata import normalize
 import uuid
 
 from mathagent.gui.store import VIEW_RAW_BYTES, view_kind
 from mathagent.images import _SUFFIXES
+from mathagent.revisions import rows
 from mathagent.source_views.contracts import Selection, Target
 from mathagent.tools import MAX_BYTES, decode_text
 from square_files import Files, FilesError
 from square_git import Git, GitError
+from square_journal import Changed
 
 
-VERBS = frozenset(('browse', 'read', 'raw', 'find', 'search', 'compare'))
+VERBS = frozenset(('browse', 'read', 'raw', 'find', 'search', 'compare', 'differ', 'drafts'))
 
 # Neither is a limit on what can be found: an answer that stops at one of them carries `next_cursor`.
 PAGE = 200  # results sent at once
@@ -152,8 +156,36 @@ class Folder:
             text, encoding = decode_text(data, head['name'])
         except (ValueError, LookupError):
             return refusal(path, 'binary' if b'\0' in data else 'encoding')
+        fixed = f'Square writes only UTF-8 files here, and this one is in {encoding}.' if encoding else journal.fixed(path)
         return dict(head, kind='markdown' if kind == 'markdown' else 'text', size=len(data), modified_at=_date(version[4]),
-                    text=text, encoding=encoding or 'utf-8', line_breaks=_breaks(text), sha256=_sha(data))
+                    text=text, encoding=encoding or 'utf-8', line_breaks=_breaks(text), sha256=_sha(data), fixed=fixed)
+
+    def _differ(self, journal, request):
+        """The file on the disk beside the text typed since, as the changes from the first to the second."""
+        found = self._read(journal, request)
+        if 'text' not in found:
+            return found if 'refused' in found else refusal(found['path'], 'binary')
+        plain = lambda value: value.replace('\r\n', '\n').replace('\r', '\n')
+        shown, truncated = rows(plain(found['text']), plain(_text(request, 'text')))
+        return {'path': found['path'], 'sha256': found['sha256'], 'rows': shown, 'truncated': truncated}
+
+    def _drafts(self, journal, request):
+        return {}  # What it tells is in every request: the files with unsaved changes (Changes.redeem).
+
+    def save(self, request, journal):
+        """The user's own edit. `refused` when the file is no longer the one they were shown: nothing was written."""
+        path, typed, digest = (_text(request, key) for key in ('path', 'text', 'sha256'))
+        try:
+            data = journal.save(path, 'sha256:' + digest, typed)
+        except Changed as error:
+            return {'path': path, 'refused': 'changed', 'note': str(error)}
+        except OSError as error:
+            raise ValueError(f'The file was not saved: {error.strerror or error}.') from None
+        # Read back for its date only. It is written, whatever happens now.
+        with suppress(ValueError, OSError):
+            return {'path': path, 'sha256': _sha(data), 'size': len(data),
+                    'modified_at': _date(journal.snapshot(path)['modified'])}
+        return {'path': path, 'sha256': _sha(data), 'size': len(data), 'modified_at': _date(time_ns())}
 
     def _raw(self, journal, request):
         path = _text(request, 'path')

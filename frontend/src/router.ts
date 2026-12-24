@@ -18,6 +18,8 @@ export type WorkTab = typeof WORK_TABS[number] | 'files'
 export type WorkSelection = { tab: WorkTab; selected: string | null }
 /** The key of a file of the linked folder: the folder's revision, then the file's path there. */
 export const linkedKey = (folder: string, path: string) => `folder:${folder}:${path}`
+/** The name of a file, for a path or for the key of a file of the linked folder. */
+const fileName = (path: string) => path.replace(/^folder:[^:]*:/, '').split('/').pop()
 /** A file open as a notebook tab: a workspace file, a file of the linked folder or a cited document (the viewer), or a
  * document an agent produced (a result). The tab in front is the one the address names (file=, folder=, document=, result=). */
 export const fileTabKey = (route: Pick<Route, 'viewer' | 'result'>) =>
@@ -324,7 +326,7 @@ export function closeFile() {
 const unsaved = new Map<string, () => void>()
 let viewerKept = false
 
-/** The viewer reports a file's unsaved changes (`discard` forgets them once the reader agrees to leave), or null. */
+/** The viewer reports the unsaved changes of a file, a path or the key of a file of the linked folder (`discard` forgets them once the reader agrees to leave), or null. */
 export function setUnsavedFile(path: string, discard: (() => void) | null) {
   if (discard) unsaved.set(path, discard)
   else unsaved.delete(path)
@@ -356,7 +358,7 @@ export function filesDeleted(paths: string[]) {
 export function leaveFile(path?: string) {
   const files = path === undefined ? [...unsaved.keys()] : unsaved.has(path) ? [path] : []
   if (!files.length) return true
-  if (!window.confirm(`Leave ${files.map((file) => file.split('/').pop()).join(', ')} without saving your changes?`)) return false
+  if (!window.confirm(`Leave ${files.map(fileName).join(', ')} without saving your changes?`)) return false
   for (const file of files) dropUnsavedFile(file)
   return true
 }

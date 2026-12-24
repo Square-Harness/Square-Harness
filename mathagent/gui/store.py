@@ -44,7 +44,7 @@ from ..research import PINNED_SOURCE_BYTES, _job_directory, _read_state as _read
 from ..review import READINGS_PIPELINE, variant_for_state
 from ..review_position import manuscript_has_title
 from ..review_export import review_bibtex, review_markdown
-from ..tools import (ATTACHMENT_TEXT, FALLBACK, LOCAL_PDF_BYTES, OFFICE_SUFFIXES, READ_GROUPS, SKIP, Workspace, admitted_source,
+from ..tools import (ATTACHMENT_TEXT, LOCAL_PDF_BYTES, OFFICE_SUFFIXES, READ_GROUPS, SKIP, Workspace, admitted_source,
                      content_version, copy_name_parts, decode_text, file_digest, file_fingerprint, generic_source_name,
                      generic_source_text, is_project_notebook, is_source_archive, numbered_names, publish_new,
                      register_source, source_bytes, source_candidate,
@@ -5028,22 +5028,8 @@ def save_text(base, relative, content, sha256, *, root=None):
     current = _file_bytes(base, path, VIEW_TEXT_BYTES, viewer=True)
     if not isinstance(sha256, str) or hashlib.sha256(current).hexdigest() != sha256:
         raise FileExistsError('The file changed since it was opened; reload it before saving')
-    from ..revisions import line_breaks, replace_file, replace_source
-    old, encoding = decode_text(current, path.name)
-    prefix = b''
-    if encoding == 'utf-16':
-        prefix = current[:2]
-        encoding = 'utf-16-le' if prefix == codecs.BOM_UTF16_LE else 'utf-16-be'
-    elif encoding == FALLBACK:
-        # Preserve ordinary Windows-1252 files. Mixed legacy and UTF-8 input has no single original codec.
-        encoding = 'cp1252' if current.decode('cp1252', errors='replace') == old else 'utf-8'
-    elif current.startswith(codecs.BOM_UTF8):
-        prefix = codecs.BOM_UTF8
-    try:
-        data = prefix + line_breaks(content, old).encode(encoding or 'utf-8')
-    except UnicodeEncodeError:
-        raise ValueError(f'The text has characters that {encoding} cannot store; '
-                         'remove them or save the file as UTF-8 elsewhere') from None
+    from ..revisions import replace_file, replace_source, typed_version
+    data = typed_version(content, current, path.name)
     if len(data) > VIEW_TEXT_BYTES:
         raise ValueError(too_large)
     try:

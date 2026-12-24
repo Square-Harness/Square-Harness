@@ -27,20 +27,39 @@ import { assistantChat, citationChat, citationTarget, closeFile, closeGoneTabs, 
 import { useInFront } from '../keptTabs'
 import { folderOf } from '../links'
 import { useApp, useTick } from '../store'
-import { dataUrl, FolderBase, linkedChange, readLinkedFile } from '../linkedFile'
-import { readFolderFile } from '../folder'
+import { dataUrl, FolderBase, linkedChange, readLinkedFile, type LinkedChange } from '../linkedFile'
+import { FOLDER_SAVED, folderDiff, readFolderFile, saveFolderFile, tellDrafts, type FolderDiff } from '../folder'
+import { DiffView } from '../components/Changes'
 import { FilesMenu } from '../components/FolderPanel'
 import { filePagesUrl } from '../api'
 
 // Unsaved edits of a file the viewer left without a decision (the browser's Back button): reopening the file
 // brings them back while the file on disk is unchanged.
-const drafts = new Map<string, { base: ViewedFile; text: string }>()
+// Those of the linked folder go by the key of their tab: its folder, then its path.
+class Drafts extends Map<string, { base: ViewedFile; text: string }> {
+  set(path: string, draft: { base: ViewedFile; text: string }) {
+    const known = this.has(path)
+    super.set(path, draft)
+    if (!known && path.startsWith('folder:')) tellDrafts()
+    return this
+  }
+  delete(path: string) {
+    const known = super.delete(path)
+    if (known && path.startsWith('folder:')) tellDrafts()
+    return known
+  }
+}
+const drafts = new Drafts()
+/** The text on screen of each file of the linked folder open in a viewer, by the key of its tab. */
+const linkedTexts = new Map<string, () => string>()
 // Only the desktop bridge needs the paths of open and parked drafts. Never
 // include editor contents or virtual document tabs in a folder write check.
 if (globalThis.customElements?.get('square-commands')) {
   Object.defineProperty(window, 'squareUnsavedPaths', {
     value: () => [...drafts.keys()].filter(path => !path.startsWith('writeup:')),
   })
+  // What a click on Save, or its shortcut, writes: asked for by the bridge (command_bridge.js) as it sees the gesture.
+  Object.defineProperty(window, 'squareFolderText', { value: (key: string) => linkedTexts.get(key)?.() })
 }
 // Switching to a PDF parks the source draft. It still needs protection if the tab closes on the PDF.
 window.addEventListener('beforeunload', (event) => { if (drafts.size) event.preventDefault() })
@@ -174,7 +193,8 @@ export function ViewerHead({ name, title, meta, tools, download, downloadName, d
  * text, coloured for TeX and code; an image as it is. Markdown and text files are edited in place: click in the
  * text, write, save (Ctrl/Cmd+S). A save is refused if the file changed since it was opened. While changes are
  * unsaved, whatever replaces the viewer (another file, the notebook, a link) asks first (router.leaveFile).
- * A file of the linked folder (`target.kind` 'folder') is read-only, and changes on screen only with Reload.
+ * A file of the linked folder (`target.kind` 'folder') is edited in the same way, when it can be written back exactly.
+ * Its text on screen changes only on the reader's word: Reload, or their choice when they have unsaved changes too.
  * `onClose` makes it the panel's content, with the notebook's header; without it, the page's. `writeup`: the file is a
  * write-up kept with its job (WriteupSource), named by `target.path`; `note`, what the switch that showed it says.
  */
@@ -232,16 +252,34 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
   const copying = useRef<Promise<{ tex: string; compiled: boolean } | null> | null>(null)
   const copied = useRef(false)
 
-  // The linked folder: why what is shown is no longer the file on the disk (`apart`: this folder cannot be read now, for
-  // instance because another one is linked).
-  const [stale, setStale] = useState<{ text: string; apart?: boolean } | null>(null)
+  // The linked folder: why what is shown is no longer the file on the disk, and the two compared, when asked for.
+  const [stale, setStale] = useState<LinkedChange | null>(null)
+  const [compared, setCompared] = useState<FolderDiff | null>(null)
+  useEffect(() => { setCompared(null) }, [stale])
+  /** The text on screen now, before React has drawn it. */
+  const textNow = useRef(() => draft)
+  textNow.current = () => textEditor.current?.text() ?? draft
+  useLayoutEffect(() => {
+    if (!linked) return
+    const text = () => textNow.current()
+    linkedTexts.set(requestedPath, text)
+    return () => { if (linkedTexts.get(requestedPath) === text) linkedTexts.delete(requestedPath) }
+  }, [requestedPath])
+  const changeOf = (disk: ViewedFile, again = false): LinkedChange => disk.sha256 ? { text: 'This file changed on disk.', disk, again } : { text: disk.note! }
+  /** The file on the disk is not the one shown: say so, unless it holds the very text on screen. */
+  const meet = (change: LinkedChange | null) => {
+    const text = textNow.current()
+    if (change?.disk?.text === text && text !== original?.text) {
+      setFile(change.disk); setDraft(text); setStale(null)
+    } else setStale(change)
+  }
   const read = (path = requestedPath) => linked ? readLinkedFile(linked).then(openable) : readFile(path)
 
   // An in-flight source lookup or a second citation in this file must preserve the reader's live draft.
   const showFile = useEffectEvent((value: ViewedFile) => {
     // Asked for again at other lines: only Reload changes the text the reader has in front.
     if (linked && original && original.sha256 !== value.sha256) {
-      setStale({ text: value.note || 'This file changed on disk.' }); setLines(target.lines)
+      if (!choosing()) meet(changeOf(value)); setLines(target.lines)
       return true
     }
     setStale(null)
@@ -250,7 +288,8 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
     if (current && current.base.sha256 !== value.sha256 && current.text !== value.text) {
       if (docId) return false
       setFile(current.base); setDraft(current.text); setSnapshot(null)
-      setError('The file changed since it was opened.')
+      if (linked) setStale(changeOf(value))
+      else setError('The file changed since it was opened.')
       return true
     }
     const text = current?.text ?? value.text ?? ''
@@ -266,6 +305,14 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
     setSnapshot(null); setLines(target.lines)
     return true
   })
+  /** The unsaved text of a file whose folder cannot be read any more stays on screen. */
+  const keepDraft = useEffectEvent(() => {
+    const kept = drafts.get(requestedPath)
+    if (kept && !original) { setFile(kept.base); setDraft(kept.text); setEditing(true) }
+  })
+  /** The reader has a choice to make between their text and one version of the file. Whatever happens to the file since,
+   * that choice stays as it is: Keep my text replaces the version they were told of, and no other. */
+  const choosing = useEffectEvent(() => dirty && !!stale?.disk)
   const hasDraft = useEffectEvent(() => dirty || drafts.has(requestedPath))
   const isInFront = useEffectEvent(() => inFront)
   /** A write-up's copy in the folder takes the place of the write-up kept with its job: the viewer opens `copy` (when
@@ -350,7 +397,10 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
       if (!panel) document.title = doc.title + ' · Square Harness'
     }
     setError(''); setLines(undefined)
-    load().catch((reason: Error) => { if (active) { if (linked) setStale({ text: reason.message, apart: true }); else setError(reason.message) } })
+    load().catch((reason: Error) => {
+      if (!active) return
+      if (linked) { keepDraft(); setStale({ text: reason.message, apart: true }) } else setError(reason.message)
+    })
     return () => { active = false }
   }, [kind, requestedPath, docId, chat, cited?.start, cited?.end, target.lines?.start, target.lines?.end, target.pdfSha, panel, recheck, writeup?.job, writeup?.part, writeup?.updated])
 
@@ -381,6 +431,8 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
   const moves = useTick(linked ? chat : null)
   const shownFile = useRef(original)
   shownFile.current = original
+  /** Saves of a file of the linked folder under way. */
+  const writes = useRef(0)
   const comparing = useRef<'once' | 'again' | null>(null)
   const compare = useEffectEvent(async () => {
     if (!linked || document.visibilityState !== 'visible') return
@@ -391,8 +443,10 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
       const shown = shownFile.current!
       // A permission changed meanwhile refuses one answer: ask twice before saying anything.
       const found = await linkedChange(linked, shown).catch(() => linkedChange(linked, shown))
-        .then((text) => text ? { text } : null, (reason: Error) => ({ text: reason.message, apart: true }))
-      if (shownFile.current === shown) setStale(found)
+        .then(async (change) => change?.disk ? { ...change, disk: await openable(change.disk) } : change,
+          (reason: Error) => ({ text: reason.message, apart: true }))
+      // During a save, the disk already holds the text the save has not reported yet.
+      if (shownFile.current === shown && !writes.current && !choosing()) meet(found)
     } while ((comparing.current as string) === 'again')
     comparing.current = null
   })
@@ -454,7 +508,48 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
     if (top !== null) notesPlaces.set(tex, { line, top, at: Date.now() })
     leaveForCopy({ kind: 'file', path: tex })
   }
+  /** Save the text on screen in the linked folder. The bridge took it from the user's gesture, which is still under way:
+   * nothing may come before saveFolderFile(). */
+  const saveLinked = async () => {
+    const sent = textNow.current(), write = saveFolderFile()
+    writes.current++
+    setSaving(true); setError('')
+    try {
+      let change: LinkedChange | null, failed = ''
+      const unsaved = 'Your text is still here, not saved. '
+      try {
+        const got = await write
+        if (!('refused' in got)) {
+          setFile((now) => now && { ...now, text: got.text, sha256: got.sha256, size: got.size, updated_at: got.modified_at })
+          setStale(null); setSaved('Saved')
+          window.dispatchEvent(new Event(FOLDER_SAVED))
+          return true
+        }
+        change = { text: got.note }
+      } catch (reason) {
+        failed = (reason as Error).message
+        // Without an answer, only the disk can tell.
+        setError(reason instanceof TypeError ? 'Square could not tell whether your text was saved. It is still here.' : unsaved + failed)
+        change = null
+      }
+      // The file changed, or the answer was lost, perhaps after the text was written: the disk says which.
+      const disk = await readLinkedFile(linked!).then(openable, () => null)
+      if (disk?.text === sent) {
+        setFile(disk); setStale(null); setError(''); setSaved('Saved')
+        return true
+      }
+      if (disk && failed) setError(unsaved + failed)
+      if (disk && disk.sha256 !== shownFile.current?.sha256) {
+        setStale((now) => now?.disk && now.disk.sha256 === disk.sha256 ? now : changeOf(disk, !!now?.disk))
+      }
+      else if (change) setStale(disk ? null : change)
+      return false
+    } finally {
+      if (!--writes.current) setSaving(false)
+    }
+  }
   const save = useCallback((text?: string) => {
+    if (linked) return !file?.editable ? false : textNow.current() === file.text ? true : saveLinked()
     const content = text ?? draft
     if (writeup) return toFolder().then((copy) => { if (copy) openCopy(copy.tex); return !!copy })
     if (!file?.sha256) return false
@@ -708,7 +803,7 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
 
   // Markdown notes of the open folder have a conversation of their own (Ask), where their questions are answered.
   const prefix = status?.workspace_path ? status.workspace_path + '/' : ''
-  const notesPath = file?.kind === 'markdown' && file.editable && !snapshot && path.startsWith(prefix)
+  const notesPath = file?.kind === 'markdown' && file.editable && !linked && !snapshot && path.startsWith(prefix)
     && /\.md$/i.test(path) && !PROJECT_NOTEBOOK.test(path) ? path.slice(prefix.length) : null
   const asked = useAsked(path)
   /** Send a question asked from this file to the file's own conversation (`conversation`, its path in the open
@@ -838,6 +933,7 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
     const next = toggleTask(draft, line)
     if (next === draft) return
     setDraft(next)
+    if (linked) return  // only its Save button, or its shortcut, writes in the linked folder
     void Promise.resolve(save(next)).then((ok) => { if (!ok) setDraft(original?.text ?? draft) })
   }
   /** Leave the editor of Markdown notes for their rendering, saved first. */
@@ -848,7 +944,7 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
   /** Leave the block edited in place, saving its changes: as a click elsewhere, Escape, Shift+Enter or Ask do. */
   const leaveCell = () => {
     setCell(null)
-    if (dirty) void save()
+    if (dirty && !linked) void save()
   }
   const commitCell = useEffectEvent(leaveCell)  // for the listener below
   // While a block is edited in place, a click anywhere else leaves it, saved. Save and Edit at the top, and Ask, do
@@ -891,8 +987,9 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
 
   const reload = () => {
     setError('')
-    drafts.delete(path)
+    if (!linked) drafts.delete(path)  // there, the text on screen is dropped once the file is read
     read(path).then((value) => {
+      if (linked && dirty && value.text === undefined) { setStale({ text: value.note! }); return }
       setFile(value); setDraft(value.text ?? ''); setSaved(''); setStale(null)
       if (docId) setRecheck((n) => n + 1)
     }, (reason: Error) => linked ? setStale({ text: reason.message, apart: true }) : setError(reason.message))
@@ -901,9 +998,24 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
   const openInCurrent = () => {
     const from = window.location.hash
     readFolderFile(linked!.path).then((value) => {
-      if (value.folder === linked!.folder) reload()
+      if (value.folder === linked!.folder) { if (dirty) void compare(); else reload() }
       else if (window.location.hash === from) openViewer({ kind: 'folder', path: linked!.path, folder: value.folder, lines: linked!.lines })
     }, (reason: Error) => setStale({ text: reason.message, apart: true }))
+  }
+  /** What makes a button, or the text, save this file on a real gesture (command_bridge.js): the file, and the version its
+   * text replaces. */
+  const saves = (over = original?.sha256) => linked && file?.editable ? { 'data-square-save': path, 'data-square-sha': over } : {}
+  const conflicting = stale && dirty ? stale : null, theirs = conflicting?.disk
+  const showChanges = async () => {
+    if (compared || !theirs) { setCompared(null); return }
+    try {
+      const value = await folderDiff(linked!.path, textNow.current(), linked!.folder)
+      if ('refused' in value) setStale({ text: value.note })
+      else if (value.sha256 === theirs.sha256) setCompared(value)
+      else setStale(changeOf(await readLinkedFile(linked!).then(openable), true))
+    } catch (reason) {
+      setError((reason as Error).message)
+    }
   }
   const name = file?.name || snapshot?.title || (kind === 'document' ? 'Cited document' : target.path.split('/').pop() || 'File')
   const folder = linked ? ['Linked folder ' + (original?.folderName || ''), folderOf(linked.path)].filter(Boolean).join(' · ') : !snapshot && !writeup && path.includes('/') ? displayPath(path.slice(0, path.lastIndexOf('/'))) : ''
@@ -925,24 +1037,26 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
   const state = saving ? 'Saving…' : dirty ? 'Unsaved changes' : saved
   const workingFile = snapshot && original && <button type="button" className="btn btn-quiet btn-small"
     onClick={() => { setSnapshot(null); setLines(undefined); setEditing(true) }}>{dirty ? 'Return to draft' : 'Open working file'}</button>
+  /** A file of the linked folder that cannot be edited here. */
+  const fixed = !!linked && !file?.editable
   // Markdown notes: Edit opens the whole source; Save and view saves and goes back to the rendering (Ctrl+S saves
   // alone). On the rendering, a block double-clicked is edited in place: Save writes the notes and shows it again.
   const markdownMode = file?.kind === 'markdown' && (editing
-    ? <button type="button" className="btn btn-primary btn-small file-view-mode" disabled={saving} onClick={() => void saveAndView()}
-        title={linked ? 'Go back to the rendered notes' : 'Save and go back to the rendered notes'}>{dirty ? 'Save and view' : 'View'}</button>
+    ? <button type="button" className="btn btn-primary btn-small file-view-mode" disabled={saving} onClick={() => void saveAndView()} {...saves()}
+        title={fixed ? 'Go back to the rendered notes' : 'Save and go back to the rendered notes'}>{dirty ? 'Save and view' : 'View'}</button>
     : <>
-      {(cell || dirty) && <button type="button" className="btn btn-primary btn-small file-view-mode" disabled={!dirty || saving}
+      {(cell || dirty) && <button type="button" className="btn btn-primary btn-small file-view-mode" disabled={!dirty || saving} {...saves()}
         onClick={() => void Promise.resolve(save()).then((ok) => { if (ok) setCell(null) })} title={'Save the notes' + (saveKeys && ` (${saveKeys})`)}>Save</button>}
       <button type="button" className="btn btn-quiet btn-small file-view-mode"
         onClick={() => { if (cell) setCaret({ line: cell.caret ?? cell.start }); setCell(null); setEditing(true) }}
-        title={linked ? 'Show the source of these notes' : 'Edit the whole source (double-click a block to edit it alone)'}>{linked ? 'Source' : 'Edit'}</button>
+        title={fixed ? 'Show the source of these notes' : 'Edit the whole source (double-click a block to edit it alone)'}>{fixed ? 'Source' : 'Edit'}</button>
     </>)
   // A notebook: Edit opens its JSON in the editor, View draws its cells again (unsaved changes drawn too).
   const notebookMode = jupyter && <button type="button" className="btn btn-quiet btn-small file-view-mode" onClick={() => setEditing(!editing)}
-    title={editing ? 'Show the notebook as cells' : linked ? 'Show the notebook\'s text (its JSON)' : 'Edit the notebook\'s text (its JSON)'}>{editing ? 'View' : linked ? 'Source' : 'Edit'}</button>
-  const readOnly = linked && <span className="file-view-readonly" title="Square shows the files of the linked folder without changing them. Edit this one in your own editor, or ask the Assistant.">Read-only</span>
+    title={editing ? 'Show the notebook as cells' : fixed ? 'Show the notebook\'s text (its JSON)' : 'Edit the notebook\'s text (its JSON)'}>{editing ? 'View' : fixed ? 'Source' : 'Edit'}</button>
+  const readOnly = linked && (original || stale) && !file?.editable && <span className="file-view-readonly">Read-only</span>
   const saveButton = file?.editable && file.kind !== 'markdown' && <button type="button" className="btn btn-primary btn-small"
-    disabled={!dirty || saving} onClick={() => void save()} title={saveTitle}>Save</button>
+    disabled={!dirty || saving} onClick={() => void save()} title={saveTitle} {...saves()}>Save</button>
   const actions = <>
     {workingFile}
     {copyText}
@@ -976,7 +1090,7 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
         </>}
         download={download} downloadName={file?.name}
         downloadTitle={dirty ? (writeup ? 'Download the write-up as it was written, without your changes' : 'Download the file as last saved; save first to include your changes') : 'Download this file'} />}
-      <div ref={view} className={'file-view' + (file?.kind === 'pdf' ? ' file-view-pdf' : file?.kind === 'markdown' ? ' file-view-notes' : '')}>
+      <div ref={view} {...saves()} className={'file-view' + (compared ? ' file-view-comparing' : '') + (file?.kind === 'pdf' ? ' file-view-pdf' : file?.kind === 'markdown' ? ' file-view-notes' : '')}>
         {!panel && (
           <header className="file-view-head">
             <FileIcon size={18} />
@@ -995,7 +1109,23 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
         {note && <p className="warning-note file-view-switch-note" role="status">{note.text}{' '}
           <button type="button" className="link-btn" onClick={() => setNote(undefined)}>Dismiss</button></p>}
         {conflict && <p className="warning-note" role="alert">This file changed on disk after you opened it, so your changes were not saved. <button type="button" className="link-btn" onClick={reload}>Reload it</button> (this discards them), or copy your text before reloading.</p>}
-        {stale && <p className="warning-note" role="alert">{stale.text}{' '}
+        {fixed && file?.text !== undefined && <p className="muted small file-view-fixed">Read-only. {file.note}</p>}
+        {conflicting && <div className="warning-note file-view-conflict" role="alert">
+          <strong>{theirs ? `This file changed on disk ${conflicting.again ? 'again ' : ''}while you were editing.` : conflicting.text}</strong> Your text is still here, not saved.
+          {theirs && !theirs.editable && ` The file on disk cannot be edited here. ${theirs.note ?? ''}`}
+          <div>
+            {theirs?.text !== undefined && <>
+              <button type="button" className="btn btn-small" aria-expanded={!!compared} onClick={() => void showChanges()}>{compared ? 'Back to my text' : 'Compare'}</button>
+              {theirs.editable && <button type="button" className="btn btn-quiet btn-small" disabled={saving} onClick={() => void save()} {...saves(theirs.sha256)}
+                title="Replace the file on disk with your text">Keep my text</button>}
+              <button type="button" className="btn btn-quiet btn-small" onClick={reload} title="Drop your changes and show the file as it is on disk">Use the file on disk</button></>}
+            {conflicting.apart && <button type="button" className="btn btn-small" onClick={openInCurrent}>Open it in the folder linked now</button>}
+          </div></div>}
+        {compared && 'rows' in compared && <section className="file-view-compare" aria-label="The file on disk and your text">
+          <p className="muted small"><span className="changes-removed">−</span> on disk · <span className="changes-added">+</span> your text</p>
+          <DiffView rows={compared.rows} path={linked!.path} />
+          {compared.truncated && <p className="muted small">The comparison stops here: it is too long to show in full.</p>}</section>}
+        {stale && !conflicting && <p className="warning-note" role="alert">{stale.text}{' '}
           <button type="button" className="btn btn-small" onClick={stale.apart ? openInCurrent : reload}>{stale.apart ? 'Open it in the folder linked now' : 'Reload'}</button></p>}
         {changedPdf ? <ErrorNote>The PDF changed. Open it again from the source.</ErrorNote> : !file && !snapshot && !error && !stale && <Loading />}
         {snapshot && <CodeView name={snapshot.title} text={snapshot.text} syntax={snapshot.syntax} lines={lines} />}
@@ -1010,15 +1140,15 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
             return result.office
           }} />}
         {file?.kind === 'markdown' && (editing
-          ? <FileEditor file={path} name={file.name} value={draft} onChange={setDraft} handle={textEditor} lines={lines} caret={caret} autoFocus={!caret} readOnly={!!linked}
+          ? <FileEditor file={path} name={file.name} value={draft} onChange={setDraft} handle={textEditor} lines={lines} caret={caret} autoFocus={!caret} readOnly={fixed}
               overlay={quoteMargin} margin={!!quoteMargin} />
-          : <FolderBase.Provider value={linked?.folder ?? null}><NotesDocument text={draft} linkBase={folderOf(linked?.path ?? file.path)} onEdit={(line) => { setCaret({ line }); setEditing(true) }} onToggle={linked ? undefined : tick}
+          : <FolderBase.Provider value={linked?.folder ?? null}><NotesDocument text={draft} linkBase={folderOf(linked?.path ?? file.path)} onEdit={(line) => { setCaret({ line }); setEditing(true) }} onToggle={fixed ? undefined : tick}
               cell={cell} onCell={file.editable ? (block, line) => setCell({ start: block.start, end: block.end, caret: line }) : undefined}
               onCellText={editCell} onCellClose={leaveCell}
               onAsk={notesPath ? ask : undefined} asked={asked}
               onDismiss={(id) => updateAsked(path, (list) => list.filter((item) => item.id !== id))} /></FolderBase.Provider>)}
         {file?.kind === 'text' && (jupyter && !editing ? <FolderBase.Provider value={linked?.folder ?? null}><NotebookDocument text={draft} linkBase={folderOf(linked?.path ?? file.path)} /></FolderBase.Provider>
-          : <FileEditor file={path} name={file.name} value={draft} onChange={setDraft} handle={textEditor} lines={lines} errorLines={errorLines} readOnly={!!linked}
+          : <FileEditor file={path} name={file.name} value={draft} onChange={setDraft} handle={textEditor} lines={lines} errorLines={errorLines} readOnly={fixed}
           onSyncClick={file.pair ? (line) => void toPdf(line) : undefined} overlay={quoteMargin} margin={!!quoteMargin} />)}
         {quoting}
         {file?.kind === 'too_large' && <p className="muted file-view-note">{file.note || 'This file is too large to open here.'}</p>}

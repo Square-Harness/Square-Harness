@@ -163,7 +163,7 @@ export function WorkPanel({ chat }: { chat: Chat }) {
     let next = [...pages, frontKey]
     // Past the limit, the tabs longest out of the front close; never the one in front, never a file with unsaved
     // changes (the limit gives way rather than lose text or ask).
-    const spare = next.filter((key) => key !== frontKey && !(key.startsWith('file:') && hasDraft(key.slice(5))))
+    const spare = next.filter((key) => key !== frontKey && !hasDraft(key.startsWith('file:') ? key.slice(5) : key))
       .sort((a, b) => (leftFront.current.get(a) ?? 0) - (leftFront.current.get(b) ?? 0))
     const gone = new Set(spare.slice(0, Math.max(0, next.length - MAX_NOTEBOOK_TABS)))
     if (gone.size) {
@@ -268,7 +268,7 @@ export function WorkPanel({ chat }: { chat: Chat }) {
   const closePage = (key: string) => {
     // A file with unsaved edits asks first, in front or not; nothing is lost silently.
     const target = targets.current.get(key)
-    if (typeof target === 'object' && target.kind === 'file' && !leaveFile(target.path)) return
+    if (typeof target === 'object' && (target.kind === 'file' && !leaveFile(target.path) || target.kind === 'folder' && !leaveFile(key))) return
     const next = pages.filter((item) => item !== key)
     setPages(next)
     rememberNotebookPages(chat.id, next)

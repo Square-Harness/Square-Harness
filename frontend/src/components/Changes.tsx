@@ -403,6 +403,10 @@ function pickVersion(event: ReactMouseEvent<HTMLTableElement>) {
   event.currentTarget.dataset.copy = version
 }
 
+/** The changes from one text to another, to read. */
+export const DiffView = ({ rows, path }: { rows: DiffRow[]; path: string }) =>
+  <DiffTable rows={rows} path={path} reverted={NONE} busy={false} split={false} onLine={() => {}} onJump={() => {}} onCopyNotice={() => {}} />
+
 /** "lines 12–14" or "line 12", for the name of a block's Revert. */
 const lineSpan = (numbers: number[]) => numbers.length > 1 ? `lines ${numbers[0]}–${numbers[numbers.length - 1]}` : `line ${numbers[0]}`
 

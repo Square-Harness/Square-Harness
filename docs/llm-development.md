@@ -4795,20 +4795,44 @@ Compare byte-for-byte export against the same in-memory source.
 
 `square_folder.py` answers what the page itself reads in the linked
 folder: a listing, a file, image or PDF bytes, names, text and the state
-since the last commit. `squareFolder` in `command_bridge.js` signs those
-verbs only, from values it copied and checked. Never add a write there:
-a script in the page can call it, for the folder of any conversation it
-shows. `redeem` runs these reads outside the lock of approvals and undo.
+since the last commit, and the text on screen beside the file (`differ`).
+`squareFolder` in `command_bridge.js` signs those verbs only, from values it
+copied and checked. Never add a write there: a script in the page can call
+it, for the folder of any conversation it shows. `redeem` runs these reads outside the lock of approvals and undo.
 Find and search stop after a page or a short slice of work and continue
 from `next_cursor`. A newer one replaces the last. `frontend/src/folder.ts`
 is the typed client and refuses every call on the web.
+
+The one write of the page is `save`, through `squareFolderSave`. The bridge
+takes the file, the SHA-256 it replaces (`data-square-save`,
+`data-square-sha`) and the text (`squareFolderText`) when it sees a trusted
+click on a Save button or a trusted Cmd, Ctrl or F-key combination in the
+text, before any listener of the page. The call takes no argument, a gesture
+serves once and ends with its event. Call it first in the handler, before any
+`await`. The page still draws the button and holds the text: a script that
+falsifies them before the gesture deceives the user, as for a question's
+answers. Read events and elements there with the functions captured before
+the page loads. `await` on a promise the page can reach hands it the value:
+keep `constructor` and `then` answered on the signing key.
+
+`Journal.save` writes it, under the lock of `apply` and with the same
+refusals and atomic exchange, but without an entry: `undo` then sees a later
+independent edit. It raises `Changed` when the file is not the one named, so
+`Keep my text` sends the SHA-256 of the version the user was told of, never of
+the last one read. `fixed` says why a file stays read-only; only UTF-8 is
+written. `revisions.typed_version` turns the text on screen into the file's
+bytes for both folders. After a failure or a lost answer, `saveLinked` reads
+the disk before it says anything. The page tells the runtime which linked
+files have drafts (`drafts`, numbered); an automatic edit of one waits for the
+card's `preflight`, and `_buffers` refuses `apply` and `undo`. Quitting goes
+through `leave` in `main.rs`, which counts `squareUnsavedPaths`.
 
 In the viewer, a file of the linked folder is a target of kind `folder`,
 with the folder's revision (`router.ts`). `file` always means the
 workspace. `FileView` reads the first through `linkedFile.ts`, and its
 `path` is the tab's key (`linkedKey`), so a draft, note, quote or compile
-can never reach the workspace file of the same name. Keep it read-only and
-never replace its text without **Reload**: `compare` only sets the banner.
+can never reach the workspace file of the same name. Never replace its text
+without **Reload** or the user's choice: `compare` only sets the banner.
 A read with an old revision is refused; do not retry it without one.
 Images are `data:` addresses because the Content-Security-Policy allows no
 `blob:`. No Reply button there: a quote would carry private folder text

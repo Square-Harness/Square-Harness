@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-// Reading the folder linked to the conversation on screen. In the desktop app only: `squareFolder` is put in the page
-// by desktop/src-tauri/src/command_bridge.js, and desktop/runtime/square_folder.py answers. On the web there is no
-// such folder: hasFolder() is false and every call is refused here, before any request.
+// Reading the folder linked to the conversation on screen, and saving in it what the user typed. In the desktop app only:
+// `squareFolder` and `squareFolderSave` are put in the page by desktop/src-tauri/src/command_bridge.js, and
+// desktop/runtime/square_folder.py answers. On the web there is no such folder: hasFolder() is false and every call is
+// refused here, before any request.
+
+import type { DiffRow } from './api'
 
 /** Why something stays closed. `note` says it in a sentence. */
 export interface FolderRefusal { path: string; refused: string; note: string }
@@ -13,10 +16,11 @@ interface Answer { folder: string; folder_name: string }
 export interface FolderEntry { path: string; kind: 'tree' | 'file'; ignored: boolean }
 /** `omitted` holds `ignore_rules` when Git's rules could not be read: `ignored` is then false everywhere. */
 export type FolderListing = Answer & { entries: FolderEntry[]; omitted: string[] } & Partial<FolderRefusal>
-/** `text` is the file as decoded, with its own line breaks, as for a file of the workspace. */
+/** `text` is the file as decoded, with its own line breaks, as for a file of the workspace. `fixed` says why it cannot be
+ * edited here, '' when it can. */
 export interface FolderText {
   path: string; name: string; kind: 'text' | 'markdown'; size: number
-  modified_at: string; text: string; encoding: string; line_breaks: 'lf' | 'crlf' | 'cr' | 'mixed' | null; sha256: string
+  modified_at: string; text: string; encoding: string; line_breaks: 'lf' | 'crlf' | 'cr' | 'mixed' | null; sha256: string; fixed: string
 }
 /** An image or a PDF: its bytes come with readFolderBytes. */
 export interface FolderMedia { path: string; name: string; kind: 'image' | 'pdf'; size: number; modified_at: string }
@@ -31,6 +35,9 @@ export interface FolderChanges extends Answer {
   files: { path: string; state: FolderState }[]
   omitted: string[]
 }
+/** What a save wrote (`text`, with \n line breaks), or why nothing was: the file is no longer the one shown. */
+export type FolderSaved = Answer & { path: string; text: string } & ({ sha256: string; size: number; modified_at: string } | FolderRefusal)
+export type FolderDiff = Answer & ({ path: string; sha256: string; rows: DiffRow[]; truncated: boolean } | FolderRefusal)
 export interface FolderName { path: string }
 /** `line` from 1. `column` (from 0) and `length` in UTF-16 units, as the editor counts them. */
 export interface FolderMatch {
@@ -64,6 +71,18 @@ export const listFolder = (directory = '', folder?: string): Promise<FolderListi
   ask({ verb: 'browse', directory, folder })
 export const readFolderFile = (path: string, folder?: string): Promise<FolderFile> => ask({ verb: 'read', path, folder })
 export const folderChanges = (folder?: string): Promise<FolderChanges> => ask({ verb: 'compare', folder })
+/** The file on the disk beside `text`, as the changes from the first to the second. */
+export const folderDiff = (path: string, text: string, folder?: string): Promise<FolderDiff> => ask({ verb: 'differ', path, text, folder })
+/** A file of the linked folder was saved here. */
+export const FOLDER_SAVED = 'square-folder-saved'
+/** Tell the app which files have unsaved changes (squareUnsavedPaths), so that the Assistant does not write over them. */
+export const tellDrafts = () => { if (hasFolder()) ask({ verb: 'drafts' }).catch(() => { /* told again with the next request */ }) }
+/** Save the file of the gesture under way: a click on a button, or a shortcut typed in the text, that carry
+ * `data-square-save`. The bridge took the file and its text when it saw the gesture. Call it at once, in the event. */
+export function saveFolderFile(): Promise<FolderSaved> {
+  const save = hasFolder() && (globalThis as { squareFolderSave?: () => Promise<FolderSaved> }).squareFolderSave
+  return save ? save() : Promise.reject(new Error('Linked folders are available in the desktop app only.'))
+}
 export async function readFolderBytes(path: string, folder?: string): Promise<FolderBytes> {
   const { data, type, ...answer } = await ask({ verb: 'raw', path, folder })
   if (answer.refused) return answer

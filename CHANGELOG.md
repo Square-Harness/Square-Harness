@@ -43,8 +43,11 @@
   changes…** on an applied edit for a fresh read-only review.
   An empty or invalid review requires a fresh confirmation to try again.
 - In Square Desktop, a reply's links open files of the linked folder beside
-  the chat, read-only, and its images appear in the reply. If a file changes
-  on disk, choose **Reload** to see the new version.
+  the chat, and its images appear in the reply. Edit a text file there and
+  press **Save** or **⌘S**. If the file changed on disk meanwhile, nothing
+  is written: compare the two, keep your text or use the file on disk. The
+  Assistant does not write over a file you have unsaved changes in, and
+  closing the app asks first when changes are not saved.
 - In Square Desktop, browse the linked folder beside the chat: the folder
   button of the notebook lists its files, with a mark on those changed or
   new since the last commit. **⌘P** finds a file by name and **⇧⌘F**

@@ -7,7 +7,7 @@
 // what is searched stay when the form changes. It reads names one folder at a time, and writes nothing.
 
 import { createContext, memo, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode } from 'react'
-import { folderChanges, folderNames, folderText, listFolder, type FolderChanges, type FolderListing, type FolderMatch, type FolderName, type FolderPage, type FolderState } from '../folder'
+import { FOLDER_SAVED, folderChanges, folderNames, folderText, listFolder, type FolderChanges, type FolderListing, type FolderMatch, type FolderName, type FolderPage, type FolderState } from '../folder'
 import { openViewer, parse, type LineRange, type ViewerTarget } from '../router'
 import { keysShown, useShortcuts } from '../shortcuts'
 import { useTick } from '../store'
@@ -196,7 +196,8 @@ export function FolderPanel({ chat, form, asked, at, front, onClose }: {
     const back = () => { void refresh() }
     window.addEventListener('focus', back)
     document.addEventListener('visibilitychange', back)
-    return () => { window.removeEventListener('focus', back); document.removeEventListener('visibilitychange', back) }
+    window.addEventListener(FOLDER_SAVED, back)
+    return () => { window.removeEventListener('focus', back); window.removeEventListener(FOLDER_SAVED, back); document.removeEventListener('visibilitychange', back) }
   }, [shown])
 
   /** `follow`: the keyboard goes to the file, so that Cmd+F looks in it. */
