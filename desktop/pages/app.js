@@ -78,22 +78,31 @@ function describeAccount(info) {
   return parts.join(' · ');
 }
 
-function describeStorage() {
-  const choice = $('key-storage').value;
+function describeStorage(custom = false) {
+  const choice = $(custom ? 'endpoint-storage' : 'key-storage').value;
   const notes = {
     keychain: 'Square saves the key in your system keychain after validation.',
     session: 'Square forgets the key on quit. This does not revoke it at the provider.',
     file: 'Square saves the key in plain text in a file restricted to your user account.',
   };
-  $('storage-note').textContent = notes[choice] + ' While running, the backend uses a temporary private key file.';
+  $(custom ? 'endpoint-storage-note' : 'storage-note').textContent = notes[choice] + ' While running, the backend uses a temporary private key file.';
 }
-$('key-storage').onchange = describeStorage;
+$('key-storage').onchange = () => describeStorage();
 
 // Selecting a tab only previews it. Switch accounts on successful validation or explicit launch.
 let state;
 let provider;
 function showProvider(name, replace = false, paste = false, storageChoice) {
+  if (provider === 'compatible') leaveCompatible();
   provider = name;
+  document.querySelector(`input[value="${name}"]`).checked = true;
+  $('paste-key').value = '';
+  $('compatible').hidden = name !== 'compatible';
+  if (name === 'compatible') {
+    $('connect').hidden = $('account').hidden = $('open-work').hidden = true;
+    showCompatible();
+    return;
+  }
   const account = state[name];
   const saved = state.saved[name];
   const storage = $('key-storage');
@@ -105,8 +114,6 @@ function showProvider(name, replace = false, paste = false, storageChoice) {
   describeStorage();
   const direct = name === 'mistral';
   const label = providers[name].name;
-  document.querySelector(`input[value="${name}"]`).checked = true;
-  $('paste-key').value = '';
   $('paste-key').placeholder = direct ? 'Paste your Mistral key' : 'sk-or-v1-…';
   $('key-label').textContent = label + ' API key';
   $('get-key').href = providers[name].keys;
@@ -285,4 +292,4 @@ async function render() {
   }
   section.hidden = false;
 }
-render().catch(error => message('error', error));
+window.addEventListener('DOMContentLoaded', () => render().catch(error => message('error', error)));

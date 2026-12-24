@@ -4711,6 +4711,123 @@ identification to the private comparison. Do not infer identity or priority
 from overlapping names. Validate the structured reference IDs before
 rendering. Never extract citations from numeric brackets in free text.
 
+### Selected source views
+
+`mathagent/source_views` defines the common versioned reader contracts.
+The native Desktop launcher alone enables local inspection. Its broker
+binds the signed Send gesture to a linked root, revision, intent and paths.
+`desktop/runtime/square_inspection.py` combines the physical file reader
+with a local Git projection that omits checkout configuration and hooks.
+Only the live Assistant receives these tools. Inspect, Plan and Review
+also restrict dispatch in the orchestrator and disallow native commands.
+The hosted launcher registers no linked-folder routes.
+
+Linked chats keep the ordinary Assistant. The folder menu offers optional
+limits on the next message. Keep the pending-selection guard tied to the
+open picker even when its launcher is the folder button. An open panel hides the
+pending cards, so it says that one waits. It holds a message or an answer only while it shows a mode or folder that the user has not confirmed:
+the message would otherwise run under permissions other than those on screen.
+A Focus selection holds an answer too, which is not the message it is for.
+In Ask, an ordinary message starts without read access. The first
+`inspect_repository` or `propose_changes` puts one question on the native card
+(`Commands::read`, `Command.open_folder`). The answer covers the turn, or the
+conversation until the epoch changes. It is never saved, and grants no edit or
+command. `Command.reader` holds the unopened inspection until then.
+For a file link in a reply, the page sends only the relative name
+(`command_reveal`). The launcher finds it in the linked folder and shows it in the
+file manager. It never opens the file or returns its content. A network ban
+allows local inspection. A turn limited to supplied material excludes it.
+The desktop picker lists one directory at a time through the native
+change ticket. Keep names local and check the folder identity and read
+permissions again before returning them. Browsing grants no model access.
+An empty custom selection cannot implicitly expand to the whole folder.
+
+Fresh ordinary Desktop turns offer `update_plan`, `present_plan` and
+`report_code_findings` from `desktop/runtime/square_events.py` on any
+topic, including chats without a linked folder. Count these tools in the
+compatible provider's context check. Only offer the optional citation
+field with live inspection. A live command that yields to a follow-up
+can keep reporting progress when it continues. This does not renew file
+or shell permissions. A saved state alone cannot enable the tools. Keep
+replayed calls, fixed reviews and hosted requests outside this menu.
+
+Use the same visible cards for routing, Assistant context and archive
+lookups. Project accepted events from ordinary filtered history into
+answers, keeping only the latest checklist per chain in the dialogue.
+Keep the native records intact. Never reconstruct cards from raw tool
+arguments or use a card as evidence of execution.
+The web research worker already owns `report_findings`. Keep the two
+contracts separate. Cards describe the model's view. They cannot satisfy
+a source or execution prerequisite, submit a command or approve a write.
+Only citations projected from a current read can label a clickable finding.
+The short finding_id exists for the model to copy during this turn. Resolve
+it to the original citation before saving, without fuzzy matching. Never
+render a rejected presentation's arguments. Linked shell schemas ask for an
+explicit check flag. Omitted flags remain ordinary commands for compatibility.
+Resolve the exact saved passage through the existing chat and scope check.
+Render a validated card on the live stream and its paired transcript item.
+Only the latest checklist per chain is visible. The provider receives a
+short receipt. Keep the private history filter, including for follow-ups.
+The fixed reviewer can supply a summary and findings in its one answer.
+Plain text remains usable and a malformed response never triggers a retry.
+
+Group changes by native turn and distinguish applied subsets from proposed
+diffs. For ordinary commands in the linked root, compare only paths already
+observed by the turn. This samples metadata and cannot establish causation
+or completeness. Never treat it as an undo journal or a verified check.
+
+`source_views/changes.py` prepares text changes from caller-supplied
+versions. Keep filesystem access and permission decisions outside it.
+On Desktop, `square_changes.py` requires the working bytes and read
+coverage projected into the current turn. Whole-file edits, moves and
+deletions require the entire file. A new path requires verified absence.
+Only a current native grant can authorize automatic application.
+Interactive decisions use a single-use native ticket bound to the
+conversation, current permissions and exact selection. Inspect is
+read-only. Plan and Review can propose and export but never apply.
+
+Edit always targets the linked root. The optional signed `edit_only`
+selection keeps the same edit approval policy but excludes commands,
+checks and workers for that message, including under Full. Enforce it in
+the native broker and the Python tool menu and dispatch. Never promote
+a stale selection to ordinary Edit. Test with a staged file, review the
+diff, apply and undo, and verify both disk bytes and index. Check that
+a shell request fails with the option off and works with it on.
+
+`square_journal.py` stores private content and receipts under the
+profile. Keep preconditions, explicit dependencies and move pairs when
+applying a subset or computing its inverse. Check actual disk state
+after interruption. A multi-file edit can partially succeed. Never
+replay an uncertain write or use the Git index to restore files.
+Exercise an already staged and independently modified file, partial
+selection, a new file, restart, permission withdrawal, conflicting and
+independent later edits, and an ambiguous inverse with repeated text.
+Compare byte-for-byte export against the same in-memory source.
+
+Exercise both a linked and an unlinked chat. Check out-of-scope paths,
+stale links, changes between pages, distinct working, index and committed
+versions, and withdrawal during a provider retry. Check the actual model
+request after the turn. Inspection results resolve from in-memory receipts.
+The displayed answer can quote source and must stay out of later prompts,
+worker handoffs, memory, sharing and feedback traces. A paused private
+turn needs a fresh submission. Keep the desktop adapter out of the server
+wheel and compare ordinary hosted routing and tools with the baseline.
+
+Every adapter must bind a fresh selection, exclusions, revision and grant generation
+to the chat, chain and permitted model destination. The routing revision
+must cover the effective order, fallback and data policies even if upstream
+membership stays the same. Recheck on dispatch, retry and resume.
+Supply regular file bytes
+only after checking the physical paths and confirming access. Keep the reader
+private to one turn and discard it on cancellation or revocation.
+
+Use the complete paged result and its coverage. An incomplete search cannot
+prove absence. Only a full read can supply original bytes through a sealed
+manifest. Preserve the evidence association on derived answers and recheck
+permission before transmission. An authorized worker copy requires a separate
+decision. Real adapters must enforce these checks on retrieval, history
+projection and resume before accepting private data.
+
 ### Office file operations
 
 `office.py` handles bounded, deterministic CSV, OOXML and PDF operations.
@@ -5107,7 +5224,8 @@ questions to the user on a card under its reply. Read the module's docstring fir
   no history, started no run or desktop command and made no approved desktop save,
   the answers become a discarded draft. A desktop command is recorded with its job ID
   before contacting the launcher. Stopping cannot undo an action on the computer.
-  Card answers grant no automatic command access. Discarded drafts stay out of worker
+  An answer alone grants no permission. Desktop can verify its Send gesture
+  to use the current command mode for the new turn. Discarded drafts stay out of worker
   records and shared pages. A resumable interruption keeps the card closed.
   The browser keys each retry by the discarded chain, so a late acknowledgement of
   the first send cannot erase a second draft, even one the user has cleared.
@@ -5428,8 +5546,75 @@ Explore can return an access gap to the Assistant
 without receiving a command tool. Background wake-ups have no desktop
 command authority. A new user message is required for a new grant.
 
+**Linked project continuity.** Square workspace publication assigns a
+writer. A linked project instead uses the Assistant's own tools for new
+files, edits and checks. Keep this distinction in the initial routing
+policy and in every correction. A local implementation uses `other`
+with `desktop_action=host`, the requested deliverables and no worker
+tasks. Validate the decision before execution as usual.
+
+A live implementation request with
+`apply=true` keeps its tool call open across a required Desktop decision.
+Release the changes lock before waiting. Return the journal outcome for
+the selected changes, including partial application or a skip. A proposal
+alone never verifies a write. Only otherwise eligible automatic edits
+inside Square's workspace can request a signed editor check. A missing
+or dirty editor response cannot authorize writing. Never restart a
+finished turn on a late click.
+
+On a new ordinary whole-folder grant, Desktop can show the router past
+user requests in the same chat, project, folder revision and destination.
+It also shows the names at the top level of the folder (one page of the folder
+reader), from the first message on. A request rarely says that it is about the
+project, and the names tell the planner which project that is. In Ask, there are
+none until the user lets Square read the folder. The earlier requests and replies
+of this conversation are there from the start (`Command.private_reader`): they
+went to the same recipient already. If the folder cannot be listed, plan without
+the names and let the Assistant's own read say why.
+Only a direct local turn may use that decision. Otherwise replan without
+the names and the private requests before handing off to ordinary routes or
+workers. When only names were shown, drop the planner's own words, because the
+turn is not private until the Assistant opens the project.
+In a linked conversation, a plan that only asks the user something and names no
+file becomes a direct local turn (`look_first`): the planner has not seen the
+project, so the Assistant looks first, under every limit of that plan, and asks
+if it still has to.
+Keep this context out of shared history. For matching transport bindings
+the local Assistant also sees past replies and the last reported plan.
+Older records without a binding supply only user requests and matching
+edit receipts. Check current files again. Earlier reports grant no access
+and cannot serve as current test evidence.
+
+**Linked outputs.** The model uses the same first action schema as the hosted
+Assistant. Linked project work uses direct with no tasks. Use native receipts
+for project changes and workspace receipts for published documents. The
+Assistant reads the whole message and follows its conditions. The planner has
+not opened the project, so `leave_project_files` drops its rows about project
+files: code has no result to check them against, and a row that no writer can
+honour only causes needless reviews or a false "was not written". The verdict of a
+saved Proof is a result: a file that depends on it keeps that condition, and an edit
+or a command waits for the user while the condition is not met. It keeps files
+with a planned writer, files of unfinished work, every file of a `publish` plan
+and, when the message has listed sources, every exclusion: it can name one of them
+loosely, and only the planner can say which. The correction tells it to leave out
+project files. A workspace file that is not empty and that a successful command
+of this turn wrote counts as delivered (`_written_by_command`).
+An exclusion of a project file is a condition for the Assistant. Conditions of a
+workspace file are still enforced: before publication, and by a review of any
+command or edit while one is not met. Edits in the
+project stay visible in Changes, with Undo. Never promise that code detects a
+condition in free text.
+
 **Desktop command waits.** A follow-up saved at W1 signals the live
-step. When a foreground command, approval or waiting status check yields,
+step. A fresh linked step can settle a command it already started. If the
+step holds private evidence or has started a desktop command, it can report
+the outcome without tools. Let the next message determine what work remains.
+Block unstarted proposals when a newer message is pending. A resumed step
+cannot recover the original folder grant. Pause, Stop and revocation
+remain effective. A saved progress card reflects the last
+reported state and does not establish that work is still running.
+
+When an unlinked foreground command, approval or waiting status check yields,
 W4 saves the unfinished batch, call metadata and original job ID. Leave
 the call out of the committed history until it has a result. A live
 observer polls without holding an Assistant step. A second turn checking
@@ -5437,12 +5622,37 @@ the same job gets its current status even if it requests a wait. The
 original observer still owns completion. The conversation loop
 skips events on that chain and handles later messages. Completion queues
 a resume for the original chain. Keep the chat in its project while the
-observer or its queued resume owns the handoff. The resume reads the matching receipt,
-includes intervening replies and has no fresh Auto grant. A restart loses
+observer or its queued resume owns the handoff. An automatic handoff
+keeps the original eligibility only after polling the exact live job with
+the same turn, recipient, folder binding, call and network restriction.
+Compare the saved checkpoint and user message with their in-memory digest
+before reusing eligibility. Expanding file permissions during a wait cannot
+enlarge the original grant.
+Recheck the route, workspace permissions and native mode epoch for every
+new proposal. Never reconstruct this handoff from a saved event. A restart loses
 the observer and requires manual resume. Never resubmit a saved job.
-Pause and Stop cancel owned submissions and detach status waits. An
-explicitly backgrounded job has its own controls once the Assistant
-observes it running. Until then, cancelling the submission can stop it.
+Pause suspends dispatch and detaches the observer. Stop requests
+cancellation of owned submissions. Reconcile against native job IDs.
+Report an unknown outcome on loss and never replay the command.
+An explicitly backgrounded job has independent controls once the
+Assistant observes its launch and releases it. Private turns cannot
+recover their read grants. Resume them for local status only.
+
+**Desktop checks and review.** On a live linked turn, run_shell can
+mark a command as a check. This grants no additional execution rights.
+Track presented working files and applied changes, including absence,
+without trusting model-supplied paths. Source observations are partial
+and cannot prove the process read those bytes. Preserve exit status
+separately from coverage. Only project bounded logs into live calls.
+
+A trusted preview can bind one applied receipt, original request,
+versions and check facts to a one-use review. Revalidate on the next
+signed Code submission for the same recipient. Supply the fixed
+snapshot and review question alone, without tools, prior conversation,
+raw logs or another automatic model call. One approval permits one
+generation. Keep ordinary recovery on other turns. Transport retries
+are separate from starting another generation. Keep grants and snapshots
+out of saved state and the hosted package.
 
 `desktop/runtime/github_read.py` builds one literal GitHub CLI read and
 uses the same command proposal, native policy, trace and job identity as
@@ -5451,34 +5661,75 @@ and states before counting. A list reaching its requested size needs a
 larger limit, with no summing of overlapping responses. Searches make no
 coverage claim. A denied or failed query cannot establish an empty list.
 
-**Desktop permissions.** `desktop/src-tauri/src/commands.rs` owns the
-workspace, grants and jobs. **Ask** is the initial state for new folders.
-A user can select **Auto** or **Full access** from the composer for all
-chats in a visible project folder. Reject the filesystem root, the home
-directory, its ancestors and workspaces overlapping the desktop profile.
-Switching modes rotates the session epoch and invalidates previous turns.
-A mode change never approves pending jobs or stops running jobs. An
-in-app workspace switch waits for the user to clear pending and running
-commands. `Hub.set_workspace` requires a successful native workspace
-change before releasing the old lock.
+**Desktop folder links.** Keep chat storage, Project notebooks and
+document publication in the Square workspace. A linked folder changes
+the default command location for one conversation. Only the signed
+command card can open the native picker and confirm its one-use selection.
+The folder label requests a native reveal using only the chat and epoch.
+Revalidate the binding before showing it in the file manager. Keep Files
+bound to Square storage. Group finished commands in live and saved views
+without changing receipt matching, approval cards or active job controls.
+Preview the canonical path and provider before linking. Read a branch
+label only from a local regular `.git/HEAD` under a verified directory,
+without following gitdir pointers, loading configuration or running Git.
+An absent label says nothing about whether the folder is a checkout.
 
-Enabling **Auto** saves it in the native profile with owner-only
-permissions, keyed by the canonical workspace. The v4 record binds the
-workspace and home identities to the provider and a digest derived from
-the credential and workspace. Never persist the key in this record.
-Validate both folders against the current path, device, inode and creation
-time when available. Store the identity and change time of the standard
-GitHub CLI login file. An observed change requires review or renewal for
-GitHub reads alone. This cannot verify keychain-only changes or prove
-the active account. Never derive new roots from saved data.
-Ignore earlier grants, including v3 which predates hidden project reads, and return to
-Ask if validation fails. A missing or root-valued home cannot enable Auto.
-Choosing Ask or Full clears that workspace's stored Auto choice.
-Full applies only to the current workspace session. No stored file or
-launch setting enables it. New messages during permission edits require
-review. A stale change cannot use an old epoch.
+`commands/bindings.rs` saves each link in the private profile, scoped to
+the storage workspace identity and chat. Check directory identity on
+restore, proposal and approval. macOS can give a volume another device number
+at each mount, so a saved record holds the inode and the volume's UUID (on
+Linux, the directory's creation time). exFAT and FAT reuse inodes, so there the
+device number and creation time count too, and a link ends with the mount.
+Compare device numbers of other volumes only within one run. `Folder::key` is the
+saved identity. Broker replies name it `folder`, for the history of edits and
+earlier work. `Journal` refuses a macOS volume without atomic exchange and
+lasting inodes before it writes anything. A missing or replaced directory requires
+reconnection or explicit unlinking. Never fall back to another folder.
+The private socket pins every admitted turn, including those without an
+automatic grant, to a session-local binding. Each proposal must carry
+that same binding and root. Save a separate opaque revision on the user
+item and rotate it on every link and unlink. After restart a mismatch
+blocks new commands. A matching revision grants no authority.
+Relinking or unlinking cancels pending proposals and invalidates earlier
+turns for this chat. Running commands retain their original location,
+status and stop controls. Changing a command's folder in an approval
+card affects only that command. After successful chat deletion, a
+private `forget` request removes the chat's local link and inactive
+command records. Unlinking never modifies a checkout.
 
-The private socket accepts turn admission, proposals, status queries,
+**Desktop permissions.** The native broker in
+`desktop/src-tauri/src/commands.rs` owns one command mode per desktop
+profile. New profiles start in **Ask**. A confirmed **Auto** or **Full
+access** selection covers new messages in all chats, including new
+workspaces, linked folders and authenticated providers. Auto's optional
+reversible edits apply to all linked folders. Keep keyless connections
+in Ask without replacing the saved choice. Validate each root separately.
+Reject the filesystem root, the home directory, its ancestors, hidden
+paths and workspaces overlapping the desktop profile.
+
+Keep the per-chat folder binding independent of the global mode.
+Include both the mode generation and current eligibility in the epoch.
+Changing the mode invalidates outstanding submissions, automatic turn
+grants, picker previews and pending commands across chats. Running jobs
+keep their original location and stop controls. A workspace switch
+requires idle commands and preserves the mode. `Hub.set_workspace`
+requires a successful native change before releasing the old lock.
+
+Store the selection in `command-mode.json` and a fresh random signing
+key in `command-mode.key` in the private profile. Check ownership, file
+type, links and permissions. Bind the HMAC to the choice and current
+home and profile directory identities. Neither file contains a provider
+credential. This detects a mismatched record. A process with write access
+to both files can replace both. Ignore older folder grants, even for
+Auto. Older builds retain their independent folder settings on downgrade.
+Remove both files before replacing the choice or restoring Ask. On
+failure, stay in Ask and offer to retry removal. Never restore an active
+turn or replay a command. Keep the standard GitHub CLI login file
+identity and change time with Auto. An observed change requires review
+or renewal for GitHub reads alone. This cannot verify keychain-only
+changes or prove the active account.
+
+The private socket accepts turn admission, binding lookups, proposals, status queries,
 cancellation and workspace changes. It cannot grant permissions. Check
 native activity before deleting a chat or any project containing it,
 including jobs that outlive the reply. There is no HTTP command
@@ -5492,7 +5743,10 @@ render commands, paths and output as untrusted text.
 **Automatic eligibility.** A proposal alone always lacks authority. The
 following checks must agree.
 
-1. `command_bridge.js` captures a trusted composer send. Before posting
+1. `command_bridge.js` captures a trusted composer send or the final
+   Send on a question card. Bind a card receipt to its exact answers and
+   model settings. Validate the open question separately. Never use option
+   labels as clone sources or attach a Code or GitHub selection. Before posting
    the route, `ChatView` requests a one-use receipt for that submission.
    The native broker checks the chat, payload and permission epoch when
    the backend admits the turn, before any worker can propose a command.
@@ -5500,10 +5754,22 @@ following checks must agree.
    alone, replay, reload or stale registration cannot grant automatic execution.
 2. `Hub` binds a fresh turn in memory. `Orchestrator._desktop_review`
    checks completed direct routing or an explicit desktop dependency on
-   a clean Assistant `other` route. Fallback, assignment recovery, resumed
-   checkpoints, exclusions and supplied-only sources require review.
-   A network restriction permits only the native offline inspection path
-   in Auto. It never grants Full, a GitHub read or a clone. The controller
+   a clean Assistant `other` route. A linked folder is such a dependency.
+   Worker observations, restored checkpoints without a live command handoff,
+   exclusions and supplied-only sources require review. A plan that could not be
+   read, or a busy planner, closes the project reader and sends every command to
+   the user's review, because nobody knows which limits the message states.
+   Limits that a draft or an earlier message stated still hold.
+   When the user ruled out the web or every outside source (`_offline`), the
+   shell runs without the network in every mode, after an approval too (`host_process.rs`). Seatbelt refuses all
+   but Unix sockets, and on Linux `sqh-sandbox offline` refuses all but Unix
+   and netlink ones. Local servers are refused because a proxy could be one.
+   It is not a confinement. A running service such as Docker can still connect
+   when asked. `run_shell` then offers `network`: the model declares a command
+   that needs it, and code always sends that command to the user's review. The
+   result says that the network was off and how to ask. A GitHub read always
+   declares it. In Auto, only the native offline inspection path runs without
+   review. The controller
    sends a review reason on refusal. `square_desktop.py` checks
    selected-file limits, exclusions and both the initial and current read
    permissions. The controller supplies `turn_id`, `call_id`, `workspace`
@@ -5644,6 +5910,37 @@ at most 131,072 tokens per call, within the remaining context. This follows
 the smaller of the [DeepSeek V4.1 Flash](https://docs.mistral.ai/models/deepseek-v4-flash-1017)
 and [Mistral 5 Flash](https://docs.mistral.ai/models/mistral-5-flash)
 published output limits. Other models may require smaller requests.
+
+**Desktop-compatible providers.** The desktop bundle adds
+`square_compatible.py` beside `square_desktop.py`. The normal server
+wheel excludes both. Only a native launch can register an extra profile
+with the CLI, model limits and GUI. Keep the uncredentialed local
+OpenAI adapter separate. The launcher passes a private
+`SQUARE_COMPATIBLE_FILE` and, for authenticated profiles,
+`SQUARE_COMPATIBLE_KEY_FILE`. Remove both path variables during startup.
+Feedback redaction reads the active credential from memory, including
+short keys for local services. Verify the tested credential against its
+stored checksum before reusing a profile. Bind the exact API base, model
+and limits for the lifetime of the process. Include the connection revision
+and model in resume checks, even on the same host. Session-only connections
+expire on quit, so their paused tasks cannot resume after restart.
+Never derive configuration from an HTTP request or a saved job.
+
+The setup helper accepts discovery and explicit probe requests on stdin.
+Use HTTPS, with HTTP or no key available only for loopback. Preserve
+the configured path prefix, disable proxies and redirects and keep
+provider error bodies private. Model discovery can be absent. Require
+confirmed context and output capacities and test with synthetic inputs
+only. Verify plain chat, streaming with usage, the desktop routing
+schema and a tool call with a returned result. Routing must send the
+structured request and complete without fallback. A context too small
+to send it is a setup error. Probe required and named function choices
+independently. Missing support for either prevents that request shape
+from being dispatched, including on profiles that predate a probe.
+The profile uses Chat Completions with `max_tokens` and provider-controlled
+sampling. Retest path prefixes, missing discovery, distinct connections
+with the same model ID, denied redirects and the server's rejection of
+the desktop-only profile whenever this boundary changes.
 
 CI calls `desktop-checks.yml` on every push and pull request. It checks
 the sandbox on Apple silicon and Ubuntu 22.04 and 24.04. For pull requests

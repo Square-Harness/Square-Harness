@@ -7,6 +7,7 @@
 mod automatic;
 mod command_card;
 mod commands;
+mod compatible;
 mod contract;
 mod everyday;
 mod github_reads;
@@ -92,6 +93,7 @@ struct Launcher {
     last_offline: AtomicBool,
     connection_cancel: Mutex<Option<Arc<AtomicBool>>>,
     session_accounts: Mutex<HashMap<&'static str, (String, AccountInfo)>>,
+    compatible: Mutex<compatible::Connections>,
     tex: Arc<tex::Progress>,
     lab: Arc<Mutex<lab::Status>>,
     update: Mutex<Option<updates::Pending>>,
@@ -220,6 +222,7 @@ impl Launcher {
         if let Some(flag) = self.connection_cancel.lock().unwrap().take() {
             flag.store(true, Ordering::Relaxed);
         }
+        self.compatible.lock().unwrap().clear_draft();
     }
 }
 
@@ -252,15 +255,30 @@ fn start_harness(app: &AppHandle<Wry>, offline: bool) -> Result<(), String> {
             .save(&launcher.paths)
             .map_err(|error| format!("Cannot save the settings: {error}"))?;
     }
+    let mut provider = settings.provider;
+    // A no-key loopback profile can still make requests. Offline must never load it.
+    if offline && provider == Provider::Compatible {
+        provider = Provider::OpenRouter;
+    }
+    let mut recipient = provider.id().to_owned();
+    let mut compatible_catalog = None;
     let api_key = if offline {
         None
+    } else if provider == Provider::Compatible {
+        let (profile, key) = launcher
+            .compatible
+            .lock()
+            .unwrap()
+            .active(&launcher.paths, &settings)?;
+        recipient = format!("{} · {}", profile.label, profile.base_url);
+        compatible_catalog = Some(harness::Catalog::Compatible(profile));
+        key
     } else {
         let key = launcher
             .key(&settings, settings.provider)
             .ok_or("The saved key is unavailable. Reconnect or open without a model.")?;
         Some(key)
     };
-    let mut provider = settings.provider;
     let catalog = if provider == Provider::Mistral {
         let selected = launcher
             .account(&settings, provider)
@@ -273,16 +291,17 @@ fn start_harness(app: &AppHandle<Wry>, offline: bool) -> Result<(), String> {
             // Offline access is available even before a model has been chosen.
             // Use the built-in catalog without loading any other credential.
             provider = Provider::OpenRouter;
+            recipient = provider.id().to_owned();
         }
-        selected
+        selected.map(|(model, models)| harness::Catalog::Mistral(model, models))
     } else {
-        None
+        compatible_catalog
     };
     let launch = Launch {
         commands: Some(command_card::connect(
             app,
             &workspace,
-            provider.id(),
+            &recipient,
             api_key.as_deref(),
         )?),
         workspace,
@@ -542,11 +561,13 @@ fn launcher_state(app: AppHandle<Wry>, launcher: State<Launcher>) -> Value {
     };
     let openrouter = available(Provider::OpenRouter);
     let mistral = available(Provider::Mistral);
+    let compatible = launcher.compatible.lock().unwrap().summary(&settings);
     let active = match settings.provider {
-        Provider::OpenRouter => openrouter.as_ref(),
-        Provider::Mistral => mistral.as_ref(),
+        Provider::OpenRouter => openrouter.is_some(),
+        Provider::Mistral => mistral.is_some(),
+        Provider::Compatible => compatible["active"].is_string(),
     };
-    let access = if active.is_some() {
+    let access = if active {
         Access::Connected
     } else {
         Access::None
@@ -562,6 +583,7 @@ fn launcher_state(app: AppHandle<Wry>, launcher: State<Launcher>) -> Value {
         "saved": {"openrouter": saved(Provider::OpenRouter), "mistral": saved(Provider::Mistral)},
         "openrouter": openrouter,
         "mistral": mistral,
+        "compatible": compatible,
         "running": !matches!(*launcher.phase.lock().unwrap(), Phase::Idle),
         "failure": *launcher.failure.lock().unwrap(),
         "log_tail": launcher.harness.log.tail(),
@@ -703,6 +725,9 @@ fn select_provider(
     provider: Provider,
     model: Option<String>,
 ) -> Result<(), String> {
+    if provider == Provider::Compatible {
+        return Err("Confirm the compatible endpoint before opening.".into());
+    }
     let _idle = launcher.idle()?;
     launcher.cancel_connection();
     let mut settings = Settings::load(&launcher.paths);
@@ -1023,6 +1048,7 @@ fn main() {
                 last_offline: AtomicBool::new(false),
                 connection_cancel: Mutex::new(None),
                 session_accounts: Mutex::new(HashMap::new()),
+                compatible: Mutex::new(compatible::Connections::default()),
                 tex: Arc::new(tex::Progress::new(tex::status(&paths, tex_choice))),
                 lab: Arc::new(Mutex::new(lab::Status::Checking)),
                 update: Mutex::new(None),
@@ -1037,7 +1063,11 @@ fn main() {
             app.on_menu_event(|app, event| on_menu(app, event.id().as_ref()));
 
             let settings = Settings::load(&paths);
-            let has_key = secret::load_key(&paths, &settings, settings.provider).is_some();
+            let has_key = if settings.provider == Provider::Compatible {
+                app.state::<Launcher>().compatible.lock().unwrap().active(&paths, &settings).is_ok()
+            } else {
+                secret::load_key(&paths, &settings, settings.provider).is_some()
+            };
             let has_model = settings.provider != Provider::Mistral
                 || settings
                     .mistral
@@ -1095,6 +1125,11 @@ fn main() {
             cancel_openrouter_connect,
             save_openrouter_key,
             save_mistral_key,
+            compatible::discover_compatible,
+            compatible::probe_compatible,
+            compatible::save_compatible,
+            compatible::forget_compatible,
+            compatible::cancel_compatible,
             select_provider,
             refresh_openrouter_info,
             refresh_mistral_info,

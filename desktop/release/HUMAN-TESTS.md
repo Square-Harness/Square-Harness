@@ -173,7 +173,7 @@ prerequisite separately on macOS and Linux.
   in the active theme, without another window. Check a narrow window too.
   Switch chats and return. The proposal should still be pending in the
   original chat. Choose **Deny** and check its saved status.
-- Choose **Ask**, inspect the workspace, cancel, then choose **Auto** and
+- Open the **Ask** picker, check its scope, close it, then choose **Auto** and
   **Enable Auto**. Verify **Auto** in another chat in the same workspace.
   Send fresh requests using both Enter and the send button. Try `pwd`,
   `ls`, a text read and a search. For supported forms expect no prompt
@@ -181,7 +181,8 @@ prerequisite separately on macOS and Linux.
   decision, elapsed time, output and exit code. Check one line per job even
   for fast completions, repeated identical commands and after reload.
 - Restart and check Auto with the same provider and key. Try a different
-  key, another provider and a legacy grant. Expect Ask. Change the GitHub
+  key and another provider. Expect Auto. Check a keyless connection uses
+  Ask temporarily. Reconnect with a key and verify Auto. Change the GitHub
   CLI login file with Auto enabled. Expect the next authenticated read to
   require review or renewal while a local inspection can still run.
 - Add a hidden file, a fake credential file, symlinks, a hard link and
@@ -201,18 +202,41 @@ prerequisite separately on macOS and Linux.
   sequences and issue listings, including one invalid field. Require
   review before any operation if a later command would write, change
   hosts or use unsanctioned options. Do not send real account data.
-- Enable Auto, restart and confirm that it returns for the same
-  folder and provider credential. Change provider or replace the key.
-  Expect a fresh choice. Check a different folder, a replacement at the original path,
-  and the effect of returning to Ask. Check that older, narrower grants
-  start in Ask. Verify all three choices share the normal theme in light
-  and dark mode. Open the picker in Full, choose Ask
-  without applying it, then submit a new message. Expect review.
+- Enable Auto, then check an unlinked chat, an existing linked chat,
+  a new composer and a second workspace. Check the reversible edit
+  opt-in across linked folders before and after restart. Replace a linked
+  folder and verify that it requires reconnection. Start a separate
+  profile with only old folder grants and expect Ask. Test both themes.
+  Selecting a tab without confirming must leave the saved mode intact.
 - In the test workspace confirm **Enable full access**. Use only a
   harmless new request to write a disposable file. Verify the Full label,
-  command trace and result without an approval card. A pending request
-  remains pending. Check limited and resumed turns still require review.
-  Verify Full ends on quit and workspace switch, with no saved grant.
+  command trace and result without an approval card. Verify pending commands in
+  another chat are cancelled on a mode change and running jobs continue.
+  Check limited and resumed turns still require review. Restart and check
+  Full returns in every eligible chat even with another provider and key.
+  Choose Ask from a new chat. Verify Ask everywhere after restart. Check a
+  failed removal warns about restart and offers **Clear saved access**.
+  Run several commands. Expand the count, inspect one result and close
+  the list. Check Stop, approvals and failed counts stay visible.
+  Reopen the chat and verify saved results still expand.
+  Use Files to browse storage, the folder name to reveal a linked
+  checkout, and its arrow to change the link.
+- In a linked chat attach a text specification and ask for an edit. Check
+  that the Assistant can consult it after inspecting the project and that
+  the change lands in the linked folder. Try attaching the same file to a
+  snapshot review. Expect a request to remove it before sending.
+- Use a temporary project with Full access. For an edit conditional on a
+  proof, inspect the saved plan. When it records a required verdict that
+  has not been reached, expect review before applying the edit or running
+  a command. Decline it and verify the original file is intact.
+- In a linked checkout ask for a plan, a repair with tests and a review
+  in ordinary chat. Check live progress, expand a completed checklist,
+  copy a plan and reopen a source passage. Verify that a plan never
+  approves execution. Use the folder arrow and **Focus next message…**
+  to require read-only planning under Full. Try sending before confirming.
+  The message must wait for an explicit choice. Open **Changes**, compare
+  applied and proposed lines, refresh a check, then verify that Undo
+  preserves changes from other programs. Test narrow and wide layouts.
 - In a disposable checkout, inspect local history, status and diff. Include
   an edited visible file, a tracked file missing from disk, a staged
   deletion, a hidden file and an ignored file. Compare against Git in the
@@ -249,8 +273,8 @@ prerequisite separately on macOS and Linux.
   Expect refusal and the original workspace to stay active. Attempt to
   delete the chat and its project after a reply with a job still running.
   Verify that deletion waits for completion or Stop. Clear the jobs, enable
-  **Auto** and switch folders. Verify **Ask** in a new workspace and **Auto**
-  upon returning. Select **Full access**, quit and restart. Check **Ask**,
+  **Auto** and switch folders. Verify **Auto** in a new workspace and
+  upon returning. Select **Full access**, quit and restart. Check **Full**,
   no live controls on saved jobs and no replay of a command.
   Confirm a saved background start without a final result still shows that
   the outcome is unavailable.

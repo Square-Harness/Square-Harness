@@ -136,6 +136,26 @@ fn child(parent: &File, name: &OsStr, excluded: &[(u64, u64)]) -> io::Result<Opt
     Ok(Some(file))
 }
 
+/// Presentation only. Never invoke Git, read config, or follow a gitdir
+/// pointer outside the selected folder to label a worktree.
+pub(crate) fn head_branch(root: &File) -> Option<String> {
+    let git = child(root, OsStr::new(".git"), &[]).ok()??;
+    if !git.metadata().ok()?.is_dir() {
+        return None;
+    }
+    let head = child(&git, OsStr::new("HEAD"), &[]).ok()??;
+    if !head.metadata().ok()?.is_file() {
+        return None;
+    }
+    // Ignore damaged or oversized metadata instead of displaying a prefix.
+    let mut line = String::new();
+    head.take(libc::PATH_MAX as u64)
+        .read_to_string(&mut line)
+        .ok()?;
+    let branch = line.strip_suffix('\n')?.strip_prefix("ref: refs/heads/")?;
+    (!branch.is_empty() && !branch.chars().any(char::is_whitespace)).then(|| branch.to_owned())
+}
+
 fn walk(parent: &File, path: &Path, excluded: &[(u64, u64)]) -> io::Result<File> {
     let mut dir = parent.try_clone()?;
     for component in path.components() {
@@ -149,6 +169,19 @@ fn walk(parent: &File, path: &Path, excluded: &[(u64, u64)]) -> io::Result<File>
         }
     }
     Ok(dir)
+}
+
+/// Check evidence uses the same descriptor walk as a projected project.
+/// Only an absent component counts as a missing file. Inaccessible paths,
+/// symlinks, special files and hard links cannot establish absence.
+pub(crate) fn check_input(root: &File, path: &Path) -> io::Result<Option<File>> {
+    relative(path, true).map_err(io::Error::other)?;
+    match walk(root, path, &[]) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Ok(file) if file.metadata()?.is_file() => Ok(Some(file)),
+        Ok(_) => Err(io::Error::other("Expected a file.")),
+        Err(e) => Err(e),
+    }
 }
 
 pub(super) fn directory(root: &Path, rel: &Path, access: &ReadAccess<'_>) -> Result<File, String> {
@@ -246,7 +279,7 @@ fn entries(dir: &File, mut visit: impl FnMut(&OsStr) -> io::Result<()>) -> io::R
 
 fn check(cancel: &AtomicBool) -> io::Result<()> {
     if cancel.load(Ordering::Acquire) {
-        return Err(io::Error::other("Command cancelled."));
+        return Err(io::ErrorKind::Interrupted.into());
     }
     Ok(())
 }

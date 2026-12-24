@@ -167,12 +167,13 @@ COMMAND_ALIASES = {'/python-lab': 'python_lab'}
 NOT_COMMANDS = ('sanity_check',)
 
 
-def parser():
+def parser(*, desktop_provider=None):
     p = argparse.ArgumentParser(description='Square Harness: a small local mathematics agent', allow_abbrev=False)
     p.add_argument('--version', action='version', version='Square Harness ' + __version__)
     p.add_argument('--backend', choices=('ollama', 'openai', 'llamacpp'), default='ollama',
                    help='Model protocol: ollama, openai (vLLM), or llamacpp (with exact context checks)')
-    p.add_argument('--api-profile', choices=API_PROFILES, default=None,
+    profiles = API_PROFILES + ((desktop_provider.profile,) if desktop_provider else ())
+    p.add_argument('--api-profile', choices=profiles, default=None,
                    help='OpenAI API dialect: default (vLLM), mlx, or a hosted provider (deepinfra, openrouter, mistral); '
                         'overrides SQUARE_OPENAI_PROFILE')
     p.add_argument('--model', default=None, help='Served model ID (default: qwen3.8:27b for Ollama; square-qwen for other servers)')
@@ -291,12 +292,19 @@ def show_ledger(ui, store):
     ui.say(f'Proof directory: {store.directory}')
 
 
-def main(*, desktop_runtime=False, desktop_command=None):
+def main(*, desktop_runtime=False, desktop_command=None, desktop_provider=None):
     from . import runtime
-    p = parser()
+    p = parser(desktop_provider=desktop_provider)
     args = p.parse_args()
     try:
         runtime.configure(args, native=desktop_runtime, commands=desktop_command)
+        if desktop_provider:
+            from .api_profiles import register_desktop_provider
+            if (args.api_profile != desktop_provider.profile or args.host is not None
+                    or args.model not in (None, desktop_provider.default_model)):
+                raise ValueError('The desktop endpoint and model must match the connected profile.')
+            register_desktop_provider(desktop_provider)
+            args.provider_id = desktop_provider.provider_id
     except ValueError as exc:
         p.error(str(exc))
     try:

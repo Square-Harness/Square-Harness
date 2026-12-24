@@ -53,6 +53,12 @@ export function dropNewQuotes() {
   notify()
 }
 
+/** Linking a folder adopts the start page without submitting its message. */
+export function adoptNewQuotes(chat: string) {
+  const pending = entries.get('')
+  if (pending?.quotes.length) update(chat, () => pending)
+}
+
 /** The quotes of `chat`'s next message, the one being edited, and their setters (the state ChatView had). */
 export function useDraftQuotes(chat: string | null) {
   const { quotes, editing } = useSyncExternalStore(subscribe, () => entry(chat))

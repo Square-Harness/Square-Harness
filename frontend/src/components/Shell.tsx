@@ -636,6 +636,7 @@ function WorkspacePanel({ about, account }: { about: boolean; account: Account |
     : !installed ? (ollama ? 'Model is not installed' : 'Model is not served') : 'Model ready'
   const modelHint = offline ? 'Check that square-harness --gui is still running; this page reconnects by itself.'
     : status.defaults.api_profile === 'mistral' ? 'Check your Mistral connection and refresh the list of models.'
+    : status.defaults.api_profile === 'compatible' ? 'Check the endpoint and test this model in desktop setup.'
     : !reachable ? (ollama ? 'Start ollama serve, then reload.' : 'Start the model server, then reload.')
     : ollama ? `Run ollama pull ${status.model}.` : `Serve ${status.model}, or restart with --model.`
   // A conversation that is only answering (no specialist yet) holds no place.

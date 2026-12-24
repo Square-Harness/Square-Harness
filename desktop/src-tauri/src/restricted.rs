@@ -8,6 +8,7 @@
 mod find;
 mod projection;
 use crate::{commands::ReadAccess, host_process};
+pub(crate) use projection::{check_input, head_branch};
 use projection::{relative, select, Input, Scope};
 use std::fs::{self, File};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -499,16 +500,23 @@ impl Plan {
             command.arg(&self.program);
             command
         };
+        let projection_error = |context: &str, e: std::io::Error| {
+            if e.kind() == std::io::ErrorKind::Interrupted && cancel.load(Ordering::Acquire) {
+                "Command cancelled.".to_owned()
+            } else {
+                format!("{context}: {e}")
+            }
+        };
         for input in self.inputs {
             if let Some(query) = &self.find {
                 query
                     .write(&input, &work, cancel)
-                    .map_err(|e| format!("Cannot search the selected folder: {e}"))?;
+                    .map_err(|e| projection_error("Cannot search the selected folder", e))?;
                 continue;
             }
             input
                 .project(&work, cancel, &mut self.args)
-                .map_err(|e| format!("Cannot prepare the isolated workspace: {e}"))?;
+                .map_err(|e| projection_error("Cannot prepare the isolated workspace", e))?;
             if input.compares_files() {
                 // A missing entry in the filtered copy may just be private. Keep
                 // the index listing internal and check each deletion in the original.

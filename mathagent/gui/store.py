@@ -1487,6 +1487,34 @@ def chat_images(chat):
     return list(result.values())
 
 
+def desktop_private_chains(chat):
+    """Local inspection answers stay visible after their chains leave the live checkpoints."""
+    private = {state['id'] for state in all_chains(chat)
+               if state.get('desktop_private') is True and state.get('id')}
+    private.update(record['turn_id'] for record in chat.get('turn_records') or ()
+                   if record.get('desktop_private') is True and record.get('turn_id'))
+    return private
+
+
+def _private_item(item, private, records):
+    if not private:
+        return False
+    return (item.get('chain') in private or item.get('turn_id') in private
+            or (records.get(item.get('run')) or {}).get('for') in private)
+
+
+def _source_items(chat, before=None):
+    """Apply display indices before filtering. The unfiltered transcript belongs to the viewer."""
+    items = chat.get('transcript', ())
+    if before is not None:
+        items = items[:before]
+    private = desktop_private_chains(chat)
+    if not private:
+        return items
+    records = chat.get('runs') or {}
+    return [item for item in items if not _private_item(item, private, records)]
+
+
 def image_history(chat, history=None):
     """Annotate legacy native user messages with their original saved images.
 
@@ -1495,7 +1523,7 @@ def image_history(chat, history=None):
     """
     result = [{key: value for key, value in message.items() if key != 'chain'}
               for message in copy.deepcopy(chat.get('history', []) if history is None else history)]
-    users = [item for item in chat.get('transcript', [])
+    users = [item for item in _source_items(chat)
              if item.get('role') == 'user' and not item.get('discarded')
              and isinstance(item.get('content'), str) and item['content']]
     cursor = 0
@@ -1523,7 +1551,7 @@ def save_chat_images(root, chat_id, refs):
 def _delivered(chat):
     """Model-facing text for titles and conversation recall. A queue entry can be waiting for another server."""
     pending = {e['chain'] for e in inbox(chat) if e.get('kind') == 'message'}
-    items = [i for i in chat['transcript'] if not i.get('discarded') and i.get('chain') not in pending
+    items = [i for i in _source_items(chat) if not i.get('discarded') and i.get('chain') not in pending
              and not (i.get('role') == 'route' and i.get('status') == 'scheduled')]
     title = chat['title']
     if not chat.get('title_source') and len(items) != len(chat['transcript']):
@@ -2086,6 +2114,8 @@ def _turn_items(messages, calls, stamp, *, echo_user=True, mode=None, files=(), 
             item['mode'] = mode  # which workflow answered (Default mode mixes them)
         if message.get('work_update'):
             item['work_update'] = message['work_update']
+        if 'code_event' in message:
+            item['code_event'] = message['code_event']
         if message.get('questions'):
             item['questions'] = message['questions']  # the card of a reply that called ask_user (questions.py)
         if message['role'] == 'assistant':
@@ -2256,6 +2286,11 @@ def commit_step(root, chat_id, state, calls, notices, *, commit=True, items=(), 
         committed = state.get('committed', state.get('history_prefix_count', 0))
         messages = [m for m in (state.get('messages') or [])[committed:] if not m.get('foreign')]
         new_items = _turn_items(messages, calls, stamp, echo_user=False, mode='free')
+        # A local citation, a quotation in an answer and the model's own tool arguments
+        # all depend on the inspected source. Only the private transcript may reuse them.
+        if messages and (state.get('desktop_private') is True or chain in desktop_private_chains(chat)):
+            messages = [{'role': 'user', 'content': '[Private desktop inspection]'},
+                        {'role': 'assistant', 'content': '[Answer kept on this device]'}]
         chat['history'].extend(_tagged(messages, chain))
         state['committed'] = len(state.get('messages') or [])
         if state.get('status') == 'complete':
@@ -2578,6 +2613,7 @@ def _stretch(chat, transport=None):
     # the stretch or before it. An item tagged with a chain takes the mark of that chain's message; a card of a run
     # takes the mark of the run's chain; an untagged item (written before chains) the mark of the message before it.
     chain_off, records = {}, run_records(chat)
+    private = desktop_private_chains(chat)
     for item in chat['transcript'][:end]:
         if item.get('role') == 'user' and item.get('chain'):
             chain_off[item['chain']] = bool(item.get('notes_off'))
@@ -2585,7 +2621,7 @@ def _stretch(chat, transport=None):
     for item in chat['transcript'][:end]:
         chain = item.get('chain') or (records.get(item.get('run')) or {}).get('for')
         origin = origins.get(chain) if chain else item.get('review_scope')
-        visible.append(scope is None or origin == scope)
+        visible.append((scope is None or origin == scope) and not _private_item(item, private, records))
         if chain in sources and item.get('run') and not item.get('chain'):
             sources[item['run']] = sources[chain]
         if item.get('role') == 'user' and not item.get('discarded'):
@@ -3694,6 +3730,10 @@ def _archive_turn_record(chat, previous):
     routing = previous.get('proof_routing') or {}
     record = {'turn_id': previous['id'], 'status': previous.get('status'), 'review_scope': _chain_review_scope(previous),
               'usage': _turn_usage(assistant_accounting(None, previous, chat.get('transcript', ())))}
+    if previous.get('desktop_private') is True:
+        record['desktop_private'] = True
+        if previous.get('desktop_dialogue'):
+            record['desktop_dialogue'] = previous['desktop_dialogue']
     projects_read = memory.read_projects(previous)
     if projects_read:
         record['review_projects'] = list(dict.fromkeys(projects_read.values()))
@@ -4030,6 +4070,22 @@ def turn_material(chat, user_at):
                   if (item.get('role') != 'user' or (index < user_at and not item.get('discarded')))
                   and item.get('chain') not in excluded and item.get('turn_id') not in excluded
                   and item.get('run') not in hidden_starts]
+    private = desktop_private_chains(chat)
+    if private:
+        # Retain standing web limits and the turn boundary. In particular a request to
+        # convert the previous reply must not silently select a different, earlier one.
+        records = chat.get('runs') or {}
+        filtered = []
+        for item in transcript:
+            if not _private_item(item, private, records):
+                filtered.append(item)
+            elif item.get('role') == 'user':
+                filtered.append({'role': 'user', 'content': '[Private desktop inspection]',
+                                 'chain': item.get('chain'), 'web_scope': item.get('web_scope'),
+                                 'web_restriction': item.get('web_restriction')})
+        transcript = filtered
+        excluded.update(private)
+        pending.extend(item for item in items if item.get('role') == 'user' and item.get('chain') in private)
     view = {**chat, 'transcript': transcript}
     if excluded:
         view['history'] = [m for m in chat.get('history', []) if m.get('chain') not in excluded]
@@ -4044,11 +4100,12 @@ def foreign_messages(chat, chain_id, seen):
     user messages, and assistant messages that have text, each marked `foreign` with its tag. Tool transactions
     of other chains are left out: they must not count as this chain's tool results."""
     history = chat.get('history') or []
+    private = desktop_private_chains(chat)
     seen = seen if type(seen) is int and 0 <= seen <= len(history) else len(history)
     found = []
     for message in history[seen:]:
         tag = message.get('chain')
-        if tag == chain_id or not isinstance(message, dict):
+        if tag == chain_id or tag in private or not isinstance(message, dict):
             continue
         content = message.get('content') if isinstance(message.get('content'), str) else ''
         if message.get('role') == 'user':
@@ -4086,6 +4143,15 @@ def _archive_chain(chat, previous):
     agent_views.archive_turn(chat, previous)
 
 
+def plan_annotations(state):
+    """Fields saved on the user message, including in the fingerprint for a waiting Desktop command."""
+    plan = (state or {}).get('proof_routing') or {}
+    scope = plan.get('web_scope')
+    return {**({'web_scope': scope, 'web_restriction': plan.get('web_restriction')}
+               if scope in ('standing', 'release', 'current_work') else {}),
+            **({'current_files': copy.deepcopy(plan['current_files'])} if plan.get('current_files') else {})}
+
+
 def _set_chain(chat, state):
     """Save a chain's state. The newest chain lives in `assistant_state`; when a new chain's first state is saved,
     the previous one moves to `chains` if it is still open, otherwise it is archived (2.2). A run's worker value and
@@ -4093,17 +4159,15 @@ def _set_chain(chat, state):
     previous = chat.get('assistant_state') or {}
     ident = (state or {}).get('id')
     # Keep persistent scope changes on the owning request when a completed chain is archived.
-    plan = (state or {}).get('proof_routing') or {}
-    scope = plan.get('web_scope')
-    said = {**({'web_scope': scope, 'web_restriction': plan.get('web_restriction')}
-               if scope in ('standing', 'release', 'current_work') else {}),
-            **({'current_files': copy.deepcopy(plan['current_files'])} if plan.get('current_files') else {})}
+    said = plan_annotations(state)
     if ident and said:
         index = chain_user_index(chat, ident)
         if index < len(chat.get('transcript', ())) and chat['transcript'][index].get('chain') == ident:
             chat['transcript'][index].update(said)
     chains = _chain_map(chat)
     saved = chain_state(chat, ident)
+    if saved and saved.get('desktop_private') is True:
+        state['desktop_private'] = True
     if isinstance(state, dict) and isinstance(saved, dict) and saved.get('held') and 'held' not in state:
         state['held'] = True  # `held` is written by Pause all and cleared by Resume all, never by a step's checkpoint
     if ident and ident in chains:
@@ -5225,7 +5289,10 @@ def _saved_result(root, mode, job_id):
 def previous_writeup_for_compile(root, chat, *, before=None):
     """Find the last turn's unique final document, including one written after a Proof."""
     cards = []
+    private = desktop_private_chains(chat)
     for item in reversed(chat['transcript'][:before]):
+        if _private_item(item, private, chat.get('runs') or {}):
+            return None
         if item.get('role') == 'route':
             cards.append(item)
         elif item.get('role') == 'user':
@@ -5257,6 +5324,9 @@ def previous_writeup_source(root, chat, *, before=None, transcript=None):
     start = next((i for i in range(len(transcript) - 1, -1, -1) if transcript[i].get('role') == 'user'), -1)
     turn = list(enumerate(transcript[start + 1:], start + 1))
     if start < 0 or any(item.get('discarded') for _, item in turn):
+        return None
+    private = desktop_private_chains(chat)
+    if private and any(_private_item(item, private, chat.get('runs') or {}) for item in transcript[start:]):
         return None
     # A validated ask_user call ends the turn. Its accompanying text is a final answer, its questions are not.
     answers = [(i, item['content']) for i, item in turn if item.get('role') == 'assistant'
@@ -5366,7 +5436,7 @@ def previous_markdown_for_job(root, state):
 
 def conversation_experiments(chat, before=None):
     """Only the sandbox runs shown in this conversation, in transcript order."""
-    return _shown_experiments(chat['transcript'][:before])
+    return _shown_experiments(_source_items(chat, before))
 
 
 def _shown_experiments(items):
@@ -5379,7 +5449,7 @@ def conversation_references(root, chat, before=None):
     """Metadata for selected works actually identified in this conversation's material."""
     mentioned = entry_identifiers(conversation_record(root, chat, before=before), editions=True)
     references, seen = [], set()
-    for item in chat['transcript'][:before]:
+    for item in _source_items(chat, before):
         if item.get('role') != 'route' or item.get('status') != 'done':
             continue
         mode, job_id = item.get('mode'), item.get('job_id')
@@ -5580,7 +5650,7 @@ def conversation_record(root, chat, before=None):
         if isinstance(value, dict) and isinstance(value.get('result'), dict):
             delegated.setdefault(value.get('mode') or arguments.get('mode'), []).append(value)
     parts, results, card = [], set(), None
-    for item in chat['transcript'][:before]:
+    for item in _source_items(chat, before):
         if item.get('notebook_display') or item.get('discarded'):
             continue
         role, content = item.get('role'), (item.get('content') or '').strip()

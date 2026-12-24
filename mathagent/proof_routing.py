@@ -1429,7 +1429,7 @@ def _strand(item, writer=None):
 
 def _unplanned(files):
     """The files of a plan that could not run."""
-    rows = copy.deepcopy([d for d in files if d.get('file')])
+    rows = copy.deepcopy([d for d in files if d.get('file') or d.get('linked')])
     _wait_for_files(rows)
     for row in rows:
         _strand(row)
@@ -2313,6 +2313,7 @@ def route_request(client, model, query, history=(), files=(), ctx=1_048_576, cur
                   draws_charts=False, question_cards=False, card_context=None, desktop_command=None,
                   notebooks=False, other_projects=(), earlier_conversations=False, proof_offer=None,
                   current_work=None, earlier_results=None, selected_mode=None, source_context=None, prior_review=False,
+                  linked_requests=(), linked_names=(),
                   notes_context=None, conversation_files=(), revision_designated=None, pending_design=None,
                   emit=lambda kind, value: None, prior_roles=()):
     """Return a validated route, reasoning, usage and request-allocation record.
@@ -2560,6 +2561,17 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
         # The compact planner keeps this suffix. The source describes a need, never an authorization.
         schema = desktop.routing_schema(schema)
         policy += desktop.routing_policy
+        if linked_requests or linked_names:
+            desktop.private_reader.authorize()
+        if linked_names:
+            material['linked_project'] = linked_names
+        if linked_requests:
+            material['earlier_linked_requests'] = linked_requests
+            policy += ('\nResolve follow-ups using earlier_linked_requests. The Assistant sees them and its replies '
+                       'only with desktop_source=computer. Use it to continue that work, and for any message that '
+                       'refers to it: a question about an answer, a condition, a correction or a preference for what '
+                       'comes next. Keep it with the Assistant. Earlier requests '
+                       'are context only. Do not copy them into worker tasks or public queries.\n')
     if notes_context:
         # A notes conversation (notes.py): the notes with the request in place, and the notes worker for any change.
         notes_path = notes_context['path']
@@ -2720,6 +2732,11 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
             name = posixpath.normpath(str(item.get('file')))
             for same in {name, name.removesuffix('.pdf') + '.tex'} & theirs:
                 item['file'] = same
+        if desktop is not None and desktop.scope:
+            desktop.look_first(decision)
+            desktop.leave_project_files(decision, eligible_sources.union(
+                target_names, *(source_context or {}).get('prior_attachments', ())), theirs,
+                [run for run, mode in prior_runs.items() if mode in ('prove', 'Proof')])
         for item in copy.deepcopy([d for d in decision.get('deliverables', []) if str(d.get('file')) in theirs]):
             _publication_inputs(item)
             if any(e['task'] in own for e in item.get('inputs') or ()):
@@ -3178,7 +3195,9 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
                 scoped = source_flags({**decision, 'web_restriction': stricter(*restrictions)},
                                       inherited, query, files, [*role_sources, *exclusions])
             except ValueError as exc:
-                raise InvalidPlan(str(exc)) from exc
+                raise InvalidPlan(str(exc) + (
+                    '. If the message means a file of the linked project, leave out its row: the Assistant follows the '
+                    'message there.' if desktop is not None and desktop.scope and decision.get('source_roles') else '')) from exc
             if any(choices.isdisjoint(exclusions) for choices in unresolved_exclusions):
                 raise AmbiguousAssignment('Identify the excluded document by its exact path or edit_target.')
             if desktop is not None:
@@ -3302,7 +3321,8 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
             if attempt:
                 # Recovery must have a valid source decision independent of the rejected assignments.
                 if desktop is not None and scoped is not None and desktop.check_route(
-                        {**decision, 'route': 'workers', 'tasks': [], 'deliverables': []}, required, query=query):
+                        {**decision, 'route': 'direct' if desktop.scope else 'workers', 'tasks': [], 'deliverables': []},
+                        required, query=query):
                     raise AgentError('Could not establish the permitted sources. No work was started.') from exc
                 if scoped is None or any(choices.isdisjoint(exclusions) for choices in unresolved_exclusions):
                     # The Assistant keeps every limit already read, with no access beyond the material given.
@@ -3315,7 +3335,8 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
                 retain_limits(scoped)  # No tasks or retrieval grants remain.
                 retained = _unplanned(_file_outputs(decision) or previous)
                 decision = {'route': 'workers', 'tasks': [], 'deliverables': retained, 'current_files': decision['current_files'],
-                            'reason': str(exc), 'effort': decision['effort']}
+                            'reason': str(exc), 'effort': decision['effort'],
+                            **({'desktop_source': 'computer', 'desktop_action': 'host'} if desktop is not None and desktop.scope else {})}
                 plan = {'tasks': [], 'assignment_recovery': True}
                 if any(d.get('open_problem') is True and d.get('requests_attempt') is not True
                        and (d.get('route') == 'prove' or any(t.get('mode') == 'prove' for t in d.get('tasks', ())))
@@ -3341,12 +3362,14 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
             break
         first = missing or [problem]
         try:
+            guidance = getattr(desktop, 'routing_correction', '')
             decision, text, stats, payload, allocation, _ = decide(messages + [
                 {'role': 'assistant', 'content': text},
                 {'role': 'user', 'content': 'Correct the complete decision once. ' + problem +
                  ' Outstanding files (keep goal_id and destination): ' + json.dumps(requested, ensure_ascii=False) +
                  ' Unassigned file outputs: ' + json.dumps(missing, ensure_ascii=False) +
-                 '. Keep user requirements, limits and evidence. Change or discard the failed method.'}], correcting=True)
+                 '. Keep user requirements, limits and evidence. Change or discard the failed method.'
+                 + (' ' + guidance if guidance else '')}], correcting=True)
         except (AgentError, CallContextError) as exc:
             if plan is None:
                 return fallback(exc, requested)
