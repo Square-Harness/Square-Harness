@@ -9,7 +9,8 @@ pending record before the atomic rename. Interrupted work is observed, never
 replayed from a saved request. Git and the shell are not involved.
 
 `save`, `create` and `rename` are the user's own actions. A save replaces the file in the same way. They leave no entry:
-they are not changes of the Assistant's, to list or to undo.
+they are not changes of the Assistant's, to list or to undo. A rename leaves a note (`.moved`), so that the changes still
+to review follow the file. What the user undoes or redoes is an entry too, marked `by`: see square_review_state.py.
 """
 
 from contextlib import contextmanager, ExitStack, suppress
@@ -38,6 +39,10 @@ from square_files import Files, _DIR, _OPEN, _directory, _identity, _kind, _prot
 
 
 _lock = threading.RLock()
+
+
+# A record that cannot be read or does not have the expected shape. It must stop nothing but itself.
+MALFORMED = (OSError, ValueError, KeyError, TypeError, AttributeError)
 
 
 class Changed(ValueError):
@@ -387,6 +392,19 @@ class Journal:
         path = self._path(record['operation_id'])
         _persist(path.with_suffix('.saving') if record.get('saving') else path, _encode(record))
 
+    def notes(self, *kinds):
+        """Every record of these kinds, whole or not."""
+        return [p for p in self.directory.glob('*') if p.suffix in kinds and re.fullmatch('[0-9a-f]{32}', p.stem)]
+
+    def clock(self):
+        """A date after every record so far: they are read back in order, and the clock of the computer can go back."""
+        latest = 0
+        for note in self.notes('.json', '.keep', '.moved'):
+            with suppress(*MALFORMED):
+                created = json.loads(note.read_bytes())['created']
+                latest = max(latest, created if type(created) is int else 0)
+        return max(time.time_ns(), latest + 1)
+
     def _store(self, pair):
         image = _image(pair)
         if pair is not None:
@@ -522,8 +540,12 @@ class Journal:
                         return _copy_attributes(source, target)
                     finally:
                         os.close(source)
-        with suppress(FileNotFoundError), open(self._kept(record, path), 'rb') as kept:
-            _copy_attributes(kept.fileno(), target)
+        # `attributes`: the operation that deleted this file, and the name it had then, when this one puts it back.
+        deleted = record['metadata'].get('attributes')
+        for kept in (self._kept(record, path), deleted and self._kept({'operation_id': deleted[0]}, deleted[1])):
+            if kept:
+                with suppress(FileNotFoundError), open(kept, 'rb') as source:
+                    return _copy_attributes(source.fileno(), target)
 
     def _prepare(self, record, path, pair, goal, parent, leaf, temporary):
         """Write the new file, with the group, permissions and attributes of the old one, beside it."""
@@ -537,7 +559,7 @@ class Journal:
                 self._attributes(record, path, fd)
                 source = path if goal is not None else next(
                     (src for src, dst in record['metadata'].get('moves', ()) if dst == path), path)
-                group = record['entries'][source]['before'].get('group')
+                group = record['entries'][source]['before'].get('group') or record['metadata'].get('group')
                 if group is not None and os.fstat(fd).st_gid != group:
                     try:
                         os.fchown(fd, -1, group)
@@ -596,6 +618,17 @@ class Journal:
                 os.fsync(temporary)
         _require(self._resolve(record))
 
+    def _remove_empty(self, parent, leaf, identity):
+        self.authorize()
+        try:
+            if os.stat(leaf, dir_fd=parent, follow_symlinks=False).st_ino != identity:
+                return False
+            os.rmdir(leaf, dir_fd=parent)
+        except OSError:
+            return False  # Nonempty or changed outside the transaction.
+        os.fsync(parent)
+        return True
+
     def _prune(self, record, paths):
         # A create may also have introduced missing ancestors. Only remove
         # empty directories created by this operation, deepest first.
@@ -605,15 +638,8 @@ class Journal:
             with self._parent(folder) as (parent, leaf, _):
                 if parent is None:
                     continue
-                self.authorize()
-                try:
-                    info = os.stat(leaf, dir_fd=parent, follow_symlinks=False)
-                    if info.st_ino != record['made'][folder]:
-                        continue
-                    os.rmdir(leaf, dir_fd=parent)
-                except OSError:
-                    continue  # Nonempty or changed outside the transaction.
-                os.fsync(parent)
+                if not self._remove_empty(parent, leaf, record['made'][folder]):
+                    continue
                 del record['made'][folder]
                 for path, entry in record['entries'].items():
                     if path.startswith(folder + '/') and entry.get('undone'):
@@ -726,43 +752,59 @@ class Journal:
             return self._receipt(record), patch.decode('utf-8')
 
     def list(self):
+        """The Assistant's changes, latest first. An entry that cannot be read is said to be so, and hides no other."""
         with self._locked():
-            records = [self._receipt(self._load(p.stem)) for p in self.directory.glob('*.json')
-                       if re.fullmatch('[a-f0-9]{32}', p.stem)]
+            records = []
+            for note in self.notes('.json'):
+                try:
+                    record = self._load(note.stem)
+                    if record['metadata'].get('by'):
+                        continue  # what the user undid or redid
+                    records.append(self._receipt(record))
+                except MALFORMED:
+                    self.authorize()  # a permission withdrawn is not a damaged entry
+                    with suppress(OSError):
+                        records.append(dict(
+                            operation_id=note.stem, status='needs_recovery', files=[], created=note.lstat().st_mtime_ns,
+                            metadata=dict(description='This entry of the change journal cannot be read.', turn_id='',
+                                          kinds={}, moves=[], additions=0, deletions=0)))
             return sorted(records, key=lambda r: r['created'], reverse=True)
 
     def apply(self, operation_id, before, after, metadata):
         _require(before and before.keys() == after.keys(), 'Each changed path needs an explicit precondition.')
+        with self._locked(write=True):
+            return self._apply(operation_id, before, after, metadata)
+
+    def _apply(self, operation_id, before, after, metadata):
         _validate(after)
         images = {path: _image(pair) for path, pair in after.items()}
         fingerprint = _digest(_encode([before, images, metadata]))
-        with self._locked(write=True):
-            with self.files._root() as root:
-                _check_volume(root)
-            if self._path(operation_id).exists():
-                record = self._load(operation_id)
-                _require(record['request'] == fingerprint, 'This operation ID already refers to another change.')
-                if record.get('retained'):
-                    record = self._load(operation_id, recover=True)
-                return self._receipt(record)
-            entries = {}
-            before = dict(before)
-            for path, pair in after.items():
-                # Looking at a file before approving its change can update its dates.
-                found, current = self._observe(path)
-                _require(_unchanged(found, before[path]))
-                before[path] = found
-                _require(current != pair and (current is None or pair is None or current[1] == pair[1]),
-                         'A change must preserve the permissions of an existing file.')
-                entries[path] = dict(before=before[path], after=images[path], goal=self._store(current))
-                self._store(pair)
-            for src, dst in metadata.get('moves', []):
-                _require(src in after and dst in after and after[src] is None and after[dst] is not None,
-                         'Incomplete move.')
-            record = dict(operation_id=operation_id, created=time.time_ns(), root=str(self.root),
-                          folder=self.folder, metadata=metadata, request=fingerprint, entries=entries, made={})
-            self._save(record)
-            return self._run(record, before, after)
+        with self.files._root() as root:
+            _check_volume(root)
+        if self._path(operation_id).exists():
+            record = self._load(operation_id)
+            _require(record['request'] == fingerprint, 'This operation ID already refers to another change.')
+            if record.get('retained'):
+                record = self._load(operation_id, recover=True)
+            return self._receipt(record)
+        entries = {}
+        before = dict(before)
+        for path, pair in after.items():
+            # Looking at a file before approving its change can update its dates.
+            found, current = self._observe(path)
+            _require(_unchanged(found, before[path]))
+            before[path] = found
+            _require(current != pair and (current is None or pair is None or current[1] == pair[1]),
+                     'A change must preserve the permissions of an existing file.')
+            entries[path] = dict(before=before[path], after=images[path], goal=self._store(current))
+            self._store(pair)
+        for src, dst in metadata.get('moves', []):
+            _require(src in after and dst in after and after[src] is None and after[dst] is not None,
+                     'Incomplete move.')
+        record = dict(operation_id=operation_id, created=self.clock(), root=str(self.root),
+                      folder=self.folder, metadata=metadata, request=fingerprint, entries=entries, made={})
+        self._save(record)
+        return self._run(record, before, after)
 
     def fixed(self, path):
         """Why `save` would refuse this file whatever the text, '' when it can be edited."""
@@ -893,7 +935,15 @@ class Journal:
                     done()
                     os.fsync(target)
                     os.fsync(parent)
+                    self._moved(path, to)
         return kind
+
+    def _moved(self, path, to):
+        """Without this note, a change to review shows its file as gone: nothing is lost, and the rename stands."""
+        if self.notes('.json'):
+            note = dict(operation_id=uuid4().hex, created=self.clock(), root=str(self.root), folder=self.folder,
+                        moved=[path, to])
+            _persist(self._path(note['operation_id']).with_suffix('.moved'), _encode(note))
 
     def contents(self, path):
         """What the trash would take: the item itself, and for a folder how much is in it. `hidden` counts what Square

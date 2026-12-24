@@ -357,6 +357,7 @@ pub fn build(desktop: &Path, target: &str) -> Result<()> {
         "square_folder.py",
         "square_journal.py",
         "square_review.py",
+        "square_review_state.py",
         "square_events.py",
     ] {
         fs::copy(

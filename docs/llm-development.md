@@ -4814,6 +4814,13 @@ selection, a new file, restart, permission withdrawal, conflicting and
 independent later edits, and an ambiguous inverse with repeated text.
 Compare byte-for-byte export against the same in-memory source.
 
+`square_review_state.py` computes what is left to review from those
+records and the disk, and writes Keep (a `.keep` note), Undo and Redo
+(journal entries marked `by`). The reference text of a file must hold
+every line the user wrote. Any other edit found between two records is
+the user's. In doubt a change stays to review. A record that cannot be
+read is reported alone and stops no other.
+
 `square_folder.py` answers what the page itself reads in the linked
 folder: a listing, a file, image or PDF bytes, names, text and the state
 since the last commit, and the text on screen beside the file (`differ`).

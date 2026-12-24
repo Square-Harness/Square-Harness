@@ -202,7 +202,7 @@ def _automatic(scope, draft, review_reason):
 def _display_status(record):
     # A fully committed edit can later be superseded, by Square or by
     # the user. Leave the journal's stricter conflict and undo logic intact.
-    if (record['status'] == 'needs_recovery' and not record.get('recovery_path')
+    if (record['status'] == 'needs_recovery' and record['files'] and not record.get('recovery_path')
             and all(f['status'] in ('applied', 'conflict') and f['can_undo'] for f in record['files'])):
         return 'changed'
     return record['status']
