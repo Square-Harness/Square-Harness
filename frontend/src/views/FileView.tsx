@@ -6,6 +6,7 @@ import { api, apiFetch, ApiError, fileDownloadUrl, fileRawUrl, isFileQuote, REFR
 import { PdfView, type PdfHandle, type PdfPoint } from '../components/PdfView'
 import { CodeEditor, CodeView } from '../components/CodeEditor'
 import { fileSource, QuoteMargin } from '../components/FileQuote'
+import type { EditorHandle } from '../editor/handle'
 import { QUOTE_SEND, ReplySelection, type QuoteSend } from '../components/ReplyQuote'
 import { FilePlacementDialog } from '../components/FileProject'
 import { CopyButton, ErrorNote, Loading, Modal, modalOpen } from '../components/common'
@@ -181,6 +182,8 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
   // The switch between a LaTeX source and its PDF (file.pair), at the same place: the PDF's point on screen, the
   // switch in progress, and what the switch that opened this file had to say.
   const view = useRef<HTMLDivElement>(null)
+  /** The editor of the text shown, when it is shown in one. */
+  const textEditor = useRef<EditorHandle>(null)
   const pdfHandle = useRef<PdfHandle | null>(null)
   const [switching, setSwitching] = useState('')
   const [note, setNote] = useState<SwitchNote | undefined>(() => switchNotes.get(target.path))
@@ -367,10 +370,8 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
   }, [writeup, original, draft, chat, outdated, path])
   /** The viewer goes on with the copy of the write-up in the folder, at the line the reader was at. */
   const openCopy = (tex: string) => {
-    const scroller = view.current?.querySelector<HTMLElement>('.code-editor')
-    const line = currentLine()
-    const row = scroller?.querySelector<HTMLElement>(`.code-line[data-line="${line}"]`)
-    if (scroller && row) notesPlaces.set(tex, { line, top: row.getBoundingClientRect().top - scroller.getBoundingClientRect().top, at: Date.now() })
+    const line = currentLine(), top = textEditor.current?.topInView(line) ?? null
+    if (top !== null) notesPlaces.set(tex, { line, top, at: Date.now() })
     leaveForCopy({ kind: 'file', path: tex })
   }
   const save = useCallback((text?: string) => {
@@ -524,20 +525,7 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
   }, [dirty, kind, requestedPath, inTab])
 
   /** The line the reader is at in the source: the caret's, when it is on screen, else a third of the way down. */
-  const currentLine = () => {
-    const area = view.current?.querySelector('textarea')
-    if (!area) return 1
-    const caret = area.value.slice(0, area.selectionStart).split('\n').length
-    const scroll = view.current?.querySelector<HTMLElement>('.code-editor')
-    if (!scroll) return caret
-    const box = scroll.getBoundingClientRect()
-    const rows = Array.from(scroll.querySelectorAll<HTMLElement>('.code-line'))
-    const row = rows[caret - 1]?.getBoundingClientRect()
-    if (row && row.bottom > box.top && row.top < box.bottom && (area.selectionStart > 0 || document.activeElement === area)) return caret
-    const third = box.top + box.height / 3
-    const seen = rows.find((element) => element.getBoundingClientRect().bottom >= third)
-    return seen ? Number(seen.dataset.line) : caret
-  }
+  const currentLine = () => textEditor.current?.lineInView() ?? 1
   /** From the source to its PDF at `line`: the saved source is compiled first when needed, never with unsaved changes
    * (they stay as a draft for the switch back). Recheck automatic navigation after the lookup too. */
   const toPdf = async (line: number, tex = path, autoOpen?: () => boolean) => {
@@ -702,8 +690,8 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
   const quotable = quoteChat != null && !snapshot && (file?.kind === 'text' && (!jupyter || editing) || file?.kind === 'markdown' && editing)
   const fileQuotes = useMemo(() => chatQuotes.filter((quote): quote is FileQuote => isFileQuote(quote) && quote.file === path), [chatQuotes, path])
   const editingHere = quotable && chatEditing && fileQuotes.includes(chatEditing as FileQuote) ? chatEditing : null
-  const quoteSource = useMemo(() => fileSource(path), [path])
-  const editorBox = useMemo(() => ({ get current() { return view.current?.querySelector<HTMLElement>('.code-editor') ?? null } }), [])
+  const quoteSource = useMemo(() => fileSource(path, textEditor), [path])
+  const editorBox = useMemo(() => ({ get current() { return textEditor.current?.scroller() ?? null } }), [])
   const draftLines = useMemo(() => fileLines(draft), [draft])
   /** The file a passage is quoted from, as the conversation will read it: the passage is located in the file as saved,
    * so unsaved changes are saved first, and a write-up kept with its job is copied into the folder (the viewer then
@@ -726,7 +714,7 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
       window.dispatchEvent(new CustomEvent<QuoteSend>(QUOTE_SEND, { detail: { chat: quoteChat!, quote: inFile(quote, file), text } }))
       if (writeup) openCopy(file)
     })} />
-  const quoteMargin = quotable ? <QuoteMargin lines={draftLines} quotes={fileQuotes} editing={editingHere} onOpen={setQuoteEditing} /> : undefined
+  const quoteMargin = quotable ? <QuoteMargin editor={textEditor} lines={draftLines} quotes={fileQuotes} editing={editingHere} onOpen={setQuoteEditing} /> : undefined
   // A new viewer of notes just asked about shows the block asked about where it was (not the top of the notes).
   useLayoutEffect(() => {
     const place = notesPlaces.get(path)
@@ -735,10 +723,8 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
     notesPlaces.delete(path)
     if (Date.now() - place.at > 30_000) return
     if (file.kind === 'text') {
-      const scroller = box.querySelector<HTMLElement>('.code-editor')
-      const row = scroller?.querySelector<HTMLElement>(`.code-line[data-line="${place.line}"]`)
-      if (scroller && row) scroller.scrollTop += row.getBoundingClientRect().top - scroller.getBoundingClientRect().top
-        - Math.max(0, Math.min(place.top, scroller.clientHeight - 80))
+      const scroller = textEditor.current?.scroller()
+      if (scroller) textEditor.current?.showLine(place.line, Math.max(0, Math.min(place.top, scroller.clientHeight - 80)))
       return
     }
     const blocks = Array.from(box.querySelectorAll<HTMLElement>('.notes-block'))
@@ -929,7 +915,7 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
             return result.office
           }} />}
         {file?.kind === 'markdown' && (editing
-          ? <CodeEditor name={file.name} value={draft} onChange={setDraft} lines={lines} caret={caret} autoFocus={!caret}
+          ? <CodeEditor name={file.name} value={draft} onChange={setDraft} handle={textEditor} lines={lines} caret={caret} autoFocus={!caret}
               overlay={quoteMargin} margin={!!quoteMargin} />
           : <NotesDocument text={draft} linkBase={folderOf(file.path)} onEdit={(line) => { setCaret({ line }); setEditing(true) }} onToggle={tick}
               cell={cell} onCell={file.editable ? (block, line) => setCell({ start: block.start, end: block.end, caret: line }) : undefined}
@@ -937,7 +923,7 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
               onAsk={notesPath ? ask : undefined} asked={asked}
               onDismiss={(id) => updateAsked(path, (list) => list.filter((item) => item.id !== id))} />)}
         {file?.kind === 'text' && (jupyter && !editing ? <NotebookDocument text={draft} linkBase={folderOf(file.path)} />
-          : <CodeEditor name={file.name} value={draft} onChange={setDraft} lines={lines} errorLines={errorLines}
+          : <CodeEditor name={file.name} value={draft} onChange={setDraft} handle={textEditor} lines={lines} errorLines={errorLines}
           onSyncClick={file.pair ? (line) => void toPdf(line) : undefined} overlay={quoteMargin} margin={!!quoteMargin} />)}
         {quoting}
         {file?.kind === 'too_large' && <p className="muted file-view-note">{file.note || 'This file is too large to open here.'}</p>}

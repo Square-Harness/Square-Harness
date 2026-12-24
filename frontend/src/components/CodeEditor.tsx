@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { createContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
+import { createContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { colour, languageOf, MAX_COLOURED, numberedLines, type Language } from '../highlight'
 import { REVEAL_LINES, type LineRange } from '../router'
+import { spanOfLines, textareaHandle, type EditorHandle } from '../editor/handle'
 import { ErrorNote } from './common'
 import { useInFront } from '../keptTabs'
 import './CodeEditor.css'
@@ -54,8 +55,8 @@ function useNumbered(name: string, text: string, lines?: LineRange, syntax?: Lan
   }, [coloured, start, end, errors])
 }
 
-function useRevealLines(lines?: LineRange) {
-  const box = useRef<HTMLDivElement>(null)
+/** Brings the cited lines of `box` into view, selected when they are in an `editor`. */
+function useRevealLines(box: RefObject<HTMLDivElement | null>, lines?: LineRange, editor?: EditorHandle) {
   const start = lines?.start, end = lines?.end
   // A notebook tab kept behind the one in front keeps its caret and scroll when a citation is clicked again.
   const inFront = useRef(true)
@@ -66,22 +67,21 @@ function useRevealLines(lines?: LineRange) {
     let following = true
     const stopFollowing = () => { following = false }
     const position = (onlyIfHidden: boolean) => {
+      if (editor) {
+        const cited = spanOfLines(editor.text(), start, end)
+        if (cited) editor.reveal(cited.from, cited.to, onlyIfHidden)
+        return
+      }
       const row = scroller.querySelector('.cited-source-selected')
       if (!row) return
       const top = row.getBoundingClientRect().top - scroller.getBoundingClientRect().top
       if (!onlyIfHidden || top < 0 || top >= scroller.clientHeight) scroller.scrollTop += top - scroller.clientHeight / 4
     }
     const reveal = () => {
-      if (!scroller.querySelector('.cited-source-selected')) return
+      const cited = editor && spanOfLines(editor.text(), start, end)
+      if (editor ? !cited : !scroller.querySelector('.cited-source-selected')) return
       following = true
-      const editor = scroller.querySelector('textarea')
-      if (editor) {
-        const source = editor.value.split('\n')
-        const from = source.slice(0, start - 1).reduce((offset, line) => offset + line.length + 1, 0)
-        const to = from + source.slice(start - 1, end).join('\n').length
-        editor.focus({ preventScroll: true })
-        editor.setSelectionRange(from, to, 'backward')
-      }
+      if (editor && cited) editor.select(cited.from, cited.to)
       position(false)
     }
     reveal()
@@ -99,14 +99,14 @@ function useRevealLines(lines?: LineRange) {
       inputs.forEach(type => scroller.removeEventListener(type, stopFollowing))
       window.removeEventListener(REVEAL_LINES, revealAgain)
     }
-  }, [start, end])
-  return box
+  }, [box, start, end, editor])
 }
 
 /** A saved source or output, coloured and numbered like the editor. */
 export function CodeView({ name, text, lines, syntax }: { name: string; text: string; lines?: LineRange; syntax?: Language }) {
   const numbered = useNumbered(name, text, lines, syntax)
-  const box = useRevealLines(lines)
+  const box = useRef<HTMLDivElement>(null)
+  useRevealLines(box, lines)
   return <>
     {lines && numbered && lines.end > numbered.count && <ErrorNote>The citation extends past the end of this document.</ErrorNote>}
     <div ref={box} className="code-editor code-view" style={numbered?.style} tabIndex={lines ? 0 : undefined}
@@ -125,7 +125,7 @@ export function CodeView({ name, text, lines, syntax }: { name: string; text: st
  * textarea grows with the text and the box around both scrolls, so the two always line up and typing, selection
  * and undo stay the browser's own. The line numbers sit in the copy's left margin, outside the text.
  */
-export function CodeEditor({ name, value, onChange, autoFocus = false, lines, onSyncClick, errorLines, caret, overlay, margin = false }: {
+export function CodeEditor({ name, value, onChange, autoFocus = false, lines, onSyncClick, errorLines, caret, overlay, margin = false, handle }: {
   name: string; value: string; onChange: (value: string) => void; autoFocus?: boolean; lines?: LineRange
   /** Lines the last compile of this source stopped at, marked in red. */
   errorLines?: ReadonlySet<number>
@@ -137,12 +137,18 @@ export function CodeEditor({ name, value, onChange, autoFocus = false, lines, on
   overlay?: ReactNode
   /** A margin right of the text, for the overlay's comments (EditorMargin says how wide). */
   margin?: boolean
+  /** Lets the viewer read the text, its selection and its places, and scroll to them. */
+  handle?: RefObject<EditorHandle | null>
 }) {
   const numbered = useNumbered(name, value, lines, undefined, true, !!overlay || margin, errorLines)
-  const box = useRevealLines(lines)
+  const box = useRef<HTMLDivElement>(null), input = useRef<HTMLTextAreaElement>(null), copy = useRef<HTMLPreElement>(null)
+  const drawn = useRef(value)
+  drawn.current = value
+  const [editor] = useState(() => textareaHandle({ box, input, copy, drawn }))
+  useImperativeHandle(handle, () => editor, [editor])
+  useRevealLines(box, lines, editor)
   const marginMode = useMarginMode(box, margin && !!numbered)
-  const input = useRef<HTMLTextAreaElement>(null)
-  useEffect(() => { if (autoFocus) input.current?.focus() }, [autoFocus])
+  useEffect(() => { if (autoFocus) editor.focus() }, [autoFocus, editor])
   useLayoutEffect(() => {
     const area = input.current
     if (!caret || !area) return
@@ -167,7 +173,7 @@ export function CodeEditor({ name, value, onChange, autoFocus = false, lines, on
     <div ref={box} className={'code-editor' + (marginMode ? ' code-editor-margin-' + marginMode : '')}
       style={numbered.style}>
       <div className="code-editor-layer">
-        <pre className="code-editor-highlight code-numbered" aria-hidden="true" dangerouslySetInnerHTML={{ __html: numbered.html }} />
+        <pre ref={copy} className="code-editor-highlight code-numbered" aria-hidden="true" dangerouslySetInnerHTML={{ __html: numbered.html }} />
         {textarea}
         <EditorMargin.Provider value={marginMode}>{overlay}</EditorMargin.Provider>
       </div>
