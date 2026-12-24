@@ -23,5 +23,7 @@
 .code-editor.code-editor-cm .cm-gutterElement.error-line-number { color: var(--red); font-weight: 700; }
 .code-editor-cm .cm-line.cited-source-selected { background: var(--ink-soft); }
 .code-editor-cm .cm-line.code-line-error { background: var(--red-soft); }
+/* As ::highlight(reply-quote), ReplyQuote.css. */
+.code-editor-cm .reply-quoted { background: color-mix(in srgb, var(--ink) 24%, transparent); }
 /* What is drawn over the text (the quoted passages), scrolled with it; its height is the text's. */
 .code-editor-cm .code-editor-over { position: absolute; top: 0; left: 0; width: 100%; pointer-events: none; }

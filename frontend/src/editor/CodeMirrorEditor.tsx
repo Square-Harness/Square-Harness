@@ -8,14 +8,16 @@ import { defaultKeymap, history, historyKeymap, indentLess, indentMore, isolateH
 import { indentUnit } from '@codemirror/language'
 import { diff } from '@codemirror/merge'
 import { Annotation, Compartment, EditorSelection, EditorState, RangeSet, StateEffect, StateField, type Range as Marked, type Text } from '@codemirror/state'
-import { Decoration, EditorView, GutterMarker, gutterLineClass, keymap, lineNumbers, RectangleMarker, ViewPlugin, type DecorationSet, type ViewUpdate } from '@codemirror/view'
+import { Decoration, EditorView, GutterMarker, gutterLineClass, keymap, lineNumbers, ViewPlugin, type DecorationSet, type ViewUpdate } from '@codemirror/view'
 import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
 import { colourLines, EditorMargin, useMarginMode, useRevealLines, type EditorProps } from '../components/CodeEditor'
 import { ErrorNote } from '../components/common'
+import { shapeOf } from '../components/passageShapes'
 import { colour, languageOf, MAX_COLOURED, tokensOf, type Token } from '../highlight'
 import { useInFront } from '../keptTabs'
 import type { EditorHandle } from './handle'
+import { centre } from './place'
 import './CodeMirrorEditor.css'
 
 const texts = new WeakMap<Text, string>()
@@ -42,6 +44,17 @@ const marks = StateField.define<Marks>({
 class NumberClass extends GutterMarker { constructor(readonly elementClass: string) { super() } }
 const citedLine = Decoration.line({ class: 'cited-source-selected' }), errorLine = Decoration.line({ class: 'code-line-error' })
 const citedNumber = new NumberClass('cited-line-number'), errorNumber = new NumberClass('error-line-number')
+
+/** The passage a comment is being typed on (Reply); it follows its text. */
+const setQuoted = StateEffect.define<{ from: number; to: number } | null>()
+const quotedMark = Decoration.mark({ class: 'reply-quoted' })
+const quoted = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update: (value, transaction) => transaction.effects.reduce((now, effect) => !effect.is(setQuoted) ? now
+    : effect.value && effect.value.from < effect.value.to ? Decoration.set(quotedMark.range(effect.value.from, effect.value.to)) : Decoration.none,
+  value.map(transaction.changes)),
+  provide: (field) => EditorView.decorations.from(field),
+})
 
 /** Where the marked lines start, and which mark each has. */
 function linesMarked(state: EditorState) {
@@ -110,15 +123,18 @@ const External = Annotation.define<boolean>()
 
 /** Replaces the text by `next` where the two differ only, so that the caret, the scroll and the undo history stay.
  * `scanLimit` (CodeMirror's own for its diffs) bounds the search on texts with little in common: the pieces replaced
- * are then larger, the result is the same. */
+ * are then larger, the result is the same. A selection whose text is replaced becomes a caret: what comes in its place
+ * was not selected by anyone. */
 function replaceText(view: EditorView, next: string) {
   const now = textOf(view.state.doc)
   if (now === next) return
-  view.dispatch({ changes: diff(now, next, { scanLimit: 500 }).map(({ fromA, toA, fromB, toB }) => ({ from: fromA, to: toA, insert: next.slice(fromB, toB) })),
+  const changes = view.state.changes(diff(now, next, { scanLimit: 500 }).map(({ fromA, toA, fromB, toB }) => ({ from: fromA, to: toA, insert: next.slice(fromB, toB) })))
+  const { from, to, head } = view.state.selection.main
+  view.dispatch({ changes, selection: from < to && changes.touchesRange(from, to) ? { anchor: changes.mapPos(head) } : undefined,
     annotations: [External.of(true), isolateHistory.of('full')] })
 }
 
-function codeMirrorHandle(view: EditorView): EditorHandle {
+function codeMirrorHandle(view: EditorView, listeners: Set<() => void>): EditorHandle {
   const { scrollDOM: scroller, contentDOM: content } = view
   const clamp = (at: number) => Math.max(0, Math.min(at, view.state.doc.length))
   const blockOf = (line: number) => line >= 1 && line <= view.state.doc.lines ? view.lineBlockAt(view.state.doc.line(line).from) : null
@@ -140,6 +156,17 @@ function codeMirrorHandle(view: EditorView): EditorHandle {
     }
   }
   const text = () => textOf(view.state.doc)
+  /** The boxes of the drawn part of a passage. */
+  const marked = (from: number, to: number, origin: { left: number; top: number }) => {
+    const { doc } = view.state, { from: first, to: last } = view.viewport
+    if (to < first || from > last) return []
+    const posOf = (at: number) => { const line = doc.lineAt(at); return { line: line.number, ch: at - line.from } }
+    const rowOf = (line: number) => {
+      const { node } = view.domAtPos(doc.line(line).from)
+      return (node instanceof Element ? node : node.parentElement)?.closest<HTMLElement>('.cm-line') ?? null
+    }
+    return shapeOf(rowOf, origin, { start: posOf(Math.max(from, first)), end: posOf(Math.min(to, last)) })?.rows ?? []
+  }
   const focused = () => document.activeElement === content
   return {
     text,
@@ -171,19 +198,60 @@ function codeMirrorHandle(view: EditorView): EditorHandle {
     },
     boxesOf: (from, to) => {
       draw()
-      return RectangleMarker.forRange(view, '', EditorSelection.range(clamp(from), clamp(to)))
-        .map(({ left, top, width, height }) => ({ left, top, width: Math.max(4, width ?? 0), height })).sort((a, b) => a.top - b.top)
+      const at = clamp(from), end = clamp(to)
+      const first = view.viewport.from <= at && at <= view.viewport.to ? view.coordsAtPos(at, 1) : null
+      const line = view.lineBlockAt(at), origin = scroller.getBoundingClientRect().top - scroller.scrollTop
+      return { top: (first ? first.top : view.documentTop + line.top) - origin,
+        boxes: at === end ? [] : marked(at, end, { left: scroller.getBoundingClientRect().left, top: origin }) }
     },
-    rangeOf: (from, to) => {
-      draw()
-      const drawn = view.viewport
-      if (from === to) { const line = view.state.doc.lineAt(clamp(from)); from = line.from; to = line.to }
-      if (to < drawn.from || from > drawn.to) return null
-      const start = view.domAtPos(Math.max(from, drawn.from), 1), end = view.domAtPos(Math.min(to, drawn.to), -1)
-      const range = document.createRange()
-      range.setStart(start.node, start.offset)
-      range.setEnd(end.node, end.offset)
-      return range
+    onDrawn: (listener) => { listeners.add(listener); return () => { listeners.delete(listener) } },
+    placeOf: (start, stop) => {
+      const line = view.state.doc.lineAt(clamp(start))
+      const [from, to] = start === stop ? [line.from, line.to] : [clamp(start), clamp(stop)]
+      let left: number | null = null  // where the passage starts across, once seen: kept while it is out of sight
+      const rects = () => {
+        draw()
+        const { from: first, to: last } = view.viewport, found: DOMRect[] = []
+        /** The lines of the passage from `a` to `b`, which are not drawn: where they would be. */
+        const undrawn = (a: number, b: number) => {
+          const top = view.documentTop + view.lineBlockAt(clamp(a)).top, bottom = view.documentTop + view.lineBlockAt(clamp(b)).bottom
+          found.push(new DOMRect(left ?? content.getBoundingClientRect().left, top, 1, bottom - top))
+        }
+        if (from < first) undrawn(from, Math.min(to, first - 1))
+        if (to >= first && from <= last) {
+          const start = view.domAtPos(clamp(Math.max(from, first)), 1), end = view.domAtPos(clamp(Math.min(to, last)), -1)
+          const range = document.createRange()
+          range.setStart(start.node, start.offset)
+          range.setEnd(end.node, end.offset)
+          const seen = Array.from(range.getClientRects()).filter((rect) => rect.width > 0 || rect.height > 0)
+          if (!seen.length) {  // an empty line
+            const at = view.coordsAtPos(clamp(from))
+            if (at) seen.push(new DOMRect(at.left, at.top, 0, at.bottom - at.top))
+          }
+          if (from >= first && seen.length) left = seen[0].left
+          found.push(...seen)
+        }
+        if (to > last) undrawn(Math.max(from, last + 1), to)
+        if (!found.length) undrawn(from, to)
+        return found
+      }
+      return {
+        rects,
+        under: (element) => element.contains(scroller),
+        bringIntoView: () => {
+          const { from: first, to: last } = view.viewport
+          if (to < first || to > last) {
+            showLine(view.state.doc.lineAt(clamp(to)).number, scroller.clientHeight / 2)
+            draw()
+            const shown = scroller.getBoundingClientRect()
+            scroller.scrollTop += rects().at(-1)!.bottom - (shown.top + shown.height / 2)
+          } else centre(rects().at(-1)!.bottom, scroller)
+        },
+        mark: () => {
+          view.dispatch({ effects: setQuoted.of({ from: clamp(from), to: clamp(to) }) })
+          return () => { if (scroller.isConnected) view.dispatch({ effects: setQuoted.of(null) }) }
+        },
+      }
     },
     scroller: () => scroller,
   }
@@ -216,8 +284,10 @@ export default function CodeMirrorEditor({ name, value, onChange, autoFocus = fa
 
   const namedAs = (name: string) => [colours(name), EditorView.contentAttributes.of({ 'aria-label': `Edit ${name}` })]
   useLayoutEffect(() => {
+    const listeners = new Set<() => void>()
+    let pressed: EditorSelection | null = null  // the selection when the pointer went down
     const made = new EditorView({ parent: box.current!, state: EditorState.create({ doc: value, extensions: [
-      history(), marks, lineNumbers(), EditorView.lineWrapping, EditorState.tabSize.of(4), named.of(namedAs(name)),
+      history(), marks, quoted, lineNumbers(), EditorView.lineWrapping, EditorState.tabSize.of(4), named.of(namedAs(name)),
       unit.of([]),
       keymap.of([
         // Escape, then Tab, leaves the editor (CodeMirror's own rule).
@@ -225,11 +295,20 @@ export default function CodeMirrorEditor({ name, value, onChange, autoFocus = fa
           shift: (view) => { fileUnit(view); return indentLess(view) } },
         ...historyKeymap, ...defaultKeymap.filter((binding) => !unbound.has(binding.key ?? '')),
       ]),
-      EditorView.domEventHandlers({ click: (event, view) => {
-        const go = live.current.onSyncClick
-        if (go && (event.metaKey || event.ctrlKey)) go(view.state.doc.lineAt(view.state.selection.main.from).number)
-      } }),
+      EditorView.domEventHandlers({
+        click: (event, view) => {
+          const go = live.current.onSyncClick
+          if (go && (event.metaKey || event.ctrlKey)) go(view.state.doc.lineAt(view.state.selection.main.from).number)
+        },
+        // Only text that was already selected when the pointer went down can be dragged elsewhere. The browser also starts
+        // a drag on text selected by the same gesture, when CodeMirror wrongly takes the press for one in the selection
+        // (the page had none left): the text would move instead of being selected.
+        mousedown: (_, view) => { pressed = view.state.selection },
+        dragstart: (_, view) => !pressed?.eq(view.state.selection),
+      }),
       EditorView.updateListener.of((update) => {
+        // Later, because a place read while React renders can draw lines.
+        if (update.geometryChanged || update.viewportChanged) queueMicrotask(() => listeners.forEach((listener) => listener()))
         if (update.geometryChanged) over.style.height = update.view.contentHeight + 'px'
         if (update.docChanged) {
           setCount(update.state.doc.lines)
@@ -246,7 +325,7 @@ export default function CodeMirrorEditor({ name, value, onChange, autoFocus = fa
     made.scrollDOM.append(over)
     view.current = made
     setCount(made.state.doc.lines)
-    const own = codeMirrorHandle(made)
+    const own = codeMirrorHandle(made, listeners)
     setEditor(own)
     if (handle) handle.current = own  // now, before the viewer's own effects read it
     return () => { made.destroy(); view.current = null; if (handle) handle.current = null }

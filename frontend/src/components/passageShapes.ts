@@ -60,25 +60,25 @@ export function passageRange(pre: HTMLElement, passage: Pick<Passage, 'start' | 
 }
 
 /** Where a passage is drawn, relative to `origin` (the layer): its rows as a text editor shows a selection (from its
- * first character to the right edge, whole rows between, then to its last character), its first and last rows. */
-export function shapeOf(pre: HTMLElement, origin: DOMRect, lines: string[], passage: Pick<Passage, 'start' | 'end'>): Shape | null {
-  const rows = rowsOf(pre)
+ * first character to the right edge, whole rows between, then to its last character), its first and last rows.
+ * `rowOf`: the element a line is drawn in. */
+export function shapeOf(rowOf: (line: number) => HTMLElement | null, origin: { left: number; top: number }, passage: Pick<Passage, 'start' | 'end'>): Shape | null {
   const { start, end } = passage
-  if (!rows[start.line - 1] || !rows[end.line - 1]) return null
+  if (!rowOf(start.line) || !rowOf(end.line)) return null
   const boxes: Box[] = []
   const add = (left: number, right: number, top: number, bottom: number) =>
     boxes.push({ left: left - origin.left, top: top - origin.top, width: Math.max(4, right - left), height: bottom - top })
   for (const line of [start.line, end.line].filter((line, index) => index === 0 || line !== start.line)) {
-    const row = rows[line - 1], box = row.getBoundingClientRect()
+    const row = rowOf(line)!, box = row.getBoundingClientRect()
     const from = line === start.line ? start.ch : 0
-    const to = line === end.line ? end.ch : (lines[line - 1] ?? '').length
+    const to = line === end.line ? end.ch : Infinity
     const parts = segment(row, from, to)
     if (!parts.length) add(box.left, box.left, box.top, box.bottom)
     parts.forEach((part, index) => add(index === 0 ? part.left : box.left,
       index === parts.length - 1 && line === end.line ? part.right : box.right, part.top, part.bottom))
     if (line === start.line && end.line > start.line + 1) {
       // The whole lines between: one block.
-      const top = rows[start.line].getBoundingClientRect(), bottom = rows[end.line - 2].getBoundingClientRect()
+      const top = rowOf(start.line + 1)!.getBoundingClientRect(), bottom = rowOf(end.line - 1)!.getBoundingClientRect()
       add(top.left, top.right, top.top, bottom.bottom)
     }
   }

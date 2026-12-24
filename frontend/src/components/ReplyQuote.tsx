@@ -8,6 +8,7 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { isFileQuote, type FileQuote, type ReplyQuote } from '../api'
+import { placeOfRange, type Place as PagePlace } from '../editor/place'
 import { openViewer, parse } from '../router'
 import { CheckIcon, CloseIcon, CommentAddIcon, CommentIcon, FileIcon, ReplyIcon, TrashIcon } from './Icons'
 import { Markdown } from './Markdown'
@@ -17,7 +18,6 @@ import './ReplyQuote.css'
 
 /** The element of a reply that can be quoted: ChatView marks it with the reply's index in the transcript. */
 const REPLY = '[data-reply]'
-const HIGHLIGHT = 'reply-quote'
 const MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 
 const BLOCKS = new Set(['P', 'DIV', 'SECTION', 'PRE', 'BLOCKQUOTE', 'UL', 'OL', 'TABLE', 'THEAD', 'TBODY', 'TR', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'HR', 'FIGURE'])
@@ -141,10 +141,10 @@ function placeAt(reply: Element, at: number, forward: boolean): Place | null {
 /** Where a quote's passage is, its text and comment aside: a reply's index, or a file and the passage's bounds. */
 export type Where = { reply: number } | Omit<FileQuote, 'text' | 'comment'>
 
-/** A passage under `root`: `marked` when `range` is the passage itself (it is then highlighted while the comment is
- * typed); otherwise `range` only says where the bubble goes (the passage of a quote that can no longer be found).
+/** A passage under `root`: `marked` when `place` is the passage itself (it is then highlighted while the comment is
+ * typed); otherwise `place` only says where the bubble goes (the passage of a quote that can no longer be found).
  * `upward`: drawn upwards, released above where it began. */
-export type Picked = { where: Where; text: string; range: Range; marked: boolean; spot: Spot | null; upward: boolean }
+export type Picked = { where: Where; text: string; place: PagePlace; marked: boolean; spot: Spot | null; upward: boolean }
 
 /** Where passages are quoted from, under ReplySelection's `root`: the passage selected now (`pick`), and a quote of the
  * message box found again to edit it (`locate`; `chip`, the quote's chip, places the bubble when nothing else can).
@@ -176,7 +176,7 @@ function picked(root: HTMLElement, macros: Macros): Picked | null {
   const upward = !!anchorNode && !!focusNode && (anchorNode === focusNode ? focusOffset < anchorOffset
     : !!(anchorNode.compareDocumentPosition(focusNode) & Node.DOCUMENT_POSITION_PRECEDING))
   const spot: Spot = [charsBefore(reply, range.startContainer, range.startOffset), charsBefore(reply, range.endContainer, range.endOffset)]
-  return text ? { where: { reply: Number(reply.dataset.reply) }, text, range: range.cloneRange(), marked: true, spot, upward } : null
+  return text ? { where: { reply: Number(reply.dataset.reply) }, text, place: placeOfRange(range.cloneRange()), marked: true, spot, upward } : null
 }
 
 /** A quote of the message box keeps where its passage is (`Spot`) under a symbol: a spread copy keeps it, and the
@@ -218,24 +218,17 @@ function located(quote: ReplyQuote, root: HTMLElement, chip: Element | null, mac
     const range = document.createRange()
     range.setStart(...from)
     range.setEnd(...to)
-    if (!range.collapsed && quotedText(range, macros) === quote.text) return { where, text: quote.text, range, marked: true, spot, upward: false }
+    if (!range.collapsed && quotedText(range, macros) === quote.text) return { where, text: quote.text, place: placeOfRange(range), marked: true, spot, upward: false }
   }
   const anchor = reply?.firstElementChild ?? chip
   if (!anchor) return null
   const place = document.createRange()
   place.selectNodeContents(anchor)
-  return { where, text: quote.text, range: place, marked: false, spot, upward: false }
+  return { where, text: quote.text, place: placeOfRange(place), marked: false, spot, upward: false }
 }
 
 /** Passages of the Assistant's replies in the conversation. */
 export const replySource: QuoteSource = { pick: picked, locate: located, placeholder: 'Reply to the Assistant' }
-
-/** Scrolls the conversation (`scroller`) so that a passage's last line is in the middle of what it shows, whatever the
- * passage's length: the bubble goes under it. */
-function bringIntoView(range: Range, scroller: HTMLElement) {
-  const passage = range.getBoundingClientRect(), view = scroller.getBoundingClientRect()
-  scroller.scrollBy({ top: passage.bottom - (view.top + view.height / 2), behavior: 'smooth' })
-}
 
 /** Where the button and the bubble go, `height` being theirs as drawn, from the lines of the passage that can be seen
  * (in `view`, the conversation's box, when the passage is in it): under the last of them when they fit there,
@@ -244,11 +237,9 @@ function bringIntoView(range: Range, scroller: HTMLElement) {
  * seen: with `pinned` (the bubble, whose comment is being written), against the edge of `view` the passage went past
  * (its bottom edge when the passage is below, growing upwards; its top edge when it is above); otherwise null.
  * Always inside the window. */
-function placeOf(range: Range, width: number, height: number, view: DOMRect | null, upward: boolean, pinned: boolean):
+function placeOf(all: DOMRect[], width: number, height: number, view: DOMRect | null, upward: boolean, pinned: boolean):
   { left: number; top?: number; bottom?: number } | null {
   const top = Math.max(0, view?.top ?? 0), bottom = Math.min(window.innerHeight, view?.bottom ?? window.innerHeight)
-  const all = Array.from(range.getClientRects()).filter((rect) => rect.width > 0 || rect.height > 0)
-  if (!all.length) all.push(range.getBoundingClientRect())
   const rects = all.filter((rect) => rect.bottom > top && rect.top < bottom)
   const margin = 8
   const leftOf = (rect: DOMRect) => Math.max(margin, Math.min(rect.left, window.innerWidth - margin - Math.min(width, window.innerWidth - 2 * margin)))
@@ -394,7 +385,7 @@ export function ReplySelection({ root, enabled, sendable, editing, onQuote, onSe
     setComment(editing.comment)
     setOpen(true)
     setFocusing((n) => n + 1)
-    if (element.contains(found.range.commonAncestorContainer)) bringIntoView(found.range, element)
+    if (found.place.under(element)) found.place.bringIntoView(element)
   }, [editing, root, close])
 
   // The button and the bubble follow the passage when the conversation scrolls or the window changes size.
@@ -408,18 +399,14 @@ export function ReplySelection({ root, enabled, sendable, editing, onQuote, onSe
 
   // While the comment is typed, the passage stays marked (the browser's selection leaves it for the field).
   useEffect(() => {
-    const highlights = (globalThis as { CSS?: { highlights?: Map<string, unknown> } }).CSS?.highlights
-    const Highlight = (globalThis as { Highlight?: new (...ranges: Range[]) => unknown }).Highlight
-    if (!open || drawing || !passage?.marked || !highlights || !Highlight) return
-    highlights.set(HIGHLIGHT, new Highlight(passage.range))
-    return () => { highlights.delete(HIGHLIGHT) }
+    if (open && !drawing && passage?.marked) return passage.place.mark()
   }, [open, drawing, passage])
 
   // The bubble's height as drawn (it grows with the comment), for its place; a first guess until it is measured.
   const [height, setHeight] = useState(0)
   const scroller = root.current
-  const view = scroller && passage && scroller.contains(passage.range.commonAncestorContainer) ? scroller.getBoundingClientRect() : null
-  const place = enabled && passage ? placeOf(passage.range, open ? 520 : 120, height || (open ? 120 : 40), view, passage.upward, open) : null
+  const view = scroller && passage && passage.place.under(scroller) ? scroller.getBoundingClientRect() : null
+  const place = enabled && passage ? placeOf(passage.place.rects(), open ? 520 : 120, height || (open ? 120 : 40), view, passage.upward, open) : null
   const drawn = !!place
   useLayoutEffect(() => {
     const element = bubble.current

@@ -12,6 +12,7 @@ import { isFileQuote, type FileQuote, type ReplyQuote } from '../api'
 import { asked, fileLines, offsetOf, passageText, posOfBound, posOfOffset, selectionsOf, type Pos } from '../selections'
 import { EditorMargin } from './CodeEditor'
 import type { EditorHandle } from '../editor/handle'
+import { placeOfRange } from '../editor/place'
 import type { Box } from './passageShapes'
 import { CommentIcon, ReplyIcon } from './Icons'
 import { charsBefore, type Picked, type QuoteSource } from './ReplyQuote'
@@ -37,7 +38,7 @@ const boundsOf = (lines: string[], span: Span) => selectionsOf(lines, [{ id: '',
 /** Passages of the text file `path` open in `editor`: the editor's own selection; a quote found again in the text as
  * it is now. */
 export function fileSource(path: string, editor: RefObject<EditorHandle | null>): QuoteSource {
-  const rangeOf = (lines: string[], span: Span) => editor.current?.rangeOf(offsetOf(lines, span.start), offsetOf(lines, span.end)) ?? null
+  const placeOf = (lines: string[], span: Span) => editor.current?.placeOf(offsetOf(lines, span.start), offsetOf(lines, span.end)) ?? null
   return {
     placeholder: 'Comment on this passage',
     pick(): Picked | null {
@@ -46,9 +47,9 @@ export function fileSource(path: string, editor: RefObject<EditorHandle | null>)
       const lines = fileLines(editor.current.text())
       const span = asked(lines, { id: '', start: posOfOffset(lines, selected.from), end: posOfOffset(lines, selected.to) })
       const bounds = boundsOf(lines, span)
-      const range = bounds?.text.trim() ? rangeOf(lines, span) : null
-      if (!bounds || !range) return null
-      return { where: { file: path, start: bounds.start, end: bounds.end }, text: bounds.text, range, marked: true, spot: null,
+      const place = bounds?.text.trim() ? placeOf(lines, span) : null
+      if (!bounds || !place) return null
+      return { where: { file: path, start: bounds.start, end: bounds.end }, text: bounds.text, place, marked: true, spot: null,
         upward: selected.backward }
     },
     locate(quote, _root, chip): Picked | null {
@@ -57,18 +58,19 @@ export function fileSource(path: string, editor: RefObject<EditorHandle | null>)
       const lines = fileLines(editor.current.text())
       const span = placed(lines, quote)
       const bounds = span && boundsOf(lines, span)
-      const range = span && rangeOf(lines, span)
-      if (bounds && range) return { where: { file: path, start: bounds.start, end: bounds.end }, text: quote.text, range, marked: true,
+      const found = span && placeOf(lines, span)
+      if (bounds && found) return { where: { file: path, start: bounds.start, end: bounds.end }, text: quote.text, place: found, marked: true,
         spot: null, upward: false }
       // Its text is no longer in the file: the bubble goes to the line it was on, unmarked.
       const line = { line: Math.min(quote.start[0], lines.length), ch: 0 }
-      let place = rangeOf(lines, { start: line, end: line })
+      let place = placeOf(lines, { start: line, end: line })
       if (!place) {
         if (!chip) return null
-        place = document.createRange()
-        place.selectNodeContents(chip)
+        const range = document.createRange()
+        range.selectNodeContents(chip)
+        place = placeOfRange(range)
       }
-      return { where: { file: path, start: quote.start, end: quote.end }, text: quote.text, range: place, marked: false, spot: null, upward: false }
+      return { where: { file: path, start: quote.start, end: quote.end }, text: quote.text, place, marked: false, spot: null, upward: false }
     },
   }
 }
@@ -123,7 +125,7 @@ export function diffSource(file: string): QuoteSource {
       const upward = !!anchorNode && !!focusNode && (anchorNode === focusNode ? focusOffset < anchorOffset
         : !!(anchorNode.compareDocumentPosition(focusNode) & Node.DOCUMENT_POSITION_PRECEDING))
       return { where: { file, start: [first.line, column(first.text, first.from)], end: [last.line, column(last.text, last.to)] },
-        text, range: range.cloneRange(), marked: true, spot: null, upward }
+        text, place: placeOfRange(range.cloneRange()), marked: true, spot: null, upward }
     },
   }
 }
@@ -159,11 +161,13 @@ export function QuoteMargin({ editor, lines, quotes, editing, onOpen }: {
     if (!own || !text) { setDrawn([]); return }
     setDrawn(quotes.map((quote) => {
       const span = placed(lines, quote)
-      const marks = span && text.boxesOf(offsetOf(lines, span.start), offsetOf(lines, span.end))
-      if (marks) return { quote, marks, top: marks[0]?.top ?? text.topOfLine(span.start.line) ?? 0, lost: false }
+      const drawn = span && text.boxesOf(offsetOf(lines, span.start), offsetOf(lines, span.end))
+      if (drawn) return { quote, marks: drawn.boxes, top: drawn.top, lost: false }
       return { quote, marks: [], top: text.topOfLine(Math.min(quote.start[0], lines.length)) ?? 0, lost: true }
     }).sort((a, b) => a.top - b.top))
   }, [editor, own, quotes, lines, size, mode])
+  const any = quotes.length > 0
+  useEffect(() => any ? editor.current?.onDrawn?.(() => setSize((n) => n + 1)) : undefined, [editor, own, any])
   // The comments in the margin, each at its passage's first line or just under the one above it.
   useLayoutEffect(() => {
     const notes = own ? Array.from(own.querySelectorAll<HTMLElement>('.quote-margin-note')) : []

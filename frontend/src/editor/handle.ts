@@ -7,6 +7,7 @@
 import type { RefObject } from 'react'
 import { fileLines, posOfOffset } from '../selections'
 import { passageRange, rowsOf, shapeOf, type Box } from '../components/passageShapes'
+import { placeOfRange, type Place } from './place'
 
 /** The characters `from`–`to` of the editor's text: UTF-16 units, a line break counting for one. */
 export type Span = { from: number; to: number }
@@ -30,11 +31,13 @@ export type EditorHandle = {
   showLine: (line: number, top: number) => void
   /** Scroll so that these characters start a quarter of the way down; with `onlyIfHidden`, only when they are out of sight. */
   reveal: (from: number, to: number, onlyIfHidden?: boolean) => void
-  /** The boxes a passage is marked with, from the first, in the coordinates of the overlay; none while it is out of sight
-   * in an editor that draws only the lines shown. */
-  boxesOf: (from: number, to: number) => Box[] | null
-  /** A passage as a DOM range; an empty one gives the whole line it is on. */
-  rangeOf: (from: number, to: number) => Range | null
+  /** Where a passage is, in the coordinates of the overlay: the top of its first line, and the boxes it is marked with,
+   * from the first; without those out of sight in an editor that draws only the lines shown (`onDrawn`). */
+  boxesOf: (from: number, to: number) => { top: number; boxes: Box[] } | null
+  /** Calls `listener` when other lines are drawn or lines move; gives what stops it. Absent when all lines stay drawn. */
+  onDrawn?: (listener: () => void) => () => void
+  /** Where a passage is on the page; an empty one is the whole line it is on. */
+  placeOf: (from: number, to: number) => Place | null
   /** The element that scrolls the text. */
   scroller: () => HTMLElement | null
 }
@@ -104,17 +107,19 @@ export function textareaHandle({ box, input, copy, drawn }: {
     },
     boxesOf: (from, to) => {
       const layer = copy.current?.parentElement
-      return copy.current && layer ? shapeOf(copy.current, layer.getBoundingClientRect(), linesDrawn(), passage(linesDrawn(), from, to))?.rows ?? null : null
+      const shape = copy.current && layer && shapeOf(rowOf, layer.getBoundingClientRect(), passage(linesDrawn(), from, to))
+      return shape ? { top: shape.first.top, boxes: shape.rows } : null
     },
-    rangeOf: (from, to) => {
+    placeOf: (from, to) => {
       if (!copy.current) return null
-      const place = passage(fileLines(text()), from, to)
-      if (from !== to) return passageRange(copy.current, place)
-      const row = rowOf(place.start.line)
-      if (!row) return null
-      const range = document.createRange()
-      range.selectNodeContents(row)
-      return range
+      const span = passage(fileLines(text()), from, to)
+      const range = from !== to ? passageRange(copy.current, span) : document.createRange()
+      if (from === to) {
+        const row = rowOf(span.start.line)
+        if (!row) return null
+        range!.selectNodeContents(row)
+      }
+      return range && placeOfRange(range)
     },
     scroller: () => box.current,
   }
