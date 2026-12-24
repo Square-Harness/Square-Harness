@@ -884,6 +884,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
           onfiles: () => window.dispatchEvent(new Event(SHOW_FILES)),
           // A file the Assistant changed, or its Changes button: the editor shows it, or else the card.
           oneditor: (event: CustomEvent<string | null>) => { if (id && showInEditor(id, event.detail)) event.preventDefault() },
+          onlinked: () => window.dispatchEvent(new CustomEvent(SHOW_FILES, { detail: 'linked' })),
           // The conversations of this one's project: the card proposes the folders they are linked to first.
           onprojectchats: (event: CustomEvent<(chats: string[]) => void>) =>
             event.detail(currentProject ? (app.chats ?? []).filter((chat) => chat.project_id === currentProject).map((chat) => chat.id) : []),

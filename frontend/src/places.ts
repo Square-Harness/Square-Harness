@@ -8,7 +8,7 @@
 import { useSyncExternalStore } from 'react'
 import { api, ApiError } from './api'
 import { modalOpen } from './components/common'
-import { hasDraft, movedPath } from './fileDrafts'
+import { cameFrom, hasDraft, movedPath } from './fileDrafts'
 import { FOLDER_RELINKED, hasFolder, linkedRevision, placeNow, readFolderFile, type Relinked } from './folder'
 import { fileTabKey, linkedKey, openViewer, parse, TABS_GONE, TABS_MOVED, type TabsMoved, type ViewerTarget } from './router'
 import { actionOf } from './shortcuts'
@@ -221,7 +221,8 @@ if (typeof window !== 'undefined' && hasFolder()) {
     if (!front) return
     const { key } = front, port = ports.get(key), spot = port ? spotOf(port.text(), port.here()) : null
     moved(front)
-    if (front.key !== key && spot) wanted = { key: front.key, at: null, spot }  // its editor opens again under the new key
+    // Unless its editor stays, it opens again under the new key.
+    if (front.key !== key && spot && !cameFrom(front.key, key)) wanted = { key: front.key, at: null, spot }
   })
   window.addEventListener('keydown', (event) => {
     if (event.defaultPrevented || modalOpen()) return

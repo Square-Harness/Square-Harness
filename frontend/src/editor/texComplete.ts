@@ -166,7 +166,8 @@ export function texNamesOf(file: string): NamesSource {
   return { path, read: () => folderTexNames(path, folder, unsaved((key) => key.startsWith(prefix))) }
 }
 
-export function texComplete({ path, read }: NamesSource): Extension {
+/** `place`: where the names are read now. The file of an open editor can get another path. */
+export function texComplete(place: () => NamesSource): Extension {
   let lists: Lists | null = null, error = ''
   // The text around the argument the list was asked for: another one is read again.
   let around = '', asking: Promise<void> | null = null
@@ -175,6 +176,7 @@ export function texComplete({ path, read }: NamesSource): Extension {
     const now = state.sliceDoc(0, at.open) + '\0' + state.sliceDoc(at.to).replace(/^[^{}]*/, '')
     if (now === around && (asking || !again)) return asking  // one that failed is not asked for again at each key
     around = now
+    const { path, read } = place()
     const mine: Promise<void> = read().then((names) => { if (asking === mine) { lists = listsOf(names, path); error = '' } },
       (reason: Error) => { if (asking === mine) error = `The list may be out of date: ${reason.message}` })
       .finally(() => { if (asking === mine) asking = null })

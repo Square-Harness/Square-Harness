@@ -22,6 +22,7 @@ const ACTIONS = {
   openFile: ['Open a file of the linked folder', 'Mod+P', 'desktop'],
   searchFiles: ['Search in all files of the linked folder', 'Shift+Mod+F', 'desktop'],
   toggleFiles: ['Show or hide the files of the linked folder', 'Mod+B', 'desktop'],
+  closeTab: ['Close the notebook tab in front', 'Mod+W', 'desktop'],
   definition: ['Go to definition', 'F12', 'desktop'],
   back: ['Go back to where you were', 'Ctrl+-', 'desktop'],
   forward: ['Go forward', 'Ctrl+=', 'desktop'],
@@ -58,7 +59,7 @@ const SYSTEM = saying([
   ['undoes the last change', 'Mod+Z'], ['redoes the last change', 'Shift+Mod+Z', ...(MAC ? [] : ['Mod+Y'])],
   ...(MAC ? [
     ['moves the cursor', ...['B', 'F', 'P', 'N', 'E'].flatMap((key) => ['Ctrl+' + key, 'Shift+Ctrl+' + key]), 'Ctrl+A', 'Ctrl+V'],
-    ['edits text', 'Ctrl+D', 'Ctrl+H', 'Ctrl+K', 'Ctrl+O', 'Ctrl+T', 'Ctrl+Alt+H'],
+    ['edits text', 'Ctrl+D', 'Ctrl+H', 'Ctrl+K', 'Ctrl+O', 'Ctrl+T', 'Ctrl+W', 'Ctrl+Alt+H'],
     ['closes, hides or quits', 'Mod+W', 'Mod+H', 'Mod+M', 'Mod+Q'],
   ] : []),
 ])

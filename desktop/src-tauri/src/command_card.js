@@ -327,6 +327,7 @@
     try {
       await invoke(action, args)
       if (active(s) && (action === 'command_mode' || action === 'command_link')) closePicker(s)
+      if (action === 'command_link' && args.token) tellLinked(s)
     } catch (error) {
       s.error.textContent = String(error)
     } finally {
@@ -379,14 +380,20 @@
   const recipientLabel = value => value === 'openrouter' ? 'OpenRouter' : value === 'mistral'
     ? 'Mistral' : value || 'Your model provider'
 
+  /** The keyboard is in a text of the page: linking a folder takes time, and the user may have gone on typing. */
+  const typing = () => !!document.activeElement?.matches('input, textarea, [contenteditable="true"]')
   function closePicker(s) {
     s.config.replaceChildren()
     s.pending.hidden = false
     s.host.removeAttribute('configuring')
     s.opener?.setAttribute('aria-expanded', 'false')
-    s.opener?.focus({preventScroll:true})
+    if (!typing()) s.opener?.focus({preventScroll:true})
     s.opener = null
     s.undecided = ''
+  }
+  /** The user has just linked a folder here: the page shows its files. */
+  function tellLinked(s) {
+    if (active(s)) s.folderHost?.dispatchEvent(new Event('linked'))
   }
 
   /** Files of the folder linked here with unsaved text. The page holds the text, so it names them. */
@@ -441,6 +448,7 @@
         if (direct && !leftBehind(s, selected.path).length) {
           await invoke('command_link', {epoch, token:selected.token})
           if (active(s)) closePicker(s)
+          tellLinked(s)
         } else {
           folderPanel(s, selected)
           s.undecided = 'Link the folder or cancel, then send your message.'
@@ -707,7 +715,7 @@
     s.config.replaceChildren(box)
     opener.setAttribute('aria-expanded', 'true')
     box.scrollIntoView({block:'nearest'})
-    focus?.focus({preventScroll:true})
+    if (!typing()) focus?.focus({preventScroll:true})
   }
 
   const intents = { inspect:'Inspect', plan:'Plan', review:'Review', edit:'Edit' }

@@ -22,6 +22,7 @@
 .code-editor.code-editor-cm .cm-gutterElement.cited-line-number { color: var(--ink); font-weight: 700; }
 .code-editor.code-editor-cm .cm-gutterElement.error-line-number { color: var(--red); font-weight: 700; }
 .code-editor-cm .cm-line.cited-source-selected { background: var(--ink-soft); }
+.code-editor-cm .cm-line.code-line-updated { background: var(--green-soft); box-shadow: inset 3px 0 0 var(--green); }
 .code-editor-cm .cm-line.code-line-error { background: var(--red-soft); }
 /* As ::highlight(reply-quote), ReplyQuote.css. */
 .code-editor-cm .reply-quoted { background: color-mix(in srgb, var(--ink) 24%, transparent); }

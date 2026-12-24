@@ -326,7 +326,13 @@ export function FolderPanel({ chat, form, asked, at, front, onClose, onChanges }
     if (window.location.hash === from) focus()
     else window.addEventListener('hashchange', focus, { once: true })
   }
-  const found = useSearch<FolderName>(folderNames, name.trim(), false, ({ path }, folder) => openFile(path, folder, undefined, true))
+  /** A file found by its name: the tree comes back, with this file shown in it. */
+  const openFound = (path: string, folder: string) => {
+    setName('')
+    if (path === frontPath) { revealing.current = true; unfold(parents(path), folder) }
+    openFile(path, folder, undefined, true)
+  }
+  const found = useSearch<FolderName>(folderNames, name.trim(), false, ({ path }, folder) => openFound(path, folder))
   const hits = useSearch<FolderMatch>(folderText, text, exact, (hit, folder) => openFile(hit.path, folder, { start: hit.line, end: hit.line }, true))
   const linkedNow = root?.folder, was = useRef(linkedNow), lost = useRef(false)
   useEffect(() => {
@@ -387,7 +393,7 @@ export function FolderPanel({ chat, form, asked, at, front, onClose, onChanges }
   press.current = (id) => {
     const folder = byName ? found.found?.folder : linkedNow
     if (!folder) return
-    if (!id.endsWith('/')) { if (!byName) setPlace(folderOf(id)); openFile(id, folder); return }
+    if (!id.endsWith('/')) { if (byName) openFound(id, folder); else { setPlace(folderOf(id)); openFile(id, folder) } return }
     const directory = id.slice(0, -1), next = new Set(open)
     if (moving) { if (moving.busy) return; setMoving({ ...moving, into: directory, error: '' }) } else setPlace(directory)
     if (!next.delete(directory)) { next.add(directory); void loadLevels([directory], folder) }

@@ -42,6 +42,7 @@ export const drafts = new Drafts()
 /** An open file: as it was last read or saved, the text on screen, and what its last save says. */
 type Open = { file: ViewedFile | null; text: string; error: string; saving: boolean; saved: string }
 /** A file open in one viewer or several (its own tab, the tab of its changes): they show and save the same text. */
+let count = 0
 export class OpenFile {
   state: Open = { file: null, text: '', error: '', saving: false, saved: '' }
   /** The save under way, and the text to save next. */
@@ -49,7 +50,11 @@ export class OpenFile {
   requested = ''
   #viewers = 0
   #listeners = new Set<() => void>()
-  constructor(readonly path: string) { opened.set(path, this) }
+  /** Tells its editor from those of other files, whatever path it goes by. */
+  readonly id = ++count
+  /** The path it went by before the last one. */
+  from = ''
+  constructor(public path: string) { opened.set(path, this) }
   read = () => this.state
   subscribe = (listener: () => void) => { this.#listeners.add(listener); return () => { this.#listeners.delete(listener) } }
   get shared() { return this.#viewers > 1 }
@@ -68,6 +73,14 @@ export class OpenFile {
       setUnsavedFile(this.path, null)
       if (opened.get(this.path) === this) opened.delete(this.path)
     }
+  }
+  /** The file goes by another path: its viewers go on with it, and with what is being typed. */
+  move(path: string) {
+    const { file } = this.state, from = this.path
+    this.from = from; this.path = path
+    opened.delete(from); opened.set(path, this)
+    this.put({ file: file && { ...file, path, name: linkedPath(path).split('/').pop()! } })
+    drafts.delete(from); setUnsavedFile(from, null)
   }
   /** Unsaved changes: kept for a reopening, announced to whatever would replace the viewer. */
   #announce() {
@@ -119,6 +132,8 @@ export class OpenFile {
   }
 }
 const opened = new Map<string, OpenFile>()
+/** Whether the viewers of `from` now show the same file under `path` (OpenFile.move), and stay as they are. */
+export const cameFrom = (path: string, from: string) => path !== from && opened.get(path)?.from === from
 const openFile = (path: string) => opened.get(path) ?? new OpenFile(path)
 
 /** The file a viewer shows: `path` first, then whatever `show` gives it. A viewer in a tab behind another reads it again
@@ -250,7 +265,12 @@ export const textsIn = (folder: string, item: string) =>
 /** Where a file is once `from` is renamed `to`; undefined when it does not move. */
 export const movedPath = (path: string, from: string, to: string) => within(path, from) ? to + path.slice(from.length) : undefined
 
+/** The files open or with unsaved text whose key starts this way. */
+const known = (prefix: string) => [...new Set([...keys, ...opened.keys()])].filter((key) => key.startsWith(prefix))
 const carry = (key: string, moved: string) => {
+  const open = opened.get(key)
+  if (open && !opened.has(moved) && !drafts.has(moved)) { open.move(moved); return }
+  if (!drafts.has(key)) return
   const { base } = drafts.get(key)!, text = textOf(key)!
   drafts.set(moved, { base: { ...base, path: moved, name: linkedPath(moved).split('/').pop()! }, text })
   drafts.delete(key)
@@ -259,16 +279,16 @@ const carry = (key: string, moved: string) => {
  * has one there already keeps both, each in its own tab. */
 window.addEventListener(FOLDER_RELINKED, (event) => {
   const { from } = (event as CustomEvent<Relinked>).detail
-  for (const key of keys.filter((key) => key.startsWith(linkedKey(from, '')))) {
+  for (const key of known(linkedKey(from, ''))) {
     const place = placeNow(from, linkedPath(key)), moved = linkedKey(place.folder, place.path)
     if (moved === key) continue
-    if (drafts.has(moved) || opened.has(moved)) keepBoth(key)
-    else carry(key, moved)
+    if (!drafts.has(moved) && !opened.has(moved)) carry(key, moved)
+    else if (drafts.has(key)) keepBoth(key)
   }
 })
 /** An item was renamed: the unsaved texts follow it. */
 export function moveDrafts(folder: string, from: string, to: string) {
-  for (const key of textsIn(folder, from).keys()) carry(key, linkedKey(folder, movedPath(linkedPath(key), from, to)!))
+  for (const key of known(linkedKey(folder, '')).filter((key) => within(linkedPath(key), from))) carry(key, linkedKey(folder, movedPath(linkedPath(key), from, to)!))
 }
 /** An item went to the trash with these unsaved texts, which the question named. One typed in since then stays. */
 export function dropTrashed(named: string[], before: Map<string, string | undefined>) {

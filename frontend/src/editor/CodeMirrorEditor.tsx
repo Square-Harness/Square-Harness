@@ -7,9 +7,9 @@
 import { closeBrackets, insertBracket } from '@codemirror/autocomplete'
 import { history, historyField, indentLess, indentMore, insertNewlineAndIndent, isolateHistory } from '@codemirror/commands'
 import { bracketMatching, indentOnInput, indentService, indentUnit, syntaxTree } from '@codemirror/language'
-import { diff } from '@codemirror/merge'
+import { diff, presentableDiff } from '@codemirror/merge'
 import { openSearchPanel } from '@codemirror/search'
-import { Annotation, ChangeSet, Compartment, EditorSelection, EditorState, RangeSet, StateEffect, StateField, Text, type Extension, type Range as Marked } from '@codemirror/state'
+import { Annotation, ChangeSet, Compartment, EditorSelection, EditorState, RangeSet, StateEffect, StateField, Text, Transaction, type Extension, type Range as Marked } from '@codemirror/state'
 import { Decoration, EditorView, GutterMarker, gutterLineClass, keymap, layer, lineNumbers, RectangleMarker, ViewPlugin, type DecorationSet, type ViewUpdate } from '@codemirror/view'
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
@@ -158,17 +158,65 @@ const External = Annotation.define<boolean>()
 export const changesTo = (now: string, next: string) =>
   ChangeSet.of(diff(now, next, { scanLimit: 500 }).map(({ fromA, toA, fromB, toB }) => ({ from: fromA, to: toA, insert: next.slice(fromB, toB) })), now.length)
 
+/** Where `at` goes when the piece it is in is replaced: as many lines further in the new piece, at the same column. In a
+ * file mostly rewritten that piece is large, and its edge is far from what was shown. Undefined outside such a piece. */
+function placeIn(changes: ChangeSet, was: Text, doc: Text, at: number) {
+  let place: number | undefined
+  changes.iterChangedRanges((fromA, toA, fromB, toB) => {
+    if (at <= fromA || at >= toA) return
+    const line = was.lineAt(at), number = doc.lineAt(fromB).number + line.number - was.lineAt(fromA).number
+    if (number > doc.lineAt(toB).number) { place = toB; return }
+    const to = doc.line(number)
+    place = Math.max(fromB, Math.min(to.from + at - line.from, to.to, toB))
+  })
+  return place
+}
+
 /** Replaces the text by `next` where the two differ only, so that the caret, the scroll and the undo history stay.
  * `scanLimit` (CodeMirror's own for its diffs) bounds the search on texts with little in common: the pieces replaced
  * are then larger, the result is the same. A selection whose text is replaced becomes a caret: what comes in its place
- * was not selected by anyone. */
-function replaceText(view: EditorView, next: string) {
+ * was not selected by anyone. `before`: the file was read again
+ * by itself, and was this. Undo then takes back what was typed here, and never gives an older file in silence. */
+function replaceText(view: EditorView, next: string, before?: string) {
   const now = textOf(view.state.doc)
   if (now === next) return
   const changes = changesTo(now, next)
   const { from, to, head } = view.state.selection.main
-  view.dispatch({ changes, selection: from < to && changes.touchesRange(from, to) ? { anchor: changes.mapPos(head) } : undefined,
-    annotations: [External.of(true), isolateHistory.of('full')] })
+  const doc = Text.of(next.split('\n')), auto = before !== undefined
+  const caret = auto ? placeIn(changes, view.state.doc, doc, head) : undefined
+  // Marked in the same step: another one, before the lines are measured, would lose the place shown.
+  const effects: StateEffect<unknown>[] = auto ? [setUpdated.of(linesUpdated(before, doc))] : []
+  if (auto && view.scrollDOM.clientHeight) {
+    const top = view.scrollDOM.getBoundingClientRect().top - view.documentTop, first = view.lineBlockAtHeight(top)
+    const at = placeIn(changes, view.state.doc, doc, first.from)
+    if (at !== undefined) effects.push(EditorView.scrollIntoView(at, { y: 'start', yMargin: first.top - top }))
+  }
+  view.dispatch({ changes, effects,
+    selection: caret !== undefined ? { anchor: caret } : from < to && changes.touchesRange(from, to) ? { anchor: changes.mapPos(head) } : undefined,
+    annotations: [External.of(true), isolateHistory.of('full'), ...before === undefined ? [] : [Transaction.addToHistory.of(false)]] })
+}
+
+/** The lines that another program added or changed: marked from the text before, until the next edit. */
+const setUpdated = StateEffect.define<DecorationSet>()
+const updatedLine = Decoration.line({ class: 'code-line-updated' })
+const updated = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update: (value, transaction) => transaction.effects.reduce((now, effect) => effect.is(setUpdated) ? effect.value : now,
+    transaction.docChanged ? transaction.annotation(External) ? value.map(transaction.changes) : Decoration.none : value),
+  provide: (field) => EditorView.decorations.from(field),
+})
+function linesUpdated(before: string, doc: Text): DecorationSet {
+  const now = textOf(doc), starts = new Set<number>()
+  for (const { fromA, toA, fromB, toB } of presentableDiff(before, now, { scanLimit: 500 })) {
+    // Whole lines removed leave nothing to mark. Lines added after the end of one do not change that one.
+    const removed = before.slice(fromA, toA), whole = (text: string, start: boolean, end: boolean) => start && text.endsWith('\n') || end && text.startsWith('\n')
+    const starting = !fromB || now[fromB - 1] === '\n', ending = fromB === now.length || now[fromB] === '\n'
+    if (fromB === toB && whole(removed, starting, ending)) continue
+    const from = fromA === toA && !starting && now[fromB] === '\n' ? fromB + 1 : fromB
+    const last = doc.lineAt(toB > from && now[toB - 1] === '\n' ? toB - 1 : Math.max(from, toB)).number
+    for (let line = doc.lineAt(from).number; line <= last; line++) starts.add(doc.line(line).from)
+  }
+  return Decoration.set([...starts].map((at) => updatedLine.range(at)), true)
 }
 
 function codeMirrorHandle(view: EditorView, scroller: HTMLElement, listeners: Set<() => void>): EditorHandle {
@@ -390,12 +438,13 @@ const alone: Mount = (parent, state) => {
   return { view, scroller: view.scrollDOM, destroy: () => view.destroy() }
 }
 
-export default function CodeMirrorEditor({ name, value, onChange, autoFocus = false, lines, onSyncClick, errorLines, caret, overlay, margin = false, handle, readOnly = false, mount = alone, className = '', rows = 0, texPath }: EditorProps & { mount?: Mount; className?: string
+export default function CodeMirrorEditor({ name, value, onChange, autoFocus = false, lines, onSyncClick, errorLines, caret, overlay, margin = false, handle, readOnly = false, mount = alone, className = '', rows = 0, texPath, before }: EditorProps & { mount?: Mount; className?: string
   /** Leave room for the numbers of this many lines at least. */
   rows?: number
   /** A LaTeX file of the workspace, by its path, or of the linked folder, by its key: \cite and \ref are completed. */
   texPath?: string }) {
-  const box = useRef<HTMLDivElement>(null)
+  const box = useRef<HTMLDivElement>(null), texNow = useRef(texPath)
+  texNow.current = texPath ?? texNow.current
   const [parts] = useState(() => {
     const over = document.createElement('div')
     over.className = 'code-editor-over'
@@ -415,8 +464,8 @@ export default function CodeMirrorEditor({ name, value, onChange, autoFocus = fa
     let pressed: EditorSelection | null = null  // the selection when the pointer went down
     const left = mount === alone ? takeOver(handle, value, false) : undefined
     const { view: made, scroller, destroy } = mount(box.current!, { doc: value, selection: left?.selection, extensions: [
-      left ? historyField.init(() => left.history) : [], history(), marks, quoted, lineNumbers(), EditorView.lineWrapping, EditorState.tabSize.of(4), named.of(namedAs(name)),
-      unit.of(indentUnit.of(indentationOf(Text.of(value.split(/\r\n?|\n/))))), grammar.of([]), aroundLines, closeBrackets(), framed.of([]), indentOnInput(), fileSearch, texPath ? texComplete(texNamesOf(texPath)) : [],
+      left ? historyField.init(() => left.history) : [], history(), marks, quoted, updated, lineNumbers(), EditorView.lineWrapping, EditorState.tabSize.of(4), named.of(namedAs(name)),
+      unit.of(indentUnit.of(indentationOf(Text.of(value.split(/\r\n?|\n/))))), grammar.of([]), aroundLines, closeBrackets(), framed.of([]), indentOnInput(), fileSearch, texPath ? texComplete(() => texNamesOf(texNow.current!)) : [],
       EditorView.focusChangeEffect.of((_, focusing) => framed.reconfigure(focusing ? bracketMatching() : [])),
       // Cmd+click goes to the PDF.
       EditorState.allowMultipleSelections.of(true), EditorView.clickAddsSelectionRange.of((event) => event.altKey), otherSelections,
@@ -466,14 +515,25 @@ export default function CodeMirrorEditor({ name, value, onChange, autoFocus = fa
     return () => { if (handle && mount === alone) handOver(handle, made, false); destroy(); view.current = null; if (handle) handle.current = null }
   }, [])  // the view lives as long as the component: what changes afterwards is told to it below
 
+  // Before a new text: a step after it, before the lines are measured, would lose the place shown.
+  const start = lines?.start ?? 0, end = lines?.end ?? 0
+  useLayoutEffect(() => { view.current?.dispatch({ effects: setMarks.of({ start, end, errors: errorLines }) }) }, [start, end, errorLines])
+  /** The version before that the marked lines are told from. */
+  const marked = useRef<string | undefined>(undefined)
   useLayoutEffect(() => {
     const late = sent.current.indexOf(value)
     if (late >= 0) { sent.current.splice(0, late); return }
     sent.current = [value]
-    if (view.current) replaceText(view.current, value.replace(/\r\n?/g, '\n'))
+    if (!view.current) return
+    replaceText(view.current, value.replace(/\r\n?/g, '\n'), before)
+    marked.current = before
   }, [value])
-  const start = lines?.start ?? 0, end = lines?.end ?? 0
-  useLayoutEffect(() => { view.current?.dispatch({ effects: setMarks.of({ start, end, errors: errorLines }) }) }, [start, end, errorLines])
+  useLayoutEffect(() => {
+    const editor = view.current
+    if (!editor || marked.current === before) return
+    marked.current = before
+    editor.dispatch({ effects: setUpdated.of(before === undefined ? Decoration.none : linesUpdated(before, editor.state.doc)) })
+  }, [before])
   useLayoutEffect(() => { view.current?.dispatch({ effects: named.reconfigure(namedAs(name)) }) }, [name, readOnly])
   useEffect(() => {
     let wanted = true

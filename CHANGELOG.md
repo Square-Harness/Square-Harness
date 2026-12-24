@@ -22,6 +22,10 @@
 - In Square Desktop, repositories inside the linked folder are listed, marked **Not
   linked**. Open and edit their files yourself, or click **Link** to give the
   Assistant access.
+- Linking a folder in Square Desktop shows its files at once, and ⌘W closes the
+  notebook tab in front before the window. An open file with no unsaved changes
+  follows the disk by itself: the new lines are marked, and **What changed**
+  compares it with the version before.
 - Drag files to move them in the linked folder, resize or fold its list with ⌘B,
   see build folders, and show any item in your file manager. The list follows the disk.
 - Unsaved text is found again when you link the same folder again, and can be saved in

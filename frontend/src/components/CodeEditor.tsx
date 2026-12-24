@@ -132,6 +132,8 @@ export type EditorProps = {
   margin?: boolean
   /** Lets the viewer read the text, its selection and its places, and scroll to them. */
   handle?: RefObject<EditorHandle | null>
+  /** The text before it was read again from the disk by itself: the lines that differ are marked until the next edit. */
+  before?: string
   /** The text can be selected and searched, not changed. */
   readOnly?: boolean
 }

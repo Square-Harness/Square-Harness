@@ -34,16 +34,32 @@ export default function Follow({ file, name, handle }: { file: string; name: str
   const target: ViewerTarget = linked ? { kind: 'folder', folder: linked[1], path: linked[2] } : { kind: 'file', path: file }
   const tab = linked ? linkedKey(linked[1], linked[2]) : 'file:' + file
 
+  const tabNow = useRef(tab)
+
   const close = useEffectEvent(() => { search.current?.abort(); search.current = null; if (shown) setShown(null) })
   useLayoutEffect(() => {
     const scroller = handle.current?.scroller(), editor = scroller && EditorView.findFromDOM(scroller)
     if (!editor) return
     view.current = editor
     editor.dispatch({ effects: StateEffect.appendConfig.of(EditorView.updateListener.of((update) => {
-      if (update.docChanged) textMoved(tab, (at) => update.changes.mapPos(at))
+      if (update.docChanged) textMoved(tabNow.current, (at) => update.changes.mapPos(at))
       if (update.docChanged || update.selectionSet) queueMicrotask(close)
     })) })
-    const shut = openPort(tab, {
+    // Before the editor's own click, which goes to the PDF.
+    const click = (event: MouseEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.button || !editor.contentDOM.contains(event.target as Node)) return
+      const { main } = editor.state.selection
+      if (main.empty && follow(main.head, event)) event.stopPropagation()
+    }
+    scroller!.addEventListener('click', click, true)
+    return () => { search.current?.abort(); scroller!.removeEventListener('click', click, true); view.current = null }
+  }, [])
+  // The file can go by another path (renamed, its folder linked again) while its editor stays.
+  useLayoutEffect(() => {
+    tabNow.current = tab
+    const scroller = handle.current?.scroller(), editor = scroller && EditorView.findFromDOM(scroller)
+    if (!editor) return
+    return openPort(tab, {
       text: () => textOf(editor.state.doc),
       here: () => {
         const { head } = editor.state.selection.main, line = handle.current?.lineInView()
@@ -54,15 +70,7 @@ export default function Follow({ file, name, handle }: { file: string; name: str
         handle.current?.reveal(at, at + length, true)
       },
     })
-    // Before the editor's own click, which goes to the PDF.
-    const click = (event: MouseEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.button || !editor.contentDOM.contains(event.target as Node)) return
-      const { main } = editor.state.selection
-      if (main.empty && follow(main.head, event)) event.stopPropagation()
-    }
-    scroller!.addEventListener('click', click, true)
-    return () => { search.current?.abort(); scroller!.removeEventListener('click', click, true); shut(); view.current = null }
-  }, [])
+  }, [tab])
   useEffect(() => { if (inFront) arrive(tab); else close() }, [inFront, tab])
 
   /** Follow what is at `pos`; false when there is nothing to follow there. `click`: on the name itself, not beside it. */

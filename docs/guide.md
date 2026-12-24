@@ -898,9 +898,11 @@ removes its link and leaves the checkout in place.
 file beside the chat. A reply's link leads to the linked folder when the
 file is there, and to the Square workspace otherwise. The line under the
 file's name and the folder icon on its tab tell you which one you see.
-Images of the linked folder appear in the replies that show them. If the
-file changes on disk, the page keeps what you were reading and offers
-**Reload**; it looks by itself while the file is on screen. If you link another
+Images of the linked folder appear in the replies that show them. If a
+text file changes on disk and you have no unsaved changes in it, the page follows by
+itself and marks the new lines until you type, save or close it; **What changed**
+compares it with the version before. For an image, a PDF or a file that is gone, the
+page says so and keeps what you were reading. If you link another
 folder, tabs opened from the previous one say so and never show the new folder's
 file instead. Link the first folder again and its tabs, unsaved text and older
 reply links work as before. A link to a file of a folder that is no longer linked
@@ -929,7 +931,8 @@ it is, without linking the folder or letting the Assistant read it. If the file 
 deleted, **Save it again here** puts it back, with its line breaks and permissions. The Assistant cannot write over a file with unsaved changes:
 save or discard them, then apply its edit from the card.
 
-**Browsing and searching the linked folder.** Open the notebook and click
+**Browsing and searching the linked folder.** The list of files opens when you link
+a folder. Later, open the notebook and click
 the folder button at the left of its tabs. The list takes the whole panel
 when no file is open and a column beside the file otherwise; click the
 button again, or press **⌘B** (Ctrl+B), to fold it, and drag its edge to change its
@@ -939,7 +942,8 @@ modified since the last commit, **N** a new one and **!** a conflict; files igno
 by Git are grey. So are dependencies and build output, such as `build` or
 `node_modules`: open them to read them; searches leave them out. The list follows the disk by itself. Press **⌘P** (Ctrl+P on Windows and Linux) to find a file
 by name, and **⇧⌘F** (Ctrl+Shift+F) or the magnifier to search the text of
-all files; a result opens the file at its line. Long results continue
+all files; a result opens the file at its line. **⌘W** (Ctrl+W) closes the
+notebook tab in front; with none in front, it closes the window on a Mac. Long results continue
 with **More**, and the end of the list says what was left out: ignored
 files, files that are not text, files too large or closed to Square.
 

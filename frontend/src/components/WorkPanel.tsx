@@ -10,7 +10,7 @@ import { CHANGES_WIDTH, FILES_MIN, filesShown, filesWidth, MAX_NOTEBOOK_TABS, no
 import { closeFile, fileTabKey, href, leaveFile, linkedKey, openFileTab, openNotebookPage, openViewer, openWorkPanel, pageKey, parsePage, setViewerKept, TABS_GONE, TABS_MOVED, useRoute, WORK_TABS, type NotebookPage, type TabsMoved, type ViewerTarget, type WorkTab } from '../router'
 import { KeptTab, setFrontTab } from '../keptTabs'
 import { chatOutputs } from '../outputs'
-import { hasDraft, mayClose, movedPath, useUnsavedFiles } from '../fileDrafts'
+import { cameFrom, hasDraft, mayClose, movedPath, useUnsavedFiles } from '../fileDrafts'
 import { FilePanel, InNotebookTab } from '../views/FileView'
 import { ResultPanel } from './ResultPanel'
 import { FileIcon, FolderIcon } from './Icons'
@@ -39,6 +39,8 @@ import { chooseNarrow, clampPanel, PANEL_MIN, PanelGrip, useFilesColumn, useFitt
 import './WorkPanel.css'
 
 const DEFAULT_WIDTH = 500
+/** Two presses closer than this, in ms, are one gesture: what systems take for a double click. */
+const PRESSED_TWICE = 500
 type FixedTab = 'contents' | 'record' | 'plan' | 'review'
 const LABELS: Record<FixedTab, string> = { contents: 'Contents', record: 'Findings', plan: 'Plan', review: 'To review' }
 
@@ -120,22 +122,24 @@ function FileTab({ chat, tabKey, front, onOpen, onClose, onKey }: { chat: Chat; 
     const output = chatOutputs(chat, proofs || [], research || []).find((item) => item.id === path || item.aliases.includes(path))
     return output?.fileName || output?.name || 'Document'
   }, [kind, path, linked, chat, proofs, research])
+  const closeKeys = useShortcuts().closeTab, closeHint = front && closeKeys ? ` (${keysShown(closeKeys)})` : ''  // in the desktop app only
   const unsaved = useUnsavedFiles().includes(draftKey(tabKey, chat, status?.workspace_path)) && hasFolder()  // in the desktop app only
   return <div className={'work-page-tab' + (front ? ' work-page-tab-on' : '')}
     onClick={(event) => { if (!(event.target as Element).closest('.work-page-close')) onOpen() }}>
     {unsaved ? <span className="work-file-mark work-file-unsaved" role="img" aria-label="Unsaved changes" title="Unsaved changes">●</span> : <span className="work-file-mark" aria-hidden="true">{linked ? <FolderIcon size={15} /> : <FileIcon size={15} />}</span>}
     <button type="button" role="tab" id={'work-tab-' + tabKey} aria-selected={front} tabIndex={front ? 0 : -1} aria-controls="work-panel-content"
       className="work-page-name" title={linked ? linked + ' · linked folder' : kind === 'file' ? path : name} onKeyDown={onKey}><FileName name={name} /></button>
-    <button type="button" className="work-page-close" aria-label={`Close the ${name} tab`} title={`Close the ${name} tab`} onClick={onClose}>
+    <button type="button" className="work-page-close" aria-label={`Close the ${name} tab`} title={`Close the ${name} tab${closeHint}`} onClick={onClose}>
       <CloseIcon size={13} /></button>
   </div>
 }
 
 /** A kept tab's content, rendered again only in front and only when what it shows changed (`deps`): going to the back
- * it keeps what it last showed, and coming back with nothing changed it is only painted again. */
-function Kept({ active, deps, children }: { active: boolean; deps: unknown[]; children: ReactNode }) {
-  const kept = useRef<{ deps: unknown[]; children: ReactNode } | null>(null)
-  if (!kept.current || active && deps.some((value, i) => value !== kept.current!.deps[i])) kept.current = { deps, children }
+ * it keeps what it last showed, and coming back with nothing changed it is only painted again. `name`: the tab's key; a
+ * tab whose file goes by another path is told at once, in front or not. */
+function Kept({ name, active, deps, children }: { name?: string; active: boolean; deps: unknown[]; children: ReactNode }) {
+  const kept = useRef<{ name?: string; deps: unknown[]; children: ReactNode } | null>(null)
+  if (!kept.current || kept.current.name !== name || active && deps.some((value, i) => value !== kept.current!.deps[i])) kept.current = { name, deps, children }
   return kept.current.children
 }
 
@@ -215,6 +219,14 @@ export function WorkPanel({ chat }: { chat: Chat }) {
   // it asks for the same, so nothing in it moves.
   const targets = useRef(new Map<string, ViewerTarget | string>())
   if (fileKey) targets.current.set(fileKey, route.viewer ?? route.result!)
+  // What React knows each tab by. It stays when the file goes by another path (`carry`): its editor is not made again, and
+  // no key typed meanwhile is lost.
+  const ids = useRef({ last: 0, of: new Map<string, number>() })
+  const idOf = (key: string) => {
+    const { of } = ids.current
+    if (!of.has(key)) of.set(key, ++ids.current.last)
+    return of.get(key)
+  }
   const live = [...kept, ...(!kept.includes(shown) ? [shown] : [])]
     // To review stays drawn behind the others: there may be unsaved text in it.
     .filter((key) => (tabs as string[]).includes(key) || key === 'review' && toReview !== null || shownPages.includes(key) && (!!parsePage(key) || targets.current.has(key)))
@@ -237,6 +249,15 @@ export function WorkPanel({ chat }: { chat: Chat }) {
     if (!open) setNotebookExpanded(false)
     if (!open || !shownPages.length) openWorkPanel('files')
     else if (!column) setMenu({ left: 0, top: 0 })
+  }
+  /** A folder has just been linked here. A page or a file in front stays there, with the list beside it if there is room. */
+  const showLinked = () => {
+    if (open && filesForm) return
+    askFiles({ what: null })
+    showTree(true)
+    if (open && frontKey) return
+    if (!open) setNotebookExpanded(false)
+    if (!open || !column || !shownPages.length) openWorkPanel('files')
   }
   const hideFiles = () => {
     setMenu(null)
@@ -287,7 +308,7 @@ export function WorkPanel({ chat }: { chat: Chat }) {
   })
   useEffect(() => {
     if (!explorable) return
-    const show = () => { if (route.id === chat.id) showFiles() }
+    const show = (event: Event) => { if (route.id !== chat.id) return; if ((event as CustomEvent).detail === 'linked') showLinked(); else showFiles() }
     window.addEventListener(SHOW_FILES, show)
     return () => window.removeEventListener(SHOW_FILES, show)
   })
@@ -304,9 +325,30 @@ export function WorkPanel({ chat }: { chat: Chat }) {
     targets.current.delete(key)
     if (key === frontKey) leaveFront(next)
   }
+  // The app's menu closes the window with the same keys, when nothing here takes them. Held down, or pressed again at once,
+  // they stop at the tab: the app does not close by surprise after its last file.
+  const closed = useRef({ held: false, at: -Infinity })
+  useEffect(() => {
+    const press = (event: globalThis.KeyboardEvent) => {
+      const letGo = () => { closed.current.held = false }
+      if (event.type !== 'keydown') { if (event.type === 'blur' || !event.metaKey && !event.ctrlKey) letGo(); return }
+      if (event.key === 'Meta' || event.key === 'Control') letGo()  // pressed anew
+      if (event.defaultPrevented || actionOf(event) !== 'closeTab') return
+      if (!event.repeat && open && frontKey && route.id === chat.id && !modalOpen()) {
+        event.preventDefault()
+        closePage(frontKey)
+        closed.current = { held: true, at: performance.now() }
+      } else if (event.repeat || closed.current.held || performance.now() - closed.current.at < PRESSED_TWICE) event.preventDefault()
+    }
+    const kinds = ['keydown', 'keyup', 'blur'] as const
+    kinds.forEach((kind) => window.addEventListener(kind, press as (event: Event) => void))
+    return () => kinds.forEach((kind) => window.removeEventListener(kind, press as (event: Event) => void))
+  })
   /** The tab in front closed; these stay. `gone`: its file was deleted, perhaps from the explorer, which stays too. */
   const leaveFront = (next: string[], gone = false) => {
-    if (tree && (gone || !next.length || selection?.tab === 'files')) {
+    // In the app, the notebook does not close while it has other tabs: the next Cmd+W would then close the window.
+    const others = hasFolder() && !selection && next.length > 0
+    if (others || tree && (gone || !next.length || selection?.tab === 'files')) {
       // Beside the folder's files, the tab last in front comes back; with none left, the files take the whole notebook.
       const last = [...next].sort((a, b) => (leftFront.current.get(b) ?? 0) - (leftFront.current.get(a) ?? 0))[0]
       if (last) openTab(last)
@@ -353,6 +395,11 @@ export function WorkPanel({ chat }: { chat: Chat }) {
         return [now, typeof value === 'object' && now !== key ? { ...value, folder: now.slice(at, colon), path: now.slice(colon + 1) } : value]
       }))
       leftFront.current = new Map([...leftFront.current].map(([key, value]) => [follow(key), value]))
+      for (const [key, id] of [...ids.current.of]) {
+        if (follow(key) === key) continue
+        ids.current.of.delete(key)
+        if (cameFrom(follow(key), key)) ids.current.of.set(follow(key), id)
+      }
       // The address and the tabs change in one drawing: neither is ever seen with the old name of the other.
       flushSync(() => {
         setPages(next)
@@ -518,13 +565,13 @@ export function WorkPanel({ chat }: { chat: Chat }) {
   const body = <div className="work-panel-body">
     {live.map((key) => {
       const page = parsePage(key), active = key === shown, target = page ? undefined : targets.current.get(key)
-      return <div key={key} role="tabpanel" id={active ? 'work-panel-content' : undefined} aria-labelledby={'work-tab-' + key}
+      return <div key={idOf(key)} role="tabpanel" id={active ? 'work-panel-content' : undefined} aria-labelledby={'work-tab-' + key}
         tabIndex={active ? 0 : -1} className={'work-panel-scroll' + (page ? ' work-panel-page' : target || key === 'review' ? ' work-panel-file' : '')
           + (active ? '' : ' work-panel-kept')}>
         {target === undefined && key !== 'review' && <ScrollThumb />}
         <KeptTab.Provider value={key}>
           {page ? <Kept active={active} deps={[key]}><SkillPage page={page} /></Kept>
-            : target !== undefined ? <Kept active={active} deps={[chat, typeof target === 'string' ? target : JSON.stringify(target)]}>
+            : target !== undefined ? <Kept name={key} active={active} deps={[chat, typeof target === 'string' ? target : JSON.stringify(target)]}>
               <InNotebookTab.Provider value={true}>
                 {typeof target === 'string' ? <ResultPanel chat={chat} id={target} />
                   : target.kind === 'folder' ? <LinkedFile chat={chat.id} target={target} /> : <FilePanel target={target} />}
@@ -569,7 +616,7 @@ export function WorkPanel({ chat }: { chat: Chat }) {
               {shownPages.map((key, i) => {
                 const page = parsePage(key)
                 return page ? <PageTab key={key} page={page} front={key === frontKey} onClose={() => closePage(key)} onKey={(event) => keys(event, tabs.length + i)} />
-                  : <FileTab key={key} chat={chat} tabKey={key} front={key === frontKey} onOpen={() => openFile(key)} onClose={() => closePage(key)} onKey={(event) => keys(event, tabs.length + i)} />
+                  : <FileTab key={'file ' + idOf(key)} chat={chat} tabKey={key} front={key === frontKey} onOpen={() => openFile(key)} onClose={() => closePage(key)} onKey={(event) => keys(event, tabs.length + i)} />
               })}
             </div>
             {hidden.before && <button type="button" className="work-page-more work-page-more-left" tabIndex={-1} aria-hidden="true" title="Tabs to the left" onClick={() => slide(-1)}>‹</button>}

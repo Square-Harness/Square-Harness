@@ -4966,8 +4966,11 @@ In the viewer, a file of the linked folder is a target of kind `folder`,
 with the folder's revision (`router.ts`). `file` always means the
 workspace. `FileView` reads the first through `linkedFile.ts`, and its
 `path` is the tab's key (`linkedKey`), so a draft, note, quote or compile
-can never reach the workspace file of the same name. Never replace its text
-without **Reload** or the user's choice: `compare` only sets the banner.
+can never reach the workspace file of the same name. Its text follows the disk
+by itself (`meet`) only while nothing is unsaved, decided from `now.current.state` when the
+answer is applied; otherwise only the user's choice replaces it. That replacement is not in
+the undo history. A file that goes by another path (renamed, its folder linked again) keeps
+its `OpenFile` (`move`), its tab's React key (`idOf`) and its editor: remounting it loses keys.
 A read with an old revision is refused; do not retry it without one.
 Images are `data:` addresses because the Content-Security-Policy allows no
 `blob:`. No Reply button there: a quote would carry private folder text

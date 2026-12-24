@@ -99,7 +99,8 @@ export const CHANGES_WIDTH = 328
 /** Narrower, the names could no longer be read. */
 export const FILES_MIN = 120
 export const filesWidth = () => Math.max(FILES_MIN, workPreferences().files ?? FILES_WIDTH)
-/** Show them: the linked folder's name was clicked in the desktop card (ChatView to WorkPanel). */
+/** Show them: the linked folder's name was clicked in the desktop card (ChatView to WorkPanel), or, with the detail
+ * 'linked', a folder has just been linked there: what is in front then stays in front. */
 export const SHOW_FILES = 'square-show-files'
 const filesOpen = (): string[] => {
   try {
