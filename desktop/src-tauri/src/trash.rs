@@ -150,7 +150,11 @@ pub fn carry(
         (false, Err(reason)) => Err(format!(
             "It was not moved to the Trash, and is still in its folder. {reason}"
         )),
-        (false, Ok(_)) => Err("It was not moved to the Trash, and is still in its folder.".into()),
+        (false, Ok(Some(place))) => Err(format!(
+            "It is still in its folder. Something else took its place meanwhile and went to the Trash: {}.",
+            place.display()
+        )),
+        (false, Ok(None)) => Err("It was not moved to the Trash, and is still in its folder.".into()),
     }
 }
 

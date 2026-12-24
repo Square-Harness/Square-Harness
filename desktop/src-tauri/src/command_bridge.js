@@ -254,7 +254,7 @@
   }
   /** Save in the folder linked now, or in the one the file was opened from. */
   const saveIn = async (active, request) => {
-    if (!active.leaving) {
+    if (active.leaving === undefined) {  // not its value: any word at all, even an empty one, is for the native part to judge
       if (currentChat() !== active.chat) throw Error('Return to the original conversation.')
       const now = await invoke('command_list')
       if (now?.linked && (!now.revision || now.revision === active.folder)) return send(active.chat, request)
@@ -301,7 +301,7 @@
   // refuses any other. Then the page saves its files as for a click, and the app closes only once all of them are saved.
   let leaving
   Object.defineProperty(window, 'squareLeave', {value:async word => {
-    if (typeof word !== 'string' || leaving === word) return
+    if (typeof word !== 'string' || !word || leaving === word) return
     leaving = word
     const failed = []
     try {

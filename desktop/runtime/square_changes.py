@@ -524,7 +524,7 @@ class Changes:
         # The signed picker shows names one level at a time. It grants no
         # model access. The eventual Send still binds the exact targets.
         journal = self._journal(chat, scope)
-        directory = request['directory']
+        directory = request.get('directory')
         if not isinstance(directory, str):
             raise FilesError('invalid')
         # The panel shows build output and dependencies to the user. The picker, whose choice goes to the model, does not.

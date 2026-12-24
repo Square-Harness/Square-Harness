@@ -155,7 +155,10 @@ def line_breaks(text, original):
         for j in range(j1, j2):
             # Lines rewritten as fewer or more: the last one is followed by the break that was not touched.
             i = i1 - 1 if tag == 'insert' else i2 - 1 if tag == 'replace' and j == j2 - 1 else min(i1 + j - j1, i2 - 1)
-            out += lines[j], breaks[max(0, min(i, last))]
+            mark = breaks[max(0, min(i, last))]
+            if mark == '\n' and not lines[j] and out and out[-1] == '\r':
+                mark = '\r'  # with the one before, \r\n would be a single break: the empty line would be gone
+            out += lines[j], mark
     return ''.join(out[:-1])
 
 

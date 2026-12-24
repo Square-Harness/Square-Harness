@@ -79,7 +79,7 @@ def within(journal, path):
         return journal, path, ''
     repository, identity = found
     return Journal(journal.directory, journal.root / repository, identity, journal.authorize,
-                   folder=journal.folder), path[len(repository) + 1:], repository
+                   folder=journal.folder, nested=True), path[len(repository) + 1:], repository
 
 
 def changing(journal, path):

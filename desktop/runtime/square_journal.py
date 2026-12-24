@@ -279,13 +279,14 @@ def _inverse(original, applied, current):
 
 
 class Journal:
-    def __init__(self, directory, root, identity, authorize, *, folder, before_write=None):
+    def __init__(self, directory, root, identity, authorize, *, folder, before_write=None, nested=False):
         self.directory = Path(directory)
         self.root = Path(root)
         # Live checks use the device number too. Records keep inodes only, since every entry is on
         # the volume of the root, and `folder`, the native name of this folder across restarts.
         self.identity = tuple(identity)
         self.folder = folder
+        self.nested = nested  # a repository inside the linked folder, whose private directory it shares
         self._authorize = authorize
         self.before_write = before_write
         self.files = Files(self.root, Selection('local', (Target('', 'tree'),)), authorize,
@@ -940,7 +941,7 @@ class Journal:
 
     def _moved(self, path, to):
         """Without this note, a change to review shows its file as gone: nothing is lost, and the rename stands."""
-        if self.notes('.json'):
+        if not self.nested and self.notes('.json'):  # the Assistant changes nothing in a nested repository
             note = dict(operation_id=uuid4().hex, created=self.clock(), root=str(self.root), folder=self.folder,
                         moved=[path, to])
             _persist(self._path(note['operation_id']).with_suffix('.moved'), _encode(note))

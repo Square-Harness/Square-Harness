@@ -393,6 +393,7 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes }: {
   // now, for the reader to choose.
   const conflict = !linked && !writeup && error.includes('changed since it was opened')
   const choose = useEffectEvent((disk: ViewedFile) => {
+    const { text: draft } = now.current.state  // as in refreshFile
     if (disk.text === draft) { show(disk, draft); setError(''); setStale(null) }
     else setChange((now) => now?.disk && now.disk.sha256 === disk.sha256 ? now : changeOf(disk, !!now?.disk))
   })
@@ -410,6 +411,9 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes }: {
   const leaving = useRef(false)
   const openPath = useEffectEvent(() => leaving.current ? undefined : original?.path)
   const refreshFile = useEffectEvent((value: ViewedFile) => {
+    // As it is now, not as this viewer last drew it: behind another tab it draws nothing, and the other one may have typed.
+    const { file: original, text: draft, saving } = now.current.state
+    const dirty = original?.text !== undefined && draft !== original.text
     if (!original || original.path !== value.path || saving) return
     if (value.sha256 !== original.sha256 && dirty && draft !== value.text) { setError('The file changed since it was opened.'); return }
     const facts = (item: ViewedFile) => [item.kind, item.sha256, item.updated_at, item.size, item.pair, item.existing_pdf, item.editable].join('\n')
@@ -502,7 +506,7 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes }: {
       try {
         const result = await api.writeupToFolder(writeup.job, chat, { update: outdated, ...(text !== original.text && { text }) })
         copied.current = true
-        show({ ...original, text }, text)
+        show({ ...original, text }, now.current.state.text)  // what was typed meanwhile stays, unsaved
         return result
       } catch (reason) {
         setError((reason as Error).message)
@@ -517,6 +521,12 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes }: {
   }, [writeup, original, draft, chat, outdated, path])
   /** The viewer goes on with the copy of the write-up in the folder, at the line the reader was at. */
   const openCopy = (tex: string) => {
+    const { file: kept, text } = now.current.state
+    if (kept?.text !== undefined && text !== kept.text) {
+      setOutdated(true)
+      setError('The copy in your folder does not have what you typed while it was made. Save again to add it.')
+      return
+    }
     const line = currentLine(), top = textEditor.current?.topInView(line) ?? null
     if (top !== null) notesPlaces.set(tex, { line, top, at: Date.now() })
     leaveForCopy({ kind: 'file', path: tex })
@@ -977,10 +987,15 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes }: {
   const deletable = !!file && !snapshot && !writeup && kind === 'file'
 
   const reload = () => {
+    const dropped = now.current.state.text
     setError('')
     if (!linked) drafts.delete(path)  // there, the text on screen is dropped once the file is read
     read(path).then((value) => {
       if (linked && dirty && value.text === undefined) { setStale({ text: value.note!, gone: value.gone }); return }
+      if (now.current.state.text !== dropped) {  // typed since the click: the reader chooses again
+        if (linked) setStale(changeOf(value)); else setError('The file changed since it was opened.')
+        return
+      }
       show(value, value.text ?? ''); put({ saved: '' }); setStale(null)
       if (docId) setRecheck((n) => n + 1)
     }, (reason: Error) => linked ? void unreadable(linked, reason).then(setStale) : setError(reason.message))
