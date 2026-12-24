@@ -5893,15 +5893,25 @@ class Orchestrator:
                             'Make it now, unless the file has it or a review showed that it is not needed.')
         for item in () if asking else later:
             from .proof_routing import verdict_edges
+            # The user already had a file of the requested name: theirs is not the one that was saved.
+            name = next((path for c in reversed(self.state['children']) if c['action'].get('output_name') == item['file']
+                         and (path := ((c.get('document_result') or {}).get('outputs') or {}).get('document'))), item['file'])
             verdict = bool(verdict_edges(item['inputs']) or item.get('unstated') or item.get('condition_words'))
             if any(ruled_out(item, edge) for edge in item['inputs']):
-                gaps.append(f"Left out of {item['file']}, because the reviewed verdict ruled it out: {item.get('what')}")
+                gaps.append(f"Left out of {name}, because the reviewed verdict ruled it out: {item.get('what')}")
             elif self._met(item) and not verdict:
-                # The model decides whether something is left to change. The user reads what was done, without a verdict.
-                gaps.append(f"No further change was made to {item['file']} for: {str(item.get('what')).rstrip('.')}." if final else
-                            f"Not made in {item['file']}: {str(item.get('what')).rstrip('.')}. The work before it is done. Make it if it is still needed.")
+                # The model decides whether something is left to change. Work that was not told to leave this change out can have made it.
+                what, make = str(item.get('what')).rstrip('.'), f'make it with change={json.dumps(item.get("change"))}'
+                if any(c['status'] == 'complete' and item.get('what') not in (c.get('leaves_out') or ()) and name in (
+                        ((c.get(k) or {}).get('outputs') or {}).get('document') for k in ('document_result', 'revision_result'))
+                       for c in self.state['children']):
+                    gaps.append(f'{name} was changed, but no work said that it makes this change: {what}. Check that it is there.' if final else
+                                f'No work named this change of {name}: {what}. If the file does not have it and it is still needed, {make}.')
+                else:
+                    gaps.append(f'No further change was made to {name} for: {what}.' if final else
+                                f'Not made in {name}: {what}. The work before it is done. If it is still needed, {make}.')
             elif final or not any(self._input_state(e['task'], PROOF_INPUTS.get(e['if_partial'], 'proved')) == 'pending' for e in item['inputs']):
-                what = f"{item['file']}: {str(item.get('what')).rstrip('.')}."
+                what = f"{name}: {str(item.get('what')).rstrip('.')}."
                 gaps.append(f'Not made in {what} ' + ('A finished proof could settle its condition, but no work used it.' if self._unmatched(item) else
                                                       'Its condition is not met.') if not self._met(item) else
                             f'No work was started for this change of {what} Its condition is met.' + (
