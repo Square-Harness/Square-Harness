@@ -255,6 +255,30 @@ about 20 seconds, the message is answered directly instead (the Assistant can st
 start Proof or another workflow itself), and a notice says so; if that turn is
 paused and resumed before its answer, the routing is tried again.
 
+## ZIP files
+
+Drop a ZIP on the message box, or choose it with **Attach files** or a project's
+**Add files**. SH opens it and attaches each file it can read under its own name.
+Two files with the same name keep their folder's name (`run1_out.csv`,
+`run2_out.csv`), and a character that a file name cannot hold becomes `_`.
+
+TeX sources stay together: an Overleaf download becomes one `.tar.gz` bundle, read
+as described in the next section. If it holds several papers, name the one to work
+on. A single TeX file is attached as it is, and sources that cannot form a bundle
+are attached one by one. The figures that the sources include and the files LaTeX
+produces (`.aux`, `.log`) are not attached. To show a figure to a model that reads
+images, attach that figure on its own.
+
+A message gives the files left out and the reason, with up to eight names for
+each reason. When the ZIP is attached to a message, the models are told the same,
+except for images set aside because the chosen model cannot read them. Hidden
+files are ignored. If the ZIP is damaged, nothing is attached.
+
+A ZIP can bring up to 100 files, a bundle counting apart with at most 512 TeX
+sources and 32 MB of TeX. It can weigh up to 250 MB and expand to as much; hosted
+installations accept at most 32 MiB for one upload. The usual limit of each file
+type applies. A ZIP with a password must be unzipped first.
+
 ## TeX source archives
 
 Attach an arXiv source download with **Attach files**, or pin a `.tar.gz`, `.tgz`,

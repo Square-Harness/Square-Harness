@@ -318,7 +318,8 @@ def extract_source(body, *, deadline=None, cancelled=lambda: False):
 _INCLUDE = re.compile(r'\\(input|include|subfile|import|subimport|subinputfrom|subincludefrom|inputfrom|includefrom)'
                       r'(?![A-Za-z@])(?:\s*\{([^{}]*)\}(?:\s*\{([^{}]*)\})?|(?<=input)\s+([^\s{}\\%]+))')
 _TWO_ARGUMENTS = ('import', 'subimport', 'inputfrom', 'includefrom', 'subinputfrom', 'subincludefrom')
-_DOCUMENTCLASS = re.compile(r'\\document(?:class|style)\s*(?:\[([^\]]*)\])?\s*\{([^}]*)\}')
+# No bracket inside a bracket and no two runs of spaces side by side: a hostile file would be scanned again and again.
+_DOCUMENTCLASS = re.compile(r'\\document(?:class|style)\s*(?:\[([^\[\]]*)\]\s*)?\{([^{}]*)\}')
 _INCLUDABLE = TEX_SUFFIXES | {'.bbl', '.sty', '.cls', '.def'}
 MAX_INCLUDE_DEPTH = 12
 MAX_INCLUSIONS = 512

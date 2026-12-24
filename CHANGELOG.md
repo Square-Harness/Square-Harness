@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Attach a ZIP: SH opens it and attaches each file it can read. An Overleaf
+  download stays one TeX bundle, without its figures. A message says what was
+  left out, and why.
+- A malformed `\documentclass` in a TeX file can no longer stall a review.
+- A project's page draws its title, notes and lists on their own layers:
+  they were seen blank in Safari.
+- The tab icon has the default theme's colours in browsers that ignore the
+  themed icon, such as Safari.
 - Square Desktop can now connect to an OpenAI-compatible Chat Completions
   endpoint. Check the destination, select or enter a model and test it
   with synthetic requests before sharing any conversation with it.

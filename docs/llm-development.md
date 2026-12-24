@@ -1085,6 +1085,17 @@ interface and verify the version in the wheel, CLI, status API and start page.
   own signed tokens, and is not checked. Web search keeps its earlier pattern
   for private paths and credential assignments. Local searches within
   documents and pages stay local.
+- **ZIP uploads.** `gui/zips.py` turns a ZIP into ordinary uploads, so no reader
+  knows the format: each member passes `store.upload_name` and is staged or saved
+  like a dropped file. TeX sources are repacked together as a `.tar.gz` for
+  `extract_source`, or attached one by one when it refuses them: which paper is
+  meant stays the reader's question. All the files of a ZIP are drafts first and
+  are published together or not at all.
+  Never extract a member to a path. Bound the member list, the count and the
+  declared sizes before reading a member. Text from a ZIP is scanned at upload:
+  use only patterns that run in linear time. Report the files left out to the user
+  (`left_out`) and to the models (`uploads.with_renamed`), where every name from
+  the ZIP is quoted data: its maker chose it.
 - **TeX source archives.** `arxiv_source.extract_source` reads tar/gzip payloads
   into memory only: never use `extract`, `extractall`, a shell unpacker, TeX or
   Python from the source. Validate physical headers before semantic tar parsing,

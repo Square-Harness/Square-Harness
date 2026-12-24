@@ -49,7 +49,7 @@ from ..model_limits import HOSTED_DS4, UNLIMITED_SECONDS
 from ..tools import content_version, file_digest, file_fingerprint, generic_source_name, source_file
 from .. import images, memory, notes, questions, quotes, revisions, texlive
 from ..literature import DOC_ID, UNLIMITED_SOURCE
-from . import effort, personalization, projects, runs, store, texsync
+from . import effort, personalization, projects, runs, store, texsync, zips
 from .agent_views import RUN_STATUS
 from .hub import Busy, Hub
 from .watch import Watcher
@@ -1347,15 +1347,49 @@ def memory_export(h, body):
     return Streamed
 
 
-def _pdf_upload(query):
-    """A PDF upload is written to disk as it arrives: a scanned book is large."""
-    return (query.get('name') or [''])[0].lower().endswith('.pdf')
+def _large_upload(query):
+    """A PDF or ZIP upload is written to disk as it arrives: a scanned book is large."""
+    name = (query.get('name') or [''])[0]
+    return name.lower().endswith('.pdf') or zips.is_zip(name)
 
 
-@route('POST', '/api/files/upload', raw=_pdf_upload,
-       body_limit=lambda query: store.LOCAL_PDF_BYTES if _pdf_upload(query) else store.UPLOAD_BYTES)
+def _upload_zip(h, name, body):
+    """Attach the files of a ZIP together, or none of them: they are drafts first, then saved in one publication when
+    no message waits for them."""
+    hub, project_id = h.server.hub, (h.query.get('project_id') or [''])[0]
+    root, drafts, left_out = hub.root, [], []
+    try:
+        for base, data in zips.files(name, body, left_out):
+            try:
+                drafts.append(hub.uploads.stage(root, project_id, base, data))
+            except FileNotFoundError:
+                raise store.NotFound('Unknown project') from None
+            except (ValueError, AgentError) as exc:
+                left_out.append((base, str(exc)))
+        if not drafts:
+            raise ValueError('Nothing in this ZIP can be attached: ' + (zips.summary(left_out) or 'it holds no files') + '.')
+        ids, missing = [draft['upload_id'] for draft in drafts], zips.summary(left_out)
+        hub.uploads.from_zip(ids, store.name_problem(name)[1], missing)
+        if (h.query.get('pending') or [''])[0] != '1':
+            with hub.uploads.publish(root, [draft['path'] for draft in drafts], ids, lambda *_: None):
+                for draft in drafts:
+                    if 'image' in draft:
+                        draft['image'] = images.snapshot(root, [draft['path']])[0]
+            for draft in drafts:
+                del draft['upload_id']
+                hub.bus.publish('files', path=draft['path'])
+    except BaseException:
+        hub.uploads.discard([d['upload_id'] for d in drafts if 'upload_id' in d])
+        raise
+    return {'files': drafts, 'left_out': missing}
+
+
+@route('POST', '/api/files/upload', raw=_large_upload,
+       body_limit=lambda query: store.LOCAL_PDF_BYTES if _large_upload(query) else store.UPLOAD_BYTES)
 def upload(h, body):
     name = (h.query.get('name') or [''])[0]
+    if zips.is_zip(name):
+        return _upload_zip(h, name, body)
     root = h.server.hub.root
     project_id = (h.query.get('project_id') or [''])[0]
     if (h.query.get('pending') or [''])[0] == '1':
