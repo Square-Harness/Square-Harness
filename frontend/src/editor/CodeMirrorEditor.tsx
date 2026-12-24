@@ -4,20 +4,23 @@
 // The text file editor on CodeMirror 6, with CodeEditor's properties and look. It draws only the lines shown, so
 // nothing may read the text or a place from its elements: EditorHandle answers instead.
 
-import { defaultKeymap, history, historyKeymap, indentLess, indentMore, isolateHistory } from '@codemirror/commands'
-import { indentUnit } from '@codemirror/language'
+import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
+import { defaultKeymap, history, historyKeymap, indentLess, indentMore, insertNewlineAndIndent, isolateHistory } from '@codemirror/commands'
+import { bracketMatching, indentOnInput, indentService, indentUnit, syntaxTree } from '@codemirror/language'
 import { diff } from '@codemirror/merge'
-import { Annotation, Compartment, EditorSelection, EditorState, RangeSet, StateEffect, StateField, type Range as Marked, type Text } from '@codemirror/state'
-import { Decoration, EditorView, GutterMarker, gutterLineClass, keymap, lineNumbers, ViewPlugin, type DecorationSet, type ViewUpdate } from '@codemirror/view'
-import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import { openSearchPanel } from '@codemirror/search'
+import { Annotation, Compartment, EditorSelection, EditorState, RangeSet, StateEffect, StateField, type Extension, type Range as Marked, type Text } from '@codemirror/state'
+import { Decoration, EditorView, GutterMarker, gutterLineClass, keymap, layer, lineNumbers, RectangleMarker, ViewPlugin, type DecorationSet, type ViewUpdate } from '@codemirror/view'
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
 import { colourLines, EditorMargin, useMarginMode, useRevealLines, type EditorProps } from '../components/CodeEditor'
-import { ErrorNote } from '../components/common'
+import { ErrorNote, modalOpen } from '../components/common'
 import { shapeOf } from '../components/passageShapes'
 import { colour, languageOf, MAX_COLOURED, tokensOf, type Token } from '../highlight'
 import { useInFront } from '../keptTabs'
 import type { EditorHandle } from './handle'
 import { centre } from './place'
+import { fileSearch, searchKeys } from './search'
 import './CodeMirrorEditor.css'
 
 const texts = new WeakMap<Text, string>()
@@ -259,7 +262,43 @@ function codeMirrorHandle(view: EditorView, listeners: Set<() => void>): EditorH
 
 const unit = new Compartment()
 /** Indent as the file is indented now. */
-const fileUnit = (view: EditorView) => view.dispatch({ effects: unit.reconfigure(indentUnit.of(indentationOf(view.state.doc))) })
+function fileUnit(view: EditorView) {
+  const now = indentationOf(view.state.doc)
+  if (view.state.facet(indentUnit) !== now) view.dispatch({ effects: unit.reconfigure(indentUnit.of(now)) })
+}
+
+/** The grammars that know how a new line is indented; for the other languages, and until this one is loaded, it is
+ * indented as the line above. The colours stay highlight.ts's. */
+const grammar = new Compartment()
+const GRAMMARS: { [language: string]: () => Promise<Extension> } = {
+  python: async () => (await import('@codemirror/lang-python')).pythonLanguage,
+  julia: async () => [(await import('@plutojl/lang-julia')).juliaLanguage, openDefinition],
+}
+/** After `function f(x)` or `macro m(x)` whose `end` is not written yet: the grammar has no definition there, only the
+ * keyword on its own, and would not indent. */
+const openDefinition = indentService.of((context, pos) => {
+  const { from } = context.state.doc.lineAt(pos)
+  let open = false
+  syntaxTree(context.state).iterate({ from, to: pos, enter: ({ name, node }) => {
+    if ((name === 'function' || name === 'macro') && node.from >= from && node.nextSibling && !node.parent?.name.endsWith('Definition')) open = true
+  } })
+  return open ? context.lineIndent(pos, -1) + context.unit : undefined
+})
+
+/** `(`, `[` and `{` bring what closes them, in every language; `$` and the quotes do not (an apostrophe, a prime). */
+const pairs = EditorState.languageData.of(() => [{ closeBrackets: { brackets: ['(', '[', '{'] } }])
+
+/** The bracket at the caret and the one that goes with it, while the caret is in the text. */
+const framed = new Compartment()
+
+/** The carets and selections other than the first, which the browser does not draw. */
+const otherSelections = layer({
+  above: true, class: 'code-editor-selections',
+  update: (update) => update.docChanged || update.selectionSet || update.geometryChanged || update.viewportChanged,
+  markers: (view) => view.state.selection.ranges.filter((range) => range !== view.state.selection.main)
+    .flatMap((range) => RectangleMarker.forRange(view, range.empty ? 'code-editor-caret' : 'code-editor-selected', range)),
+})
+
 function insertUnit(view: EditorView) {
   view.dispatch(view.state.update(view.state.replaceSelection(view.state.facet(indentUnit)), { scrollIntoView: true, userEvent: 'input' }))
   return true
@@ -288,12 +327,18 @@ export default function CodeMirrorEditor({ name, value, onChange, autoFocus = fa
     let pressed: EditorSelection | null = null  // the selection when the pointer went down
     const made = new EditorView({ parent: box.current!, state: EditorState.create({ doc: value, extensions: [
       history(), marks, quoted, lineNumbers(), EditorView.lineWrapping, EditorState.tabSize.of(4), named.of(namedAs(name)),
-      unit.of([]),
+      unit.of(indentUnit.of('    ')), grammar.of([]), pairs, closeBrackets(), framed.of([]), indentOnInput(), fileSearch,
+      EditorView.focusChangeEffect.of((_, focusing) => framed.reconfigure(focusing ? bracketMatching() : [])),
+      // Cmd+click goes to the PDF.
+      EditorState.allowMultipleSelections.of(true), EditorView.clickAddsSelectionRange.of((event) => event.altKey), otherSelections,
       keymap.of([
         // Escape, then Tab, leaves the editor (CodeMirror's own rule).
         { key: 'Tab', run: (view) => { fileUnit(view); return view.state.selection.main.empty ? insertUnit(view) : indentMore(view) },
           shift: (view) => { fileUnit(view); return indentLess(view) } },
-        ...historyKeymap, ...defaultKeymap.filter((binding) => !unbound.has(binding.key ?? '')),
+        { key: 'Enter', run: (view) => { fileUnit(view); return insertNewlineAndIndent(view) }, shift: insertNewlineAndIndent },
+        ...searchKeys, ...closeBracketsKeymap, ...historyKeymap,
+        // Escape that leaves one caret does not also close the file, as it does on a narrow screen.
+        ...defaultKeymap.filter((binding) => !unbound.has(binding.key ?? '')).map((binding) => binding.key === 'Escape' ? { ...binding, stopPropagation: true } : binding),
       ]),
       EditorView.domEventHandlers({
         click: (event, view) => {
@@ -340,6 +385,13 @@ export default function CodeMirrorEditor({ name, value, onChange, autoFocus = fa
   const start = lines?.start ?? 0, end = lines?.end ?? 0
   useLayoutEffect(() => { view.current?.dispatch({ effects: setMarks.of({ start, end, errors: errorLines }) }) }, [start, end, errorLines])
   useLayoutEffect(() => { view.current?.dispatch({ effects: named.reconfigure(namedAs(name)) }) }, [name])
+  useEffect(() => {
+    let wanted = true
+    const load = GRAMMARS[languageOf(name) ?? '']
+    const use = (language: Extension) => { if (wanted) view.current?.dispatch({ effects: grammar.reconfigure(language) }) }
+    if (load) load().then(use, () => use([])); else use([])
+    return () => { wanted = false }
+  }, [name, view])
 
   useRevealLines(box, lines, editor)
   useLayoutEffect(() => { if (autoFocus) editor?.focus() }, [autoFocus, editor])
@@ -352,6 +404,18 @@ export default function CodeMirrorEditor({ name, value, onChange, autoFocus = fa
   // A tab kept behind another is not measured: measured again when it comes back in front.
   const inFront = useInFront()
   useLayoutEffect(() => { if (inFront) view.current?.requestMeasure() }, [inFront])
+  // Cmd+F, unless another field has the focus (the message box, or the bar's own: then the browser's search). The browser
+  // alone would miss the lines not drawn.
+  useEffect(() => {
+    if (!inFront) return
+    const keys = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'f') return
+      if (modalOpen() || document.activeElement?.matches('input, textarea, select, [contenteditable="true"]')) return
+      if (view.current) { event.preventDefault(); openSearchPanel(view.current) }
+    }
+    window.addEventListener('keydown', keys)
+    return () => window.removeEventListener('keydown', keys)
+  }, [inFront, view])
 
   const marginMode = useMarginMode(box, margin)
   return <>

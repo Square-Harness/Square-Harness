@@ -15,12 +15,16 @@
     "test": "node --test \"tests/*.test.ts\""
   },
   "dependencies": {
+    "@codemirror/autocomplete": "6.20.4",
     "@codemirror/commands": "6.11.2",
+    "@codemirror/lang-python": "6.2.1",
     "@codemirror/language": "6.13.1",
     "@codemirror/merge": "6.13.0",
+    "@codemirror/search": "6.7.3",
     "@codemirror/state": "6.7.6",
     "@codemirror/view": "6.44.4",
     "@fontsource-variable/atkinson-hyperlegible-next": "5.3.0",
+    "@plutojl/lang-julia": "1.2.0",
     "katex": "0.16.47",
     "mdast-util-from-markdown": "2.0.3",
     "pdfjs-dist": "6.4.299",
