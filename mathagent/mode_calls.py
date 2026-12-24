@@ -10,7 +10,7 @@ from pathlib import Path
 from .agent import AgentError
 from .call_policy import CallContextError
 from .backends import MeasuredStreamCancellation, ToolCallError
-from .deepinfra import DeepInfraGenerationError, busy_patience, rejected_before_inference
+from .deepinfra import ContextWithdrawn, DeepInfraGenerationError, busy_patience, rejected_before_inference
 from . import memory
 from .orchestrator import (CHECK_MODES, MAIN_PREDICT, POSTER, REVIEWED_PROOF, SLIDES, TALK_DESIGN, TALK_WORDS, TALK_WRITE,
                            TURN_BUTTONS, WORKER_SUCCESS, Orchestrator, UndesignatedFile, check_calculation_inputs,
@@ -21,7 +21,7 @@ from .review_position import (BRIEF_OUTPUT, BRIEF_POLICY, BRIEF_SCHEMA, position
                               bounded_json, literature_goal, manuscript_head, missing_position,
                               position_prompt, render_position)
 from .router import JOB_MODES, EFFORTS, LEGACY_EFFORTS, OPPOSITE, call_handle, call_tokens, effort_for, input_ids
-from .source_tasks import apply_source_plan, restrict, source_context, _source_text
+from .source_tasks import apply_source_plan, restrict, source_context, stricter, _source_text
 from .writeup import ATTACHED_REQUEST, SUMMARY_REQUEST
 from .model_limits import is_ds4, output_limit
 from .web_research import allowed as web_allowed
@@ -2063,7 +2063,7 @@ class ModeOrchestrator(Orchestrator):
                 office = getattr(self.agent, 'office', None)
                 # Routing has a fallback (the answer call, which can still delegate), so it waits only briefly
                 # for a busy provider; the answer call then waits the full patience, visibly.
-                with busy_patience(ROUTING_PATIENCE), self._inspection_guard(routing=True):
+                with busy_patience(ROUTING_PATIENCE), self._inspection_guard():
                     desktop = self._desktop()
                     plan_route = partial(route_request, self.agent.client, self.agent.model, state['query'], emit=self.emit,
                                              history=self._dialogue_history(state['history']), files=state['files'], ctx=self.agent.ctx,
@@ -2071,7 +2071,7 @@ class ModeOrchestrator(Orchestrator):
                                              draws_charts=getattr(self.agent, 'draws_charts', False),
                                              question_cards=self._cards(), card_context=current.get('card_context'),
                                              desktop_command=desktop,
-                                             source_context=source_context(self.agent, state), prior_roles=prior_roles,
+                                             source_context=source_context(self.agent, state),
                                              prior_review=bool(state.get('review_reference')),
                                              selected_mode=state.get('selected_plan'),
                                              suggested_mode=(state.get('suggested_specialist') or {}).get('mode'),
@@ -2100,29 +2100,55 @@ class ModeOrchestrator(Orchestrator):
                                                  'earlier_conversations': self.agent.memory.conversations is not None}
                                                 if getattr(self.agent, 'memory', None) is not None else {}))
                     dialogue = getattr(desktop, 'dialogue', None)
-                    if dialogue and dialogue.goals:
+                    if dialogue and (dialogue.goals or dialogue.names):
                         # A planner can paraphrase the private objective anywhere
                         # in a decision. Only a local Assistant may use that plan.
-                        candidate = plan_route(linked_requests=dialogue.goals, inspect=None)
-                        if dialogue.activate(candidate):
+                        # Every source limit that it states outlives it.
+                        try:
+                            with self._inspection_guard(routing=True):
+                                candidate = plan_route(linked_requests=dialogue.goals, linked_names=dialogue.names,
+                                                       inspect=None, prior_roles=prior_roles)
+                                local = dialogue.activate(candidate)
+                        except (ContextWithdrawn, ValueError):
+                            if dialogue.goals:
+                                raise
+                            candidate, local = {}, False  # The user changed the folder or its permissions.
+                        if dialogue.active:
                             state['desktop_private'] = True
-                            decision = candidate
-                        else:
-                            decision = plan_route()
+                        roles = candidate.get('source_roles') or ()
+                        decision = candidate if local else plan_route(prior_roles=[*prior_roles, *(
+                            row for row in roles if row.get('role') == 'excluded')])
+                        if not local and decision.get('fallback'):
+                            # Of the readers that a file was reserved for, only the Assistant exists without their plan.
+                            # The last role of a file counts, so an exclusion comes after any other.
+                            decision['source_roles'] = sorted([*(decision.get('source_roles') or ()), *(
+                                {**row, 'readers': ['assistant']} if 'assistant' in row['readers']
+                                else {'source': row['source'], 'role': 'excluded'} for row in roles if row.get('readers'))],
+                                key=lambda row: row.get('role') == 'excluded')
+                            limit = candidate.get('observed_web_restriction' if candidate.get('fallback') else 'web_restriction')
+                            if limit:
+                                decision['observed_web_restriction'] = stricter(
+                                    decision.get('observed_web_restriction'), limit)
                     else:
-                        decision = plan_route()
+                        decision = plan_route(prior_roles=prior_roles)
             except AgentError as exc:
                 state['proof_routing'].update(status='error', error=str(exc))
                 self._save()
                 raise
             finally:
                 self.emit('progress', '')
+            reviewed = (' Square does not open the linked folder by itself, and asks before each command.'
+                        if desktop is not None and desktop.scope else '')
             if decision.get('fallback') == 'provider_busy':
                 self._routing_fell_back = True
                 self.emit('notice', 'The model provider was busy while choosing a workflow, so this message is answered '
-                                    'directly.')
+                                    'directly.' + reviewed)
             elif decision.get('fallback') == 'unreadable_decision':
-                self.emit('notice', 'The plan for this message could not be read. It is answered without public web access.')
+                self.emit('notice', 'The plan for this message could not be read. It is answered without public web '
+                                    'access.' + reviewed)
+            elif decision.get('fallback') == 'routing_context' and desktop is not None:
+                self.emit('notice', 'This message is too long for the context of the model to plan it. It is answered '
+                                    'without ' + ('the linked folder and ' if desktop.scope else '') + 'public web access.')
             self._attach_used(decision)
             if decision.get('blocked_inputs'):
                 decision.pop('accepts_offer', None)

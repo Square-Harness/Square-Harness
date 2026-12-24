@@ -924,10 +924,12 @@ You can attach text files to a linked request. A review of a saved change
 uses only the selected snapshot and your question. Send attachments and
 quotes separately.
 
-If Square records a condition for a file and cannot verify the required
-result, it asks you to review the proposed edit or command even in Full.
-Check the result yourself before approving. The Assistant can miss a
-condition, especially when working directly from a focused selection.
+You can set conditions, such as "update the README only if the tests pass"
+or "leave the old scripts alone". The Assistant follows them, but Square cannot
+check them for you, and the Assistant can miss one. In Full it does not stop
+before an edit. Use Ask or Auto to approve each edit first. **Changes** shows the
+edits that the Assistant makes and can undo them. What a command changes is only
+noted there.
 
 **Changes.** Open **Changes** beside the message box to see edits and
 checks by request. Edits that you or another app made outside Square are not

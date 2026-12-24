@@ -47,6 +47,13 @@
 - After an interruption, or a change of permissions during a request, the next message
   knows what you had asked and what the Assistant had already changed in the linked
   folder. In **Ask**, so does a message that follows a read allowed for one message.
+- A request about a linked folder no longer has to say so. Square sees the names at
+  the top of the folder and works there, instead of answering from outside it.
+- In **Full access**, a condition on files of the linked folder no longer makes Square
+  ask before each command. The Assistant follows it, and **Changes** shows the edits
+  that it makes.
+- When the Assistant checks its own work in a linked folder, it says that nobody
+  else reviewed it.
 - When a change that you approve cannot be applied, its card says why. The
   Assistant is told too, instead of reading that you declined it.
 - In **Ask**, Square asks once before it reads a linked folder, for one message or

@@ -5564,8 +5564,21 @@ finished turn on a late click.
 
 On a new ordinary whole-folder grant, Desktop can show the router past
 user requests in the same chat, project, folder revision and destination.
+It also shows the names at the top level of the folder (one page of the folder
+reader), from the first message on. A request rarely says that it is about the
+project, and the names tell the planner which project that is. In Ask, there are
+none until the user lets Square read the folder. The earlier requests and replies
+of this conversation are there from the start (`Command.private_reader`): they
+went to the same recipient already. If the folder cannot be listed, plan without
+the names and let the Assistant's own read say why.
 Only a direct local turn may use that decision. Otherwise replan without
-the private requests before handing off to ordinary routes or workers.
+the names and the private requests before handing off to ordinary routes or
+workers. When only names were shown, drop the planner's own words, because the
+turn is not private until the Assistant opens the project.
+In a linked conversation, a plan that only asks the user something and names no
+file becomes a direct local turn (`look_first`): the planner has not seen the
+project, so the Assistant looks first, under every limit of that plan, and asks
+if it still has to.
 Keep this context out of shared history. For matching transport bindings
 the local Assistant also sees past replies and the last reported plan.
 Older records without a binding supply only user requests and matching
@@ -5574,12 +5587,23 @@ and cannot serve as current test evidence.
 
 **Linked outputs.** The model uses the same first action schema as the hosted
 Assistant. Linked project work uses direct with no tasks. Use native receipts
-for project changes and workspace receipts for published documents. A file
-condition recorded in the plan also applies to automatic edits and shell
-commands. Check the named result and verdict before granting automatic
-execution. Leave the user the change preview and the reason for review when
-evidence is missing. A focused read or edit without commands skips the
-planner, so avoid promising detection of conditions in free text.
+for project changes and workspace receipts for published documents. The
+Assistant reads the whole message and follows its conditions. The planner has
+not opened the project, so `leave_project_files` drops its rows about project
+files: code has no result to check them against, and a row that no writer can
+honour only causes needless reviews or a false "was not written". The verdict of a
+saved Proof is a result: a file that depends on it keeps that condition, and an edit
+or a command waits for the user while the condition is not met. It keeps files
+with a planned writer, files of unfinished work, every file of a `publish` plan
+and, when the message has listed sources, every exclusion: it can name one of them
+loosely, and only the planner can say which. The correction tells it to leave out
+project files. A workspace file that is not empty and that a successful command
+of this turn wrote counts as delivered (`_written_by_command`).
+An exclusion of a project file is a condition for the Assistant. Conditions of a
+workspace file are still enforced: before publication, and by a review of any
+command or edit while one is not met. Edits in the
+project stay visible in Changes, with Undo. Never promise that code detects a
+condition in free text.
 
 **Desktop command waits.** A follow-up saved at W1 signals the live
 step. A fresh linked step can settle a command it already started. If the
@@ -5730,11 +5754,22 @@ following checks must agree.
    alone, replay, reload or stale registration cannot grant automatic execution.
 2. `Hub` binds a fresh turn in memory. `Orchestrator._desktop_review`
    checks completed direct routing or an explicit desktop dependency on
-   a clean Assistant `other` route. Fallback, assignment recovery, restored
-   checkpoints without a live command handoff, exclusions and supplied-only
-   sources require review.
-   A network restriction permits only the native offline inspection path
-   in Auto. It never grants Full, a GitHub read or a clone. The controller
+   a clean Assistant `other` route. A linked folder is such a dependency.
+   Worker observations, restored checkpoints without a live command handoff,
+   exclusions and supplied-only sources require review. A plan that could not be
+   read, or a busy planner, closes the project reader and sends every command to
+   the user's review, because nobody knows which limits the message states.
+   Limits that a draft or an earlier message stated still hold.
+   When the user ruled out the web or every outside source (`_offline`), the
+   shell runs without the network in every mode, after an approval too (`host_process.rs`). Seatbelt refuses all
+   but Unix sockets, and on Linux `sqh-sandbox offline` refuses all but Unix
+   and netlink ones. Local servers are refused because a proxy could be one.
+   It is not a confinement. A running service such as Docker can still connect
+   when asked. `run_shell` then offers `network`: the model declares a command
+   that needs it, and code always sends that command to the user's review. The
+   result says that the network was off and how to ask. A GitHub read always
+   declares it. In Auto, only the native offline inspection path runs without
+   review. The controller
    sends a review reason on refusal. `square_desktop.py` checks
    selected-file limits, exclusions and both the initial and current read
    permissions. The controller supplies `turn_id`, `call_id`, `workspace`

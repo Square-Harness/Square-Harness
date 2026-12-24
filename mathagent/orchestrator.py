@@ -1544,13 +1544,15 @@ class Orchestrator:
         """Return a review reason, or leave classification to the native policy."""
         from .proof_routing import PROOF_INPUTS
         decision = self.state.get('proof_routing') or {}
+        linked = getattr(self.desktop_command, 'scope', None)
         if self._worker_observation():
             return 'This command responds to a worker observation. Check the original request and command.'
         if self.state.get('resumed_checkpoint') and not getattr(self.desktop_command, 'continuing_eligible', False):
             return 'This conversation resumed from saved work.'
-        if decision.get('status') != 'complete' or decision.get('fallback') or decision.get('assignment_recovery'):
+        if (decision.get('status') != 'complete' or decision.get('fallback')
+                or decision.get('assignment_recovery') and not linked):
             return 'The planner could not verify the full scope of this request.'
-        if decision.get('route') != 'direct' and not (
+        if not linked and decision.get('route') != 'direct' and not (
                 decision.get('route') == 'other' and (decision.get('desktop_source') in ('computer', 'account')
                                                        or decision.get('desktop_action') == 'host')
                 and not any(decision.get(k) for k in ('tasks', 'later', 'undelivered'))):
@@ -2737,7 +2739,7 @@ class Orchestrator:
         self.emit('start', '')
         try:
             if self.desktop_command is not None and self.state.get('desktop_private'):
-                inspection = self.desktop_command.inspection
+                inspection = self.desktop_command.private_reader
                 if (inspection is None or payload.get('model') != self.agent.model
                         or payload.get('_sh_previous_routing')):
                     raise ProviderChanged('The private inspection destination is no longer available.')
@@ -3834,13 +3836,13 @@ class Orchestrator:
     def _inspection_guard(self, *, routing=False):
         dialogue = getattr(self.desktop_command, 'dialogue', None)
         if self.desktop_command is None or not (self.state.get('desktop_private')
-                                               or routing and dialogue and dialogue.goals):
+                                               or routing and dialogue and (dialogue.goals or dialogue.names)):
             return contextlib.nullcontext()
         from .deepinfra import dispatch_guard
 
         def allowed():
             try:
-                self.desktop_command.inspection.authorize()
+                self.desktop_command.private_reader.authorize()
             except (OSError, ValueError):
                 return False
             return True
@@ -4848,11 +4850,10 @@ class Orchestrator:
                     raise ValueError('The reviewed result changed. Read it again before saving.')
 
     def _linked_file(self, item):
-        # A linked host operation leaves the Assistant's paths without a
-        # workspace producer. Its evidence comes from native change receipts.
+        # Of the linked project, a plan lists only what depends on a verdict (leave_project_files).
         return (getattr(self.desktop_command, 'scope', None) is not None
                 and (self.state.get('proof_routing') or {}).get('desktop_action') == 'host'
-                and not item.get('producer'))
+                and item.get('linked') is True)
 
     def _direct_saves(self, *, reconcile=False, offering=False):
         from .documents import _literal_path
@@ -4980,7 +4981,7 @@ class Orchestrator:
         for item in route.get('deliverables', ()):
             if item.get('kind') == 'reply' or item.get('after_sha') or item.get('artifact_id') or item.get('declined'):
                 continue
-            pending.append({k: copy.deepcopy(item[k]) for k in ('kind', 'file', 'goal_id', 'what', 'inputs', 'producer', 'proof_source', 'blocked', 'unstated', 'rendered')
+            pending.append({k: copy.deepcopy(item[k]) for k in ('kind', 'file', 'goal_id', 'what', 'inputs', 'producer', 'proof_source', 'blocked', 'unstated', 'rendered', 'linked')
                             if k in item})
         # An admitted decision replaces the outstanding list, even when the
         # user withdrew its last file. An interrupted or skipped route cannot.
@@ -5449,10 +5450,8 @@ class Orchestrator:
 
     def _delivery_shortfall(self, *, final=False, asking=False):
         """Account for each known file separately from free-form answers."""
-        from .proof_routing import conditional
         decision = self.state.get('proof_routing') or {}
         files = [d for d in decision.get('deliverables') or ()
-                 if not self._linked_file(d) or conditional(d) or d.get('proof_source') in ('new', 'saved')
                  if d.get('kind') == 'new_file' or d.get('kind') == 'file_change'
                  and (d.get('producer') == 'office' or d.get('rendered') or decision.get('policy_version', 0) >= 45)]
         if not files or self.state.get('due'):
@@ -5497,10 +5496,10 @@ class Orchestrator:
             if item.get('declined') == 'withdrawn':
                 gaps.append(f'{name} was withdrawn.')  # The model read that in a newer message. The user can correct it.
                 continue
-            if self._linked_file(item) and name in getattr(self.desktop_command, 'landed_paths', ()):
-                # The native receipt describes the applied hunks. A missing
-                # workspace receipt says nothing about the linked file.
-                continue
+            landed = getattr(self.desktop_command, 'landed_paths', ())
+            if self._linked_file(item) and ((name in landed if name else landed)
+                                            or self._written_by_command(name, self.desktop_command.scope['root'])):
+                continue  # Its evidence is the native receipt of the edit or the file that a command wrote.
             child = children.get(producer) or next((c for c in reversed(self.state['children']) if name and c['action'].get('output_name')
                                                     == name and (c.get('result') or {}).get('download')), {})
             if not child and (not name or item.get('named')) and item['kind'] == 'new_file' and not any(
@@ -5513,6 +5512,12 @@ class Orchestrator:
                 child = next((c for c in reversed(self.state['children'])
                               if c.get('action', {}).get('output_name') == name
                               and (c.get('document_result') or {}).get('after_sha')), {})
+            if not child and not self._linked_file(item) and self._written_by_command(name):
+                saved.append(name)
+                continue
+            if not child and not item.get('after_sha') and name in landed:
+                gaps.append(f'{name} was written in the linked folder, not in the Square workspace.')
+                continue
             # A clarification can precede work or accompany a real (possibly partial) delivery.
             if (asking and not child and not any(item.get(k) for k in ('declined', 'artifact_id', 'after_sha'))
                     and (self.state.get('statement_missing') or producer not in blocked and not item.get('blocked'))):
@@ -5646,6 +5651,18 @@ class Orchestrator:
         if saved:
             gaps.insert(0, 'Saved ' + ', '.join(saved) + '.')
         return '\n\n'.join(gaps)
+
+    def _written_by_command(self, name, root=None):
+        """A command that succeeded in this turn can write a file without a writer's receipt. Look at the file."""
+        if not name:
+            return False
+        try:
+            file = Path(root or self.agent.workspace.root, name).stat()
+        except OSError:
+            return False
+        # Linux stamps a file with the time of the last clock tick, at most 10 ms ago.
+        return file.st_size > 0 and any(start - 10 <= file.st_mtime_ns // 10**6 <= end
+                                        for start, end in getattr(self.desktop_command, 'succeeded', ()))
 
     def _replacements(self, item):
         """Say what this file relies on when it differs from the plan. Users see requests, not the names inside a plan."""

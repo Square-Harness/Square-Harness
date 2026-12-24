@@ -31,6 +31,9 @@ For Markdown links use the exact citation value alone as the destination, beginn
 Distinguish the working copy from the index and pinned commits. Don't infer absence from partial
 coverage. For reviews, lead with demonstrated issues, locations, impact, severity and confidence.
 Separate open questions from findings. Report missing evidence and checks that were not run.
+Once these tools have read or changed project files, the web tools and the specialists are closed for this message.
+From then on only you can check a proof or a conclusion.
+When you report such a check, say that it is your own and that nobody else reviewed it.
 """
 
 _ARGS = {
@@ -109,11 +112,13 @@ class Conversation:
     demand, never from tool arguments, reasoning, attachments or shell logs.
     """
 
-    def __init__(self, reader, chat, user_at, model, client):
+    def __init__(self, reader, chat, user_at, model, client, *, opened=True):
         from mathagent.gui import store
 
         self.reader = reader
+        self.opened = opened
         self.active = False
+        self.names = self._top_level(reader) if opened else []
         self.goals = []
         self.work = {}
         self.turns = set()
@@ -129,7 +134,7 @@ class Conversation:
             key = (getattr(client, '_api_key', '') or '').encode()
             return hmac.digest(key, json.dumps(route, sort_keys=True).encode(), 'sha256').hex()
         self.tag = identity()
-        reader.verify_recipient = lambda: self.tag == identity()
+        self._same = reader.verify_recipient = lambda: self.tag == identity()
         records = {r['turn_id']: r for r in chat.get('turn_records', ())}
         for state in store.all_chains(chat):
             records[state['id']] = dict(state, review_scope=store.review_scope(
@@ -171,18 +176,53 @@ class Conversation:
                 if item.get('role') == 'assistant' and not item.get('tool_calls') and item.get('content'):
                     self.work['dialogue'][matching[item['chain']]]['reply'] = item['content']
 
+    @staticmethod
+    def _top_level(reader):
+        """Names tell the planner which project this is. Send no more than one page of the folder reader."""
+        names, room = [], reader.workspace.result_chars
+        try:
+            entries = reader.files.entries()[0]
+        except (FilesError, GitError, OSError):
+            return []  # The Assistant's own read says what is wrong with the folder.
+        for entry in entries:
+            name = entry.path + ('/' if entry.kind == 'directory' else '')
+            room -= len(name)
+            if room < 0:
+                break
+            names.append(name)
+        return names
+
     def activate(self, decision):
-        if (not self.goals or decision.get('route') not in ('direct', 'other')
+        if (decision.get('route') not in ('direct', 'other')
                 or decision.get('tasks') or decision.get('later') or decision.get('question')
                 or decision.get('web_restriction') == 'given_sources_only'
                 or not (decision.get('desktop_source') == 'computer' or decision.get('desktop_action') == 'host')):
             return False
+        if not self.goals:
+            # Names only chose the destination. This turn is not private until the Assistant opens the project, so it
+            # does not get the planner's own words. A plan that also covers other work is made again without the names.
+            if (any(row.get('kind') != 'reply' for row in decision.get('deliverables') or ())
+                    or any(decision.get(key) for key in ('asked_again', 'undelivered', 'current_files'))):
+                return False
+            decision.update(deliverables=[], reason='Work in the linked project.')
+            return True
         self.reader.authorize()
-        # Snapshot prior receipts once at admission, never once per token
-        # allocation or tool round. Current state still needs a fresh read.
-        self.work['earlier_change_receipts'] = self.reader.command.client.changes.history(self.reader, self.turns)
+        self._receipts()
         self.active = True
         return True
+
+    def _receipts(self):
+        # Snapshot prior receipts once, never once per token allocation or
+        # tool round. Current state still needs a fresh read.
+        if self.opened:
+            self.work['earlier_change_receipts'] = self.reader.command.client.changes.history(self.reader, self.turns)
+
+    def open(self, reader):
+        """In Ask, the user has just let this message read the folder."""
+        self.reader, self.opened = reader, True
+        reader.verify_recipient = self._same
+        if self.active:
+            self._receipts()
 
     def project(self, messages):
         if not self.active:
@@ -235,7 +275,8 @@ class Inspection:
         # This runs during local enumeration. Full broker checks bracket each operation.
         if self.workspace.selected_files_only:
             raise FilesError('selection_only')
-        if self.workspace.excluded_files or not all(group <= self.workspace.allowed_types for group in READ_GROUPS.values()):
+        # An excluded attachment lies in the Square workspace. Only one inside this folder can close it.
+        if any(path.is_relative_to(self.command.root) for path in self.workspace.excluded_files) or not all(group <= self.workspace.allowed_types for group in READ_GROUPS.values()):
             raise FilesError('denied')
 
     def authorize(self):
