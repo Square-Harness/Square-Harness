@@ -2,8 +2,12 @@
 
 ## Unreleased
 
-- In a LaTeX file of the workspace, `\cite{` lists the bibliography, searched by key, author,
-  title or year, and `\ref{` the labels of the document. Unsaved changes count.
+- In a LaTeX file, `\cite{` lists the bibliography, searched by key, author, title or year, and
+  `\ref{` the labels of the document. Unsaved changes count. In Square Desktop, this also works
+  in the linked folder.
+- Fixed: `\cite{` completion added a brace in a list of keys on several lines. In the linked
+  folder, a file that was read-only for a moment can be edited again, and **Save it again
+  here** keeps the permissions and the byte-order mark.
 - In Square Desktop, files the Assistant changed in the linked folder are marked **to
   review**, and open with their changes coloured in the editor. Keep or undo a change, a
   file or everything, and redo what you undid. Your own lines stay. File names under a

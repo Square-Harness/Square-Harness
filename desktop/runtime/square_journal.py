@@ -14,6 +14,7 @@ to review follow the file. What the user undoes or redoes is an entry too, marke
 """
 
 from contextlib import contextmanager, ExitStack, suppress
+import codecs
 import ctypes
 import errno
 import fcntl
@@ -823,9 +824,10 @@ class Journal:
             return str(error)
         return ''
 
-    def save(self, path, digest, text, breaks=''):
+    def save(self, path, digest, text, breaks='', mode=0o644, mark=False):
         """Replace the file whose digest the user was shown by the text they typed in it, and give the new bytes. Digest
-        None: the file is gone, and they put it back with the line breaks it had (`breaks`), never over another one."""
+        None: the file is gone, and they put it back with the line breaks, the permissions and the byte-order mark it had
+        (`breaks`, `mode`, `mark`), never over another one."""
         _require((digest is None or isinstance(digest, str)) and isinstance(text, str), 'Invalid save request.')
         _require(len(text) <= MAX_BYTES, 'This text exceeds the text file budget.')
         _validate([path])
@@ -836,14 +838,15 @@ class Journal:
                 raise Changed('This file is no longer in the folder.' if pair is None else 'This file changed on disk.')
             if pair is None:
                 data = text.replace('\n', {'crlf': '\r\n', 'cr': '\r'}.get(breaks, '\n')).encode()
-                _check_data(data, 0o644)
+                data = codecs.BOM_UTF8 + data if mark else data
+                _check_data(data, mode)
             else:
                 data = _typed(path.rpartition('/')[2], pair, text)
                 if data == pair[0]:
                     return data
             with self.files._root() as root:
                 _check_volume(root)
-            after = data, pair[1] if pair else 0o644
+            after = data, pair[1] if pair else mode
             record = dict(operation_id=uuid4().hex, saving=True, created=time.time_ns(), root=str(self.root),
                           folder=self.folder, metadata={}, made={},
                           entries={path: dict(before=before, after=_image(after), goal=None)})

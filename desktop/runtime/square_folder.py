@@ -13,12 +13,15 @@ Another repository inside the linked folder is not linked: the user sees it and 
 in Square opens it (`shown`, `changing`). The searches do not look in it.
 """
 from base64 import b64encode
+import codecs
 from contextlib import suppress
 from datetime import datetime, timezone
 from hashlib import sha256
+import json
 import os
 from pathlib import Path
 import re
+import stat
 import threading
 from time import monotonic, time_ns
 from unicodedata import normalize
@@ -28,13 +31,13 @@ from mathagent.gui.store import VIEW_RAW_BYTES, view_kind
 from mathagent.images import _SUFFIXES
 from mathagent.revisions import rows
 from mathagent.source_views.contracts import Selection, Target
-from mathagent.tools import MAX_BYTES, decode_text
-from square_files import Files, FilesError, _kind, _protected, _version, generated
+from mathagent.tools import MAX_BYTES, READ_GROUPS, decode_text
+from square_files import Files, FilesError, _kind, _protected, _version, generated, same_name
 from square_git import Git, GitError
 from square_journal import Changed, Journal
 
 
-VERBS = frozenset(('browse', 'read', 'raw', 'find', 'search', 'compare', 'differ', 'drafts', 'stamp'))
+VERBS = frozenset(('browse', 'read', 'raw', 'find', 'search', 'compare', 'differ', 'drafts', 'stamp', 'tex_names'))
 ACTS = frozenset(('save', 'create', 'rename', 'trash'))
 
 # Neither is a limit on what can be found: an answer that stops at one of them carries `next_cursor`.
@@ -193,6 +196,9 @@ class Folder:
     def __init__(self):
         self.lock = threading.Lock()  # held to look at `streams`, never while reading
         self.streams = {}  # one find and one search at most: a new one takes the place of the last
+        # For each file with unsaved text, by revision and path: its permissions, and whether it has a byte-order mark.
+        # The page knows neither, and one put back after it was deleted needs both.
+        self.traits = {}
 
     def clear(self, chat=None):
         with self.lock:
@@ -207,10 +213,28 @@ class Folder:
                 result = self._page(verb, request, journal, (chat, scope['binding']))
             else:
                 result = getattr(self, '_' + verb)(journal, request)
+            self._note(scope['revision'], journal, request, result)
         except OSError:
             raise ValueError('Could not read the linked folder. Try again.') from None
         journal.authorize()
         return result
+
+    def _note(self, revision, journal, request, result):
+        """Keep `traits` for the files that have unsaved text, and for no other: `drafts` lists them in every request.
+        They are read as the text is first typed, then each time the page reads the file again."""
+        drafts, prefix = request.get('drafts'), f'folder:{revision}:'
+        if not isinstance(drafts, list):
+            return
+        paths = {draft[len(prefix):] for draft in drafts if isinstance(draft, str) and draft.startswith(prefix)}
+        with self.lock:
+            self.traits = {key: kept for key, kept in self.traits.items() if 'folder:%s:%s' % key in drafts}
+            wanted = [path for path in paths if (revision, path) not in self.traits or
+                      request['verb'] == 'read' and path == result['path'] and 'text' in result]
+        for path in wanted:
+            with suppress(FilesError), shown(journal)._open(path, directory=False) as fd:
+                kept = stat.S_IMODE(os.fstat(fd).st_mode) & 0o777, os.read(fd, 3) == codecs.BOM_UTF8
+                with self.lock:
+                    self.traits[revision, path] = kept
 
     def _read(self, journal, request):
         path = _text(request, 'path')
@@ -251,6 +275,84 @@ class Folder:
         shown, truncated = rows(plain(found['text']), plain(_text(request, 'text')))
         return {'path': found['path'], 'sha256': found['sha256'], 'rows': shown, 'truncated': truncated}
 
+    def _tex_names(self, journal, request):
+        """What \\ref and \\cite can name in a LaTeX file (texproject.names), for the user's own list: no model asks for it.
+        `text`: the unsaved texts of this folder, by path, as JSON. Each is read in place of a file that opens here. In a
+        repository that is not linked, only the files of that repository are read, and from outside it none of them."""
+        from mathagent import texproject
+        path = _text(request, 'path')
+        try:
+            drafts = json.loads(_text(request, 'text'))
+        except (ValueError, RecursionError):
+            drafts = None
+        if not isinstance(drafts, dict) or not all(isinstance(text, str) for text in drafts.values()):
+            raise FilesError('invalid')
+        files = shown(journal)
+        holders = {}
+
+        def holder(directory):
+            """The repository this folder is in, None for the linked one."""
+            if directory not in holders:
+                holders[directory] = files.repository(directory + '/.') if directory else None
+            return holders[directory]
+
+        try:
+            own = holder(path.rpartition('/')[0])
+        except FilesError as error:
+            if error.code not in OF_FILE:
+                raise
+            return refusal(path, error.code)
+
+        def spelled(path):
+            """The name on the disk, when it differs by the case or the Unicode form and the disk takes both for one."""
+            real = ''
+            for part in path.split('/'):
+                names = (entry.path for entry in files.entries(real)[0])
+                real = next((name for name in names if same_name(name.rpartition('/')[2]) == same_name(part)), None)
+                if real is None:
+                    raise FilesError('denied')
+            return real
+
+        def opened(path):
+            if holder(path.rpartition('/')[0]) != own:
+                raise ValueError('it is outside this repository, which is not linked' if own else
+                                 'it is in another repository, which is not linked')
+            if path in drafts:
+                with files._open(path, directory=False):
+                    return path, drafts[path]
+            data, _ = files.read_bytes(path, MAX_BYTES)
+            try:
+                return path, decode_text(data, path.rpartition('/')[2])[0]
+            except (ValueError, LookupError):
+                raise ValueError(_WHY['binary' if b'\0' in data else 'encoding']) from None
+
+        def read(path):
+            try:
+                try:
+                    return opened(path)
+                except FilesError as error:
+                    if error.code != 'denied' or not files.allows(path):
+                        raise
+                    return opened(spelled(path))
+            except FilesError as error:
+                if error.code == 'missing':
+                    raise LookupError(path) from None
+                raise ValueError(refusal(path, error.code)['note'] if error.code in OF_FILE else str(error)) from None
+
+        def folder(path):
+            try:
+                if holder(path) != own:
+                    return []
+                entries = files.entries(path)[0]
+            except FilesError:
+                return []
+            return [entry.path for entry in entries if entry.kind == 'file' and Path(entry.path).suffix.lower() in READ_GROUPS['tex']]
+
+        try:
+            return texproject.names(path, read, folder)
+        except LookupError:
+            return refusal(path, 'missing')
+
     def _stamp(self, journal, request):
         files = shown(journal)
         return {'levels': [stamp(files, directory) for directory in _text(request, 'text').split('\0')],
@@ -259,13 +361,15 @@ class Folder:
     def _drafts(self, journal, request):
         return {}  # What it tells is in every request: the files with unsaved changes (Changes.redeem).
 
-    def save(self, request, journal):
+    def save(self, request, journal, revision=''):
         """The user's own edit. `refused` when the file is no longer the one they were shown: nothing was written. Without
-        a digest, the file they were shown is gone, and they put it back: refused when there is one there."""
+        a digest, the file they were shown is gone, and they put it back as it was: refused when there is one there."""
         path, typed, digest, breaks = (_text(request, key) for key in ('path', 'text', 'sha256', 'line_breaks'))
         try:
             journal, inside, _ = changing(journal, path)
-            data = journal.save(inside, 'sha256:' + digest if digest else None, typed, breaks)
+            with self.lock:
+                mode, mark = self.traits.get((revision, path), (0o644, False))
+            data = journal.save(inside, 'sha256:' + digest if digest else None, typed, breaks, mode, mark)
         except Changed as error:
             return {'path': path, 'refused': 'changed', 'note': str(error)}
         except OSError as error:

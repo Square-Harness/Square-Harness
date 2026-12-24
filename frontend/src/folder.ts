@@ -6,7 +6,7 @@
 // desktop/runtime/square_folder.py answers. On the web there is no such folder: hasFolder() is false and every call is
 // refused here, before any request.
 
-import type { DiffRow } from './api'
+import type { DiffRow, TexNames } from './api'
 
 /** Why something stays closed. `note` says it in a sentence. */
 export interface FolderRefusal { path: string; refused: string; note: string }
@@ -156,6 +156,15 @@ export const folderStamp = (directories: string[], folder?: string): Promise<Ans
   ask({ verb: 'stamp', text: directories.join('\0'), folder })
 /** The file on the disk beside `text`, as the changes from the first to the second. */
 export const folderDiff = (path: string, text: string, folder?: string): Promise<FolderDiff> => ask({ verb: 'differ', path, text, folder })
+/** What \ref and \cite can name in a LaTeX file of this folder. `unsaved`: the texts typed there, by path. Nothing is read once
+ * the conversation has left the folder. */
+export async function folderTexNames(path: string, folder: string, unsaved: Record<string, string>): Promise<TexNames> {
+  const check = () => { if (unlinkedFile(folder, path) === 'left') throw new Error('The folder of this file is no longer linked to this conversation.') }
+  check()
+  const names: TexNames | FolderRefusal = await ask({ verb: 'tex_names', path, folder, text: JSON.stringify(unsaved) }).catch((reason) => { check(); throw reason })
+  if ('refused' in names) throw new Error(names.note)
+  return names
+}
 /** A file of the linked folder was saved here. */
 export const FOLDER_SAVED = 'square-folder-saved'
 /** Tell the app which files have unsaved changes (squareUnsavedPaths), so that the Assistant does not write over them. */

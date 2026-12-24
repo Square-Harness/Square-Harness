@@ -83,7 +83,8 @@
   Object.defineProperty(window, 'squareFolder', {value:async question => {
     const { verb, folder, directory, path, text, match_case, cursor, id } = question
     if (verb !== 'browse' && verb !== 'read' && verb !== 'raw' && verb !== 'find' && verb !== 'search' && verb !== 'compare' &&
-        verb !== 'differ' && verb !== 'drafts' && verb !== 'stamp' && verb !== 'review_list' && verb !== 'review_read') {
+        verb !== 'differ' && verb !== 'drafts' && verb !== 'stamp' && verb !== 'review_list' && verb !== 'review_read' &&
+        verb !== 'tex_names') {
       throw Error('The page can only read the linked folder.')
     }
     const plain = value => value === undefined || typeof value === 'string'

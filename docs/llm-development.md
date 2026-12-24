@@ -2888,7 +2888,7 @@ documented together when releasing these features.
 | | `memory.py` | The notes the Assistant keeps between conversations: the `/memories` tree, the `memory` tool, the standing context of a turn |
 | | `review_position.py` | The literature review started beside a review: its question, manuscript identification and the "Position in the literature" part of the reply |
 | | `documents.py`, `revisions.py`, `notes.py` | The writers, which only write: a new document (Document); a change to a file of the folder, its kept versions and reverts (Revise); a notes or document conversation (the file with the request where it was asked, or with the selected passages marked, the routing step's and the Assistant's paragraphs, the notes worker's rules, and the Markdown structure the Document worker also follows) |
-| | `texproject.py` | The files a LaTeX document is made of, the document a chapter belongs to, its labels and bibliography. It opens nothing: the caller gives the reading function (`store.tex_names` for the workspace), which alone decides what may be read |
+| | `texproject.py` | The files a LaTeX document is made of, the document a chapter belongs to, its labels and bibliography. It opens nothing: the caller gives the reading function (`store.tex_names` for the workspace, `Folder._tex_names` for the linked folder), which alone decides what may be read |
 | Sandbox | `numerics/` (`executor`, `policy`, `session`, `artifacts`, `docker/`), `skill_catalog.py` | Docker runs, limits bound by code, model tools, experiment records, pinned image; SKILL.md frontmatter |
 | Web app | `gui/server.py` | Standard-library HTTP server, `@route` table, token, CSP, static files |
 | | `gui/hub.py` | Tasks, queue and threads; `EventBus`; approvals; engine wiring; interruptible clients |
@@ -4844,7 +4844,9 @@ opens. Proposals and commands waiting for approval never go there.
 
 `square_folder.py` answers what the page itself reads in the linked
 folder: a listing, a file, image or PDF bytes, names, text and the state
-since the last commit, and the text on screen beside the file (`differ`).
+since the last commit, the text on screen beside the file (`differ`), and what `\ref` and
+`\cite` can name (`tex_names`, through `texproject.names` and the `shown` reader, in the repository of the file only).
+`traits` keeps the permissions and the byte-order mark of the files with unsaved text, for one put back after it was deleted.
 `squareFolder` in `command_bridge.js` signs those verbs only, from values it
 copied and checked. Never add a write there: a script in the page can call
 it, for the folder of any conversation it shows. `redeem` runs these reads outside the lock of approvals and undo.
@@ -5295,8 +5297,9 @@ there, answered with `actionOf(event)`; `'desktop'` as its third element keeps i
 out of the web, where its keys stay the browser's. A key added to the editor's keymap goes
 into its `USED` table, so that no shortcut takes it.
 `editor/texComplete.ts` completes `\cite` and `\ref` where `FileEditor` gives a `texPath` (a
-`.tex` of the workspace). It asks `POST /api/files/tex-names` once per command typed, with the unsaved
-texts, and searches the answer in the page: no key waits for the server. Its keys return
+`.tex` of the workspace or of the linked folder). `texNamesOf` chooses the source: `POST /api/files/tex-names`,
+or the bridge's `tex_names` for a `folder:` key, each with the unsaved texts of its own place only. It is asked once per
+command typed and the answer is searched in the page: no key waits for it. Its keys return
 false while no list is shown. Do not load CodeMirror's `completionKeymap`: on a Mac it takes
 Option+I and Option+`, which write accents.
 Its text has `\n` line breaks only; `store.save_text` puts the file's own back

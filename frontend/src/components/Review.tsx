@@ -12,7 +12,7 @@ import type { ViewedFile } from '../api'
 import { FOLDER_SAVED } from '../folder'
 import { plural } from '../format'
 import type { Acts, Block, Compared, DiffHandle } from '../editor/DiffEditor'
-import { loadDiffEditor } from '../editor/FileEditor'
+import { loadDiffEditor, texPathOf } from '../editor/FileEditor'
 import { useInFront } from '../keptTabs'
 import { readLinkedFile } from '../linkedFile'
 import { comparedOf, firstAsked, firstShown, FIRST_CHANGE, inFile, readReview, redoOf, refreshReview, requestOf, reviewAct, showInEditor, useReview, type ReviewFile, type ReviewRow } from '../toReview'
@@ -314,7 +314,7 @@ function Live({ file: view, read, row, shown, name, path, folder, tools, diff, a
         {row && both && !!both.blocks.length && both.before === both.now && <p className="changes-state">Only the line breaks changed (Windows or Unix), or the mark at the start of the file.</p>}
         {file && file.text === undefined ? <p className="muted">{file.note}</p> : file && compared ? <DiffEditor split={split} name={file.name} value={text} readOnly={!file.editable} handle={view.editor} diff={diff}
             compared={compared} server={matched && row ? compared.blocks : null} onBlocks={setBlocks} acts={acts} onAct={onAct} onChange={view.onText}
-            {...own && { file: linkedKey(folder, path), lines: view.lines }} />
+            texPath={texPathOf(linkedKey(folder, path))} {...own && { file: linkedKey(folder, path), lines: view.lines }} />
           : !error && <Loading />}
       </div>
       <OverviewRuler scroller={box} marks={marks} drawn={blocks} reverted={NONE} />

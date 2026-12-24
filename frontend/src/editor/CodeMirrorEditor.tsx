@@ -23,7 +23,7 @@ import type { EditorHandle } from './handle'
 import { centre } from './place'
 import { editorKeys } from './keys'
 import { fileSearch } from './search'
-import { texComplete } from './texComplete'
+import { texComplete, texNamesOf } from './texComplete'
 import './CodeMirrorEditor.css'
 
 const texts = new WeakMap<Text, string>()
@@ -393,7 +393,7 @@ const alone: Mount = (parent, state) => {
 export default function CodeMirrorEditor({ name, value, onChange, autoFocus = false, lines, onSyncClick, errorLines, caret, overlay, margin = false, handle, readOnly = false, mount = alone, className = '', rows = 0, texPath }: EditorProps & { mount?: Mount; className?: string
   /** Leave room for the numbers of this many lines at least. */
   rows?: number
-  /** A LaTeX file of the workspace, by its path: \cite and \ref are completed. */
+  /** A LaTeX file of the workspace, by its path, or of the linked folder, by its key: \cite and \ref are completed. */
   texPath?: string }) {
   const box = useRef<HTMLDivElement>(null)
   const [parts] = useState(() => {
@@ -416,7 +416,7 @@ export default function CodeMirrorEditor({ name, value, onChange, autoFocus = fa
     const left = mount === alone ? takeOver(handle, value, false) : undefined
     const { view: made, scroller, destroy } = mount(box.current!, { doc: value, selection: left?.selection, extensions: [
       left ? historyField.init(() => left.history) : [], history(), marks, quoted, lineNumbers(), EditorView.lineWrapping, EditorState.tabSize.of(4), named.of(namedAs(name)),
-      unit.of(indentUnit.of(indentationOf(Text.of(value.split(/\r\n?|\n/))))), grammar.of([]), aroundLines, closeBrackets(), framed.of([]), indentOnInput(), fileSearch, texPath && !readOnly ? texComplete(texPath) : [],
+      unit.of(indentUnit.of(indentationOf(Text.of(value.split(/\r\n?|\n/))))), grammar.of([]), aroundLines, closeBrackets(), framed.of([]), indentOnInput(), fileSearch, texPath ? texComplete(texNamesOf(texPath)) : [],
       EditorView.focusChangeEffect.of((_, focusing) => framed.reconfigure(focusing ? bracketMatching() : [])),
       // Cmd+click goes to the PDF.
       EditorState.allowMultipleSelections.of(true), EditorView.clickAddsSelectionRange.of((event) => event.altKey), otherSelections,

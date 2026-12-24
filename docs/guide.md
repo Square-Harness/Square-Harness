@@ -926,7 +926,7 @@ quitting asks before losing unsaved changes; **Save and Quit** saves them all fi
 and the app stays open if one cannot be saved. They are kept in memory only: a
 crash loses them. If the folder is no longer linked, **Save** writes the file where
 it is, without linking the folder or letting the Assistant read it. If the file was
-deleted, **Save it again here** puts it back. The Assistant cannot write over a file with unsaved changes:
+deleted, **Save it again here** puts it back, with its line breaks and permissions. The Assistant cannot write over a file with unsaved changes:
 save or discard them, then apply its edit from the card.
 
 **Browsing and searching the linked folder.** Open the notebook and click
@@ -1601,15 +1601,17 @@ refused with a short message and the buttons redraw to the current state.
   source opens the PDF there, and ⌘+click (Ctrl+click) the PDF opens the source
   at that line, in an `\input` file of the same folder when the text comes from
   one. The place you land on flashes. The buttons appear only for such a pair.
-  In a `.tex` file of the workspace, type `\cite{` (or `\citep{`, `\textcite{`…) to list
+  In a `.tex` file, type `\cite{` (or `\citep{`, `\textcite{`…) to list
   the entries of the bibliography, and `\ref{` (or `\eqref{`, `\cref{`…) the labels of the
   document with the title or text beside them. Type a key, an author, a year or words
   of the title, without accents if you like, then press Enter or Tab, or click. Escape closes the
   list, and Ctrl+Space opens it in a command already written. In a chapter, the list is
   that of the document that includes it, or that `% !TEX root = …` names. Unsaved
   changes of the open files count. A line under the list names what could not be read, such as a
-  missing `.bib` or an `\input` whose name a macro computes. Files of a linked
-  folder do not have this list yet.
+  missing `.bib` or an `\input` whose name a macro computes. In Square Desktop, a file of
+  the linked folder has the same list, read from that folder only. In a repository marked
+  **Not linked**, it is read from that repository only, and a document outside it reads nothing there. Once the folder is no longer linked,
+  nothing more is read there.
   A LaTeX source that starts a document can be compiled from the viewer, with or
   without a PDF beside it: **Compile** (or Ctrl+Enter or Ctrl+S, ⌘+Enter or ⌘S
   on a Mac) saves

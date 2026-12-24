@@ -42,7 +42,7 @@ export async function readLinkedFile({ path, folder }: ViewerTarget): Promise<Vi
  * not linked to it any more. `there`: the folder linked now, when it has a file at this path too. */
 export type LinkedChange = { text: string; disk?: ViewedFile; gone?: boolean; again?: boolean; apart?: boolean; left?: boolean; there?: string }
 export const sameChange = (a: LinkedChange | null, b: LinkedChange | null) => !!a && !!b && a.text === b.text && a.there === b.there
-  && a.left === b.left && a.gone === b.gone && a.disk?.sha256 === b.disk?.sha256
+  && a.left === b.left && a.gone === b.gone && a.disk?.sha256 === b.disk?.sha256 && a.disk?.editable === b.disk?.editable
 
 /** An excluded name is refused whether or not there is such a file. */
 const has = (value: FolderFile) => !('refused' in value) || value.refused !== 'missing' && value.refused !== 'denied'
@@ -56,14 +56,14 @@ export async function unreadable({ path, folder }: ViewerTarget, reason: Error):
   return { text: now ? 'This conversation is now linked to another folder.' : 'The folder of this file is no longer linked to this conversation.',
     apart: true, left: true, there: now && has(now) ? now.folder : undefined }
 }
-/** Null while `shown` is the file on the disk. The bytes of an image or a PDF are read again only when its date or its
- * size changed. */
+/** Null while `shown` is the file on the disk, and can be edited or not as it says. The bytes of an image or a PDF are read
+ * again only when its date or its size changed. */
 export async function linkedChange({ path, folder }: ViewerTarget, shown: ViewedFile): Promise<LinkedChange | null> {
   const value = await readFolderFile(path, folder)
   if ('refused' in value) return value.note === shown.note ? null : { text: value.note, gone: value.refused === 'missing' }
-  if ('text' in value ? value.sha256 === shown.sha256 : value.size === shown.size && value.modified_at === shown.updated_at) return null
+  if ('text' in value ? value.sha256 === shown.sha256 && !value.fixed === !!shown.editable : value.size === shown.size && value.modified_at === shown.updated_at) return null
   const disk = await readLinkedFile({ kind: 'folder', path, folder })
-  return disk.sha256 === shown.sha256 ? null : { text: disk.sha256 ? 'This file changed on disk.' : disk.note!, disk }
+  return disk.sha256 === shown.sha256 && disk.editable === shown.editable ? null : { text: disk.sha256 ? 'This file changed on disk.' : disk.note!, disk }
 }
 
 /** Where a link of a reply leads: the linked folder when it has the file, since the Assistant works there; otherwise the

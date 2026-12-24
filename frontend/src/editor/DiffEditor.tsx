@@ -289,6 +289,8 @@ type Left = { compared: Compared; text: string; chunks: readonly Chunk[]; runs: 
 export default function DiffEditor({ split, compared, server, onBlocks, onRevert, acts, onAct, diff: api, file, ...props }: EditorProps & {
   /** The key of the file, when this stands for the file's own editor: names are followed there too. */
   file?: string
+  /** As for the file's own editor: \cite and \ref are completed. */
+  texPath?: string
   /** The version before on the left, the file on the right. */
   split: boolean
   /** What the text is first compared with. Another one is drawn anew: the caret, the undo history and the scroll stay. */

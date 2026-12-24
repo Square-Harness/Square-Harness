@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-// In a LaTeX file of the workspace, the keys of the bibliography after \cite{ and the labels after \ref{ (and the commands
-// like them). The server reads the document once each time such a command is typed, with the unsaved texts of the page;
-// the list is then searched here at each key. No key ever waits for it: until it comes, typing goes on without a list.
+// In a LaTeX file of the workspace or of the linked folder, the keys of the bibliography after \cite{ and the labels after
+// \ref{ (and the commands like them). The document is read once each time such a command is typed, with the unsaved texts of
+// the page (`texNamesOf`: by the server, or through the bridge of the app); the list is then searched here at each key. No
+// key ever waits for it: until it comes, typing goes on without a list.
 
 import { acceptCompletion, autocompletion, closeCompletion, completionStatus, currentCompletions, moveCompletionSelection, pickedCompletion, startCompletion, type Completion, type CompletionContext, type CompletionResult } from '@codemirror/autocomplete'
 import { Prec, StateEffect, StateField, type EditorState, type Extension } from '@codemirror/state'
 import { EditorView, keymap, showTooltip, type Tooltip } from '@codemirror/view'
 import { api, type TexNames } from '../api'
-import { drafts, isLinked } from '../fileDrafts'
+import { drafts, isLinked, linkedPath } from '../fileDrafts'
+import { folderTexNames } from '../folder'
+import { linkedKey } from '../router'
 
 type Kind = 'cite' | 'ref'
 /** The key at the caret, from `from` to `to`, in an argument opened by the brace at `open`; `query`: what is before the caret.
@@ -34,23 +37,26 @@ function kindOf(before: string): Kind | null {
   return name.includes('cite') ? 'cite' : /ref(?:range)?$/.test(name) ? 'ref' : null
 }
 
-/** Where the key at `pos` ends. Without the closing brace of the argument, what follows is the text of the document. */
+/** Where the key at `pos` ends. Without the closing brace of the argument, what follows is the text of the document. Keys
+ * can be on several lines, with comments, and the one being written may not have its comma yet. */
 function endOf(state: EditorState, pos: number): Pick<Argument, 'to' | 'closed'> {
   const { doc } = state
-  let line = doc.lineAt(pos), rest = line.text.slice(pos - line.from)
+  let line = doc.lineAt(pos), rest = line.text.slice(pos - line.from, Math.max(pos - line.from, commentAt(line.text)))
+  let comments = rest.length < line.to - pos
   while (!/[{}\\]/.test(rest) && line.number < doc.lines) {
     line = doc.line(line.number + 1)
     if (!line.text.trim()) break
-    rest += '\n' + line.text
+    const own = line.text.slice(0, commentAt(line.text))
+    comments ||= own.length < line.length
+    rest += '\n' + own
   }
-  const keys = /^([^\s,{}%\\]*)((?:\s*,\s*[^\s,{}%\\]*)*)(\s*)\}/.exec(rest)
-  if (keys) return { to: pos + keys[1].length, closed: keys[2] ? -1 : keys[3].length }
-  return { to: pos, closed: /^\s*,?\s*%/.test(rest) ? -1 : null }  // the list goes on after a comment
+  const keys = /^([^\s,{}%\\]*)((?:[ \t]*\n\s*[^\s,{}%\\]+)?(?:\s*,\s*[^\s,{}%\\]*)*)(\s*)\}/.exec(rest)
+  return keys ? { to: pos + keys[1].length, closed: keys[2] || comments ? -1 : keys[3].length } : { to: pos, closed: null }
 }
 
 function argumentAt(state: EditorState): Argument | null {
   const { doc, selection: { main, ranges } } = state, pos = main.head
-  if (ranges.length > 1 || !main.empty) return null
+  if (state.readOnly || ranges.length > 1 || !main.empty) return null
   const here = doc.lineAt(pos), at = pos - here.from
   if (commentAt(here.text) < at) return null
   for (let line = here, text = here.text.slice(0, at); ;) {
@@ -148,7 +154,19 @@ const TEX = /\.(?:tex|ltx|latex|bib|bbl|sty|cls|def)$/i
 /** A list already there is shown after this long (ms) when the new one is not: it is searched from the next key on. */
 const SOON = 200
 
-export function texComplete(path: string): Extension {
+/** Where the names of a document are read. `path`: the file, as `read` names it. */
+export type NamesSource = { path: string; read: () => Promise<TexNames> }
+/** For a file of the workspace, by its path, or of a linked folder, by its key. Each is read with the unsaved texts of its own
+ * place only: the same path can be in both. */
+export function texNamesOf(file: string): NamesSource {
+  const unsaved = (mine: (key: string) => boolean) =>
+    Object.fromEntries([...drafts].filter(([key]) => TEX.test(key) && mine(key)).map(([key, { text }]) => [linkedPath(key), text]))
+  if (!isLinked(file)) return { path: file, read: () => api.texNames(file, unsaved((key) => !isLinked(key) && !key.startsWith('writeup:'))) }
+  const path = linkedPath(file), folder = file.slice('folder:'.length, -path.length - 1), prefix = linkedKey(folder, '')
+  return { path, read: () => folderTexNames(path, folder, unsaved((key) => key.startsWith(prefix))) }
+}
+
+export function texComplete({ path, read }: NamesSource): Extension {
   let lists: Lists | null = null, error = ''
   // The text around the argument the list was asked for: another one is read again.
   let around = '', asking: Promise<void> | null = null
@@ -157,8 +175,7 @@ export function texComplete(path: string): Extension {
     const now = state.sliceDoc(0, at.open) + '\0' + state.sliceDoc(at.to).replace(/^[^{}]*/, '')
     if (now === around && (asking || !again)) return asking  // one that failed is not asked for again at each key
     around = now
-    const unsaved = Object.fromEntries([...drafts].filter(([file]) => TEX.test(file) && !isLinked(file) && !file.startsWith('writeup:')).map(([file, { text }]) => [file, text]))
-    const mine: Promise<void> = api.texNames(path, unsaved).then((names) => { if (asking === mine) { lists = listsOf(names, path); error = '' } },
+    const mine: Promise<void> = read().then((names) => { if (asking === mine) { lists = listsOf(names, path); error = '' } },
       (reason: Error) => { if (asking === mine) error = `The list may be out of date: ${reason.message}` })
       .finally(() => { if (asking === mine) asking = null })
     return asking = mine

@@ -260,10 +260,14 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
   useLayoutEffect(() => linked ? showLinked(requestedPath, viewed) : undefined, [requestedPath])
   useLayoutEffect(() => { if (linked && inFront) showLinked(requestedPath, viewed) }, [requestedPath, inFront])
   const changeOf = (disk: ViewedFile, again = false): LinkedChange => disk.sha256 ? { text: 'This file changed on disk.', disk, again } : { text: disk.note!, gone: disk.gone }
-  /** The file on the disk is not the one shown: say so, unless it holds the very text on screen. */
+  /** The file on the disk is not the one shown: say so, unless it holds the very text on screen. When only the right to
+   * edit it changed, the viewer follows, but never locks a text that is not saved: it may be for a moment. */
   const meet = (change: LinkedChange | null) => {
     const text = textNow.current()
-    if (change?.disk?.text === text && text !== original?.text) {
+    if (change?.disk && change.disk.sha256 === original?.sha256) {
+      if (change.disk.editable || text === original?.text) show(change.disk, text)
+      setStale(null)
+    } else if (change?.disk?.text === text && text !== original?.text) {
       show(change.disk, text); setStale(null)
     } else setStale(change)
   }
@@ -463,7 +467,11 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
         .then(async (change) => change?.disk ? { ...change, disk: await openable(change.disk) } : change,
           (reason: Error) => unreadable(linked, reason))
       // During a save, the disk already holds the text the save has not reported yet.
-      if (shownFile.current === shown && !writes.current && !choosing()) meet(found)
+      if (shownFile.current !== shown || writes.current) continue
+      const { current: told } = staleNow
+      if (!choosing()) meet(found)
+      // The version to choose from is the same: only the right to replace it may have changed.
+      else if (found?.disk && told?.disk && told.disk.sha256 === found.disk.sha256) setStale({ ...told, disk: found.disk })
     } while ((comparing.current as string) === 'again')
     comparing.current = null
   })
