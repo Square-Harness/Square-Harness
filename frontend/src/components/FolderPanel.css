@@ -16,7 +16,7 @@
 }
 
 .explorer-panel { position: relative; display: flex; flex-direction: column; min-height: 0; background: var(--paper-2); font: var(--ui); color: var(--text); }
-.explorer-panel[hidden] { display: none; }
+.explorer-panel[hidden], .explorer-panel > :is(.explorer-find, .explorer-list)[hidden] { display: none; }
 /* --files-width: WorkPanel. The open file keeps PANEL_MIN (PanelResize.tsx) where it can, the files FILES_MIN (panels.ts). */
 .explorer-panel-column { flex: none; width: var(--files-width); max-width: max(120px, 100% - 304px); box-sizing: border-box; border-right: 1px solid var(--line); }
 .explorer-panel-column .explorer-tabs { padding-inline: 6px; }

@@ -18,6 +18,9 @@ import { useTick } from '../store'
 import { useReview, type ReviewRow } from '../toReview'
 import { ItemMenu, LinkButton, NameField, type FolderAct } from './FolderActions'
 import { ChevronIcon, CloseIcon, FileIcon, FolderIcon, MoreIcon, PlusIcon, SearchIcon } from './Icons'
+import { GitGraph } from './GitGraph'
+import { GitPanel } from './GitPanel'
+import { countOf, useGit } from '../git'
 import './FolderPanel.css'
 
 /** Whether the open file's name opens the files as a menu, and what does it (ViewerHead). */
@@ -158,7 +161,7 @@ function Match({ hit }: { hit: FolderMatch }) {
 
 type Root = { folder: string; name: string }
 const NONE: ReviewRow[] = []
-export function FolderPanel({ chat, form, asked, at, front, onClose }: {
+export function FolderPanel({ chat, form, asked, at, front, onClose, onChanges }: {
   chat: string; form: 'column' | 'full' | 'menu' | null; asked: FilesAsked | null
   /** Where the menu opens. */
   at: { left: number; top: number } | null
@@ -166,13 +169,16 @@ export function FolderPanel({ chat, form, asked, at, front, onClose }: {
   front?: ViewerTarget
   /** Close the menu; `focus`: give the keyboard back to what opened it. */
   onClose: (focus: boolean) => void
+  /** Changes is shown, which needs more room than names. */
+  onChanges?: () => void
 }) {
   const box = useRef<HTMLElement>(null), list = useRef<HTMLDivElement>(null), input = useRef<HTMLInputElement>(null)
-  const [tab, setTab] = useState<'names' | 'text'>('names')
+  const [picked, setTab] = useState<'names' | 'text' | 'changes'>('names')
   const [name, setName] = useState('')
   const [text, setText] = useState('')
   const [exact, setExact] = useState(false)
   const [root, setRoot] = useState<Root | null>(null)
+  const tab = picked === 'changes' && !root ? 'names' : picked  // Git is about a linked folder
   const [levels, setLevels] = useState<ReadonlyMap<string, FolderListing>>(new Map())
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set())
   const [git, setGit] = useState<FolderChanges | null>(null)
@@ -330,15 +336,19 @@ export function FolderPanel({ chat, form, asked, at, front, onClose }: {
   }, [linkedNow, unlinkedNow])
 
   // Asked for by a shortcut, the button or the file's name.
-  useLayoutEffect(() => {
+  const seeking = useRef(false), toField = () => { input.current?.focus({ preventScroll: true }); input.current?.select() }
+  useLayoutEffect(() => {  // before a key can be typed: it goes to the field asked for
     if (!asked || !shown) return
     if (asked.what) setTab(asked.what)
     if (asked.text) setText(asked.text)
   }, [asked, shown])
   useEffect(() => {
     if (!asked || !shown || !asked.what && form !== 'menu') return
-    input.current?.focus({ preventScroll: true }); input.current?.select()
+    if (tab !== 'changes') toField()
+    else if (asked.what) seeking.current = true  // the field shows once the tab changed
+    else box.current?.querySelector<HTMLElement>('.explorer-changes')?.focus({ preventScroll: true })
   }, [asked, shown])
+  useEffect(() => { if (seeking.current && tab !== 'changes') { seeking.current = false; toField() } }, [tab])
 
   const unfold = (directories: string[], folder: string) => {
     const missing = directories.filter((directory) => !now.current.open.has(directory))
@@ -362,6 +372,10 @@ export function FolderPanel({ chat, form, asked, at, front, onClose }: {
   })
 
   const states = useMemo(() => new Map(git?.files.map(({ path, state }) => [path, state])), [git])
+  // What Git says of the folder (GitPanel): its count shows on the tab whatever the panel shows.
+  const repository = useGit(linkedNow, shown)
+  useEffect(() => { if (git && shown) void repository.repository?.load() }, [git])
+  const changed = countOf(repository.shown?.status)
   const byName = tab === 'names' && !!name.trim()
   // What the Assistant changed in this folder and is left to review: the files, and the folders that hold them.
   const { list: reviewed } = useReview(chat), toReview = linkedNow && reviewed?.folder === linkedNow ? reviewed.files : NONE
@@ -592,6 +606,7 @@ export function FolderPanel({ chat, form, asked, at, front, onClose }: {
   const reach = (event: FocusEvent) => { const row = (event.target as HTMLElement).dataset.row; if (row !== undefined) setReached(row) }
   const keys = (event: KeyboardEvent) => {
     if ((event.target as Element).closest('.explorer-naming, .explorer-menu')) return
+    if (tab === 'changes') { if (event.key === 'Escape' && form === 'menu') { event.preventDefault(); event.stopPropagation(); onClose(true) } return }
     if (event.nativeEvent.isComposing || event.metaKey || event.ctrlKey || event.altKey) return
     const all = [...list.current?.querySelectorAll<HTMLElement>('[data-row]') ?? []], here = all.indexOf(document.activeElement as HTMLElement)
     const field = event.target === input.current, id = all[here]?.dataset.row ?? ''
@@ -629,7 +644,7 @@ export function FolderPanel({ chat, form, asked, at, front, onClose }: {
 
   // The menu closes on a click elsewhere, or when the keyboard leaves it.
   const close = useEffectEvent(onClose)
-  const within = (target: Element) => box.current?.contains(target) || target.closest('[data-files-menu], .work-files-toggle')  // these toggle it
+  const within = (target: Element) => box.current?.contains(target) || target.closest('[data-files-menu], .work-files-toggle, .modal-scrim')  // these toggle it, or ask something for it
   useEffect(() => {
     if (form !== 'menu') return
     const away = (event: PointerEvent) => {
@@ -640,6 +655,7 @@ export function FolderPanel({ chat, form, asked, at, front, onClose }: {
     return () => document.removeEventListener('pointerdown', away, true)
   }, [form])
 
+  const leave = useCallback(() => close(false), [])
   const shortcuts = useShortcuts(), hint = (keys: string) => keys && ` (${keysShown(keys)})`
   const value = tab === 'names' ? name : text, change = tab === 'names' ? setName : setText
   const label = tab === 'names' ? 'Find a file' : 'Search in all files'
@@ -648,15 +664,21 @@ export function FolderPanel({ chat, form, asked, at, front, onClose }: {
   const said = !(tab === 'names' ? name.trim() : text) ? '' : active.busy && !active.found?.next ? 'Searching…' : active.found && !active.error ? count(active.found.items.length, !!active.found.next) : ''
   const choose = (next: 'names' | 'text') => { setTab(next); requestAnimationFrame(() => input.current?.focus()) }
   const gap = leftOut([...omitted], NOT_SHOWN)
+  const review = !!toReview.length && <button type="button" className="explorer-review" title="What the Assistant changed, to keep or undo"
+    onClick={() => { if (form === 'menu') onClose(false); openWorkPanel('review') }}><i className="explorer-to-review" aria-hidden="true" />{plural(toReview.length, 'file')} to review<ChevronIcon size={11} /></button>
   return <section ref={box} className={'explorer-panel' + (form ? ' explorer-panel-' + form : '')} hidden={!shown} aria-label={'Files of ' + (root?.name || 'the linked folder')}
     style={form === 'menu' && at ? { left: at.left, top: at.top } : undefined}
     onKeyDown={keys} onPointerEnter={() => void refresh()}
     onBlur={(event) => { if (form === 'menu' && event.relatedTarget && !within(event.relatedTarget as Element)) onClose(false) }}>
     <div className="explorer-tabs">
       <button type="button" aria-pressed={tab === 'names'} title={root?.name} onClick={() => setTab('names')}>Files</button>
+      {linkedNow && <button type="button" aria-pressed={tab === 'changes'} className="explorer-changes" aria-label={changed ? `Changes, ${changed} ${changed === 1 ? 'file' : 'files'}` : 'Changes'} title="What changed since the last commit"
+        onClick={() => { setTab('changes'); onChanges?.() }}>Changes{changed > 0 && <span className="git-count">{changed}</span>}</button>}
       <button type="button" aria-pressed={tab === 'text'} className="explorer-loupe" aria-label="Search in all files" title={'Search in all files' + hint(shortcuts.searchFiles)} onClick={() => choose('text')}><SearchIcon size={16} /></button>
     </div>
-    <div className="explorer-find" role="search">
+    {tab === 'changes' && linkedNow && <GitPanel key={linkedNow} folder={linkedNow} shown={shown} review={review} marked={marked}
+      graph={form !== 'menu' && <GitGraph folder={linkedNow} shown={shown} />} onLeave={form === 'menu' ? leave : undefined} />}
+    <div className="explorer-find" role="search" hidden={tab === 'changes'}>
       {/* First here, last on screen: Tab goes from the field to the list. */}
       {tab === 'names' && !byName && !error && linkedNow && !moving && <button type="button" className="explorer-plus" aria-label="New file or folder" title={'New file or folder in ' + (place || root!.name)} aria-haspopup="menu" aria-expanded={!!menu?.plus}
         aria-description={'In ' + (place || root!.name)} onClick={(event) => more(place && place + '/', event.currentTarget)}><PlusIcon size={16} /></button>}
@@ -670,8 +692,7 @@ export function FolderPanel({ chat, form, asked, at, front, onClose }: {
     {outcome && <p className={'explorer-note' + (outcome.failed ? ' explorer-refused' : '')} role={outcome.failed ? 'alert' : 'status'}>{outcome.text}</p>}
     {moved && <p className="explorer-note" role="status">{moved}</p>}
     <p className="explorer-count" role="status">{said}</p>
-    {tab === 'names' && !byName && !moving && !!toReview.length && <button type="button" className="explorer-review" title="What the Assistant changed, to keep or undo"
-      onClick={() => { if (form === 'menu') onClose(false); openWorkPanel('review') }}><i className="explorer-to-review" aria-hidden="true" />{plural(toReview.length, 'file')} to review<ChevronIcon size={11} /></button>}
+    {tab === 'names' && !byName && !moving && review}
     {moving && linkedNow && <div className="explorer-moving" role="group" aria-label={'Move ' + nameOf(plain(moving.id))}>
       <p>Move <strong>{nameOf(plain(moving.id))}</strong> to <strong>{moving.into || root!.name}</strong></p>
       {moving.error && <p className="explorer-refused" role="alert">{moving.error}</p>}
@@ -680,7 +701,7 @@ export function FolderPanel({ chat, form, asked, at, front, onClose }: {
         onClick={() => void move(moving.id, moving.into)}>Move here</button>
     </div>}
     {drag && <div ref={ghost} className="explorer-ghost" aria-hidden="true">{nameOf(plain(drag.id))}</div>}
-    <div ref={list} data-square-drop={linkedNow && key('')} onPointerDown={grab} onClick={(event) => { if (event.target === event.currentTarget || (event.target as Element).role === 'tree') setPlace('') }}
+    <div ref={list} hidden={tab === 'changes' && !!linkedNow} data-square-drop={linkedNow && key('')} onPointerDown={grab} onClick={(event) => { if (event.target === event.currentTarget || (event.target as Element).role === 'tree') setPlace('') }}
       className={'explorer-list' + (drag ? ' explorer-dragging' : '') + (active.busy && !active.found?.next ? ' explorer-list-old' : '')} onFocus={reach}>
       {unlinkedNow ? <p className="explorer-note" role="alert">{error} <button type="button" className="btn btn-small" data-square-link>Link a folder…</button></p>
         : error && !(tab === 'names' ? byName : text) && <p className="explorer-note" role="alert">{error} <button type="button" className="link-btn" onClick={() => void refresh()}>Try again</button></p>}

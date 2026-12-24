@@ -808,6 +808,27 @@ class Journal:
         self._save(record)
         return self._run(record, before, after)
 
+    def keeps(self, path, before, after):
+        """Refuse what `apply` could not write, or give back, for this text of the user's (a discard in Git's panel)."""
+        _validate([path])
+        for data, mode in (before, after):
+            _check_data(data, mode)
+        with self.files._root() as root:
+            _check_volume(root)
+
+    def landed(self, operation_id):
+        """Whether the disk holds this change, whatever its answer was."""
+        with suppress(*MALFORMED, OSError), self._locked():
+            return all('current' in entry for entry in self._load(operation_id, recover=True)['entries'].values())
+        return False
+
+    def discarded(self, operation_id):
+        """The path of a discard. The user undoes nothing else from Git's panel."""
+        with self._locked():
+            record = self._load(operation_id)
+        _require(record['metadata'].get('by') == 'discard', 'This is not a discard.')
+        return next(iter(record['entries']))
+
     def fixed(self, path):
         """Why `save` would refuse this file whatever the text, '' when it can be edited."""
         try:

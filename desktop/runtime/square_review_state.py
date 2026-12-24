@@ -251,7 +251,7 @@ class _State:
             _require(all(len(move) == 2 and set(move) <= record['entries'].keys()
                          for move in record['metadata'].get('moves', ())))
             _require(isinstance(record['made'], dict) and isinstance(record['metadata'].get('turn_id', ''), str))
-            if record['metadata'].get('by'):
+            if record['metadata'].get('by') in ('undo', 'redo'):
                 point = _point(record['metadata']['review'])
                 _require(path_valid(point['at']) and 'digest' in point['before'] and 'group' in point)
             if record.get('pending') or record.get('retained'):
@@ -287,6 +287,8 @@ class _State:
         self.made.update(record['made'])
         doubt = (record.get('pending') or {}).get('path')
         landed = {path for path, entry in entries.items() if 'current' in entry}
+        if meta.get('by') == 'discard':
+            return  # done by the user in Git's panel: the disk shows it, as any edit of theirs
         if meta.get('by') == 'undo':
             # An undo that may not have landed is left out: if it did, the disk shows it, as an edit of the user's.
             if landed == entries.keys():

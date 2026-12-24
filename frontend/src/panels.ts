@@ -94,6 +94,8 @@ export function notebookPages(chat: string): string[] {
 /** The width of the linked folder's files beside a notebook tab (FolderPanel): the one the reader set, or this one. The
  * notebook grows by as much, so that showing them moves nothing in the open file. */
 const FILES_WIDTH = 216
+/** The same with its changes shown (GitPanel). */
+export const CHANGES_WIDTH = 328
 /** Narrower, the names could no longer be read. */
 export const FILES_MIN = 120
 export const filesWidth = () => Math.max(FILES_MIN, workPreferences().files ?? FILES_WIDTH)

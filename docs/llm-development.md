@@ -4854,6 +4854,15 @@ Find and search stop after a page or a short slice of work and continue
 from `next_cursor`. A newer one replaces the last. `frontend/src/folder.ts`
 is the typed client and refuses every call on the web.
 
+`square_git_view.py` answers `graph` and `commit`, for the page only. It reuses the
+projection of `square_git.py`: never give Git the repository's config, only the values
+that `_settings` copies. One `git log` stays open between pages; each page compares
+`refs_stamp` and answers `moved` when a branch did. A log that breaks off is an error,
+never a short history. `GitGraph.tsx`, under the lists of `GitPanel.tsx`, tells it to stop
+(`close`) when the section folds or leaves the screen. A commit opens as a result tab (`git-commit:`).
+`gitGraph.ts` places the columns and writes out hidden characters (`plainName`,
+`plainText`): pass every name and message through it.
+
 `generated` folders are for the user's eyes only: `Files(output=True)`, never the
 Assistant's reader, opens them, and nothing is written there. `stamp` tells the tree
 what changed from metadata alone.
@@ -4870,6 +4879,39 @@ this one, so that `placeNow` keeps the tab and the draft of a file whose path ch
 Each link gives the same folder a new revision. The answers name the `earlier` ones of
 that very folder, and `FOLDER_RELINKED` moves drafts, tabs, addresses and the places of
 ← and → (`places.ts`) to the new one. Two unsaved texts of one file stay apart.
+
+**The user's Git** (desktop only) is apart from `square_git.py`, the isolated reader that
+the Assistant keeps. `square_git_status.py` lists what is staged and what is not and gives
+both texts of a difference. `square_git_write.py` turns Git on, stages, unstages, discards,
+commits and stops. Both ask `commands/git.rs`, which alone writes command lines and runs the Git of
+the user's terminal, with their name, signature, hooks and filters. No tool leads there.
+
+- A click carries its request in `data-square-git`. The bridge rebuilds it at the click or at
+  Cmd+Enter (the message is the text of the one `data-square-git-message` field around the
+  button) and `squareGitAct()` gives the answer. Rust parses it as an `Act` and refuses any
+  other verb or option. The ticket serves once, for its conversation, link and permissions.
+- A repository names programs that Git runs. None runs until the user turned Git on
+  (`Grant`, `git-v1-*.json` in the profile, for one folder identity). `programs` digests the
+  hooks and the repository's own settings, but for branch tracking and remote addresses, and
+  any change asks again. `core.fsmonitor` is always off and submodules are never entered.
+  A script or program that a hook calls elsewhere is not followed. Choosing Ask forgets the grants.
+- `digest` names what a row showed. `stage` lets Git read the files into a copy of the index,
+  as `git add` would, checks that they did not change meanwhile, then writes those entries.
+  A commit names the whole index, HEAD and the branch. Never take a shorter way.
+- A discard never deletes. A UTF-8 text whose permissions do not change goes through the journal
+  (`by: 'discard'`), which `git_undo` reverses for these records only; the review of the
+  Assistant's edits ignores them. Rust checks that text too, and clears what the index
+  remembers of the file, or Git would call it changed by its size. Anything else goes to the trash, once
+  Git has shown in a temporary folder that it can write the other version, then
+  `checkout-index` without `-f`, so that nothing is written over.
+- After `git commit`, only the repository says what happened: `differs` when a hook or another
+  program changed the commit. A failure that follows is told beside it. Codes come from Git's
+  own trace, never from its messages, which are translated.
+- `index.lock` is reported and never removed. There is no time limit: each operation has its
+  own thread and is polled, so saves, Undo and approvals go on, and Stop ends it.
+- A worktree or a submodule keeps its data outside the linked folder, and a folder inside a
+  repository has it above: `elsewhere` names what Git reads there. Accept a `.git` file only
+  when its repository names the folder back.
 
 The writes of the page are `save`, below, and the actions on files that follow it.
 A folder that the conversation has left accepts one thing: `command_left` replaces an
@@ -5765,7 +5807,7 @@ of this turn wrote counts as delivered (`_written_by_command`).
 An exclusion of a project file is a condition for the Assistant. Conditions of a
 workspace file are still enforced: before publication, and by a review of any
 command or edit while one is not met. Edits in the
-project stay visible in Changes, with Undo. Never promise that code detects a
+project stay visible in Edits, with Undo. Never promise that code detects a
 condition in free text.
 
 **Desktop command waits.** A follow-up saved at W1 signals the live

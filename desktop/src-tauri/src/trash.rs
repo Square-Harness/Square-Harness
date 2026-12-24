@@ -24,6 +24,13 @@ pub struct Facts {
     pub drafts: Vec<String>,
 }
 
+impl Facts {
+    /// One file, seen by the caller itself.
+    pub fn file(identity: (u64, u64), modified: i64, size: u64) -> Self {
+        Self { identity, modified, size, kind: "file".into(), files: 0, hidden: 0, drafts: Vec::new() }
+    }
+}
+
 fn count(n: u64, one: &str, many: &str) -> String {
     if n == 1 {
         format!("1 {one}")
@@ -64,7 +71,7 @@ fn name(part: &str) -> Result<CString, String> {
 }
 
 /// The folder that holds the item, reached from the linked folder without following any link.
-fn parent(root: &File, path: &str) -> Result<(File, CString), String> {
+pub fn parent(root: &File, path: &str) -> Result<(File, CString), String> {
     let gone = || "The folder changed. Try again.".to_owned();
     let mut folder = root.try_clone().map_err(|_| gone())?;
     let mut parts = path.split('/').peekable();

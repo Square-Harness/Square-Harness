@@ -60,7 +60,17 @@ pub fn run(
 
 /// The caller must provide a fully specified operation with its own isolation.
 pub fn run_process(
+    command: Command,
+    cancel: &AtomicBool,
+    output: impl Fn(&str, &[u8]) + Sync,
+) -> Result<i32, String> {
+    run_input(command, Stdio::null(), cancel, output)
+}
+
+/// The same, with something to read on its standard input.
+pub fn run_input(
     mut command: Command,
+    input: Stdio,
     cancel: &AtomicBool,
     output: impl Fn(&str, &[u8]) + Sync,
 ) -> Result<i32, String> {
@@ -79,7 +89,7 @@ pub fn run_process(
         });
     }
     let child = command
-        .stdin(Stdio::null())
+        .stdin(input)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -101,20 +111,10 @@ fn run_child(
     result.map_err(|e| e.to_string())
 }
 
-fn spawn(command: &str, cwd: &File, path_env: &str, offline: Option<&Path>) -> io::Result<Child> {
-    // Keep the command out of process listings and stdin. The private file is
-    // already unlinked before we write, and the shell sees the original bytes.
-    let mut script = tempfile::tempfile_in("/tmp")?;
-    script.write_all(command.as_bytes())?;
-    script.rewind()?;
-    let fd = script.as_raw_fd();
-    let directory = cwd.as_raw_fd();
-    let mut shell = shell(offline);
-    shell
-        .arg(format!("/dev/fd/{fd}"))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+/// What a program of the user's finds around it: their own settings, no question it could wait on, and nothing that Square
+/// itself inherited beyond these names.
+pub fn user_environment(command: &mut Command, path_env: &str) {
+    command
         .env_clear()
         .env("PATH", path_env)
         .env("TERM", "dumb")
@@ -156,9 +156,26 @@ fn spawn(command: &str, cwd: &File, path_env: &str, offline: Option<&Path>) -> i
         "SSL_CERT_DIR",
     ] {
         if let Some(value) = std::env::var_os(name) {
-            shell.env(name, value);
+            command.env(name, value);
         }
     }
+}
+
+fn spawn(command: &str, cwd: &File, path_env: &str, offline: Option<&Path>) -> io::Result<Child> {
+    // Keep the command out of process listings and stdin. The private file is
+    // already unlinked before we write, and the shell sees the original bytes.
+    let mut script = tempfile::tempfile_in("/tmp")?;
+    script.write_all(command.as_bytes())?;
+    script.rewind()?;
+    let fd = script.as_raw_fd();
+    let directory = cwd.as_raw_fd();
+    let mut shell = shell(offline);
+    shell
+        .arg(format!("/dev/fd/{fd}"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    user_environment(&mut shell, path_env);
     let signals = crate::termination_set();
     // Only async-signal-safe operations between fork and exec. Enter the pinned
     // directory without resolving its path again. Clear CLOEXEC for this script
@@ -194,6 +211,8 @@ fn supervise(
         [("stdout", &mut stdout), ("stderr", &mut stderr)];
     let mut buffer = [0; 16 * 1024];
     let mut stopping = false;
+    // Once both pipes are closed nothing announces the end, which is most often there already.
+    let mut pause = 1;
     loop {
         let finished = exited(child)?;
         if !finished && !stopping && cancel.load(Ordering::Acquire) {
@@ -209,7 +228,13 @@ fn supervise(
             continue;
         }
         if !finished {
-            let ready = unsafe { libc::poll(pipes.as_mut_ptr(), pipes.len() as _, 40) };
+            let wait = if pipes.iter().all(|pipe| pipe.fd < 0) {
+                pause = (pause * 2).min(40);
+                pause
+            } else {
+                40
+            };
+            let ready = unsafe { libc::poll(pipes.as_mut_ptr(), pipes.len() as _, wait) };
             if ready < 0 {
                 let error = io::Error::last_os_error();
                 if error.kind() == io::ErrorKind::Interrupted {

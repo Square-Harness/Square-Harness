@@ -207,6 +207,7 @@ impl Commands {
                     facts: None,
                 });
             }
+            s.git_ticket(&req.id, &req.chat, &epoch, &scope, &ticket.request)?;
             Some(ticket.request)
         } else {
             None

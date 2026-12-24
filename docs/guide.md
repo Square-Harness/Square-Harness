@@ -911,7 +911,7 @@ press **⌘S** (Ctrl+S on Windows and Linux) with the cursor in the text.
 Nothing is written before that, even when you tick a task or edit one block
 of Markdown notes. Square keeps the file's line breaks, permissions and marks,
 such as a Finder tag or the mark of a downloaded file.
-A save is yours, not one of the Assistant's: it has no entry in **Changes**,
+A save is yours, not one of the Assistant's: it has no entry in **Edits**,
 and undoing an edit of the Assistant's keeps or refuses to touch what you
 saved since. A file that Square could not write back exactly stays read-only,
 and a line above it says why: for example, it is not in UTF-8, it is
@@ -943,6 +943,33 @@ all files; a result opens the file at its line. Long results continue
 with **More**, and the end of the list says what was left out: ignored
 files, files that are not text, files too large or closed to Square.
 
+**Git in the linked folder.** Click **Changes**, beside **Files**, to see what
+changed since the last commit. **Turn on Git** lets Square write with Git in this
+folder; before that, the list is only for reading. Square asks again when the
+repository's hooks or settings change. Staged files are what the next commit
+holds; the same file can be in both lists, with a different diff in each. Click
+a file to compare it, inline or side by side. Point at it, or reach it with the
+arrow keys, to open it, discard its changes, stage it (**+**) or unstage it
+(**−**). Type a message, then click **Commit** or press **⌘Enter** (Ctrl+Enter).
+The checks of your repository run, their output is shown when they refuse the commit,
+and your message is kept until a commit succeeds. **Stop** ends a long one.
+
+**Discard** asks first, then gives the file back as it is staged, or else as it was last
+committed. **Undo** brings back the text it replaced, as long as you have not changed the
+file since. A new file goes to the Trash, and so does your version of a file that is
+not UTF-8 text, or that Square keeps closed. A file with unsaved text in Square is left alone.
+
+When a merge stops on a conflict, edit the file marked **!**, then **+** marks it as
+resolved. Finish a rebase in a terminal. Branches, pull and push are not there yet.
+
+**Commits and branches.** Under the lists of **Changes**, **Graph** shows the commits of every
+branch and tag, newest first, and where you are. Remote branches are as last fetched:
+Square does not contact the remote. Click a commit for its whole message, author, date
+and files, and a file for what the commit changed in it. The button at the right opens
+the graph over the whole notebook. It only reads: no program of the repository runs, and
+nothing changes. For a Git worktree, a submodule or a folder inside a repository, link the
+folder that holds `.git` to see it.
+
 **Repositories inside the linked folder.** A folder that is a Git repository
 of its own, a submodule or a worktree is listed with **Not linked** under its
 name. You can open, change and save its files, but the Assistant's file tools
@@ -962,7 +989,7 @@ files. An open tab and its unsaved text follow a renamed file. Before the Trash,
 your system asks, with the full path, how much a folder holds and which unsaved
 changes would be lost. If the system cannot use its Trash, the item stays where it
 is and Square says so; it is never deleted for good. These actions are yours: they have
-no entry in **Changes**, and the Assistant's edits of that file are never
+no entry in **Edits**, and the Assistant's edits of that file are never
 applied or undone over them.
 
 **Sending with unsaved changes.** The Assistant reads the files on disk. When
@@ -1027,11 +1054,11 @@ quotes separately.
 You can set conditions, such as "update the README only if the tests pass"
 or "leave the old scripts alone". The Assistant follows them, but Square cannot
 check them for you, and the Assistant can miss one. In Full it does not stop
-before an edit. Use Ask or Auto to approve each edit first. **Changes** shows the
+before an edit. Use Ask or Auto to approve each edit first. **Edits** shows the
 edits that the Assistant makes and can undo them. What a command changes is only
 noted there.
 
-**Changes.** Open **Changes** beside the message box to see edits and
+**Edits.** Open **Edits** beside the message box to see edits and
 checks by request. Edits that you or another app made outside Square are not
 listed. A command may also have an activity note for files
 Square observed before and after it ran. Other processes could have
@@ -1216,7 +1243,7 @@ you send another message. The Assistant can report what happened and
 leave later steps for your follow-up. Use **Pause** to pause the turn
 or **Stop** to request cancellation. **Last progress update** shows the
 checklist as the Assistant last reported it. A reply can end with steps
-unchecked. Check **Changes** for edits and test results.
+unchecked. Check **Edits** for edits and test results.
 
 Outside a linked folder, a follow-up can check a watched command's status
 immediately. The original turn still reports the result when it finishes.

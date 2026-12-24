@@ -6,6 +6,7 @@
 mod bindings;
 mod changes;
 mod checks;
+mod git;
 mod permissions;
 use crate::{automatic, github_reads::Login, host_process};
 use bindings::{Binding, Selection};
@@ -502,6 +503,7 @@ struct Session {
     // These are ephemeral admission records, never read from saved conversations.
     gestures: HashSet<[u8; 16]>,
     change_cards: changes::Cards,
+    git: git::State,
     pending: HashMap<String, Submission>,
     turns: HashMap<(String, String), Turn>,
     /// Conversations whose folder the user opened to reading in Ask, at the epoch of that choice.
@@ -742,7 +744,12 @@ impl Commands {
             job.lock().unwrap().revoke();
         }
         let result = Permissions::change(&s.profile, mode, allow_edits)
-            .map(|permissions| s.permissions = permissions);
+            .map(|permissions| s.permissions = permissions)
+            // Ask forgets every saved permission. The programs of a repository are one.
+            .and_then(|_| match mode {
+                Mode::Ask => git::forget(&s.profile),
+                _ => Ok(()),
+            });
         drop(s);
         self.changed();
         result
@@ -1342,6 +1349,9 @@ impl Commands {
         ) {
             return self.change_request(req);
         }
+        if matches!(req.action.as_str(), "git_read" | "git_act" | "git_poll") {
+            return self.git_request(req);
+        }
         if req.action == "admit" {
             return self.admit(req);
         }
@@ -1604,6 +1614,7 @@ impl Commands {
         let mut session = self.inner.lock().unwrap();
         session.closed = true;
         session.clear_turns();
+        session.git.stop();
         for job in session.jobs.drain(..) {
             let mut j = job.lock().unwrap();
             j.revoke();

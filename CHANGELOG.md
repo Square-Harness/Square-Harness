@@ -12,6 +12,11 @@
   review**, and open with their changes coloured in the editor. Keep or undo a change, a
   file or everything, and redo what you undid. Your own lines stay. File names under a
   reply and **Changes** lead there.
+- In Square Desktop, **Changes**, beside **Files**, shows what Git sees in the linked
+  folder: compare, stage, unstage or discard files, and commit with a message. A
+  discarded text can be undone, and anything else goes to the Trash. Under the lists,
+  **Graph** shows the commits of every branch, and what each one changed. The button for
+  the Assistant's edits, beside the message box, is now called **Edits**.
 - In Square Desktop, go to a definition in Python and Julia files, follow
   `\input`, `\ref` and `\cite` in LaTeX, and go back and forward between places.
 - In Square Desktop, repositories inside the linked folder are listed, marked **Not
@@ -41,7 +46,7 @@
   or send a follow-up during a command.
 - Ask for project work in ordinary desktop chat. Link a folder for
   repository inspection, source links and proposed edits.
-  Open **Changes** for edits and checks by request. Choose **Focus next
+  Open **Edits** for edits and checks by request. Choose **Focus next
   message…** from the folder menu to limit a single message.
   Browse and select files or folders directly. When you send a follow-up,
   a running command can finish before Square reassesses the remaining work.
@@ -64,7 +69,7 @@
 - Choose **Ask**, **Auto** or **Full access** once for all desktop chats
   and workspaces. The choice survives restarts and provider changes.
   Select your mode again if you previously saved it for one folder.
-- Linked folders, **Changes** history and **Undo** survive a restart of the
+- Linked folders, **Edits** history and **Undo** survive a restart of the
   computer. A linked folder can be in iCloud Drive, in another cloud folder or on
   another disk. On a Mac, edits need a disk in the APFS format. On any other, the
   app says so before it changes a file.
@@ -76,7 +81,7 @@
 - A request about a linked folder no longer has to say so. Square sees the names at
   the top of the folder and works there, instead of answering from outside it.
 - In **Full access**, a condition on files of the linked folder no longer makes Square
-  ask before each command. The Assistant follows it, and **Changes** shows the edits
+  ask before each command. The Assistant follows it, and **Edits** shows the edits
   that it makes.
 - When the Assistant checks its own work in a linked folder, it says that nobody
   else reviewed it.
@@ -87,7 +92,7 @@
 - When you rule out the web, commands run without the network. In
   **Full access** they no longer ask one by one. A command that needs the network
   waits for your review.
-- A message sent while **Changes** is open keeps its permissions, and an open panel
+- A message sent while **Edits** is open keeps its permissions, and an open panel
   says when Square is waiting for your answer. If a new mode or folder is waiting
   for your confirmation, Square asks you to settle it first.
 - The buttons of a long command stay in view while you read it.

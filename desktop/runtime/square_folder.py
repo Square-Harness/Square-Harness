@@ -35,9 +35,11 @@ from mathagent.tools import MAX_BYTES, READ_GROUPS, decode_text
 from square_files import Files, FilesError, _kind, _protected, _version, generated, same_name
 from square_git import Git, GitError
 from square_journal import Changed, Journal
+import square_git_view
 
 
 VERBS = frozenset(('browse', 'read', 'raw', 'find', 'search', 'compare', 'differ', 'drafts', 'stamp', 'tex_names'))
+VERBS |= square_git_view.VERBS  # the commits and branches: square_git_view.py
 ACTS = frozenset(('save', 'create', 'rename', 'trash'))
 
 # Neither is a limit on what can be found: an answer that stops at one of them carries `next_cursor`.
@@ -199,8 +201,10 @@ class Folder:
         # For each file with unsaved text, by revision and path: its permissions, and whether it has a byte-order mark.
         # The page knows neither, and one put back after it was deleted needs both.
         self.traits = {}
+        self.history = square_git_view.History()
 
     def clear(self, chat=None):
+        self.history.clear(chat)
         with self.lock:
             self.streams = {verb: s for verb, s in self.streams.items() if chat is not None and s.owner[0] != chat}
 
@@ -211,6 +215,8 @@ class Folder:
         try:
             if verb in ('find', 'search'):
                 result = self._page(verb, request, journal, (chat, scope['binding']))
+            elif verb in square_git_view.VERBS:
+                result = self.history.answer(chat, scope, request, journal, shown(journal).allows)
             else:
                 result = getattr(self, '_' + verb)(journal, request)
             self._note(scope['revision'], journal, request, result)

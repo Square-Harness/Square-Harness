@@ -6,7 +6,7 @@ import { flushSync } from 'react-dom'
 import { Square } from './Square'
 import { agentLabels, skillName } from '../agents'
 import type { Chat } from '../api'
-import { FILES_MIN, filesShown, filesWidth, MAX_NOTEBOOK_TABS, notebookPages, pageSection, rememberFilesShown, rememberNotebookPages, rememberWorkPanel, setNotebookExpanded, setPageSection, SHOW_FILES, useNotebookExpanded, workPreferences } from '../panels'
+import { CHANGES_WIDTH, FILES_MIN, filesShown, filesWidth, MAX_NOTEBOOK_TABS, notebookPages, pageSection, rememberFilesShown, rememberNotebookPages, rememberWorkPanel, setNotebookExpanded, setPageSection, SHOW_FILES, useNotebookExpanded, workPreferences } from '../panels'
 import { closeFile, fileTabKey, href, leaveFile, linkedKey, openFileTab, openNotebookPage, openViewer, openWorkPanel, pageKey, parsePage, setViewerKept, TABS_GONE, TABS_MOVED, useRoute, WORK_TABS, type NotebookPage, type TabsMoved, type ViewerTarget, type WorkTab } from '../router'
 import { KeptTab, setFrontTab } from '../keptTabs'
 import { chatOutputs } from '../outputs'
@@ -26,6 +26,7 @@ import { modalOpen, useLoad } from './common'
 import { BackForward } from './BackForward'
 import { ContentsTab } from './ContentsTab'
 import { FilesMenu, FolderPanel, type FilesAsked } from './FolderPanel'
+import { isCommit, isGitDiff, parseCommit, parseGitDiff } from '../git'
 import { FOLDER_RELINKED, hasFolder, placeNow, type Relinked } from '../folder'
 import { actionOf, keysShown, useShortcuts } from '../shortcuts'
 import { ScrollThumb } from './ScrollThumb'
@@ -114,6 +115,8 @@ function FileTab({ chat, tabKey, front, onOpen, onClose, onKey }: { chat: Chat; 
     if (kind === 'file') return path.split('/').pop() || path
     if (kind === 'document') return 'Cited document'
     if (path.startsWith('changes:')) return 'Changes'
+    if (isGitDiff(path)) return parseGitDiff(path).path.split('/').pop()!
+    if (isCommit(path)) return parseCommit(path).commit.slice(0, 7)
     const output = chatOutputs(chat, proofs || [], research || []).find((item) => item.id === path || item.aliases.includes(path))
     return output?.fileName || output?.name || 'Document'
   }, [kind, path, linked, chat, proofs, research])
@@ -396,6 +399,8 @@ export function WorkPanel({ chat }: { chat: Chat }) {
     if (rest !== undefined) setNotebookWidth(rest)
     if (keep) rememberWorkPanel({ files: value, ...(rest !== undefined && { width: rest }) })
   }
+  /** The changes of the folder need more room than its names, unless the reader has set the width. */
+  const widen = () => { if (workPreferences().files === undefined) setFilesAt((now) => Math.max(now, CHANGES_WIDTH)) }
   const tablist = useRef<HTMLDivElement>(null)
   const initialized = useRef(false)
   const autoTurn = useRef('')
@@ -577,7 +582,7 @@ export function WorkPanel({ chat }: { chat: Chat }) {
         <button type="button" className="icon-btn" aria-label="Close the notebook" title="Close the notebook" onClick={closeNotebook}><CloseIcon size={18} /></button>
       </header>
       {explorable ? <div ref={row} className={'work-panel-row work-files-' + (filesForm ?? 'none')} style={{ '--files-width': filesNow + 'px' } as CSSProperties}>
-        {(filesForm || filesAsked) && <FolderPanel chat={chat.id} form={filesForm} asked={filesAsked} at={menu} front={fileKey ? route.viewer : undefined} onClose={closeMenu} />}
+        {(filesForm || filesAsked) && <FolderPanel chat={chat.id} form={filesForm} asked={filesAsked} at={menu} front={fileKey ? route.viewer : undefined} onClose={closeMenu} onChanges={widen} />}
         {filesForm === 'column' && <div className="explorer-edge"><PanelGrip label="Width of the files" width={filesNow} right={{ min: FILES_MIN, max: filesMax }}
           onWidth={(value) => resizeFiles(value)} onCommit={(value) => resizeFiles(value, true)} onDragging={setDragging}
           onFold={(value) => { resizeFiles(value, true); showTree(false) }} /></div>}

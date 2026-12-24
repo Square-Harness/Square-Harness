@@ -16,6 +16,8 @@ from mathagent.tools import schema
 from square_files import FilesError, generated, same_name
 from square_folder import ACTS, Folder, OF_FILE, VERBS as FOLDER_VERBS, refusal, shown, stamp, within
 from square_git import Git, GitError
+import square_git_status
+import square_git_write
 from square_journal import Journal
 import square_review
 import square_review_state as review_state
@@ -488,13 +490,15 @@ class Changes:
             result = self.folder.save(request, self._journal(chat, scope))
             return dict(result, folder=scope['revision'], folder_name=Path(scope['root']).name)
         # A read decides nothing. Never make an approval or an undo wait for it.
-        with nullcontext() if request['verb'] in FOLDER_VERBS | review_state.READS else self.lock:
+        # Nor for a commit, which lasts as long as its hooks do. The native part orders the writes of one repository.
+        free = FOLDER_VERBS | square_git_status.VERBS | square_git_write.ACTS | review_state.READS
+        with nullcontext() if request['verb'] in free else self.lock:
             try:
                 result = self._action(chat, scope, request)
             except OSError:
                 raise ValueError('Unable to verify the change. Check the linked folder.') from None
             # What the user did is done: the folder unlinked since then does not make it a failure.
-            if request['verb'] not in ACTS | review_state.ACTS and self._request(chat, 'change_scope')['epoch'] != scope['epoch']:
+            if request['verb'] not in ACTS | review_state.ACTS | square_git_write.ACTS and self._request(chat, 'change_scope')['epoch'] != scope['epoch']:
                 raise ValueError('The linked folder changed. Refresh Changes.')
             return result
 
@@ -624,12 +628,37 @@ class Changes:
         except FilesError:
             return False  # its row says what is wrong with it
 
+    def _git(self, chat, scope, request):
+        """Git as the user sees and changes it. Unsaved texts stop nothing here: only the disk counts, and the page says so."""
+        journal, drafts = self._journal(chat, scope), request.get('drafts')
+        journal.authorize()
+        here, unsaved = _location(scope['root'], '') + '/', {}
+        for draft in drafts if isinstance(drafts, list) else self.drafts:
+            place = _draft_location(scope, self.folders, draft) if isinstance(draft, str) else ''
+            if place.startswith(here):
+                path = draft.split(':', 2)[-1]
+                # Opened from a folder around this one, or inside it, it had another path.
+                unsaved[place] = path if place == _location(scope['root'], path) else place[len(here):]
+        status = square_git_status.Status(self.client, chat, scope, journal, unsaved)
+        verb = request['verb']
+        if verb == 'git_status':
+            return status.read()
+        if verb == 'git_diff':
+            return status.diff(request.get('path'), request.get('side'))
+        try:
+            return square_git_write.act(self.client, chat, scope, request, status)
+        finally:
+            self._notify_outcome(chat)
+
     def _action(self, chat, scope, request):
         verb = request['verb']
+        git = verb in square_git_status.VERBS or verb in square_git_write.ACTS
+        if git and request.get('panel') is not True:
+            raise ValueError('Git is changed from its own panel only.')
         if request.get('panel') is True:
             # The bridge marks what the page asks for itself. It signs reads, and an action on a real gesture. Check it here too.
-            acts = verb in ACTS | review_state.ACTS
-            if not acts and verb not in FOLDER_VERBS | review_state.READS:
+            acts = verb in ACTS | review_state.ACTS | square_git_write.ACTS
+            if not acts and verb not in FOLDER_VERBS | review_state.READS and not git:
                 raise ValueError('The page can only read the linked folder.')
             earlier = self._earlier(chat, scope)
             if request.get('folder') != scope['revision'] and (acts or request.get('folder') not in (None, *earlier)):
@@ -638,6 +667,8 @@ class Changes:
                 result = self._browse(chat, scope, request, panel=True)
             elif verb in review_state.READS | review_state.ACTS:
                 result = self._review(chat, scope, request)
+            elif git:
+                result = self._git(chat, scope, request)
             elif verb == 'trash':
                 result = self._trash(chat, scope, request)
             elif verb in ACTS:

@@ -6,7 +6,7 @@
 // command_bridge.js): a click here only says what is asked, and the native part or Enter in the field does it. Only
 // showing an item in the file manager is done by the click. `Move…` opens a list of folders (FolderPanel).
 
-import { useEffect, useLayoutEffect, useRef, type CSSProperties, type KeyboardEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import { folderAct } from '../folder'
 import { linkedKey } from '../router'
 import { MAC } from '../shortcuts'
@@ -16,15 +16,8 @@ const LABELS: Record<FolderAct, string> = { create_file: 'New file', create_fold
   reveal: MAC ? 'Show in Finder' : /^Win/.test(navigator.platform) ? 'Show in File Explorer' : 'Show in file manager', trash: 'Move to Trash' }
 const INSIDE: FolderAct[] = ['create_file', 'create_folder'], ITSELF: FolderAct[] = ['rename', 'move', 'reveal', 'trash']
 
-/** The menu of the item `path`, a folder or not; '' is the linked folder itself. Opens under `from`. `into`: only what
- * can be created there, under this folder's name. `fixed`: an item that Square does not change. */
-export function ItemMenu({ folder, path, tree, into, fixed, apart, from, onAct, onClose }: {
-  folder: string; path: string; tree: boolean; into?: string; fixed?: boolean; from: HTMLElement
-  /** Another repository: items are created in it, and it stays where it is. */
-  apart?: boolean
-  /** Called in the click itself. */
-  onAct: (act: FolderAct) => void; onClose: (focus: boolean) => void
-}) {
+/** A menu over the list, under `from`. */
+export function Menu({ from, label, onClose, children }: { from: HTMLElement; label: string; onClose: (focus: boolean) => void; children: ReactNode }) {
   const box = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const menu = box.current!, frame = menu.offsetParent!.getBoundingClientRect(), at = from.getBoundingClientRect()
@@ -46,11 +39,23 @@ export function ItemMenu({ folder, path, tree, into, fixed, apart, from, onAct, 
     else return
     event.preventDefault(); event.stopPropagation()
   }
-  return <div ref={box} className="explorer-menu" role="menu" aria-label={path || 'The linked folder'} onKeyDown={keys}>
+  return <div ref={box} className="explorer-menu" role="menu" aria-label={label} onKeyDown={keys}>{children}</div>
+}
+
+/** The menu of the item `path`, a folder or not; '' is the linked folder itself. Opens under `from`. `into`: only what
+ * can be created there, under this folder's name. `fixed`: an item that Square does not change. */
+export function ItemMenu({ folder, path, tree, into, fixed, apart, from, onAct, onClose }: {
+  folder: string; path: string; tree: boolean; into?: string; fixed?: boolean; from: HTMLElement
+  /** Another repository: items are created in it, and it stays where it is. */
+  apart?: boolean
+  /** Called in the click itself. */
+  onAct: (act: FolderAct) => void; onClose: (focus: boolean) => void
+}) {
+  return <Menu from={from} label={path || 'The linked folder'} onClose={onClose}>
     {into !== undefined && <p role="presentation">In {into}</p>}
     {(fixed ? ['reveal' as const] : [...tree ? INSIDE : [], ...path && into === undefined ? apart ? ['reveal' as const] : ITSELF : []]).map((act) => <button key={act} type="button" role="menuitem" tabIndex={-1}
       {...act !== 'move' && { 'data-square-act': act, 'data-square-at': linkedKey(folder, path) }} onClick={() => onAct(act)}>{LABELS[act]}</button>)}
-  </div>
+  </Menu>
 }
 
 export const NOT_LINKED = 'Not linked: the Assistant’s file tools can’t open this file'

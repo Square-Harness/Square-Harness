@@ -7,6 +7,7 @@
 // refused here, before any request.
 
 import type { DiffRow, TexNames } from './api'
+import type { GitCommit, GitRef } from './gitGraph'
 
 /** Why something stays closed. `note` says it in a sentence. */
 export interface FolderRefusal { path: string; refused: string; note: string }
@@ -128,7 +129,7 @@ export const watchLinks = (tell: () => void) => {
   events.forEach((name) => window.addEventListener(name, tell))
   return () => events.forEach((name) => window.removeEventListener(name, tell))
 }
-/** Ask the bridge, which signs readings only. */
+/** Ask the bridge something about the linked folder (also git.ts). */
 export async function ask(question: Record<string, unknown>) {
   const call = bridge()
   if (!call) throw new Error('Linked folders are available in the desktop app only.')
@@ -154,6 +155,27 @@ export const folderChanges = (folder?: string): Promise<FolderChanges> => ask({ 
 /** Whether these folders, or what Git knows, changed since they were read: metadata only, nothing is opened. */
 export const folderStamp = (directories: string[], folder?: string): Promise<Answer & { levels: Stamp[]; git: string }> =>
   ask({ verb: 'stamp', text: directories.join('\0'), folder })
+/** The commits of every branch, tag and remote, newest first, a page at a time (square_git_view.py). `moved`: a branch
+ * moved, or another reading took the place of this one; start again without a cursor. The other states but `ready` say
+ * why there is nothing, in `note`. */
+export type FolderGraph = Answer & ({ state: 'moved' } | { state: 'ready' | 'no_commit' | 'none' | 'unsupported' | 'unavailable'
+  note: string; commits: GitCommit[]; next_cursor: string | null
+  /** What the branches were read from, to compare with folderRefs. */
+  refs: string } & Partial<GraphFacts>)
+/** Given with the first page. `head`: null for a branch without a commit. `upstream`: the last state fetched. */
+export interface GraphFacts { head: string | null; branch: string; detached: boolean; shallow: boolean
+  upstream: { name: string; gone: boolean; ahead: number; behind: number } | null }
+export const folderGraph = (cursor?: string, folder?: string): Promise<FolderGraph> => ask({ verb: 'graph', cursor, folder })
+export const folderRefs = (folder?: string): Promise<Answer & { refs: string }> => ask({ verb: 'graph', text: 'refs', folder })
+/** Nobody reads the graph any more: the app stops Git. A new reading does the same. */
+export const leaveGraph = () => { if (hasFolder()) ask({ verb: 'graph', text: 'close' }).catch(() => { /* unlinked: already stopped */ }) }
+/** One commit. The files are compared with its first parent. `hidden`: how many stay closed in Square. */
+export interface FolderCommit extends Answer { id: string; parents: string[]; author: string; email: string; time: number | null
+  committer: string; committer_email: string; committed: number | null; refs: GitRef[]; message: string
+  files: { path: string; state: 'added' | 'modified' | 'deleted'; kind: 'file' | 'link' | 'submodule' }[]; hidden: number; note: string }
+export const folderCommit = (id: string, folder?: string): Promise<FolderCommit> => ask({ verb: 'commit', text: id, folder })
+export const folderCommitFile = (id: string, path: string, folder?: string): Promise<Answer & ({ path: string; rows: DiffRow[]; truncated: boolean } | FolderRefusal)> =>
+  ask({ verb: 'commit', text: id, path, folder })
 /** The file on the disk beside `text`, as the changes from the first to the second. */
 export const folderDiff = (path: string, text: string, folder?: string): Promise<FolderDiff> => ask({ verb: 'differ', path, text, folder })
 /** What \ref and \cite can name in a LaTeX file of this folder. `unsaved`: the texts typed there, by path. Nothing is read once

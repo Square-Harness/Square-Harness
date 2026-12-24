@@ -953,7 +953,7 @@
       s.reset.title = 'Clear Code selection'
       s.reset.setAttribute('aria-label', s.reset.title)
       chooseCode(s, s.inspection)
-      s.viewChanges = button(s, 'Changes', 'view-changes', () => {
+      s.viewChanges = button(s, 'Edits', 'view-changes', () => {
         if (s.opener === s.viewChanges) closePicker(s)
         else if (!inEditor(s, null)) changesPanel(s, null, s.viewChanges)
       })
@@ -1189,7 +1189,7 @@
     const {epoch, workspace} = s.data
     const box = node('article', null, 'picker changes'), header = node('header')
     const done = button(s, 'Close', '', () => closePicker(s))
-    const title = node('strong', 'Changes')
+    const title = node('strong', 'Edits')
     const waiting = item?.waiting && item.status === 'proposed'
     if (waiting && s.decisions.has(item.id)) {
       if (s.opener) closePicker(s)

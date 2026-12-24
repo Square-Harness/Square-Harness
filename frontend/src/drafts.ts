@@ -46,6 +46,21 @@ export function saveDraftAnswers(draft: string, answers: unknown[] | null) {
   } catch { /* private mode or a full store: the answers live only on the page */ }
 }
 
+/** The message of the next commit in a linked folder (git.ts), by the revision of its link. '' is kept: the reader
+ * emptied the message Git had prepared. */
+const commitKey = (folder: string) => PREFIX + 'commit:' + folder
+
+export function loadDraftCommit(folder: string): string | null {
+  try { return sessionStorage.getItem(commitKey(folder)) } catch { return null }
+}
+
+export function saveDraftCommit(folder: string, text: string | null) {
+  try {
+    if (text === null) sessionStorage.removeItem(commitKey(folder))
+    else sessionStorage.setItem(commitKey(folder), text)
+  } catch { /* private mode or a full store: the message lives only on the page */ }
+}
+
 /** Said when the drafts are cleared: what the page holds of them (quoteDrafts.ts) goes too. */
 export const DRAFTS_CLEARED = 'square-drafts-cleared'
 

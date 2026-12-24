@@ -81,16 +81,17 @@
     throw error
   }
   Object.defineProperty(window, 'squareFolder', {value:async question => {
-    const { verb, folder, directory, path, text, match_case, cursor, id } = question
+    const { verb, folder, directory, path, text, match_case, cursor, id, side } = question
     if (verb !== 'browse' && verb !== 'read' && verb !== 'raw' && verb !== 'find' && verb !== 'search' && verb !== 'compare' &&
         verb !== 'differ' && verb !== 'drafts' && verb !== 'stamp' && verb !== 'review_list' && verb !== 'review_read' &&
-        verb !== 'tex_names') {
+        verb !== 'tex_names' &&
+        verb !== 'git_status' && verb !== 'git_diff' && verb !== 'graph' && verb !== 'commit') {
       throw Error('The page can only read the linked folder.')
     }
     const plain = value => value === undefined || typeof value === 'string'
-    if (!plain(folder) || !plain(directory) || !plain(path) || !plain(text) || !plain(cursor) || !plain(id) ||
+    if (!plain(folder) || !plain(directory) || !plain(path) || !plain(text) || !plain(cursor) || !plain(id) || !plain(side) ||
         match_case !== undefined && typeof match_case !== 'boolean') throw Error('Invalid folder request.')
-    const request = { __proto__:null, verb, folder, directory, path, text, match_case, cursor,
+    const request = { __proto__:null, verb, folder, directory, path, text, match_case, cursor, side,
       id:verb === 'review_read' ? id : undefined,
       panel:true, page, order:++asked }
     const chat = currentChat()
@@ -128,7 +129,7 @@
     const target = targetOf(event)
     return target instanceof Element ? closest(target, selector) : null
   }
-  const gestureButton = 'button[data-square-save],button[data-square-saves],button[data-square-act],button[data-square-review]', nameField = 'input[data-square-name]'
+  const gestureButton = 'button[data-square-save],button[data-square-saves],button[data-square-act],button[data-square-review],button[data-square-git]', nameField = 'input[data-square-name]'
   let taken, naming, pressed, dragged, writing, keyHeld, keyFreed
   /** What the gesture under way allows, once, until the event ends. */
   const take = what => {
@@ -203,6 +204,70 @@
           changes:item.changes === null ? null : listOf(item.changes, change) })) } } })
     } catch { /* not a request: the click allows nothing */ }
   }
+  // Git: the button carries the whole request, and the message of a commit is read in the field of the same panel. All
+  // is rebuilt here from the values of the verb. The native part turns it into one command, for the folder of this link.
+  const define = Object.defineProperty, messageOf = own(HTMLTextAreaElement, 'value'), disabledOf = own(HTMLButtonElement, 'disabled')
+  const parentOf = own(Node, 'parentElement'), findIn = Function.call.bind(Element.prototype.querySelectorAll)
+  const messageField = 'textarea[data-square-git-message]'
+  /** What the nearest element around this one holds, itself left out. */
+  const beside = (element, selector) => {
+    for (let around = parentOf(element); around; around = parentOf(around)) {
+      const found = findIn(around, selector)
+      if (found.length) return found
+    }
+  }
+  const gitItems = list => {
+    // An array of its own: neither a setter nor a toJSON of the page's prototypes can change what is signed.
+    const items = define([], 'toJSON', { __proto__:null, value:undefined })
+    for (let i = 0; i < list.length; i++) {
+      const { path, digest } = list[i]
+      if (typeof path !== 'string' || typeof digest !== 'string') return null
+      define(items, i, { __proto__:null, value:{ __proto__:null, path, digest }, enumerable:true })
+    }
+    return items
+  }
+  const gitNames = list => {
+    if (typeof list !== 'object') return null
+    const names = define([], 'toJSON', { __proto__:null, value:undefined })
+    for (let i = 0; i < list.length; i++) {
+      if (typeof list[i] !== 'string') return null
+      define(names, i, { __proto__:null, value:list[i], enumerable:true })
+    }
+    return names
+  }
+  const gitOf = button => {
+    try {
+      const { verb, folder, items, operations, index, all } = parse(attribute(button, 'data-square-git'))
+      if (typeof folder !== 'string') return null
+      const request = { __proto__:null, verb, folder }
+      if (verb === 'git_trust' || verb === 'git_stop') return request
+      if (verb === 'git_stage' || verb === 'git_unstage' || verb === 'git_discard') {
+        request.items = gitItems(items)
+        return request.items?.length ? request : null
+      }
+      if (verb === 'git_undo') {
+        request.operations = gitNames(operations)
+        return request.operations?.length ? request : null
+      }
+      if (verb !== 'git_commit' || typeof index !== 'string') return null
+      const fields = beside(button, messageField)
+      if (fields?.length !== 1) return null  // one message, and no doubt about which
+      request.index = index
+      request.message = messageOf(fields[0])
+      request.all = all === null ? null : gitItems(all)
+      return request.all === null && all !== null ? null : request
+    } catch { return null }
+  }
+  const captureGit = button => {
+    const git = gitOf(button), chat = currentChat()
+    if (git && chat) take({ __proto__:null, git, chat })
+  }
+  const commitFrom = field => {
+    const buttons = beside(field, 'button[data-square-git]')
+    for (let i = 0; i < (buttons?.length ?? 0); i++) {
+      if (!disabledOf(buttons[i]) && gitOf(buttons[i])?.verb === 'git_commit') return captureGit(buttons[i])
+    }
+  }
   const captureName = field => {
     const { chat, folder, path, act } = naming, name = valueOf(field)
     const active = { __proto__:null, chat, folder, path, verb:act === 'rename' ? 'rename' : 'create' }
@@ -258,7 +323,8 @@
     release(event)
     if (!button || pressed && pressed.button !== button) return
     taken = undefined
-    if (attribute(button, 'data-square-act')) captureAct(button)
+    if (attribute(button, 'data-square-git')) captureGit(button)
+    else if (attribute(button, 'data-square-act')) captureAct(button)
     else if (attribute(button, 'data-square-review')) captureReview(button)
     else if (attribute(button, 'data-square-saves')) captureSaves(button)
     else captureSave(button)
@@ -272,6 +338,11 @@
     if (field) {
       if (name === 'Escape') naming = undefined
       else if (name === 'Enter' && naming) captureName(field)
+      return
+    }
+    const message = under(event, messageField)
+    if (message) {
+      if (name === 'Enter' && (meta(event) || ctrl(event))) commitFrom(message)
       return
     }
     if (name === 'Meta' || name === 'Control' || name === 'Shift' || name === 'Alt' || modifier(event, 'AltGraph') ||
@@ -353,6 +424,13 @@
       for (const file of await saving) failed[failed.length] = [file.name + '', file.why + '']
     } catch (error) { failed[failed.length] = ['Square', error?.message || 'The files could not be saved.'] }
     await invoke('command_leave', { leaving:word, failed })
+  }})
+  /** The answer to a click on Git. A commit lasts as long as its hooks, and is done even if this page looks elsewhere. */
+  Object.defineProperty(window, 'squareGitAct', {value:async () => {
+    const active = taken?.git && taken
+    taken = undefined
+    if (!active) throw Error('Click again in the list of changes.')
+    return (await send(active.chat, active.git)).answer
   }})
   Object.defineProperty(window, 'squareFolderAct', {value:async () => {
     const active = taken?.act
