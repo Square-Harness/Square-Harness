@@ -5142,6 +5142,9 @@ editor's margin (`FileEditor`'s `margin`). The editor is CodeMirror
 (`editor/CodeMirrorEditor.tsx`), loaded with the first text file
 (`loadEditor`). It draws only the lines shown: read its text, selection and
 places through `EditorHandle` (`editor/handle.ts`), never from its elements.
+The keys a user can change are the `ACTIONS` of `shortcuts.ts`: a new one is a line
+there, answered with `actionOf(event)`. A key added to the editor's keymap goes
+into its `USED` table, so that no shortcut takes it.
 Its text has `\n` line breaks only; `store.save_text` puts the file's own back
 (`revisions.line_breaks`). Quotes are kept per
 conversation (`quoteDrafts.ts`). `FileView`'s `quotedFile` runs before a

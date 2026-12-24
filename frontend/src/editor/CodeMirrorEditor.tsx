@@ -18,6 +18,7 @@ import { ErrorNote, modalOpen } from '../components/common'
 import { shapeOf } from '../components/passageShapes'
 import { languageOf, MAX_COLOURED, tokensIn, tokensOf, type Token } from '../highlight'
 import { useInFront } from '../keptTabs'
+import { actionOf } from '../shortcuts'
 import type { EditorHandle } from './handle'
 import { centre } from './place'
 import { fileSearch, searchKeys } from './search'
@@ -434,13 +435,14 @@ export default function CodeMirrorEditor({ name, value, onChange, autoFocus = fa
   // A tab kept behind another is not measured: measured again when it comes back in front.
   const inFront = useInFront()
   useLayoutEffect(() => { if (inFront) view.current?.requestMeasure() }, [inFront])
-  // Cmd+F, unless another field has the focus (the message box, or the bar's own: then the browser's search). The browser
-  // alone would miss the lines not drawn.
+  // Find in this file, unless a field outside the editor has the focus (the message box: then the browser's search). The
+  // browser alone would miss the lines not drawn.
   useEffect(() => {
     if (!inFront) return
     const keys = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'f') return
-      if (modalOpen() || document.activeElement?.matches('input, textarea, select, [contenteditable="true"]')) return
+      if (event.defaultPrevented || modalOpen() || actionOf(event) !== 'find') return
+      const field = document.activeElement?.matches('input, textarea, select, [contenteditable="true"]')
+      if (field && !view.current?.dom.contains(document.activeElement)) return
       if (view.current) { event.preventDefault(); openSearchPanel(view.current) }
     }
     window.addEventListener('keydown', keys)

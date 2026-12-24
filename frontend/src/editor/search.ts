@@ -2,15 +2,15 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 // Find and replace in the open file (CodeMirrorEditor.tsx): CodeMirror's search under a bar of our own. What is typed
-// is searched as it is: `\n` is the start of `\nabla`, not a line break.
+// is searched as it is: `\n` is the start of `\nabla`, not a line break. The key that opens it is in shortcuts.ts, which
+// also lists the keys below, so that no shortcut takes them.
 
-import { closeSearchPanel, findNext, findPrevious, getSearchQuery, openSearchPanel, replaceAll, replaceNext, search, SearchQuery, selectNextOccurrence, selectSelectionMatches, setSearchQuery } from '@codemirror/search'
+import { closeSearchPanel, findNext, findPrevious, getSearchQuery, replaceAll, replaceNext, search, SearchQuery, selectNextOccurrence, selectSelectionMatches, setSearchQuery } from '@codemirror/search'
 import type { Text } from '@codemirror/state'
 import { type EditorView, type KeyBinding, type Panel, runScopeHandlers, type ViewUpdate } from '@codemirror/view'
 
 const scope = 'editor search-panel'
 export const searchKeys: KeyBinding[] = [
-  { key: 'Mod-f', run: openSearchPanel, scope },
   { key: 'F3', run: findNext, shift: findPrevious, scope, preventDefault: true },
   { key: 'Mod-g', run: findNext, shift: findPrevious, scope, preventDefault: true },
   { key: 'Escape', run: closeSearchPanel, scope, stopPropagation: true },  // on a narrow screen, Escape also closes the file

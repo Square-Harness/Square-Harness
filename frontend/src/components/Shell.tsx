@@ -8,6 +8,7 @@ import { activeTasks, assistantStep, chatWork, commandActivity, concurrencyLimit
 import { chatDeleteBlocked } from '../chatDeletion'
 import { ago, count, elapsed, findFolded, plural } from '../format'
 import { MODES } from '../modes'
+import { actionOf, keysShown, MAC, useShortcuts } from '../shortcuts'
 import { setPanelHidden } from '../panels'
 import { href, notebook, projectHref, type Mode, type Route } from '../router'
 import { conversationAction, deleteConversation, refreshConversationState, refreshLists, refreshStatus, runAction, useApp, useNow, type AppState } from '../store'
@@ -210,10 +211,8 @@ function useChatSearch(query: string, revision: unknown) {
 function ChatSearch({ value, onChange }: { value: string; onChange: (value: string) => void }) {
   const input = useRef<HTMLInputElement>(null)
   useEffect(() => {
-    // Ctrl+K or Cmd+K focuses the search, as in most applications.
     const key = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k'
-          && !document.querySelector('[role="dialog"][aria-modal="true"]')) {
+      if (!event.defaultPrevented && actionOf(event) === 'search' && !document.querySelector('[role="dialog"][aria-modal="true"]')) {
         event.preventDefault()
         input.current?.focus()
         input.current?.select()
@@ -222,18 +221,18 @@ function ChatSearch({ value, onChange }: { value: string; onChange: (value: stri
     document.addEventListener('keydown', key)
     return () => document.removeEventListener('keydown', key)
   }, [])
-  const mac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
+  const keys = useShortcuts().search
   return (
     <div className="side-search" role="search">
       <SearchIcon size={15} />
       <input ref={input} type="search" className="side-search-input" value={value} maxLength={200}
         placeholder="Search conversations" aria-label="Search conversations by title or message"
-        aria-keyshortcuts={mac ? 'Meta+K' : 'Control+K'} title={`Search titles and messages (${mac ? '⌘K' : 'Ctrl+K'})`}
+        aria-keyshortcuts={keys.replace('Ctrl', 'Control') || undefined} title={'Search titles and messages' + (keys && ` (${keysShown(keys)})`)}
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={(event) => { if (event.key === 'Escape' && value) { event.preventDefault(); event.stopPropagation(); onChange('') } }} />
       {value ? <button type="button" className="icon-btn side-search-clear" aria-label="Clear the search" title="Clear the search"
         onClick={() => { onChange(''); input.current?.focus() }}><CloseIcon size={14} /></button>
-        : <kbd className="side-search-key" aria-hidden="true">{mac ? '⌘K' : 'Ctrl K'}</kbd>}
+        : keys && <kbd className="side-search-key" aria-hidden="true">{keysShown(keys, MAC ? '' : ' ')}</kbd>}
     </div>
   )
 }
@@ -665,7 +664,7 @@ function WorkspacePanel({ about, account }: { about: boolean; account: Account |
           <span className="side-menu-label">Parallel work</span>
           <span className="side-menu-value">{active}/{limits.chats}{queued > 0 && ` +${queued}`}</span>
         </button>
-        <button type="button" className="side-menu-item" title="How the interface looks: theme, ink and background" onClick={() => setPersonalization(true)}>
+        <button type="button" className="side-menu-item" title="How the interface looks (theme, ink and background) and its keyboard shortcuts" onClick={() => setPersonalization(true)}>
           <SlidersIcon size={16} />
           <span className="side-menu-label">Personalization</span>
         </button>

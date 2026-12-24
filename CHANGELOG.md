@@ -42,6 +42,9 @@
   tracked. Pause leaves launched commands running. Choose **Review
   changes…** on an applied edit for a fresh read-only review.
   An empty or invalid review requires a fresh confirmation to try again.
+- Change the keys for finding in a file, saving and searching conversations
+  in **Personalization** → **Shortcuts**. Saving a file again while a save
+  is still under way now saves your latest text.
 
 ## 1.5.0 — 2026-12-23
 

@@ -3,9 +3,10 @@
 
 import { useState } from 'react'
 import { applyTheme, INKS, readInk, readTheme, resolvedTheme, type Ink, type Theme } from '../store'
-import { Modal, Toggle } from './common'
+import { Modal, Tabs, Toggle } from './common'
 import { applyBackdrop, backgroundOf, EDGE_CHOICES, FigureMark, isFigure, PaperPreview, readBackdrop, StillMark, UNDER_CHOICES, type Backdrop, type BackgroundChoice, type EdgeChoice, type Place, type Thinking, type UnderChoice } from './Figures'
 import { SlidersIcon } from './Icons'
+import { Shortcuts } from './Shortcuts'
 
 // Each card shows the side pane, the page and a message in that theme's colours.
 const THEMES: { id: Exclude<Theme, 'system'>; name: string; text: string }[] = [
@@ -122,10 +123,11 @@ function Appearance({ look, onChoose }: { look: Look; onChoose: (look: Look) => 
   </div>
 }
 
-/** How the interface looks. Nothing here needs a Save button: theme, ink and background apply and are remembered in
- * this browser when chosen. What every answer follows (instructions, LaTeX macros, notes) is under Memory. */
+/** How the interface looks, and its keyboard shortcuts. Nothing here needs a Save button: each choice applies and is
+ * remembered in this browser when made. What every answer follows (instructions, LaTeX macros, notes) is under Memory. */
 export function PersonalizationSettings({ onClose }: { onClose: () => void }) {
   const [look, setLook] = useState<Look>(() => ({ theme: readTheme(), ink: readInk(), ...readBackdrop() }))
+  const [tab, setTab] = useState('appearance')
   const chooseLook = (next: Look) => {
     setLook(next)
     applyTheme(next.theme, next.ink)
@@ -133,9 +135,10 @@ export function PersonalizationSettings({ onClose }: { onClose: () => void }) {
   }
   return (
     <Modal title="Personalization" icon={<SlidersIcon />} onClose={onClose}>
-      <Appearance look={look} onChoose={chooseLook} />
+      <Tabs tabs={[{ id: 'appearance', label: 'Appearance' }, { id: 'shortcuts', label: 'Shortcuts' }]} active={tab} onChange={setTab} />
+      {tab === 'shortcuts' ? <Shortcuts /> : <Appearance look={look} onChoose={chooseLook} />}
       <div className="modal-actions">
-        <span className="action-start field-hint">Your instructions and LaTeX macros are under Memory.</span>
+        {tab === 'appearance' && <span className="action-start field-hint">Your instructions and LaTeX macros are under Memory.</span>}
         <button type="button" className="btn btn-primary" onClick={onClose}>Done</button>
       </div>
     </Modal>

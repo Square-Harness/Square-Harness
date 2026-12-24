@@ -17,6 +17,7 @@ import { NotesDocument, updateAsked, useAsked, type AskedQuestion, type NotesCel
 import { OfficeFilePreview } from '../components/OfficeFiles'
 import { PanelGrip, usePanelWidth, usePublishedWidth, useWide } from '../components/PanelResize'
 import { ago, bytes, displayPath } from '../format'
+import { actionOf, keysShown, useShortcuts } from '../shortcuts'
 import { filePanelWidth, rememberFilePanelWidth } from '../panels'
 import { replaceBlock, toggleTask, type NoteBlock } from '../notes'
 import { fileLines } from '../selections'
@@ -390,7 +391,6 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
     if (writeup) return toFolder().then((copy) => { if (copy) openCopy(copy.tex); return !!copy })
     if (!file?.sha256) return false
     if (writing.current) {
-      if (!file.compilable) return false
       requestedText.current = content
       return writing.current
     }
@@ -499,10 +499,10 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
     const keys = (event: KeyboardEvent) => {
       // A key a field of the page has used (Enter in the Reply bubble) is not a shortcut of the file.
       if (event.defaultPrevented) return
-      const command = event.ctrlKey || event.metaKey, key = event.key.toLowerCase()
-      // A LaTeX source that compiles: Ctrl+S, like Ctrl+Enter, saves and compiles; elsewhere Ctrl+S only saves.
-      if (command && (key === 'enter' || key === 's') && file?.compilable && !modalOpen()) { event.preventDefault(); void compile() }
-      else if (command && key === 's' && file?.editable) { event.preventDefault(); void save() }
+      const command = event.ctrlKey || event.metaKey, saves = actionOf(event) === 'save'
+      // A LaTeX source that compiles: Save, like Ctrl+Enter, saves and compiles; elsewhere it only saves.
+      if ((saves || command && event.key === 'Enter') && file?.compilable && !modalOpen()) { event.preventDefault(); void compile() }
+      else if (saves && file?.editable) { event.preventDefault(); void save() }
     }
     window.addEventListener('keydown', keys)
     return () => window.removeEventListener('keydown', keys)
@@ -610,11 +610,12 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
       setSwitching('')
     }
   }
-  const saveTitle = writeup ? `Save your changes: the write-up is copied into your folder with them (${MOD_KEY}+S also compiles it there)`
-    : file?.compilable ? `Save without compiling (${MOD_KEY}+S saves and compiles)` : `Save (${MOD_KEY}+S)`
+  const saveKeys = keysShown(useShortcuts().save, '+'), orSave = saveKeys && ` or ${saveKeys}`
+  const saveTitle = writeup ? 'Save your changes: the write-up is copied into your folder with them' + (saveKeys && ` (${saveKeys} also compiles it there)`)
+    : file?.compilable ? 'Save without compiling' + (saveKeys && ` (${saveKeys} saves and compiles)`) : 'Save' + (saveKeys && ` (${saveKeys})`)
   const compileButton = file?.compilable && <button type="button" className="btn btn-quiet btn-small" disabled={compiling || saving}
-    onClick={() => void compile()} title={writeup ? `Copy this write-up into your folder and compile it there (${MOD_KEY}+Enter or ${MOD_KEY}+S)`
-      : `Compile into ${file.name.replace(/\.tex$/i, '.pdf')} (${MOD_KEY}+Enter or ${MOD_KEY}+S)${dirty ? '; your changes are saved first' : ''}`}>
+    onClick={() => void compile()} title={writeup ? `Copy this write-up into your folder and compile it there (${MOD_KEY}+Enter${orSave})`
+      : `Compile into ${file.name.replace(/\.tex$/i, '.pdf')} (${MOD_KEY}+Enter${orSave})${dirty ? '; your changes are saved first' : ''}`}>
     {compiling ? 'Compiling…' : 'Compile'}</button>
   const pdfName = compiled?.pdf.split('/').pop() || ''
   const compileNote = compiled && !compiled.needs_rebuild && !compiled.ok && (
@@ -852,7 +853,7 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
         title="Save and go back to the rendered notes">{dirty ? 'Save and view' : 'View'}</button>
     : <>
       {(cell || dirty) && <button type="button" className="btn btn-primary btn-small file-view-mode" disabled={!dirty || saving}
-        onClick={() => void Promise.resolve(save()).then((ok) => { if (ok) setCell(null) })} title="Save the notes (Ctrl+S)">Save</button>}
+        onClick={() => void Promise.resolve(save()).then((ok) => { if (ok) setCell(null) })} title={'Save the notes' + (saveKeys && ` (${saveKeys})`)}>Save</button>}
       <button type="button" className="btn btn-quiet btn-small file-view-mode"
         onClick={() => { if (cell) setCaret({ line: cell.caret ?? cell.start }); setCell(null); setEditing(true) }}
         title="Edit the whole source (double-click a block to edit it alone)">Edit</button>

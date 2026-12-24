@@ -962,6 +962,16 @@ p.side-nest { margin-top: 4px; padding-top: 2px; padding-bottom: 2px; }
    it end with their ellipsis before it instead of running beneath it. */
 .side-chat-row.side-item-active > .side-item, .side-chat-row:hover > .side-item, .side-chat-row:focus-within > .side-item { padding-right: 38px; }
 .project-row:focus-within .project-count { visibility: hidden; }
+/* Personalization: the keyboard shortcuts, one ruled row each. */
+.shortcuts { min-height: 220px; }
+.shortcut { display: flex; align-items: center; gap: 12px; min-height: 48px; border-bottom: 1px solid var(--line); }
+.shortcut > span { flex: 1; min-width: 0; }
+.shortcut-keys { flex: none; min-width: 76px; min-height: 32px; padding: 4px 10px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--paper); color: var(--text); font: var(--ui); font-weight: 600; cursor: pointer; }
+.shortcut-keys:hover { background: var(--hover); }
+.shortcut-keys:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.shortcut-keys-on { background: var(--ink-soft); color: var(--ink); }
+.modal-body .shortcuts-message { min-height: 1.5em; margin: 14px 0 6px; }
+
 /* Personalization: the background as small figures at rest in the ink, then its place and its movement. */
 .figure-choices { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; }
 .figure-choices-two { grid-template-columns: repeat(2, minmax(0, 1fr)); }

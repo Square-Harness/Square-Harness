@@ -7,6 +7,7 @@ import { blocksAround, lineAt, noteBlocks, type NoteBlock } from '../notes'
 import { ErrorNote } from './common'
 import { Markdown } from './Markdown'
 import { Square } from './Square'
+import { keysShown, useShortcuts } from '../shortcuts'
 import './Notes.css'
 
 /** A question asked about a block from the notes, shown under that block until its turn ends (`task`, the Assistant
@@ -139,11 +140,12 @@ function NoteCell({ source, start, caret, onChange, onClose }: {
     }
   }
   const lines = source.split('\n').length
+  const saveKeys = keysShown(useShortcuts().save, '+')
   return <div className="notes-cell">
     <textarea ref={area} className="notes-cell-input" value={source} spellCheck={false} rows={Math.max(1, lines)}
       aria-label={lines > 1 ? `Lines ${start}–${start + lines - 1} of the notes` : `Line ${start} of the notes`}
       onChange={(event) => onChange(event.target.value)} onKeyDown={keys} />
-    <p className="muted small notes-cell-hint">Click elsewhere, Escape or Shift+Enter saves it and shows the block (Ctrl+S saves and stays).</p>
+    <p className="muted small notes-cell-hint">Click elsewhere, Escape or Shift+Enter saves it and shows the block{saveKeys && ` (${saveKeys} saves and stays)`}.</p>
   </div>
 }
 

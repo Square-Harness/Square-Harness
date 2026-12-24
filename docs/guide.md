@@ -1595,6 +1595,10 @@ refused with a short message and the buttons redraw to the current state.
     corrections. The worker checks Memory permissions again before sending a request, including a retry.
     If you disable Memory or change a note during a check, the worker drops its previous copy.
     Requests already sent cannot be recalled.
+    The **Shortcuts** tab of Personalization changes the keys of three actions: find in
+    the open file, save, and search conversations. Click one and press the new keys; keys that
+    already do something are refused, and **Reset** brings the original ones back.
+    The choice is kept in this browser.
   - **About** lists the skills with their `@` commands, explains which ones the
     Assistant can call itself, and warns that forcing a skill can lead to errors.
 - **On a phone**: launch with `--gui-host 0.0.0.0` and open the printed address
